@@ -163,6 +163,19 @@ async fn stream(c: &iroh::endpoint::Connection, path: &str, cursor: Option<&str>
         .unwrap()
 }
 
+/// Follow a session as the apps do: take its snapshot, then subscribe from
+/// the snapshot's cursor, so events sent while the stream is being set up
+/// are replayed, not missed (as a slow machine otherwise can).
+async fn subscribe(c: &iroh::endpoint::Connection, session: &str) -> Events {
+    let snap = get(c, &format!("/v1/sessions/{session}")).await.body;
+    let cursor = format!(
+        "{}:{}",
+        snap["epoch"].as_str().unwrap(),
+        snap["events_seq"].as_u64().unwrap()
+    );
+    stream(c, &format!("/v1/sessions/{session}/events"), Some(&cursor)).await
+}
+
 async fn next(e: &mut Events) -> (Option<String>, Value) {
     tokio::time::timeout(WAIT, e.event())
         .await
@@ -480,7 +493,7 @@ async fn resuming_mid_turn_leaves_no_gap_and_a_new_epoch_resets() {
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
     let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
-    let mut e = stream(&c, "/v1/sessions/ses_a/events", None).await;
+    let mut e = subscribe(&c, "ses_a").await;
     step(&tap, 0);
     step(&tap, 1);
     let (id1, ev) = next(&mut e).await;
@@ -644,7 +657,7 @@ async fn streams_ping_and_events_are_at_most_a_mebibyte() {
     let w = W::start_with(instant(), |o| o.ping = Duration::from_millis(100)).await;
     let tap = w.tap("ses_a").await;
     let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
-    let mut e = stream(&c, "/v1/sessions/ses_a/events", None).await;
+    let mut e = subscribe(&c, "ses_a").await;
     assert_eq!(
         tokio::time::timeout(WAIT, e.next()).await.unwrap(),
         Some(Sse::Comment("ping".into()))
@@ -665,7 +678,7 @@ async fn a_burst_of_deltas_arrives_merged() {
     let w = W::start(Limits::default()).await;
     let tap = w.tap("ses_a").await;
     let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
-    let mut e = stream(&c, "/v1/sessions/ses_a/events", None).await;
+    let mut e = subscribe(&c, "ses_a").await;
     tap.turn_start(&Origin::terminal(), None);
     for _ in 0..200 {
         tap.push(json!({"type": "text", "delta": "x"}));
@@ -913,7 +926,7 @@ async fn the_bodies_and_events_match_the_published_schema() {
         &get(&c, "/v1/sessions/ses_a/messages").await.body,
         "messagesPage",
     );
-    let mut e = stream(&c, "/v1/sessions/ses_a/events", None).await;
+    let mut e = subscribe(&c, "ses_a").await;
     for i in 0..STEPS {
         step(&tap, i);
     }
