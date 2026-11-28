@@ -203,6 +203,14 @@ is best effort for paths a command computes at run time.
 > any shell command. Read them in a repository you don't trust, or run with
 > `CODESMITH_DISABLE_PROJECT_CONFIG=1` to leave them out. [More](docs/configuration.md#files-and-precedence)
 
+## Why it's built this way
+
+[`DECISIONLOG.md`](DECISIONLOG.md) records each design decision: what was
+decided, when, why, and where the details are. The changelog links each
+change to the decision behind it. Curious why something works the way it
+does? Point an AI at this repository and ask; the decision log is where it
+should start.
+
 ## License and attribution
 
 CodeSmith is MIT licensed; see [LICENSE](LICENSE), which also carries the

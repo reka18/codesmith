@@ -37,6 +37,12 @@ on your machine, but that's up to you.
   scripted model server, so no test needs a real account or network.
 - Update the docs in `docs/` and add a line under the top section of
   `CHANGELOG.md` for anything a user notices.
+- If the change carries a decision (a choice someone might later ask "why
+  is it like this?" about), record it in [`DECISIONLOG.md`](DECISIONLOG.md)
+  under the next free id: the decision, the date and the reason, with links
+  to its design doc or pull request. End the changelog entry with a link to
+  it, such as `([D15](DECISIONLOG.md#d15))`. A decision that replaces an
+  older one says so in both entries.
 
 ## Providers
 

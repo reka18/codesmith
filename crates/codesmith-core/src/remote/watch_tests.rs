@@ -687,6 +687,15 @@ async fn a_burst_of_deltas_arrives_merged() {
     w.stop().await;
 }
 
+/// How a closed connection shows up to the side that was writing or about to
+/// read: a broken pipe or a reset.
+fn refused(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+    )
+}
+
 /// I9: an owner needs the registration's token and this user's uid.
 #[tokio::test(flavor = "multi_thread")]
 async fn owner_registration_needs_the_token_and_the_uid() {
@@ -713,9 +722,10 @@ async fn owner_registration_needs_the_token_and_the_uid() {
     assert_eq!(get(&c, "/v1/sessions").await.body, json!([]));
     w.stop().await;
     // A gateway expecting another uid closes an owner's connection unanswered.
-    // On Linux it can close before the owner has written its request, which
-    // the owner sees as a broken pipe or a reset; elsewhere the owner reads
-    // the end of the stream. Either way it is refused.
+    // On Linux it can close before the owner has written its request (a
+    // broken pipe or a reset on connecting) or just after (a reset on the
+    // first read); elsewhere the owner reads the end of the stream. Each is
+    // a refusal, and none gives a reply.
     let w = W::start_with(instant(), |o| o.uid = crate::daemon::fs::euid() + 1).await;
     match control::connect(
         &w.dir,
@@ -726,18 +736,14 @@ async fn owner_registration_needs_the_token_and_the_uid() {
     )
     .await
     {
-        Ok(mut conn) => assert!(tokio::time::timeout(WAIT, conn.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .is_none()),
-        Err(e) => assert!(
-            matches!(
-                e.kind(),
-                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
-            ),
-            "{e}"
-        ),
+        // Connected: the first read sees the end of the stream, or (on
+        // Linux) a reset.
+        Ok(mut conn) => match tokio::time::timeout(WAIT, conn.next()).await.unwrap() {
+            Ok(None) => {}
+            Err(e) => assert!(refused(&e), "{e}"),
+            Ok(Some(reply)) => panic!("an owner with another uid got a reply: {reply:?}"),
+        },
+        Err(e) => assert!(refused(&e), "{e}"),
     }
     w.stop().await;
 }
