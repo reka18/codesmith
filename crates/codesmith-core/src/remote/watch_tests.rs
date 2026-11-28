@@ -713,8 +713,11 @@ async fn owner_registration_needs_the_token_and_the_uid() {
     assert_eq!(get(&c, "/v1/sessions").await.body, json!([]));
     w.stop().await;
     // A gateway expecting another uid closes an owner's connection unanswered.
+    // On Linux it can close before the owner has written its request, which
+    // the owner sees as a broken pipe or a reset; elsewhere the owner reads
+    // the end of the stream. Either way it is refused.
     let w = W::start_with(instant(), |o| o.uid = crate::daemon::fs::euid() + 1).await;
-    let mut conn = control::connect(
+    match control::connect(
         &w.dir,
         Request::Owner {
             kind: "tui".into(),
@@ -722,12 +725,20 @@ async fn owner_registration_needs_the_token_and_the_uid() {
         },
     )
     .await
-    .unwrap();
-    assert!(tokio::time::timeout(WAIT, conn.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .is_none());
+    {
+        Ok(mut conn) => assert!(tokio::time::timeout(WAIT, conn.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none()),
+        Err(e) => assert!(
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+            ),
+            "{e}"
+        ),
+    }
     w.stop().await;
 }
 

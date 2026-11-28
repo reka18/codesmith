@@ -130,8 +130,11 @@ impl Store {
                 "remote.db is from a newer CodeSmith (schema {version}); upgrade to use it"
             ));
         }
+        // IMMEDIATE takes the write lock first, so the busy timeout applies:
+        // a deferred transaction that reads and then writes fails at once in
+        // WAL mode when another connection wrote in between.
         conn.execute_batch(
-            "BEGIN;
+            "BEGIN IMMEDIATE;
              CREATE TABLE IF NOT EXISTS devices (
                id TEXT PRIMARY KEY,
                name TEXT NOT NULL,
@@ -184,7 +187,7 @@ impl Store {
         grant: Option<(&str, Scope)>,
     ) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let now = now_ms();
         let active: bool = tx
             .query_row(
@@ -237,7 +240,7 @@ impl Store {
     /// token are gone. `false` when it wasn't paired.
     pub fn revoke(&self, id: &str) -> Result<bool> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let n = tx.execute(
             "UPDATE devices SET revoked = ?2 WHERE id = ?1 AND revoked IS NULL",
             params![id, now_ms()],
@@ -396,6 +399,41 @@ mod tests {
 
     fn id(c: char) -> String {
         c.to_string().repeat(64)
+    }
+
+    // Separate processes (the gateway, `codesmith remote devices`, a pairing
+    // dialog) open remote.db and write to it at once. Every open and write
+    // must wait its turn rather than fail with "database is locked", which a
+    // deferred transaction that reads and then writes does in WAL mode.
+    #[test]
+    fn concurrent_opens_and_writes_wait_their_turn() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("remote.db");
+        Store::open(&path).unwrap();
+        let threads: Vec<_> = (0..12)
+            .map(|t| {
+                let path = path.clone();
+                std::thread::spawn(move || -> Result<()> {
+                    for i in 0..15 {
+                        let s = Store::open(&path)?;
+                        let dev = format!("{t:02}{i:02}").repeat(16);
+                        s.pair(
+                            &dev,
+                            "Phone",
+                            "ios",
+                            None,
+                            None,
+                            Some(("ses_1", Scope::Watch)),
+                        )?;
+                        s.revoke(&dev)?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap().unwrap();
+        }
     }
 
     #[test]
