@@ -5,6 +5,25 @@
 use codesmith_ai::{Message, Part, Reasoning, Role};
 use serde_json::Value;
 
+/// A message as a snapshot gives it: serve's record format, and for a
+/// user's message with text also `text`, the prompt as typed (`typed`, when
+/// it was kept), else its stored text. Tool results have none.
+pub fn message_json(m: &Message, typed: Option<&str>) -> Value {
+    let mut v = serde_json::to_value(m).unwrap_or_default();
+    let has_text = m.parts.iter().any(|p| matches!(p, Part::Text(_)));
+    if m.role == Role::User && (typed.is_some() || has_text) {
+        v["text"] = typed
+            .map_or_else(|| crate::store::stored_text(m), str::to_string)
+            .into();
+    }
+    v
+}
+
+/// [`message_json`] for each of `messages`, none with a kept prompt.
+pub fn messages_json(messages: &[Message]) -> Value {
+    messages.iter().map(|m| message_json(m, None)).collect()
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Rebuild {
     messages: Vec<Message>,

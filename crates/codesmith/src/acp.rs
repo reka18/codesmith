@@ -2616,6 +2616,7 @@ impl Agent {
         let (me, slot2) = (self.clone(), slot.clone());
         let tap = slot.tap_slot.get();
         tap.turn_start(&Origin::terminal(), Some(&content.text));
+        s.set_typed(&content.text);
         let task = tokio::spawn(async move {
             let mut sink = AcpSink::new(me.conn.clone(), &sid, &slot2, compaction, child_updates);
             let mut phones = tap.sink();

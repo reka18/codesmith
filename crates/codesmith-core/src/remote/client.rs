@@ -182,9 +182,15 @@ impl Transcript {
     fn load_messages(&mut self, messages: &Value) {
         for m in messages.as_array().into_iter().flatten() {
             let role = m["role"].as_str().unwrap_or("");
+            // A user's message shows as typed, when the machine says.
+            let typed = m["text"].as_str().filter(|_| role == "user");
+            if let Some(t) = typed {
+                self.items.push(json!({"kind": "user", "text": t}));
+            }
             for part in m["parts"].as_array().into_iter().flatten() {
                 let data = &part["data"];
                 match (role, part["type"].as_str().unwrap_or("")) {
+                    ("user", "text") if typed.is_some() => {}
                     ("user", "text") => self
                         .items
                         .push(json!({"kind": "user", "text": text_of(data)})),

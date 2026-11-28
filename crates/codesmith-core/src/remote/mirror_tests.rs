@@ -367,8 +367,10 @@ fn an_oversized_turn_resets_with_turn_too_large_and_a_partial() {
     }
     assert_eq!(
         s.turn["partial"],
-        serde_json::to_value(rb.messages()).unwrap()
+        crate::remote::rebuild::messages_json(rb.messages())
     );
+    // Its user message shows as typed, as stored ones do.
+    assert_eq!(s.turn["partial"][0]["text"], "big");
     // After it ends, resuming from before it is a gap.
     m.done(None, json!({}), 9, None);
     assert_eq!(m.subscribe(Some(("e1", 1))).reset, Some(reason::GAP));

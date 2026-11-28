@@ -1126,6 +1126,7 @@ async fn message(
     let (live2, prompter, tap) = (live.clone(), g.prompter.clone(), g.tap.clone());
     // A local client's prompt: "terminal", this machine (S7).
     tap.turn_start(&Origin::terminal(), Some(&text));
+    s.set_typed(&text);
     g.task = Some(tokio::spawn(async move {
         let mut sink = Tee {
             first: json_sink(prompter.clone()),

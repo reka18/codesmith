@@ -754,7 +754,7 @@ impl Mirror {
             Some(t) => {
                 let mut v = json!({"id": t.id, "start_seq": t.start_seq});
                 if t.dropped.is_some() {
-                    v["partial"] = serde_json::to_value(t.rebuild.messages()).unwrap_or_default();
+                    v["partial"] = super::rebuild::messages_json(t.rebuild.messages());
                     v["partial_seq"] = json!(st.seq);
                 }
                 (t.start_seq - 1, v)

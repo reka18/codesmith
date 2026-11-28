@@ -355,6 +355,16 @@ fn reply_name(r: &Reply) -> &'static str {
     }
 }
 
+/// A prompt event, naming the subagent that asked it (the mirror moves
+/// `session` to `child`). Its answer names the same one, even when the
+/// subagent has ended by then.
+fn of_child(mut ev: Value, child: &Option<String>) -> Value {
+    if let Some(c) = child {
+        ev["session"] = json!(c);
+    }
+    ev
+}
+
 /// Who answers a prompt in this process: its own UI or client.
 fn answered_here() -> Value {
     json!({"kind": "terminal", "name": ""})
@@ -372,17 +382,18 @@ impl SlotAsker {
             return answer();
         }
         let id = format!("perm_{}", crate::paths::random_token(16));
-        let mut ev = json!({"type": "permission", "id": id, "action": req.action,
-            "resources": req.resources, "title": req.title, "save": req.save});
-        if let Some(child) = tap.child() {
-            ev["session"] = json!(child);
-        }
-        tap.push(ev);
+        let child = tap.child();
+        tap.push(of_child(
+            json!({"type": "permission", "id": id, "action": req.action,
+            "resources": req.resources, "title": req.title, "save": req.save}),
+            &child,
+        ));
         let r = answer();
-        tap.push(
+        tap.push(of_child(
             json!({"type": "prompt_resolved", "id": id, "kind": "permission",
             "reply": reply_name(&r), "by": answered_here()}),
-        );
+            &child,
+        ));
         r
     }
 }
@@ -408,12 +419,17 @@ impl Questioner for SlotQuestioner {
             return self.inner.ask(prompts);
         }
         let id = format!("q_{}", crate::paths::random_token(16));
-        tap.push(json!({"type": "question", "id": id, "prompts": prompts}));
+        let child = tap.child();
+        tap.push(of_child(
+            json!({"type": "question", "id": id, "prompts": prompts}),
+            &child,
+        ));
         let a = self.inner.ask(prompts);
-        tap.push(
+        tap.push(of_child(
             json!({"type": "prompt_resolved", "id": id, "kind": "question",
             "reply": a, "by": answered_here()}),
-        );
+            &child,
+        ));
         a
     }
     fn ask_form(&self, form: &crate::form::Info) -> Option<Option<crate::form::Answer>> {
@@ -745,6 +761,75 @@ mod tests {
             &fresh.mirror().unwrap(),
             &tap.mirror().unwrap()
         ));
+    }
+
+    struct Answers;
+    impl Questioner for Answers {
+        fn ask(&self, _: &[Prompt]) -> Option<Vec<Vec<String>>> {
+            Some(vec![vec!["Bun".into()]])
+        }
+    }
+
+    // A subagent's prompts and their answers name it in `child`, as its
+    // calls do; the top session's name no one.
+    #[test]
+    fn a_subagents_prompts_and_answers_name_it() {
+        use crate::session::{ChildSession, Sink};
+        let hub = on();
+        let tap = hub.tap_for("ses_1", Info::default(), 0);
+        let slot = TapSlot::default();
+        slot.set(tap.clone());
+        let asker = slot.asker(Arc::new(Fixed(Reply::Once)));
+        let questioner = slot.questioner(Some(Arc::new(Answers))).unwrap();
+        let req = Request {
+            action: "edit".into(),
+            resources: vec!["a.rs".into()],
+            save: vec![],
+            title: "Edit a.rs".into(),
+            access: None,
+        };
+        let prompts: Vec<Prompt> =
+            serde_json::from_value(json!([{"question": "Which?", "options": [{"label": "Bun"}]}]))
+                .unwrap();
+        tap.turn_start(&Origin::terminal(), Some("x"));
+        let mut sink = tap.sink();
+        sink.tool_start("call_1", "subagent", &json!({"agent": "general"}));
+        sink.child_start(&ChildSession {
+            id: "ses_kid".into(),
+            parent_id: "ses_1".into(),
+            depth: 1,
+            title: "Check".into(),
+        });
+        asker.ask(&req);
+        questioner.ask(&prompts);
+        sink.child_end("ses_kid", "completed", None);
+        asker.ask(&req);
+        questioner.ask(&prompts);
+        let r = tap.mirror().unwrap().subscribe(Some((hub.epoch(), 0)));
+        let prompt_events = |evs: &[Value]| -> Vec<(String, Value)> {
+            evs.iter()
+                .filter(|e| {
+                    ["permission", "question", "prompt_resolved"]
+                        .contains(&e["type"].as_str().unwrap())
+                })
+                .map(|e| (e["type"].as_str().unwrap().to_string(), e["child"].clone()))
+                .collect()
+        };
+        let (kid, none) = (json!("ses_kid"), Value::Null);
+        let want: Vec<(String, Value)> = [
+            ("permission", &kid),
+            ("prompt_resolved", &kid),
+            ("question", &kid),
+            ("prompt_resolved", &kid),
+            ("permission", &none),
+            ("prompt_resolved", &none),
+            ("question", &none),
+            ("prompt_resolved", &none),
+        ]
+        .iter()
+        .map(|(t, c)| (t.to_string(), (*c).clone()))
+        .collect();
+        assert_eq!(prompt_events(&r.events), want, "{:#?}", r.events);
     }
 
     #[test]

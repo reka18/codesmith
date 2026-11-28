@@ -80,7 +80,8 @@ fn sessions(ctx: &Ctx) -> Option<crate::store::Store> {
 }
 
 /// A stored session's messages up to record `upto`, as serve shows them,
-/// with their record seqs.
+/// with their record seqs; a user's message also has `text`, the prompt as
+/// typed (see [`super::rebuild::message_json`]).
 fn stored_messages(
     db: &crate::store::Store,
     id: &str,
@@ -92,10 +93,20 @@ fn stored_messages(
         .into_iter()
         .filter(|e| e.seq <= upto)
         .collect();
+    let typed: std::collections::HashMap<i64, &str> = entries
+        .iter()
+        .filter_map(|e| match &e.record {
+            crate::store::Record::Typed { seq, text } => Some((*seq, text.as_str())),
+            _ => None,
+        })
+        .collect();
     crate::store::history_with_seqs(&entries)
         .into_iter()
         .filter(|(_, m)| !crate::runner::is_engine(m))
-        .map(|(s, m)| (serde_json::to_value(&m).unwrap_or_default(), s))
+        .map(|(s, m)| {
+            let t = s.and_then(|s| typed.get(&s).copied());
+            (super::rebuild::message_json(&m, t), s)
+        })
         .unzip()
 }
 

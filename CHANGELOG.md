@@ -73,7 +73,10 @@ All notable changes to CodeSmith are listed here. Versions follow
   8 MiB), deltas are merged to ten a second, and no event is over 1 MiB.
   The protocol adds `GET /v1/machine`, `/v1/sessions`, a session's snapshot
   and messages, and the event streams. The app team's `remote_events.json`
-  fixture runs in the tests. ([D31](DECISIONLOG.md#d31))
+  fixture runs in the tests. A subagent's events, its prompts and their
+  answers included, name it in `child`. A reloaded transcript shows each
+  prompt as typed (`text` on a user message), not with the skill, command
+  template or file it brought in. ([D31](DECISIONLOG.md#d31))
 - The `remote` cargo feature (on by default) builds it in;
   `--no-default-features` leaves it out.
 

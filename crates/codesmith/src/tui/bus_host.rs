@@ -228,6 +228,7 @@ impl Runner {
             codesmith_core::remote::tap::Origin::bus(&m.from_name),
             Some(&m.body),
         );
+        s.set_typed(&m.body);
         let tx = self.tx.clone();
         let cwd = s.cwd.clone();
         self.task = Some(tokio::spawn(async move {

@@ -252,7 +252,7 @@ has the held sessions and the 200 most recently changed closed ones.
 | `epoch` | Random per process holding the session; `closed` for a closed one. |
 | `events_seq` | The last event seq whose effect is in this snapshot. 0 before any event. |
 | `turn` | `null` while idle; `{id, start_seq}` while a turn runs. |
-| `messages` | The stored history, in serve's record format: a role, then parts with a type and data (text as a string or `{text}`; `tool_call {id, name, input}`; `tool_result {id, name, content, is_error}`). |
+| `messages` | The stored history, in serve's record format: a role, then parts with a type and data (text as a string or `{text}`; `tool_call {id, name, input}`; `tool_result {id, name, content, is_error}`). A user's message with text also has `text`: the prompt exactly as typed, as its `user_message` had it. Show that rather than its text parts. Messages stored before CodeSmith kept the typed prompt have their stored text there instead. |
 | `seqs` | Each message's record seq (`null` for a summary checkpoint). |
 | `effort` | The reasoning effort, when one was set. |
 
@@ -296,7 +296,10 @@ Every event has an envelope:
   process restarts or another one takes the session.
 - `seq` rises by one per session, across turns, from 1.
 - `session` is the session's id, on every event. A subagent's events also
-  name the subagent's session in `child`.
+  name the subagent's session in `child`: its `child_*` events, its calls
+  (`tool_start`, `tool_output`, `tool_progress`, `tool_end`), its
+  `permission` requests and `question`s, and their `prompt_resolved`, which
+  names the same subagent even if it has ended by then.
 - `turn` is the running turn's id, unique across epochs, or `null` between
   turns.
 - `ts` is milliseconds since the Unix epoch.
@@ -391,9 +394,10 @@ run it against what the machine sends.
 
 Two things differ in the stored history. It has no prompt cards: a
 snapshot taken after a turn ends shows its messages, not its permission
-requests and questions. And a stored user message can be longer than the
-turn's `user_message`, when the prompt brought in a skill, a command's
-template or a mentioned file's text.
+requests and questions. And a stored user message's parts can be longer
+than the turn's `user_message`, when the prompt brought in a skill, a
+command's template or a mentioned file's text; its `text` is the same as
+the `user_message`'s.
 
 ## Versioning
 

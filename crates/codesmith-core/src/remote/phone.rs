@@ -3,7 +3,8 @@
 //! as the phone, and it shows what a client does on the wire.
 
 use super::http::{self, Response};
-use iroh::endpoint::{presets, Connection, ConnectionError};
+pub use iroh::endpoint::Connection;
+use iroh::endpoint::{presets, ConnectionError};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, SecretKey};
 use std::net::SocketAddr;
 

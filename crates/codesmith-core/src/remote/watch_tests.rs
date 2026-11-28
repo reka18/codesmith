@@ -268,6 +268,69 @@ async fn an_all_sessions_grant_lists_held_and_stored_sessions() {
     w.stop().await;
 }
 
+// A user's message comes with `text`, the prompt as typed when the store
+// kept it, else its stored text; a tool result's message has none.
+#[tokio::test(flavor = "multi_thread")]
+async fn snapshot_user_messages_show_what_was_typed() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let joined = Message {
+        role: Role::User,
+        parts: vec![
+            Part::text("<skill_content name=\"effect\">Use Effect</skill_content>"),
+            Part::text("Use @effect here"),
+        ],
+    };
+    let seq = w.append("ses_a", joined);
+    w.sessions()
+        .append(
+            "ses_a",
+            &crate::store::Record::Typed {
+                seq,
+                text: "Use @effect here".into(),
+            },
+        )
+        .unwrap();
+    w.append("ses_a", Message::user("older, as stored"));
+    w.append(
+        "ses_a",
+        Message {
+            role: Role::User,
+            parts: vec![Part::ToolResult {
+                id: "c1".into(),
+                name: "shell".into(),
+                content: "a\n".into(),
+                is_error: false,
+                media: vec![],
+            }],
+        },
+    );
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    for path in ["/v1/sessions/ses_a", "/v1/sessions/ses_a/messages"] {
+        let s = get(&c, path).await;
+        let m = &s.body["messages"];
+        assert_eq!(m[0]["text"], "Use @effect here", "{path}");
+        assert_eq!(
+            m[0]["parts"].as_array().unwrap().len(),
+            2,
+            "the parts as stored"
+        );
+        assert_eq!(m[1]["text"], "older, as stored", "{path}");
+        assert!(m[2].get("text").is_none(), "{path}: {}", m[2]);
+    }
+    let mut t = Transcript::default();
+    t.load(&get(&c, "/v1/sessions/ses_a").await.body);
+    let users: Vec<&Value> = t.items.iter().filter(|i| i["kind"] == "user").collect();
+    assert_eq!(
+        users
+            .iter()
+            .map(|i| i["text"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Use @effect here", "older, as stored"]
+    );
+    w.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_closed_session_is_read_only_from_the_store() {
     let w = W::start(instant()).await;

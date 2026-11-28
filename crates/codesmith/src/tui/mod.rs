@@ -443,6 +443,7 @@ impl Runner {
         };
         // The prompt as typed, not as expanded for the model (S7, S25).
         let tap = self.remote_start(Origin::terminal(), Some(&shown));
+        s.set_typed(&shown);
         self.app.entries.push(Entry::User(shown));
         self.app.start_turn();
         let tx = self.tx.clone();

@@ -189,21 +189,29 @@ pub fn copied(entries: &[Entry], boundary: Boundary) -> Vec<Entry> {
             }
         }
     }
-    // Metadata a plugin's prompt hook kept with a copied message goes with
-    // it, though it was written just after the boundary message; that of a
-    // message left behind does not.
+    // What was kept with a copied message (a plugin's prompt metadata, the
+    // prompt as typed) goes with it, though it was written just after the
+    // boundary message; what was kept with a message left behind does not.
     let kept: std::collections::HashSet<i64> = out
         .iter()
         .filter(|e| matches!(e.record, Record::Message { .. }))
         .map(|e| e.seq)
         .collect();
-    out.retain(|e| !matches!(&e.record, Record::Metadata { seq, .. } if !kept.contains(seq)));
+    out.retain(|e| kept_with(&e.record).is_none_or(|seq| kept.contains(&seq)));
     for e in entries.iter().filter(|e| e.seq >= end) {
-        if matches!(&e.record, Record::Metadata { seq, .. } if kept.contains(seq)) {
+        if kept_with(&e.record).is_some_and(|seq| kept.contains(&seq)) {
             out.push(e.clone());
         }
     }
     out
+}
+
+/// The message a record was kept with, for one that belongs to a message.
+fn kept_with(r: &Record) -> Option<i64> {
+    match r {
+        Record::Metadata { seq, .. } | Record::Typed { seq, .. } => Some(*seq),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -224,18 +232,28 @@ mod tests {
             seq,
             metadata: serde_json::json!({"tag": seq}),
         };
+        let typed = |seq| Record::Typed {
+            seq,
+            text: "as typed".into(),
+        };
         let entries = vec![
             e(1, user("first")),
             e(2, meta(1)),
-            e(3, user("second")),
-            e(4, meta(3)),
+            e(3, typed(1)),
+            e(4, user("second")),
+            e(5, meta(4)),
+            e(6, typed(4)),
         ];
-        // Through the last message: its metadata, written after it, too.
-        let all = copied(&entries, Boundary::Through(3));
-        assert_eq!(all.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2, 3, 4]);
+        // Through the last message: what was kept with it, written after
+        // it, too.
+        let all = copied(&entries, Boundary::Through(4));
+        assert_eq!(
+            all.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5, 6]
+        );
         // Before the second: only the first message's.
-        let first = copied(&entries, Boundary::Before(3));
-        assert_eq!(first.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
+        let first = copied(&entries, Boundary::Before(4));
+        assert_eq!(first.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2, 3]);
     }
 
     #[test]

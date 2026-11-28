@@ -169,6 +169,15 @@ struct Pairing {
 
 impl Pairing {
     fn start(e: &Env, args: &[&str], extra: &[(&str, &str)]) -> Pairing {
+        Pairing::start_on(e, args, extra, false)
+    }
+
+    /// The terminal app, drawing on the pseudo-terminal (stdio on it too).
+    fn app(e: &Env, args: &[&str]) -> Pairing {
+        Pairing::start_on(e, args, &[("TERM", "xterm-256color")], true)
+    }
+
+    fn start_on(e: &Env, args: &[&str], extra: &[(&str, &str)], stdio: bool) -> Pairing {
         let (mut m, mut s) = (0, 0);
         let mut ws = libc::winsize {
             ws_row: 60,
@@ -197,10 +206,15 @@ impl Pairing {
             .env_clear()
             .envs(vars(e))
             .envs(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
+        if stdio {
+            let io = |f: &OwnedFd| std::process::Stdio::from(f.try_clone().unwrap());
+            c.stdin(io(&slave)).stdout(io(&slave)).stderr(io(&slave));
+        } else {
+            c.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+        }
         let fd = slave.as_raw_fd();
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
@@ -450,5 +464,119 @@ async fn watch_only_and_all_sessions_with_its_second_confirmation() {
         .await
         .unwrap()
         .unwrap();
+    let _ = run(&e, &["remote", "stop"]).await;
+}
+
+/// A GET through the phone's connection to the gateway.
+async fn phone_get(c: &phone::Connection, path: &str) -> Value {
+    let r = tokio::time::timeout(WAIT, phone::request(c, "GET", path, &[], b""))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(r.status, 200, "{path}: {}", r.body);
+    r.body
+}
+
+/// S7, S25: a prompt typed in the terminal reaches a paired phone exactly
+/// as typed, live (`user_message`) and in the snapshot (`text`), though
+/// the stored message has the mentioned skill's content in it too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_typed_in_the_terminal_reaches_the_phone_as_typed() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    let e = Env::new();
+    let m = Model::start(Script::new().titled("Effect").then(
+        "answer",
+        M::tools().and(M::prompt("Use Effect")),
+        Reply::text("Using it."),
+    ))
+    .await;
+    e.config(
+        &m.url,
+        json!({"remote": {"enabled": true, "relay": "none"}}),
+    );
+    let dir = e.project.join(".codesmith/skills/effect");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: effect\ndescription: The effect skill\n---\nUse Effect\n",
+    )
+    .unwrap();
+    // A phone with control of every session.
+    let phone = phone::Phone::new().await.unwrap();
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &[],
+    );
+    let (l, at) = p.link(0).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let c = phone
+        .connect(&l.node_id, &addrs(&l), codesmith::core::remote::REMOTE_ALPN)
+        .await
+        .unwrap();
+    // The terminal app sends the prompt as it opens.
+    let typed = "Use @effect here";
+    let ui = Pairing::app(&e, &["--prompt", typed]);
+    ui.until(0, "Using").await;
+    // Its session is held by the terminal app, and its turn is over.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let (sid, snap) = loop {
+        let list = phone_get(&c, "/v1/sessions").await;
+        let held = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["owner"] != "closed")
+            .and_then(|s| s["id"].as_str().map(str::to_string));
+        if let Some(sid) = held {
+            let snap = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+            if snap["busy"] == json!(false)
+                && snap["messages"].as_array().is_some_and(|m| m.len() >= 2)
+            {
+                break (sid, snap);
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no idle held session: {list}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let user = &snap["messages"][0];
+    assert_eq!(user["role"], "user", "{snap}");
+    assert_eq!(user["text"], typed, "{user}");
+    assert!(
+        user.to_string().contains("Use Effect"),
+        "the stored parts have the skill's content: {user}"
+    );
+    // Live, the turn's `user_message` is the same text.
+    let cursor = format!("{}:0", snap["epoch"].as_str().unwrap());
+    let mut ev = tokio::time::timeout(
+        WAIT,
+        phone::events(&c, &format!("/v1/sessions/{sid}/events"), Some(&cursor)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(ev.status, 200);
+    let said = loop {
+        let (_, v) = tokio::time::timeout(WAIT, ev.event())
+            .await
+            .unwrap()
+            .expect("the stream is open");
+        if v["type"] == "user_message" {
+            break v;
+        }
+    };
+    assert_eq!(said["text"], typed, "{said}");
+    drop(ui);
     let _ = run(&e, &["remote", "stop"]).await;
 }

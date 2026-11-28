@@ -227,6 +227,10 @@
               "data": {}
             }
           }
+        },
+        "text": {
+          "description": "On a user's message with text: the prompt exactly as typed, as its user_message had it (the stored text for messages kept before CodeSmith recorded it). Show this rather than its text parts.",
+          "type": "string"
         }
       }
     },
@@ -477,7 +481,7 @@
           "type": "string"
         },
         "child": {
-          "description": "On a subagent's events: its session id.",
+          "description": "On a subagent's events (its child_*, tool_*, permission, question and prompt_resolved events): its session id.",
           "type": "string"
         },
         "merged_from": {
