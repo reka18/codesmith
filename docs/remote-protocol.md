@@ -252,7 +252,7 @@ has the held sessions and the 200 most recently changed closed ones.
 | `epoch` | Random per process holding the session; `closed` for a closed one. |
 | `events_seq` | The last event seq whose effect is in this snapshot. 0 before any event. |
 | `turn` | `null` while idle; `{id, start_seq}` while a turn runs. |
-| `messages` | The stored history, in serve's record format: a role, then parts with a type and data (text as a string or `{text}`; `tool_call {id, name, input}`; `tool_result {id, name, content, is_error}`). A user's message with text also has `text`: the prompt exactly as typed, as its `user_message` had it. Show that rather than its text parts. Messages stored before CodeSmith kept the typed prompt have their stored text there instead. |
+| `messages` | The stored history, in serve's record format: a role, then parts with a type and data (text as a string or `{text}`; `tool_call {id, name, input}`; `tool_result {id, name, content, is_error}`). A user's message with text also has `text`: the prompt exactly as typed, as its `user_message` had it. Show that rather than its text parts. Messages stored before CodeSmith kept the typed prompt have their stored text there instead. A prompt and tool results never share a message: a step's tool results come in a user message of their own, with no `text`. |
 | `seqs` | Each message's record seq (`null` for a summary checkpoint). |
 | `effort` | The reasoning effort, when one was set. |
 
