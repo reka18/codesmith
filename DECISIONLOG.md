@@ -1,0 +1,371 @@
+# Decision log
+
+Why CodeSmith is the way it is. Each entry records a decision the
+maintainer made, when, the reason, and where the details live. The
+changelog's entries link here, so you can go from "what changed" to "why".
+
+If you're asking an AI about this repository, point it at this file first.
+Then the design documents in [`docs/design/`](docs/design/) and the linked
+pull requests have the details.
+
+- **Ids are stable.** Link to a decision with its anchor:
+  `DECISIONLOG.md#d12`.
+- **A later decision supersedes an earlier one** by saying so in both
+  entries. Old entries stay, so the history reads in order.
+- **New decisions get the next id,** and the change that carries one links
+  to it from its changelog entry.
+
+## The project
+
+<a id="d1"></a>
+### D1. A terminal coding agent written in Rust (2026-11-19)
+
+CodeSmith is a terminal-only coding agent: a CLI, a TUI, the agent loop,
+tools, providers, MCP, LSP, plugins and a local server API. There's no
+desktop or web app.
+
+- **Why:** the maintainer wanted a properly signed native binary they own.
+  It started from OpenCode's design and code, and OpenCode's MIT notice
+  stays in `LICENSE`.
+
+<a id="d2"></a>
+### D2. No hosted services (2026-11-19)
+
+CodeSmith needs no server of its own:
+- no cloud dependency, accounts, telemetry or sharing service;
+- the model catalog is bundled, and fetching a newer one is opt-in;
+- upgrades come through package managers.
+
+Running a local process, such as the bus broker or the shell daemon, is
+fine; this rule is about hosted services. Remote access ([D30](#d30)) uses
+relays only after you opt in.
+
+- **Why:** a tool that runs your code shouldn't phone home or stop working
+  when a company's servers do.
+
+<a id="d3"></a>
+### D3. Plugins are native Rust (2026-11-19)
+
+Plugins implement a Rust trait and are compiled into your own build.
+There's no scripting runtime.
+
+- **Why:** no JS runtime to secure or ship, and plugins get the same speed
+  and type checks as the rest of CodeSmith.
+
+<a id="d4"></a>
+### D4. Described on its own terms (2026-11-24)
+
+The README and docs describe CodeSmith as its own project, not as a port of
+or match for OpenCode. The legal notices stay in `LICENSE`.
+
+- **Why:** it has moved well beyond what it first learned from OpenCode.
+
+## Working on CodeSmith
+
+<a id="d5"></a>
+### D5. Design before code for anything with choices (2026-11-24)
+
+Features with design questions get a design in `docs/design/`, agreed
+before any code.
+
+- **Why:** design mistakes cost far more to undo in code than in a
+  document.
+
+<a id="d6"></a>
+### D6. Extensive tests on every change (2026-11-20)
+
+Every change carries:
+- a regression test shown failing without it;
+- negative and security cases (denies still win, untrusted input is
+  refused);
+- edge cases;
+- bounded property tests where code parses input or decides permissions;
+- a bounded stress loop for anything timing-sensitive.
+
+Tests are deterministic: gates and deadlines, never fixed sleeps.
+
+- **Why:** several real bugs (shell-scanner bypasses, lost cancels, races)
+  were only caught by careful tests and stress runs.
+
+<a id="d7"></a>
+### D7. CI on GitHub Actions; signing and releases stay local (2026-11-25)
+
+Every pull request runs `scripts/ci.sh` on Linux x86_64, Linux arm64 and
+macOS arm64, and all three must pass. Releases are built, signed and
+notarized on the maintainer's own Macs (see `RELEASING.md`). Workflows get
+no secrets.
+
+- **Why:** hosted runners are free for open source and catch what one
+  machine misses. Keeping signing local means no CI system ever holds a
+  key.
+- **Supersedes:** an earlier choice (2026-11-20) to run CI only locally.
+
+<a id="d8"></a>
+### D8. Squash merges only (2026-11-27)
+
+Pull requests are squash-merged, and `main` accepts only pull requests that
+passed CI.
+
+- **Why:** one commit per change on `main`, with a clean history to bisect
+  and release from.
+
+<a id="d9"></a>
+### D9. Release checksums signed with minisign (2026-11-20)
+
+`SHA256SUMS` is signed with minisign, and the public key is built into
+CodeSmith. `codesmith upgrade` and `install.sh` check that signature
+before trusting any checksum. The macOS binaries are also signed and
+notarized with a Developer ID.
+
+- **Why:** without a signature, anyone who could change a release could
+  change its checksums too.
+
+## Permissions and safety
+
+<a id="d10"></a>
+### D10. Secret files always ask (2026-11-20)
+
+Reading files such as `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, git
+credentials, `.env` and CodeSmith's own key files always asks for
+approval. No saved approval or broad allow rule lifts that.
+
+- **Why:** these are the files a prompt injection would go after first.
+
+<a id="d11"></a>
+### D11. A repository's config is never read (2026-11-26)
+
+CodeSmith ignores a repository's `codesmith.json` and `.codesmith/` config
+(agents, modes, themes). Per-repo settings live in your own folder,
+`~/.config/codesmith/projects/*.jsonc`, matched by `path`, never by git
+remote. `AGENTS.md`, skills and commands still load from the repository.
+The trust prompt and `codesmith trust` are gone. Design:
+[`docs/design/repo-config.md`](docs/design/repo-config.md).
+
+- **Why:** a repository is someone else's input. Its settings shouldn't
+  decide where your keys go, what runs, or what the agent may do: before
+  this, a cloned repository could add its own `allow` rules. Pi keeps
+  providers user-level too.
+- **Supersedes:** the per-project trust prompt (2026-11-21).
+
+<a id="d12"></a>
+### D12. Saved approvals are per folder (2026-11-27)
+
+"Always" approvals are keyed by the project folder's real path, not the
+repository's first commit.
+
+- **Why:** a fork or a crafted repository could copy the first commit and
+  inherit your approvals for the original.
+
+<a id="d13"></a>
+### D13. Shell commands that reach outside the project ask (2026-11-27)
+
+Options that point a command at another folder ask like `cd` does, for
+example `git -C`, `--git-dir`, `env -C`, `make -C` and `npm --prefix`. So
+do programs that write files by name, such as `rm`, `cp`, `mv`,
+`perl -i` and `curl -o`. A headless run refuses them.
+
+- **Why:** a bridge run reached a sibling repository through `git -C` after
+  its file tools were refused. The analysis must not have gaps like that.
+
+<a id="d14"></a>
+### D14. Worktrees go inside the repository (2026-11-27)
+
+Separate checkouts go in `<repo>/.worktrees/<name>`, listed in
+`.git/info/exclude`, never `.gitignore`. Every agent's prompt says so, and
+`worktree remove` refuses work that isn't on a remote (PR #42).
+
+- **Why:** a sibling folder is outside the project, so working there needs
+  permissions the agent shouldn't have.
+
+<a id="d15"></a>
+### D15. An operating-system sandbox for shell commands, on by default (2026-11-27)
+
+Every agent shell command runs in a kernel sandbox: Seatbelt on macOS,
+Landlock, seccomp and `no_new_privs` on Linux.
+- **What it allows:** writes go only to the project, a per-session temp
+  folder, package caches and approved folders. Key files can't be read.
+- **Network:** unrestricted to start.
+- **A machine that can't sandbox** refuses agent commands unless you opt
+  out.
+
+Design: [`docs/design/sandbox.md`](docs/design/sandbox.md).
+
+- **Why:** command analysis can only check what it understands. The kernel
+  makes anything the analysis misses fail instead of succeed.
+- **The details** (all Ray, 2026-11-27):
+  - you opt out, never in;
+  - the network starts at `all`;
+  - package caches are writable;
+  - an unsupported machine refuses, unless `unsupported: "run"`.
+
+<a id="d16"></a>
+### D16. Passwords for commands never reach the model (2026-11-26)
+
+When `sudo`, `ssh` or `git` needs a password, CodeSmith asks you through
+an askpass helper, in the terminal or on a paired phone. The answer goes
+only to that program:
+- sealed to a one-time key;
+- the prompt shows the real command;
+- every command asks again;
+- a `sudo` that bypasses the wrapper is refused.
+
+Design: [`docs/design/askpass.md`](docs/design/askpass.md).
+
+- **Why:** you should be able to approve privileged steps without the model
+  ever seeing your password.
+
+<a id="d17"></a>
+### D17. Headless runs ask a human through whoever started them (2026-11-27)
+
+A headless run can relay permission prompts and question sets over a
+generic ask channel (`CODESMITH_ASK`). A relayed answer:
+- grants once only;
+- asks for one kind of access at a time;
+- never covers secrets, keychain reads or passwords.
+
+Design: [`docs/design/relay-asks.md`](docs/design/relay-asks.md).
+
+- **Why:** a headless agent shouldn't be refused just because no one is at
+  its terminal. The channel is generic, so any orchestrator can serve it,
+  not just tailbus.
+
+## Providers and models
+
+<a id="d18"></a>
+### D18. Bifrost is a built-in provider (2026-11-26)
+
+`bifrost` reaches models through a Bifrost gateway with a virtual key:
+- both of its APIs;
+- the model list per key, fetched at each session start;
+- effort levels from the upstream model;
+- route settings for gateways that serve only some of its routes.
+
+- **Why:** to run CodeSmith as a headless agent behind a gateway, using
+  only Bifrost's public interfaces, with nothing specific to one
+  deployment.
+
+<a id="d19"></a>
+### D19. Billed cost and estimated cost are never mixed (2026-11-26)
+
+In `--usage-log`, `usd` is only what a provider reported it billed.
+`usd_estimated` is CodeSmith's estimate from token counts and rates. A
+missing rate is left out, never counted as zero.
+
+- **Why:** a log that mixes billed and estimated figures can't be trusted
+  for either.
+
+<a id="d20"></a>
+### D20. Brokers and direct providers, and one model picker (2026-11-26)
+
+A broker (OpenRouter, Bifrost, Vercel AI Gateway, LiteLLM) forwards to
+other companies' APIs. Whether something is brokered is a property of the
+route, not the company. The picker opens on recent models, then direct
+providers, then brokers. Search lists each model once, with all its
+routes. Design: [`docs/design/model-picker.md`](docs/design/model-picker.md).
+
+- **Why:** billing, logging and who sees your traffic differ by route, so
+  the picker should show it.
+
+## The terminal UI
+
+<a id="d21"></a>
+### D21. Tool groups and their glyphs (2026-11-27)
+
+A run of tool calls folds into one line worded by what it did, with a
+one-column animated glyph per kind. MCP and plugin tools get a glyph
+generated from the tool's name. Failures and waiting prompts always show.
+**Ctrl+X ↑** opens the transcript cursor, and **Ctrl+O** opens or closes
+all groups. The input field's ember is unchanged. Design:
+[`docs/design/tool-groups.md`](docs/design/tool-groups.md).
+
+- **Why:** a busy turn was a long list where every tool looked the same.
+- **The keys:** Alt+↑/↓ stay the session-tab keys, and Alt+←/→ stay word
+  jumps, as in most tools.
+
+<a id="d22"></a>
+### D22. Mouse support like Claude Code's (2026-11-27)
+
+Planned: in-app text selection with copy, clicking to expand, hover
+highlights and wheel scrolling, with `tui.mouse: false` to turn it off.
+
+- **Why:** you should be able to click things and still select text.
+  Drawing the selection inside CodeSmith fixes the problem that ruled the
+  mouse out at first: native selection stops working once an app takes the
+  mouse.
+- **Supersedes:** "the mouse only copies and pastes" (2026-11-20).
+
+<a id="d23"></a>
+### D23. Slim mode is parked (2026-11-20)
+
+A compact mode (OpenCode's "mini") is parked as issue #1.
+
+- **Why:** other work came first.
+
+## Running headless
+
+<a id="d24"></a>
+### D24. A local bus between sessions (2026-11-24)
+
+Sessions on one machine coordinate through an on-demand broker. An incoming
+request starts a turn of its own. Permission answers are "once" or "for the
+session", never "always". Design: [`docs/design/bus.md`](docs/design/bus.md).
+
+- **Why:** to coordinate several sessions on one machine without a network
+  service.
+
+<a id="d25"></a>
+### D25. `codesmith run --output final` (2026-11-27)
+
+`--output final` prints only the final answer. tailbus bridges use it.
+
+- **Why:** a bridge's reply should be the answer, not the model's narration
+  along the way.
+
+## Remote access (CodeSmith Mobile)
+
+<a id="d30"></a>
+### D30. Remote access from a phone (2026-11-25)
+
+Design: [`docs/design/remote.md`](docs/design/remote.md) and
+[`docs/design/remote-requirements.md`](docs/design/remote-requirements.md),
+agreed with the app team. The main decisions:
+- **Opt in:** nothing touches the network until you opt in.
+- **Transport:** iroh, so the machine opens no listening port.
+- **Relays:** Skeptic Dog's only, never a third party's, and `/mobile`
+  doesn't ship until they exist.
+- **Pairing:** a QR code, then your `y` at a real terminal, comparing a
+  12-digit check code.
+- **What a phone may do:** answer prompts once or for the session, switch
+  agent, model or effort, approve secret reads, and run slash commands.
+- **The remote terminal:** a plain terminal that needs a passkey or
+  password every time it opens. That's on by default; you can opt out.
+- **Lockout:** 10 failed unlocks lock that phone out for 5 minutes.
+- **No payment or licence logic in CodeSmith.**
+
+- **Why:** to follow and drive a session from a phone without exposing the
+  machine or trusting a third party.
+
+<a id="d31"></a>
+### D31. Reconnecting mid-turn rebuilds exactly (2026-11-27)
+
+Events carry an epoch and a sequence number:
+- a session snapshot says which event it reflects;
+- the running turn is always replayable up to 8 MiB;
+- larger turns come back as a partial transcript;
+- events are never applied twice;
+- both sides test against the app team's shared fixture.
+
+Requirements S17–S26.
+
+- **Why:** a phone that loses its connection mid-turn must not lose the turn.
+
+## Planned
+
+<a id="d40"></a>
+### D40. `/context-import` and `/context-export` (2026-11-27)
+
+Import another tool's session, from CodeSmith, Claude Code, Codex, OpenCode,
+Pi and others in a set order, as a summary by default. Export a CodeSmith
+session for another tool too.
+
+- **Why:** moving between tools shouldn't mean losing the conversation.
