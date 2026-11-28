@@ -1,7 +1,9 @@
 # Changelog
 
 All notable changes to CodeSmith are listed here. Versions follow
-[Semantic Versioning](https://semver.org/).
+[Semantic Versioning](https://semver.org/). An entry's link such as
+`([D15](DECISIONLOG.md#d15))` goes to the decision behind it, in
+[`DECISIONLOG.md`](DECISIONLOG.md).
 
 ## Unreleased
 
@@ -20,27 +22,27 @@ All notable changes to CodeSmith are listed here. Versions follow
   project folder can't write outside it, whatever the permission rules say.
   `ssh`, `git` over SSH and `git commit -S` keep working through their
   agents. The command analysis stays: it still decides what to ask about.
-  See [docs/sandbox.md](docs/sandbox.md).
+  See [docs/sandbox.md](docs/sandbox.md). ([D15](DECISIONLOG.md#d15))
 - **A refused write offers its folder.** When the sandbox refuses a write
   outside the allowed folders, CodeSmith reads the error, asks to allow
   writing to that folder, and on approval runs the command again with that
   one folder added. "Always" saves it as any `external_directory` approval
-  is saved. A headless run with nobody to ask reports the error.
+  is saved. A headless run with nobody to ask reports the error. ([D15](DECISIONLOG.md#d15))
 - **`sandbox` settings, from your own config only.** `enabled` (on by
   default; `false` turns it off), `network` (`all`, the default, or `none`
   for Unix sockets only; `allowlist` is refused until its proxy is built),
   `write` (extra folders), `caches` (`false` drops the package caches) and
   `unsupported`. A repository can't set them. CodeSmith says once per
-  session when commands run without the sandbox.
+  session when commands run without the sandbox. ([D15](DECISIONLOG.md#d15))
 - **A machine that can't sandbox refuses the agent's commands**, in the
   terminal and headless alike, and says why, unless
   `"sandbox": {"unsupported": "run"}` is set. Linux needs Landlock (5.13 or
-  later) and seccomp.
+  later) and seccomp. ([D15](DECISIONLOG.md#d15))
 - **`codesmith debug sandbox`** prints whether this machine can sandbox
   commands and the policy a command in this folder would get; `--profile`
-  adds the macOS profile.
+  adds the macOS profile. ([D15](DECISIONLOG.md#d15))
 - **`sudo` is refused with a pointer to the planned password prompt**
-  (`docs/design/askpass.md`): it can't gain privileges inside the sandbox.
+  (`docs/design/askpass.md`): it can't gain privileges inside the sandbox. ([D16](DECISIONLOG.md#d16))
 - The shell daemon of `codesmith serve` applies the sandbox to the commands
   it runs; on Linux, a daemon from before this version is passed over and
   the command runs in the server instead.
@@ -58,7 +60,7 @@ All notable changes to CodeSmith are listed here. Versions follow
   from your global config. The agent's reads and writes of the remote
   files, and its `codesmith remote` commands, always ask. Following and
   driving sessions from the phone come next. See
-  [remote access](docs/remote.md) and the [protocol](docs/remote-protocol.md).
+  [remote access](docs/remote.md) and the [protocol](docs/remote-protocol.md). ([D30](DECISIONLOG.md#d30))
 - The `remote` cargo feature (on by default) builds it in;
   `--no-default-features` leaves it out.
 
@@ -72,7 +74,7 @@ All notable changes to CodeSmith are listed here. Versions follow
   (`called github_create_issue`). Collapsing never hides how many calls
   failed, the lines the edits added and removed, or a permission request
   or question waiting on you. An open group shows each call's row as
-  before, led by `✓` or `✗`.
+  before, led by `✓` or `✗`. ([D21](DECISIONLOG.md#d21))
 - **Glyphs for tool calls.** Each group's line starts with a one-column
   glyph in the style of the call running now: a sweeping dot for reads and
   searches, a hammer for edits, a turning block for commands, an orbit for
@@ -81,15 +83,15 @@ All notable changes to CodeSmith are listed here. Versions follow
   sprite made from its name, the same every time. A finished group
   settles in the success colour, or the error colour when a call failed.
   `tui.animations: false` keeps glyphs still; under `NO_COLOR` they move
-  in the muted colour.
+  in the muted colour. ([D21](DECISIONLOG.md#d21))
 - **Open groups from the keyboard.** **ctrl+x ↑** (`session.tool.select`)
   selects the latest group; **↑** and **↓** move between groups with the
   transcript following, **enter**, **space** or **→** open one, **←**
   closes it, and **esc** or typing goes back to the prompt. **ctrl+o**
   still opens or closes them all. The keys are rebindable
-  (`session.tool.previous`, `.next`, `.open`, `.close`, `.exit`).
+  (`session.tool.previous`, `.next`, `.open`, `.close`, `.exit`). ([D21](DECISIONLOG.md#d21))
 - `codesmith bridge init` tries a headless bridge with `--output final`, as
-  tailbus's `codesmith` kind now runs it, so the try matches the real run.
+  tailbus's `codesmith` kind now runs it, so the try matches the real run. ([D25](DECISIONLOG.md#d25))
 
 ## 0.7.0 — 2026-11-27
 
@@ -101,7 +103,7 @@ a `"path"` naming its folder (see `docs/configuration.md`). Saved "always"
 approvals are now kept per folder, so a second clone or a worktree starts
 without them. Shell commands that reach a folder outside the project, or
 write files there by name, now ask, and are refused in headless runs with
-no one to ask.
+no one to ask. ([D11](DECISIONLOG.md#d11))
 
 - **A repository's config is no longer read.** CodeSmith ignores a
   repository's `codesmith.json[c]` and `.codesmith/codesmith.json[c]`
@@ -109,7 +111,7 @@ no one to ask.
   `.codesmith/agents/`, `.codesmith/modes/` and `.codesmith/themes/`. A
   cloned repository can no longer add `allow` rules, agents, providers,
   MCP servers, a shell, language servers or anything else: a repository
-  is someone else's input.
+  is someone else's input. ([D11](DECISIONLOG.md#d11))
 - **Per-repo settings live in your own config folder.** Put them in
   `~/.config/codesmith/projects/<name>.json[c]`, with the same keys as the
   global config plus `"path"`: a folder, a glob or a list, `~` expanded,
@@ -121,14 +123,14 @@ no one to ask.
   Agents, modes, commands and themes for that repository go in
   `projects/<name>/`. A per-repo file or folder that others can write, or
   that another user owns, is refused with an error naming it. `swap`,
-  `claude_agent`, `shell.env.pass` and `update` stay global-only.
+  `claude_agent`, `shell.env.pass` and `update` stay global-only. ([D11](DECISIONLOG.md#d11))
 - **`codesmith trust` is gone**, with the trust prompt and its notice.
   Nothing in a repository is settings any more, so there is nothing to
-  trust. An existing `trust.json` is left alone and no longer read.
+  trust. An existing `trust.json` is left alone and no longer read. ([D11](DECISIONLOG.md#d11))
 - **A repository still brings text, not settings.** Its `AGENTS.md`,
   `CLAUDE.md`, skills and commands load as before. A command's `model` is
   honoured, but its `agent` only when that agent is yours; otherwise it
-  runs on the session's agent with a one-line notice.
+  runs on the session's agent with a one-line notice. ([D11](DECISIONLOG.md#d11))
 - **A command's `` !`cmd` `` asks permission.** Each command a template
   expands is checked against your rules as the `shell` tool's commands
   are, and none run unless all are allowed. Before, they ran without a
@@ -146,7 +148,7 @@ no one to ask.
   which a fork or a crafted repository could share to inherit them. A
   second clone or a worktree starts with none; a symlink to the folder
   shares them. Approvals saved under a first commit stay in the database
-  but no longer apply.
+  but no longer apply. ([D12](DECISIONLOG.md#d12))
 - **Security: shell commands that reach a folder outside the project now
   need `external_directory` approval, like `cd`.** Before, a command
   could point git, env, make or others at a folder outside the project,
@@ -161,7 +163,7 @@ no one to ask.
   redirect target (`external_directory`, then `edit`). A path only known
   at run time (`rm "$f"`, `ls | xargs rm`, `patch -p1 < x.diff`) asks,
   and is refused when nobody can answer. See [shell
-  commands](docs/permissions.md#shell-commands) for the full list.
+  commands](docs/permissions.md#shell-commands) for the full list. ([D13](DECISIONLOG.md#d13))
 - Under the `plan` agent, `rm`, `cp`, `mv` and the other programs that
   write files by name are refused inside the project too, as redirects
   already were.
@@ -185,7 +187,7 @@ no one to ask.
   common directory, also from inside another worktree. `.worktrees/` is
   added to `.git/info/exclude` (never `.gitignore`) before the first one.
   `worktree.directory` still overrides. Worktrees made by earlier
-  versions stay where they are and keep working.
+  versions stay where they are and keep working. ([D14](DECISIONLOG.md#d14))
 - `worktree remove` refuses a worktree with uncommitted changes, or with
   commits that are on no remote branch and not on its base, unless
   `--force`, and says which.
@@ -199,7 +201,7 @@ no one to ask.
   stdout, when the run ends, without the narration ("Let me look…") of
   the steps before it. Tool activity still goes to stderr. `--output all`,
   every step's text as it streams, stays the default. A tailbus bridge
-  wants `--output final`, so its reply is the answer alone.
+  wants `--output final`, so its reply is the answer alone. ([D25](DECISIONLOG.md#d25))
 
 ## 0.6.1 — 2026-11-26
 
@@ -214,7 +216,7 @@ no one to ask.
   `modelsURL` and `quotaURL` (each with its `BIFROST_…` variable) put a
   surface elsewhere. `codesmith debug model` and `codesmith models
   bifrost` print the URL each surface resolves to and the setting it
-  came from. There is no detection and no fallback.
+  came from. There is no detection and no fallback. ([D18](DECISIONLOG.md#d18))
 - **A Bifrost route the gateway doesn't serve fails clearly.** A 405, or
   a 403 or 404 that isn't an API error, names the URL tried, the
   gateway's message without the key, the one setting that chose the
@@ -222,10 +224,10 @@ no one to ask.
   surface's base URL, their variables, or the default), and the one
   change to try, instead of saying the key may not have access to the
   model. It is not retried, and no other route is tried. The model
-  list's error names `modelsURL` the same way.
+  list's error names `modelsURL` the same way. ([D18](DECISIONLOG.md#d18))
 - **Bifrost's kept model list is keyed by the model list's URL** and the
   key, not the gateway's root. A list 0.6.0 kept still stands in when
-  the gateway can't be reached, as long as `modelsURL` is the default.
+  the gateway can't be reached, as long as `modelsURL` is the default. ([D18](DECISIONLOG.md#d18))
 - A Bifrost error body that echoes the virtual key no longer shows it.
 
 ## 0.6.0 — 2026-11-26
@@ -241,7 +243,7 @@ no one to ask.
   under a hash of the key for when the gateway can't be reached; a model
   outside it is refused. Each model offers the effort levels it has
   reached directly. Every request carries a fresh `x-request-id`, and
-  `codesmith bridge init` offers Bifrost. See `docs/configuration.md`.
+  `codesmith bridge init` offers Bifrost. See `docs/configuration.md`. ([D18](DECISIONLOG.md#d18))
 - **Bifrost's Responses and Gemini APIs** are reached with a model's
   `protocol` setting (`<base>/v1/responses`,
   `<base>/genai/v1beta/models/…`), with the gateway's request id and
@@ -258,7 +260,7 @@ no one to ask.
   Bifrost `request_id` and `served_model`. `usd` is now only a cost the
   provider reported billing, above 0: a context-tier price CodeSmith
   worked out no longer appears as `usd`. A run on Bifrost ends with a
-  `type: "run"` line, `usd_quota`, what the key's budget moved by.
+  `type: "run"` line, `usd_quota`, what the key's budget moved by. ([D19](DECISIONLOG.md#d19))
 - **`codesmith bridge init NAME` sets up a tailbus bridge.** It asks in
   the terminal: headless (`codesmith run` for each message) or a relay to
   a session shared with `/bus share`; for a headless bridge, where it
