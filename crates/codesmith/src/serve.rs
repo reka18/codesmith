@@ -56,7 +56,8 @@ use axum::{Json, Router};
 use codesmith_core::config::Loaded;
 use codesmith_core::events::{JsonEvents, SharedChildren, Tee};
 use codesmith_core::permission::{Approvals, Asker, Fixed, Reply, Request};
-use codesmith_core::question::{Prompt, Questioner};
+use codesmith_core::question::{Answers, Prompt, Questioner};
+use codesmith_core::race::Race;
 use codesmith_core::remote::tap::{self as remote, Hub, Origin, Tap, TapSlot};
 use codesmith_core::session::{self, Options, Session};
 use codesmith_core::snapshot::Snapshots;
@@ -155,32 +156,44 @@ impl Prompter {
                 .iter()
                 .any(|tx| !tx.is_closed())
     }
-    /// Show a prompt and wait (on a blocking thread) for its answer.
-    fn open<T>(
+    /// Show a prompt and wait (on a blocking thread) for its answer, or
+    /// for `race` to be won elsewhere (a phone, remote access). A prompt
+    /// a phone may answer isn't refused for being unseen here: it waits
+    /// for `remote.prompt_timeout`, which the race carries out (C7).
+    fn open<T: Clone>(
         &self,
         id: String,
         ev: Value,
         pending: Pending,
         mut rx: oneshot::Receiver<T>,
+        race: Option<&Race<T>>,
     ) -> Shown<T> {
         {
             // Shown and recorded at once, so a follower connecting
             // meanwhile gets it exactly once (see `follow`).
             let mut open = self.pending.lock().unwrap();
-            if !self.send(ev.clone()) {
+            if !self.send(ev.clone()) && !race.is_some_and(|r| r.remote()) {
                 return Shown::Unseen;
             }
-            open.insert(id.clone(), (pending, ev));
+            open.insert(id.clone(), (pending, ev.clone()));
         }
         let mut unseen = Duration::ZERO;
         let tick = Duration::from_millis(100);
+        let patient = race.is_some_and(|r| r.remote());
         loop {
             match rx.try_recv() {
                 Ok(v) => return Shown::Answered(v),
                 Err(oneshot::error::TryRecvError::Closed) => return Shown::Dropped,
                 Err(oneshot::error::TryRecvError::Empty) => {}
             }
-            unseen = if self.seen() {
+            if race.is_some_and(|r| r.is_won()) {
+                self.pending.lock().unwrap().remove(&id);
+                // Its clients' late answers are 404 from now on.
+                self.send(json!({"type": "prompt_resolved", "id": id,
+                    "kind": ev["type"], "by": "device"}));
+                return Shown::Elsewhere;
+            }
+            unseen = if self.seen() || patient {
                 Duration::ZERO
             } else {
                 unseen + tick
@@ -190,7 +203,13 @@ impl Prompter {
                 // Answered just before it was withdrawn.
                 return rx.try_recv().map_or(Shown::Unseen, Shown::Answered);
             }
-            std::thread::sleep(tick);
+            match race {
+                // Woken at once when a phone answers.
+                Some(r) => {
+                    r.wait(tick);
+                }
+                None => std::thread::sleep(tick),
+            }
         }
     }
     /// Add a follower, first showing it the open prompts.
@@ -211,10 +230,12 @@ enum Shown<T> {
     Unseen,
     /// Dropped unanswered (the turn was aborted).
     Dropped,
+    /// Answered elsewhere first (a phone).
+    Elsewhere,
 }
 
-impl Asker for Prompter {
-    fn ask(&self, req: &Request) -> Reply {
+impl Prompter {
+    fn permission(&self, req: &Request, race: Option<&Race<Reply>>) -> Option<Reply> {
         let (tx, rx) = oneshot::channel();
         let id = self.id("perm");
         let mut ev = json!({"type": "permission", "id": id, "action": req.action, "resources": req.resources, "save": req.save, "title": req.title});
@@ -222,23 +243,43 @@ impl Asker for Prompter {
         if let Some(child) = self.child() {
             ev["session"] = json!(child);
         }
-        match self.open(id, ev, Pending::Permission(tx), rx) {
-            Shown::Answered(r) => r,
-            Shown::Unseen => Reply::Reject(Some("No client is connected to approve this.".into())),
-            Shown::Dropped => Reply::Reject(None),
+        match self.open(id, ev, Pending::Permission(tx), rx, race) {
+            Shown::Answered(r) => Some(r),
+            Shown::Unseen => Some(Reply::Reject(Some(
+                "No client is connected to approve this.".into(),
+            ))),
+            Shown::Dropped => Some(Reply::Reject(None)),
+            Shown::Elsewhere => None,
         }
+    }
+
+    fn question(&self, prompts: &[Prompt], race: Option<&Race<Answers>>) -> Option<Answers> {
+        let (tx, rx) = oneshot::channel();
+        let id = self.id("q");
+        let ev = json!({"type": "question", "id": id, "prompts": prompts});
+        match self.open(id, ev, Pending::Question(tx), rx, race) {
+            Shown::Answered(a) => Some(a),
+            Shown::Unseen | Shown::Dropped => Some(None),
+            Shown::Elsewhere => None,
+        }
+    }
+}
+
+impl Asker for Prompter {
+    fn ask(&self, req: &Request) -> Reply {
+        self.permission(req, None).unwrap_or(Reply::Reject(None))
+    }
+    fn ask_racing(&self, req: &Request, _by: Option<&str>, race: &Race<Reply>) -> Option<Reply> {
+        self.permission(req, Some(race))
     }
 }
 
 impl Questioner for Prompter {
     fn ask(&self, prompts: &[Prompt]) -> Option<Vec<Vec<String>>> {
-        let (tx, rx) = oneshot::channel();
-        let id = self.id("q");
-        let ev = json!({"type": "question", "id": id, "prompts": prompts});
-        match self.open(id, ev, Pending::Question(tx), rx) {
-            Shown::Answered(a) => a,
-            Shown::Unseen | Shown::Dropped => None,
-        }
+        self.question(prompts, None).flatten()
+    }
+    fn ask_racing(&self, prompts: &[Prompt], race: &Race<Answers>) -> Option<Answers> {
+        self.question(prompts, Some(race))
     }
 }
 
@@ -275,6 +316,12 @@ struct Live {
     /// and questioner report theirs.
     tap: Tap,
     slot: TapSlot,
+    /// A device's change of agent and model (C3), waiting for the running
+    /// turn to end: `(agent, model spec)`.
+    pending: Option<(String, String)>,
+    /// The server it's in, to apply `pending` when a turn it started
+    /// itself ends.
+    server: std::sync::Weak<Server>,
 }
 
 /// How long an abort waits for the turn's task to stop. A tool parked in a
@@ -307,6 +354,8 @@ pub struct Server {
     daemon: Option<Daemon>,
     /// The link to the remote-access gateway, made on first use.
     hub: OnceLock<Hub>,
+    /// This server, for the hub's controller.
+    me: std::sync::Weak<Server>,
 }
 
 /// A server's shell daemon client.
@@ -419,7 +468,8 @@ impl Server {
                 None => codesmith_core::pty::Ptys::new(cwd.clone(), shell),
             }
         };
-        Arc::new(Server {
+        Arc::new_cyclic(|me| Server {
+            me: me.clone(),
             daemon,
             #[cfg(unix)]
             ptys,
@@ -466,7 +516,18 @@ impl Server {
     /// The remote-access hub: phones follow this server's sessions
     /// through it while remote access is on.
     fn hub(&self) -> &Hub {
-        self.hub.get_or_init(|| Hub::start(remote::kind::SERVE))
+        self.hub.get_or_init(|| {
+            let h = Hub::start(remote::kind::SERVE);
+            h.set_controller(Arc::new(Control(self.me.clone())));
+            h
+        })
+    }
+
+    /// Use `h` as the hub (tests: one connected to a test gateway).
+    #[cfg(test)]
+    fn use_hub(&self, h: Hub) {
+        h.set_controller(Arc::new(Control(self.me.clone())));
+        let _ = self.hub.set(h);
     }
 
     /// Give `l` its session's tap (under the session's final id).
@@ -530,6 +591,8 @@ impl Server {
             prompter,
             tap: Tap::default(),
             slot,
+            pending: None,
+            server: self.me.clone(),
         })
     }
 
@@ -607,6 +670,148 @@ impl Server {
         for id in ids {
             let _ = self.live(&id).await;
         }
+    }
+}
+
+impl Server {
+    /// Apply a device's change of agent and model waiting in `g` (C3),
+    /// once its session is idle: the session is rebuilt with it, and the
+    /// phones get `config`.
+    fn apply_pending(&self, g: &mut Live) {
+        if g.task.is_some() {
+            return;
+        }
+        let Some(id) = g.session.as_ref().map(|s| s.id.clone()) else {
+            return;
+        };
+        let Some((agent, model)) = g.pending.take() else {
+            return;
+        };
+        if let Ok(db) = self.store() {
+            if db.get(&id).ok().flatten().is_some() {
+                let _ = db.set_selection(&id, &agent, &model);
+            }
+        }
+        g.selection = (agent, model);
+        if let Err(e) = self.reload(g, &id) {
+            eprintln!("serve: could not apply the new selection to {id}: {e:#}");
+        }
+    }
+
+    /// The selection a device sees (`GET /v1/sessions/{id}/config`).
+    fn config_json(&self, g: &Live) -> Value {
+        let (agent, model) = self.selected(g);
+        let mut v = codesmith_core::selection::choices(&self.loaded.config, &agent, &model);
+        v["pending"] = match &g.pending {
+            None => Value::Null,
+            Some((a, m)) => {
+                let (base, variant) = codesmith_core::config::split_variant(m);
+                json!({"agent": a, "model": base, "effort": variant})
+            }
+        };
+        v
+    }
+
+    /// The agent and model `g`'s session runs on now.
+    fn selected(&self, g: &Live) -> (String, String) {
+        match &g.session {
+            Some(s) => (s.agent.id.clone(), s.model_spec.clone()),
+            None => g.tap.mirror().map_or_else(
+                || g.selection.clone(),
+                |m| {
+                    let i = m.snapshot().info;
+                    (i.agent, i.model)
+                },
+            ),
+        }
+    }
+
+    /// A device's command on session `id` (Phase B): as this server's
+    /// clients would, but a message's slash command runs too (C4), a
+    /// config change waits for the turn (C3), and an abort of an idle
+    /// session does nothing.
+    async fn device_control(
+        self: Arc<Self>,
+        id: String,
+        device: remote::Device,
+        command: remote::Command,
+    ) -> Result<Value, remote::Refusal> {
+        use remote::{Command, Refusal};
+        let closed = || {
+            Refusal::new(
+                409,
+                "closed",
+                "no process holds this session; open it on the machine first",
+            )
+        };
+        let live = self
+            .live
+            .lock()
+            .await
+            .get(&id)
+            .cloned()
+            .ok_or_else(closed)?;
+        match command {
+            Command::Message { text, client_id } => {
+                let mut g = live.lock().await;
+                let s = g.session.take().ok_or_else(Refusal::busy)?;
+                let turn = start_turn(
+                    &self,
+                    &live,
+                    &mut g,
+                    s,
+                    Turn::Device {
+                        text,
+                        device: device.name,
+                        client_id,
+                    },
+                    None,
+                );
+                Ok(json!({ "turn": turn }))
+            }
+            Command::Abort => abort_session(&self, &id, true)
+                .await
+                .map_err(|e| Refusal::new(e.0.as_u16(), "internal", e.1)),
+            Command::GetConfig => Ok(self.config_json(&*live.lock().await)),
+            Command::Config(change) => {
+                let mut g = live.lock().await;
+                let (agent, model) = g.pending.clone().unwrap_or_else(|| self.selected(&g));
+                let next =
+                    codesmith_core::selection::apply(&self.loaded.config, &change, &agent, &model)
+                        .map_err(|e| Refusal::bad(e.to_string()))?;
+                g.pending = Some(next);
+                self.apply_pending(&mut g);
+                Ok(self.config_json(&g))
+            }
+            Command::Commands => Ok(codesmith_core::command::listed(
+                &codesmith_core::command::all_with(&self.cwd, &self.loaded, &self.mcp),
+            )),
+        }
+    }
+}
+
+/// Devices' commands on this server's sessions (remote access).
+struct Control(std::sync::Weak<Server>);
+
+impl remote::Controller for Control {
+    fn control(
+        &self,
+        session: &str,
+        device: &remote::Device,
+        command: remote::Command,
+    ) -> remote::Controlled {
+        let st = self.0.upgrade();
+        let (session, device) = (session.to_string(), device.clone());
+        Box::pin(async move {
+            match st {
+                Some(st) => st.device_control(session, device, command).await,
+                None => Err(remote::Refusal::new(
+                    503,
+                    "unavailable",
+                    "the server is stopping",
+                )),
+            }
+        })
     }
 }
 
@@ -1116,45 +1321,98 @@ async fn message(
         .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "\"text\" is required".into()))?;
     let live = st.live(&id).await?;
     let mut g = live.lock().await;
-    let mut s = g.session.take().ok_or_else(busy)?;
+    let s = g.session.take().ok_or_else(busy)?;
+    let (tx, rx) = mpsc::unbounded_channel::<Value>();
+    start_turn(
+        &st,
+        &live,
+        &mut g,
+        s,
+        Turn::Client { text, attachments },
+        Some(tx),
+    );
+    drop(g);
+    Ok(sse(rx))
+}
+
+/// What a turn runs: a client's prompt (with its attachments), or a
+/// device's message, which may be a slash command (C4).
+enum Turn {
+    Client {
+        text: String,
+        attachments: Vec<Attachment>,
+    },
+    Device {
+        text: String,
+        device: String,
+        client_id: Option<String>,
+    },
+}
+
+/// Start a turn on `s`, `g`'s session, taken from it; its events go to
+/// `tx` (a client's stream) as well as the watchers and the phones. The
+/// turn's id, as the phones see it.
+fn start_turn(
+    st: &St,
+    live: &Arc<tokio::sync::Mutex<Live>>,
+    g: &mut Live,
+    mut s: Session,
+    turn: Turn,
+    tx: Option<Tx>,
+) -> String {
     // The prompt reports any background command that finished meanwhile.
     if let Some(w) = g.waiter.take() {
         w.abort();
     }
-    let (tx, rx) = mpsc::unbounded_channel::<Value>();
-    g.prompter.set(Some(tx.clone()));
-    let (live2, prompter, tap) = (live.clone(), g.prompter.clone(), g.tap.clone());
-    // A local client's prompt: "terminal", this machine (S7).
-    tap.turn_start(&Origin::terminal(), Some(&text));
-    s.set_typed(&text);
+    g.prompter.set(tx.clone());
+    let (live2, prompter, tap, st2) = (live.clone(), g.prompter.clone(), g.tap.clone(), st.clone());
+    // A local client's prompt is "terminal", this machine (S7); a
+    // device's names it.
+    let turn_id = match &turn {
+        Turn::Client { text, .. } => tap.turn_start(&Origin::terminal(), Some(text)),
+        Turn::Device {
+            text,
+            device,
+            client_id,
+        } => tap.turn_start_with(&Origin::device(device), Some(text), client_id.as_deref()),
+    };
+    match &turn {
+        Turn::Client { text, .. } | Turn::Device { text, .. } => s.set_typed(text),
+    }
     g.task = Some(tokio::spawn(async move {
         let mut sink = Tee {
             first: json_sink(prompter.clone()),
             second: tap.sink(),
         };
-        // Paths are checked now, so their permission requests reach this
-        // stream.
-        let mut media = Vec::new();
-        let mut failed = None;
-        for a in attachments {
-            match a {
-                Attachment::Media(m) => media.push(m),
-                Attachment::Path(p) => match s.attach_local(&p) {
-                    Ok(Some(m)) => media.push(m),
-                    Ok(None) => {
-                        failed = Some(format!("attachment {p} is not an image, PDF or video"));
-                        break;
+        let r = match turn {
+            Turn::Client { text, attachments } => {
+                // Paths are checked now, so their permission requests
+                // reach this stream.
+                let mut media = Vec::new();
+                let mut failed = None;
+                for a in attachments {
+                    match a {
+                        Attachment::Media(m) => media.push(m),
+                        Attachment::Path(p) => match s.attach_local(&p) {
+                            Ok(Some(m)) => media.push(m),
+                            Ok(None) => {
+                                failed =
+                                    Some(format!("attachment {p} is not an image, PDF or video"));
+                                break;
+                            }
+                            Err(e) => {
+                                failed = Some(format!("attachment {p}: {e}"));
+                                break;
+                            }
+                        },
                     }
-                    Err(e) => {
-                        failed = Some(format!("attachment {p}: {e}"));
-                        break;
-                    }
-                },
+                }
+                match failed {
+                    Some(e) => Err(anyhow::anyhow!(e)),
+                    None => s.prompt_attached(&text, media, &mut sink).await,
+                }
             }
-        }
-        let r = match failed {
-            Some(e) => Err(anyhow::anyhow!(e)),
-            None => s.prompt_attached(&text, media, &mut sink).await,
+            Turn::Device { text, .. } => device_text(&st2, &mut s, &text, &mut sink).await,
         };
         let error = r.err().map(|e| format!("{e:#}"));
         let done = json!({"type": "done", "error": error, "usage": s.usage, "title": s.title});
@@ -1164,13 +1422,57 @@ async fn message(
         g.task = None;
         prompter.set(None);
         prompter.watch(done.clone());
+        st2.apply_pending(&mut g);
         wake(&live2, &mut g);
         idle_if_so(&g);
         drop(g);
-        let _ = tx.send(done);
+        if let Some(tx) = tx {
+            let _ = tx.send(done);
+        }
     }));
-    drop(g);
-    Ok(sse(rx))
+    turn_id
+}
+
+/// A device's message (C4): a custom, MCP or native command, `/compact`,
+/// or else an ordinary prompt. Serve's own routes are never run from one.
+async fn device_text(
+    st: &Server,
+    s: &mut Session,
+    text: &str,
+    sink: &mut dyn session::Sink,
+) -> Result<()> {
+    use codesmith_core::command::{self, Invoked};
+    let all = if text.trim_start().starts_with('/') {
+        command::all_with(&st.cwd, &st.loaded, &st.mcp)
+    } else {
+        Default::default()
+    };
+    match command::invoked(text, &all) {
+        Some(Invoked::Command {
+            name,
+            args,
+            command: c,
+        }) if c.native => {
+            let env = codesmith_core::review::Env::new(
+                &st.loaded,
+                s.cwd.clone(),
+                Some(s.model_spec.clone()),
+                Some(st.db.clone()),
+                Some(s.id.clone()),
+                None,
+            );
+            let progress = |_: String| {};
+            let (report, usage) =
+                codesmith_core::review::run_command(&name, &args, &env, &progress).await?;
+            sink.text(&report);
+            s.append_exchange(text, &report, &usage)
+        }
+        Some(Invoked::Command {
+            args, command: c, ..
+        }) => s.run_command(text, &c, &args, vec![], sink).await,
+        Some(Invoked::Compact) => s.compact(sink).await,
+        None => s.prompt_attached(text, vec![], sink).await,
+    }
 }
 
 fn sse(
@@ -1338,6 +1640,9 @@ fn resume(live: &Arc<tokio::sync::Mutex<Live>>, g: &mut Live) {
         g.session = Some(s);
         g.task = None;
         prompter.watch(done);
+        if let Some(st) = g.server.upgrade() {
+            st.apply_pending(&mut g);
+        }
         wake(&live2, &mut g);
         idle_if_so(&g);
     }));
@@ -1406,9 +1711,19 @@ async fn abort(
     State(st): State<St>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Value>, ApiError> {
+    abort_session(&st, &id, false).await.map(Json)
+}
+
+/// Stop session `id`'s turn. A client's abort of an idle session stops
+/// its background commands; a device's (`device`) does nothing then.
+async fn abort_session(st: &St, id: &str, device: bool) -> Result<Value, ApiError> {
+    let id = id.to_string();
     let live = st.live(&id).await?;
     let mut g = live.lock().await;
     let Some(mut t) = g.task.take() else {
+        if device {
+            return Ok(json!({"aborted": false}));
+        }
         // Idle: stop its background commands (and the wait to resume for
         // them); reloading drops the stopped ones unreported.
         let waiting = g.waiter.take().inspect(|w| w.abort()).is_some();
@@ -1421,11 +1736,9 @@ async fn abort(
             g.jobs = Jobs::default();
             g.jobs.set_environment(environment);
             st.reload(&mut g, &id)?;
-            return Ok(Json(
-                json!({"aborted": false, "background_stopped": running}),
-            ));
+            return Ok(json!({"aborted": false, "background_stopped": running}));
         }
-        return Ok(Json(json!({"aborted": false})));
+        return Ok(json!({"aborted": false}));
     };
     t.abort();
     // The user interrupted the turn: the session goes idle as interrupted.
@@ -1460,6 +1773,7 @@ async fn abort(
                 match st.reload(&mut g, &id) {
                     Ok(()) => {
                         hold(&mut g);
+                        st.apply_pending(&mut g);
                         wake(&live, &mut g);
                         idle_if_so(&g);
                     }
@@ -1467,7 +1781,7 @@ async fn abort(
                 }
             }
         });
-        return Ok(Json(json!({"aborted": true, "stopping": true})));
+        return Ok(json!({"aborted": true, "stopping": true}));
     }
     if let Err(e) = st.reload(&mut g, &id) {
         // Not left busy forever: the next request loads it afresh.
@@ -1478,9 +1792,10 @@ async fn abort(
     // Its background commands survive the abort (as in OpenCode): wait
     // for them again. An abort of the idle session stops them.
     hold(&mut g);
+    st.apply_pending(&mut g);
     wake(&live, &mut g);
     idle_if_so(&g);
-    Ok(Json(json!({"aborted": true})))
+    Ok(json!({"aborted": true}))
 }
 
 /// The environment the session's shell commands run in, when one was set.
@@ -2074,7 +2389,7 @@ mod tests {
             },
             Duration::from_millis(20),
         );
-        assert!(st.hub.set(hub.clone()).is_ok());
+        st.use_hub(hub.clone());
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = format!("http://{}", l.local_addr().unwrap());
         tokio::spawn(serve_on(st, l, "127.0.0.1"));
@@ -2187,6 +2502,242 @@ mod tests {
             later.cursor, live.cursor,
             "the snapshot's cursor is where the phone is"
         );
+        drop(hub);
+        let _ = ready.stop.send(true);
+        tokio::time::timeout(wait, gw)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    /// Control (Phase B) of a serve-owned session from a phone: a
+    /// message answers 202 with the turn's id and runs as the device's,
+    /// its permission request is answered on the phone, the session goes
+    /// idle (C10); the agent changes at once while idle (C3); an abort of
+    /// a turn waiting on a prompt ends it as aborted, then idle; an
+    /// idle abort does nothing; the commands include /compact.
+    #[cfg(all(unix, feature = "remote"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_phone_drives_a_serve_session() {
+        use codesmith_core::remote::{gateway, phone, settings::Relay, store, tap};
+        let wait = Duration::from_secs(20);
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(dir.join("p")).unwrap();
+        let mut o = gateway::Options::new(dir.join("run"), Relay::None);
+        o.key = dir.join("remote-key");
+        o.db = dir.join("remote.db");
+        o.sessions_db = Some(dir.join("p/sessions.db"));
+        o.config_dir = None;
+        o.loopback = true;
+        o.idle = Duration::from_secs(3600);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let gw = tokio::spawn(gateway::serve(o, Some(tx)));
+        let ready = tokio::time::timeout(wait, rx).await.unwrap().unwrap();
+        let base = fake_model().await;
+        let config = serde_json::from_value(json!({
+            "model": "fake/m",
+            "snapshots": false,
+            "providers": {"fake": {"protocol": "openai-chat", "settings": {"baseURL": base, "apiKey": "x"}}},
+            "permissions": [{"action": "shell", "resource": "*", "effect": "ask"}]
+        }))
+        .unwrap();
+        let p = dir.join("p");
+        let st = Server::with_daemon(
+            Loaded {
+                config,
+                files: vec![],
+                root: p.clone(),
+                ..Default::default()
+            },
+            p.clone(),
+            p.join("sessions.db"),
+            false,
+            TOKEN.to_string(),
+            codesmith_core::mcp::Mcp::empty(),
+            None,
+        );
+        let hub = Hub::connect_to(
+            tap::kind::SERVE,
+            dir.join("run"),
+            tap::Limits {
+                merge_window: Duration::ZERO,
+                ..Default::default()
+            },
+            Duration::from_millis(20),
+        );
+        st.use_hub(hub.clone());
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(serve_on(st, l, "127.0.0.1"));
+        let c = client();
+        let id = c
+            .post(format!("{addr}/sessions"))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(hub.sync().await);
+        let ph = phone::Phone::new().await.unwrap();
+        store::Store::open(&dir.join("remote.db"))
+            .unwrap()
+            .pair(
+                &ph.id(),
+                "Phone",
+                "ios",
+                None,
+                None,
+                Some((&id, store::Scope::Control)),
+            )
+            .unwrap();
+        let conn = ph
+            .connect(
+                &ready.node_id,
+                &ready.addrs,
+                codesmith_core::remote::REMOTE_ALPN,
+            )
+            .await
+            .unwrap();
+        let req = |m: &'static str, path: String, body: Value| {
+            let conn = conn.clone();
+            async move {
+                let b = if body.is_null() {
+                    vec![]
+                } else {
+                    serde_json::to_vec(&body).unwrap()
+                };
+                tokio::time::timeout(wait, phone::request(&conn, m, &path, &[], &b))
+                    .await
+                    .unwrap()
+                    .unwrap()
+            }
+        };
+        // The gateway tells serve the phone has control (C7).
+        let deadline = tokio::time::Instant::now() + wait;
+        while !hub.controlled(&id) {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut ev = phone::events(
+            &conn,
+            &format!("/v1/sessions/{id}/events"),
+            Some(&format!("{}:0", hub.epoch())),
+        )
+        .await
+        .unwrap();
+        async fn next_of(ev: &mut phone::Events, t: &str) -> Value {
+            loop {
+                let (_, v) = tokio::time::timeout(Duration::from_secs(20), ev.event())
+                    .await
+                    .unwrap_or_else(|_| panic!("no {t} in time"))
+                    .unwrap();
+                if v["type"] == t {
+                    return v;
+                }
+            }
+        }
+        let r = req(
+            "POST",
+            format!("/v1/sessions/{id}/messages"),
+            json!({"text": "run it"}),
+        )
+        .await;
+        assert_eq!(r.status, 202, "{:?}", r.body);
+        let start = next_of(&mut ev, "turn_start").await;
+        assert_eq!(start["turn"], r.body["turn"]);
+        assert_eq!(start["origin"], json!({"kind": "device", "name": "Phone"}));
+        let perm = next_of(&mut ev, "permission").await;
+        assert_eq!(perm["origin"]["kind"], "device");
+        // Busy meanwhile.
+        let busy = req(
+            "POST",
+            format!("/v1/sessions/{id}/messages"),
+            json!({"text": "x"}),
+        )
+        .await;
+        assert_eq!(busy.status, 409);
+        let r = req(
+            "POST",
+            format!(
+                "/v1/sessions/{id}/permissions/{}",
+                perm["id"].as_str().unwrap()
+            ),
+            json!({"reply": "once"}),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        let resolved = next_of(&mut ev, "prompt_resolved").await;
+        assert_eq!(resolved["by"], json!({"kind": "device", "name": "Phone"}));
+        let done = next_of(&mut ev, "done").await;
+        assert!(done["error"].is_null(), "{done}");
+        next_of(&mut ev, "session_status").await;
+        // The agent, at once while idle.
+        let cfg = req("GET", format!("/v1/sessions/{id}/config"), Value::Null).await;
+        assert_eq!(cfg.body["agent"], "build", "{:?}", cfg.body);
+        assert!(cfg.body["pending"].is_null());
+        let bad = req(
+            "PUT",
+            format!("/v1/sessions/{id}/config"),
+            json!({"model": "nope/none"}),
+        )
+        .await;
+        assert_eq!(bad.status, 400, "{:?}", bad.body);
+        let r = req(
+            "PUT",
+            format!("/v1/sessions/{id}/config"),
+            json!({"agent": "plan"}),
+        )
+        .await;
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body["agent"], "plan");
+        assert_eq!(next_of(&mut ev, "config").await["agent"], "plan");
+        let cmds = req("GET", format!("/v1/sessions/{id}/commands"), Value::Null).await;
+        assert!(cmds
+            .body
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "compact"));
+        // Idle: an abort does nothing.
+        let r = req("POST", format!("/v1/sessions/{id}/abort"), Value::Null).await;
+        assert_eq!(r.body, json!({"aborted": false}));
+        // An abort of a turn waiting on its prompt (back on build; once
+        // didn't approve the command for the session, so it asks again).
+        let r = req(
+            "PUT",
+            format!("/v1/sessions/{id}/config"),
+            json!({"agent": "build"}),
+        )
+        .await;
+        assert_eq!(r.status, 200);
+        let r = req(
+            "POST",
+            format!("/v1/sessions/{id}/messages"),
+            json!({"text": "run it again"}),
+        )
+        .await;
+        assert_eq!(r.status, 202, "{:?}", r.body);
+        let p2 = next_of(&mut ev, "permission").await;
+        let r = req("POST", format!("/v1/sessions/{id}/abort"), Value::Null).await;
+        assert_eq!(r.body["aborted"], true, "{:?}", r.body);
+        assert_eq!(next_of(&mut ev, "done").await["error"], "aborted");
+        next_of(&mut ev, "session_status").await;
+        let late = req(
+            "POST",
+            format!(
+                "/v1/sessions/{id}/permissions/{}",
+                p2["id"].as_str().unwrap()
+            ),
+            json!({"reply": "once"}),
+        )
+        .await;
+        assert_eq!(late.status, 404);
         drop(hub);
         let _ = ready.stop.send(true);
         tokio::time::timeout(wait, gw)
