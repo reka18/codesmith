@@ -10,7 +10,12 @@
 //! registers itself) each execution runs in a child process: CPU-time and
 //! (on Linux) address-space rlimits, a resident-memory watchdog, and a kill
 //! on timeout bound it, and tool calls travel over the child's stdin and
-//! stdout as JSON lines. Without a helper (library users who do not call
+//! stdout as JSON lines. Where the session's commands are sandboxed, the
+//! helper runs under the OS sandbox too, with a policy that writes nowhere
+//! and connects nowhere ([`helper_sandbox`]): the floor under the
+//! interpreter, should a bug in it ever let a program run code of its
+//! own. `codemode/escape_tests.rs` holds what a program can't reach.
+//! Without a helper (library users who do not call
 //! [`child_main_if_requested`]) programs run on a thread in this process with
 //! Boa's loop and recursion limits and the prelude's caps on buffer and
 //! string sizes; a runaway program there keeps its thread busy after the
@@ -24,12 +29,16 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+#[cfg(test)]
+mod escape_tests;
 pub mod fetch;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub mod openapi;
 pub mod placement;
 pub mod progress;
+#[cfg(test)]
+mod sandbox_tests;
 pub mod scan;
 mod search;
 pub mod signature;
@@ -899,8 +908,85 @@ fn exit_reason(status: std::io::Result<std::process::ExitStatus>, timeout: Durat
     format!("Code Mode stopped unexpectedly ({status})")
 }
 
+/// The policy a helper runs under where the session's commands are
+/// sandboxed: stricter than a command's, since a program needs nothing
+/// from the system. It may write nowhere, connect to nothing but local
+/// Unix sockets (`network: "none"`), and read everything but the
+/// protected paths (the secret files, CodeSmith's keys, and what a `read`
+/// deny rule in `rules` names). Programs have no file, process or network
+/// API of their own (see `codemode/escape_tests.rs`); this holds even if
+/// a bug in the interpreter let one run code of its own.
+pub fn helper_policy(rules: &[crate::permission::Rule]) -> crate::sandbox::Policy {
+    let (protected, readable) = crate::sandbox::protected(rules);
+    crate::sandbox::Policy {
+        network: crate::sandbox::Network::None,
+        write: vec![],
+        protected,
+        readable,
+        sockets: vec![],
+        tmpdir: PathBuf::new(),
+    }
+}
+
+/// The OS sandbox for a session's Code Mode helper: [`helper_policy`]
+/// when its `sandbox` settings are on and the machine can sandbox, else
+/// none. Where the session's commands run unsandboxed (`"enabled":
+/// false`, or a machine that can't sandbox), the helper runs as before:
+/// the interpreter, which has no way out but tool calls, is then its only
+/// boundary. A machine that can't sandbox doesn't refuse Code Mode, as it
+/// refuses commands: its programs' commands go through the `shell` tool,
+/// which refuses them there.
+pub fn helper_sandbox(
+    settings: &crate::sandbox::Settings,
+    support: &crate::sandbox::Support,
+    rules: &[crate::permission::Rule],
+) -> Option<crate::sandbox::Policy> {
+    (settings.enabled() && *support == crate::sandbox::Support::Yes).then(|| helper_policy(rules))
+}
+
+/// The process that runs helper `h`, under `sandbox` when given: on macOS
+/// through `sandbox-exec` with the policy's profile, on Linux with
+/// Landlock, the network filter and `no_new_privs` applied before it
+/// starts.
+fn helper_command(
+    h: &Helper,
+    sandbox: Option<&crate::sandbox::Policy>,
+) -> Result<tokio::process::Command, String> {
+    let Some(policy) = sandbox else {
+        let mut cmd = tokio::process::Command::new(&h.program);
+        cmd.args(&h.args);
+        return Ok(cmd);
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let (prog, args) = crate::sandbox::macos::wrap_os(policy, &h.program, &h.args)
+            .map_err(|e| format!("can't prepare the sandbox: {e}"))?;
+        let mut cmd = tokio::process::Command::new(prog);
+        cmd.args(args);
+        Ok(cmd)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let prepared = crate::sandbox::linux::Prepared::new(policy)
+            .map_err(|e| format!("can't prepare the sandbox: {e}"))?;
+        let mut cmd = tokio::process::Command::new(&h.program);
+        cmd.args(&h.args);
+        // SAFETY: `apply` only makes system calls (see `Prepared`).
+        unsafe {
+            cmd.pre_exec(move || prepared.apply());
+        }
+        Ok(cmd)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = policy;
+        Err("CodeSmith has no sandbox on this system".into())
+    }
+}
+
 async fn execute_in_child<F, Fut>(
     h: &Helper,
+    sandbox: Option<&crate::sandbox::Policy>,
     code: &str,
     entries: &[Entry],
     max_calls: usize,
@@ -912,8 +998,11 @@ where
     Fut: std::future::Future<Output = Result<String, String>>,
 {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-    let mut child = match tokio::process::Command::new(&h.program)
-        .args(&h.args)
+    let mut cmd = match helper_command(h, sandbox) {
+        Ok(c) => c,
+        Err(e) => return failed(format!("could not start Code Mode: {e}")),
+    };
+    let mut child = match cmd
         .env_clear()
         .envs(h.env.iter().cloned())
         .stdin(std::process::Stdio::piped())
@@ -1074,9 +1163,11 @@ where
 }
 
 /// Run a program, in the helper process when one is registered (see
-/// [`set_helper`]). `exec` runs each tool call (with permissions) and
-/// returns its text; it is called on the current task, one call at a time.
+/// [`set_helper`]), under `sandbox` (see [`helper_sandbox`]). `exec` runs
+/// each tool call (with permissions) and returns its text; it is called
+/// on the current task, one call at a time.
 pub async fn execute<F, Fut>(
+    sandbox: Option<&crate::sandbox::Policy>,
     code: &str,
     entries: &[Entry],
     max_calls: usize,
@@ -1087,12 +1178,41 @@ where
     F: FnMut(String, Value) -> Fut,
     Fut: std::future::Future<Output = Result<String, String>>,
 {
-    execute_with(helper().as_ref(), code, entries, max_calls, timeout, exec).await
+    execute_in(
+        helper().as_ref(),
+        sandbox,
+        code,
+        entries,
+        max_calls,
+        timeout,
+        exec,
+    )
+    .await
 }
 
-/// [`execute`] with an explicit helper (`None`: in this process).
+/// [`execute`] with an explicit helper (`None`: in this process) and no
+/// OS sandbox.
 pub async fn execute_with<F, Fut>(
     helper: Option<&Helper>,
+    code: &str,
+    entries: &[Entry],
+    max_calls: usize,
+    timeout: Duration,
+    exec: F,
+) -> Outcome
+where
+    F: FnMut(String, Value) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    execute_in(helper, None, code, entries, max_calls, timeout, exec).await
+}
+
+/// [`execute`] with an explicit helper (`None`: in this process, where
+/// `sandbox` can't apply: a thread can't be sandboxed apart from the
+/// process it is in).
+pub async fn execute_in<F, Fut>(
+    helper: Option<&Helper>,
+    sandbox: Option<&crate::sandbox::Policy>,
     code: &str,
     entries: &[Entry],
     max_calls: usize,
@@ -1119,7 +1239,7 @@ where
         exec(tool, input)
     };
     match helper {
-        Some(h) => execute_in_child(h, code, entries, max_calls, timeout, &mut exec).await,
+        Some(h) => execute_in_child(h, sandbox, code, entries, max_calls, timeout, &mut exec).await,
         None => execute_in_thread(code, entries, max_calls, timeout, &mut exec).await,
     }
 }
@@ -1240,7 +1360,7 @@ mod tests {
     const CHILD_ENV: &str = "CODESMITH_CODEMODE_TEST_CHILD";
 
     /// The helper for tests: this test binary, running only `helper_process`.
-    fn child() -> Helper {
+    pub(super) fn child() -> Helper {
         Helper {
             program: std::env::current_exe().unwrap(),
             args: [
@@ -1264,7 +1384,7 @@ mod tests {
     }
 
     /// Both ways of running: in a helper process and on a thread.
-    fn modes() -> [Option<Helper>; 2] {
+    pub(super) fn modes() -> [Option<Helper>; 2] {
         [Some(child()), None]
     }
 

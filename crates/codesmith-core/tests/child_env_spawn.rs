@@ -129,12 +129,13 @@ fn the_worktree_start_command_sees_no_credentials() {
     std::fs::write(r.join("a"), "a").unwrap();
     git(&["add", "."]);
     git(&["commit", "-qm", "i"]);
-    let out = d.path().join("env.txt");
+    // Inside the new worktree: the start command runs in the sandbox,
+    // which lets it write there.
     let cfg = codesmith_core::worktree::WorktreeConfig {
         directory: Some(d.path().join("wt").display().to_string()),
-        start: Some(format!("{PRINT} > '{}'", out.display())),
+        start: Some(format!("{PRINT} > env.txt")),
     };
-    codesmith_core::worktree::create(
+    let (wt, _) = codesmith_core::worktree::create(
         &cfg,
         &r,
         &codesmith_core::worktree::Create {
@@ -143,5 +144,8 @@ fn the_worktree_start_command_sees_no_credentials() {
         },
     )
     .unwrap();
-    assert_eq!(seen(&out), "unset|unset|unset|plain|unset|end\n");
+    assert_eq!(
+        seen(&wt.join("env.txt")),
+        "unset|unset|unset|plain|unset|end\n"
+    );
 }

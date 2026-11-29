@@ -631,6 +631,7 @@ fn enter_worktree(cwd: &std::path::Path, name: &str) -> Result<PathBuf> {
     let loaded = config::load(cwd)?;
     let opts = codesmith_core::worktree::Create {
         name: (!name.is_empty()).then(|| name.to_string()),
+        sandbox: codesmith_core::worktree::StartSandbox::from_config(&loaded.config),
         ..Default::default()
     };
     let (wt, sub) = codesmith_core::worktree::create(&loaded.config.worktree, cwd, &opts)?;
@@ -1473,8 +1474,17 @@ async fn run(cli: Cli) -> Result<()> {
                     }
                 }
                 WorktreeCmd::Create { name, from, branch } => {
-                    let (wt, _) =
-                        worktree::create(cfg, &cwd, &worktree::Create { name, from, branch })?;
+                    let sandbox = worktree::StartSandbox::from_config(&loaded.config);
+                    let (wt, _) = worktree::create(
+                        cfg,
+                        &cwd,
+                        &worktree::Create {
+                            name,
+                            from,
+                            branch,
+                            sandbox,
+                        },
+                    )?;
                     println!("{}", wt.display());
                 }
                 WorktreeCmd::Remove { name, force } => {

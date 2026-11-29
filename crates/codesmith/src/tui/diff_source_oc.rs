@@ -695,6 +695,7 @@ fn oc_vcs_detached_worktrees_have_no_review_metadata_and_need_an_explicit_base()
                 name: Some(name.into()),
                 from: start.map(String::from),
                 branch: None,
+                ..Default::default()
             },
         )
         .unwrap()

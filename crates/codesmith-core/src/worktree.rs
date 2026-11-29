@@ -1,7 +1,8 @@
 //! Git worktrees for isolated sessions, as in OpenCode's `--worktree`:
 //! `git worktree add --detach` under `<repo>/.worktrees/<slug>` (inside the
 //! main checkout, kept out of it by `.git/info/exclude`), then an optional
-//! start command. Worktrees made by older versions under
+//! start command, run in the sandbox a shell command in the new worktree
+//! would get (see [`StartSandbox`]). Worktrees made by older versions under
 //! `<data>/worktree/<project>` keep working: git tracks them.
 
 use anyhow::{anyhow, Context, Result};
@@ -248,6 +249,62 @@ pub struct Create {
     pub from: Option<String>,
     /// Create this new branch instead of a detached HEAD.
     pub branch: Option<String>,
+    /// How the start command is sandboxed.
+    pub sandbox: StartSandbox,
+}
+
+/// What the start command's sandbox is made from. The command comes from
+/// your config, but it runs in a fresh checkout of the repository, so
+/// whatever it runs from there (an `npm install`'s package scripts, a
+/// `build.rs`, a `setup.py`) gets what a shell command in that worktree's
+/// session would get, no more: writes to the new worktree (its git folders
+/// included), the package caches, `sandbox.write`, folders an
+/// `external_directory` rule allows, and its own `TMPDIR`; reads
+/// everywhere but the protected paths; the network as `sandbox.network`
+/// says. A refusal fails the command with a message saying what to allow;
+/// it isn't run again outside the sandbox.
+#[derive(Debug, Clone, Default)]
+pub struct StartSandbox {
+    /// The `sandbox` settings; `None`: the settings in force
+    /// ([`crate::sandbox::current`], the loaded config's).
+    pub settings: Option<crate::sandbox::Settings>,
+    /// The configured permission rules (`permissions` in your config):
+    /// `external_directory` allows add folders it may write, `read` denies
+    /// add protected paths.
+    pub rules: Vec<crate::permission::Rule>,
+    /// Whether this machine can sandbox; `None` probes it. How tests stand
+    /// for a machine that can't.
+    pub support: Option<crate::sandbox::Support>,
+}
+
+impl StartSandbox {
+    /// The settings and rules of a loaded config.
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        StartSandbox {
+            settings: Some(config.sandbox.clone()),
+            rules: config.permissions.clone(),
+            support: None,
+        }
+    }
+
+    fn settings(&self) -> crate::sandbox::Settings {
+        self.settings
+            .clone()
+            .unwrap_or_else(crate::sandbox::current)
+    }
+
+    /// Whether the start command runs sandboxed (`Ok(true)`), without the
+    /// sandbox because the settings say so (`Ok(false)`), or is refused
+    /// (a machine that can't sandbox without `"unsupported": "run"`, or
+    /// `"network": "allowlist"`, which isn't available yet).
+    pub fn decide(&self) -> Result<bool, String> {
+        let support = self.support.clone().unwrap_or_else(crate::sandbox::support);
+        match crate::sandbox::decide(&self.settings(), &support) {
+            crate::sandbox::Decision::Enforce => Ok(true),
+            crate::sandbox::Decision::Unsandboxed { .. } => Ok(false),
+            crate::sandbox::Decision::Refuse { message } => Err(message),
+        }
+    }
 }
 
 /// Create a worktree of the repository containing `cwd`. Returns the
@@ -269,6 +326,19 @@ pub fn create(cfg: &WorktreeConfig, cwd: &Path, opts: &Create) -> Result<(PathBu
             "worktree names cannot contain '/' or start with '.'"
         ));
     }
+    let start = cfg
+        .start
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    // Settled before anything is made, so a refused start command leaves
+    // no half-made worktree behind.
+    let sandboxed = match start {
+        Some(_) => opts.sandbox.decide().map_err(|m| {
+            anyhow!("The worktree wasn't created: its start command (\"worktree\": {{\"start\"}}) can't run. {m}")
+        })?,
+        None => false,
+    };
     exclude_inside(&main, &parent)?;
     std::fs::create_dir_all(&parent).with_context(|| format!("creating {}", parent.display()))?;
     let mut dir = parent.join(&name);
@@ -304,29 +374,9 @@ pub fn create(cfg: &WorktreeConfig, cwd: &Path, opts: &Create) -> Result<(PathBu
         let _ = std::fs::write(Path::new(&own).join(BASE_FILE), format!("{base}\n"));
     }
     copy_local_config(&toplevel, &dir)?;
-    if let Some(cmd) = cfg
-        .start
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-    {
-        let mut bash = Command::new("bash");
-        crate::child_env::scrub(&mut bash);
-        let status = bash
-            .env_remove(crate::SERVER_TOKEN_VAR)
-            .args(["-lc", cmd])
-            .current_dir(&dir)
-            .env("CODESMITH_WORKTREE_BASE", &toplevel)
-            .env("CODESMITH_WORKTREE_PATH", &dir)
-            .stdin(std::process::Stdio::null())
-            .status()
-            .context("running the worktree start command")?;
-        if !status.success() {
-            return Err(anyhow!(
-                "the worktree start command failed ({status}); the worktree is at {}",
-                dir.display()
-            ));
-        }
+    if let Some(cmd) = start {
+        let sandbox = sandboxed.then(|| (opts.sandbox.settings(), opts.sandbox.rules.as_slice()));
+        run_start(cmd, &toplevel, &dir, sandbox)?;
     }
     // Keep the caller's subfolder when the worktree has it.
     let top = toplevel.canonicalize().unwrap_or(toplevel);
@@ -338,6 +388,195 @@ pub fn create(cfg: &WorktreeConfig, cwd: &Path, opts: &Create) -> Result<(PathBu
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| dir.clone());
     Ok((dir, sub))
+}
+
+/// How much of a start command's error output is kept to read what the
+/// sandbox refused.
+const START_ERR_TAIL: usize = 64 * 1024;
+
+/// The sandbox policy for the start command in worktree `dir`: a shell
+/// command's in a session there (see [`StartSandbox`]), with the temp
+/// folder `session_id` names.
+pub(crate) fn start_policy(
+    dir: &Path,
+    session_id: &str,
+    settings: &crate::sandbox::Settings,
+    rules: &[crate::permission::Rule],
+) -> std::io::Result<crate::sandbox::Policy> {
+    crate::sandbox::policy(&crate::sandbox::Inputs {
+        project: Some(dir),
+        session_id,
+        settings,
+        grants: &[],
+        rules,
+        env: None,
+    })
+}
+
+/// `bash` as a path, for `sandbox-exec`.
+fn bash() -> PathBuf {
+    std::env::var_os("PATH")
+        .and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|d| d.join("bash"))
+                .find(|p| p.is_file())
+        })
+        .unwrap_or_else(|| PathBuf::from("/bin/bash"))
+}
+
+/// Run start command `cmd` in the new worktree `dir` (made from `base`),
+/// in the sandbox when `sandbox` gives its settings and rules. Its output
+/// goes to this process's; the end of its error output is kept, so a
+/// failure can say what the sandbox refused.
+fn run_start(
+    cmd: &str,
+    base: &Path,
+    dir: &Path,
+    sandbox: Option<(crate::sandbox::Settings, &[crate::permission::Rule])>,
+) -> Result<()> {
+    // The start command's own temp folder, held while it runs and removed
+    // after (see `crate::sandbox::tmp`).
+    let mut _hold = None;
+    let policy = match &sandbox {
+        Some((settings, rules)) => {
+            let id = format!("worktree-start-{}", random_suffix());
+            _hold = Some(
+                crate::sandbox::tmp::hold_in(&crate::sandbox::tmp::root(), &id)
+                    .context("preparing the sandbox for the worktree start command")?,
+            );
+            Some(
+                start_policy(dir, &id, settings, rules)
+                    .context("preparing the sandbox for the worktree start command")?,
+            )
+        }
+        None => None,
+    };
+    let args = vec!["-lc".to_string(), cmd.to_string()];
+    let (program, args): (std::ffi::OsString, Vec<std::ffi::OsString>) = match &policy {
+        None => ("bash".into(), args.into_iter().map(Into::into).collect()),
+        #[cfg(target_os = "macos")]
+        Some(p) => crate::sandbox::macos::wrap_os(p, &bash(), &args)
+            .map_err(|e| anyhow!("preparing the sandbox for the worktree start command: {e}"))?,
+        #[cfg(target_os = "linux")]
+        Some(_) => (bash().into(), args.into_iter().map(Into::into).collect()),
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        Some(_) => return Err(anyhow!("CodeSmith has no sandbox on this system")),
+    };
+    #[cfg(target_os = "linux")]
+    let prepared = policy
+        .as_ref()
+        .map(crate::sandbox::linux::Prepared::new)
+        .transpose()
+        .map_err(|e| anyhow!("preparing the sandbox for the worktree start command: {e}"))?;
+    let mut command = Command::new(program);
+    crate::child_env::scrub(&mut command);
+    command
+        .env_remove(crate::SERVER_TOKEN_VAR)
+        .args(args)
+        .current_dir(dir)
+        .env("CODESMITH_WORKTREE_BASE", base)
+        .env("CODESMITH_WORKTREE_PATH", dir)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    if let Some(p) = &policy {
+        command
+            .env("TMPDIR", format!("{}/", p.tmpdir.display()))
+            .env("TMPPREFIX", p.tmpdir.join("zsh"));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(prepared) = prepared {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `apply` only makes system calls (see `Prepared`).
+        unsafe {
+            command.pre_exec(move || prepared.apply());
+        }
+    }
+    let mut child = command
+        .spawn()
+        .context("running the worktree start command")?;
+    // Pass its error output on as it comes, keeping the end of it.
+    let tail = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut kept: Vec<u8> = Vec::new();
+            let mut buf = [0u8; 8192];
+            // Bytes of a character split between reads.
+            let mut part: Vec<u8> = Vec::new();
+            loop {
+                match err.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        part.extend_from_slice(&buf[..n]);
+                        let whole = match std::str::from_utf8(&part) {
+                            Ok(_) => part.len(),
+                            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                            Err(_) => part.len(),
+                        };
+                        pass_on(&String::from_utf8_lossy(&part[..whole]));
+                        part.drain(..whole);
+                        kept.extend_from_slice(&buf[..n]);
+                        if kept.len() > START_ERR_TAIL {
+                            kept.drain(..kept.len() - START_ERR_TAIL);
+                        }
+                    }
+                }
+            }
+            if !part.is_empty() {
+                pass_on(&String::from_utf8_lossy(&part));
+            }
+            String::from_utf8_lossy(&kept).into_owned()
+        })
+    });
+    let status = child.wait().context("running the worktree start command")?;
+    let err = tail.and_then(|t| t.join().ok()).unwrap_or_default();
+    if status.success() {
+        return Ok(());
+    }
+    let mut msg = format!("the worktree start command failed ({status})");
+    if let Some(p) = &policy {
+        msg.push_str(&start_refusal(&err, dir, p));
+    }
+    Err(anyhow!("{msg}; the worktree is at {}", dir.display()))
+}
+
+/// What a failed start command's error output shows the sandbox refused,
+/// as the rest of the failure message (empty when it shows nothing).
+fn start_refusal(err: &str, dir: &Path, policy: &crate::sandbox::Policy) -> String {
+    let rerun = "It wasn't run again outside the sandbox.";
+    match crate::sandbox::refused_write(err, dir, policy) {
+        Some(crate::sandbox::Refusal::Write { path, folder }) => format!(
+            ": the sandbox refused a write to {}, outside the folders it may write. To let it, add {} to \"sandbox\": {{\"write\": [...]}} or allow it with an \"external_directory\" rule in your config. {rerun}",
+            path.display(),
+            folder.display()
+        ),
+        Some(crate::sandbox::Refusal::Protected(p)) => format!(
+            ": the sandbox protects {}, which commands can't read or write. {rerun}",
+            p.display()
+        ),
+        None if policy.network == crate::sandbox::Network::None => format!(
+            " in the sandbox, with \"sandbox\": {{\"network\": \"none\"}} in your config, so it couldn't reach the network. {rerun}"
+        ),
+        None => " in the sandbox (`codesmith debug sandbox` in the worktree shows what commands there may write)".into(),
+    }
+}
+
+/// Write a start command's error output to this process's. A failed
+/// write is ignored: the command must not stall on a full pipe. Tests
+/// print through the harness, which captures it.
+fn pass_on(text: &str) {
+    #[cfg(test)]
+    eprint!("{text}");
+    #[cfg(not(test))]
+    {
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(text.as_bytes());
+    }
+}
+
+fn random_suffix() -> String {
+    use rand::Rng;
+    let n: u64 = rand::thread_rng().gen();
+    format!("{n:016x}")
 }
 
 /// Whether a repo-relative path is one of the CodeSmith files still read
@@ -497,6 +736,10 @@ pub fn remove(cfg: &WorktreeConfig, cwd: &Path, which: &str, force: bool) -> Res
     })?;
     Ok(target.directory.clone())
 }
+
+#[cfg(test)]
+#[path = "worktree_start_tests.rs"]
+mod start_tests;
 
 #[cfg(test)]
 mod tests {

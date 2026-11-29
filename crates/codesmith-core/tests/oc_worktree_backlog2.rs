@@ -129,6 +129,7 @@ fn oc_worktree_creates_a_worktree_from_a_selected_branch() {
         name: Some("worktree".into()),
         from: Some("feature-base".into()),
         branch: None,
+        ..Default::default()
     };
     let (dir, _) = worktree::create(&cfg(&parent), &repo, &opts).unwrap();
     assert_eq!(
@@ -148,6 +149,7 @@ fn oc_worktree_does_not_interpret_a_branch_as_a_git_option() {
         name: Some("worktree".into()),
         from: Some("--no-checkout".into()),
         branch: None,
+        ..Default::default()
     };
     assert!(worktree::create(&cfg(&parent), &repo, &opts).is_err());
     assert!(!parent.join("worktree").join("README.md").exists());
