@@ -14,6 +14,26 @@ All notable changes to CodeSmith are listed here. Versions follow
   hour at most); the model gets them as it gets a pasted image. See
   [docs/remote.md](docs/remote.md#what-a-phone-can-and-cant-do-yet) and
   [the protocol](docs/remote-protocol.md#sending-photos). ([D51](DECISIONLOG.md#d51))
+- **`codesmith context`: import another session's conversation.**
+  `context stores`, `context list`, `context show STORE:SESSION` (a
+  redacted preview) and `context import STORE:SESSION` bring a CodeSmith
+  session, from this database or a `session export` file (`--file`), into
+  a new session in this folder, or into `--session ID`: the last 10 turns
+  (`--turns N`) or, when it fits in half the model's context window,
+  every turn (`--mode full`). Tool calls become text lines, images are
+  named, reasoning is left out. The import reaches the model as one
+  user-role message inside an escaped `<imported-context>` block that says
+  it is data, not instructions; the UI shows it as an **Imported from …**
+  block, never as your message, and `session undo` removes it. Summary
+  mode and other tools' sessions come later. See
+  [docs/sessions.md](docs/sessions.md#importing-context). ([D40](DECISIONLOG.md#d40))
+- **Exports redact secret-shaped text.** `/export` (Markdown and raw JSON)
+  and `codesmith session export` now also replace private key blocks,
+  well-known key prefixes (`sk-`, `ghp_`, `glpat-`, `AKIA` and others),
+  `Authorization` header values, JSON web tokens and `password=`-style
+  values with `[redacted:secret]`, besides the credentials CodeSmith holds.
+  Nothing else in an export changes. Patterns miss secrets that look like
+  ordinary text. ([D40](DECISIONLOG.md#d40))
 - **Install with apt on Debian and Ubuntu.** CodeSmith is in reka18's
   signed apt repository as a `codesmith` package for amd64 and arm64,
   holding the same static binary as the release tarball. See the README's

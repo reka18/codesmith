@@ -308,6 +308,32 @@ Follows [D15](#d15).
 - **The lock files are protected on macOS only:** on Linux, protecting them
   would split `/tmp` into one Landlock rule per entry for every command.
 
+<a id="d60"></a>
+### D60. Code Mode programs are JavaScript, run in Boa (2026-11-29)
+
+The model writes Code Mode programs in JavaScript, and they run in
+[Boa](https://boajs.dev), a JavaScript engine written in Rust. A program
+starts with no file, network, process or environment access. Its only way
+out is a tool call, and every tool call goes through the permission checks.
+Each program runs in a child process with resource limits, killed on
+timeout. Code: `crates/codesmith-core/src/codemode.rs`;
+docs: [`docs/mcp.md`](docs/mcp.md).
+
+- **Why JavaScript, not Rust:** programs are written while the session runs.
+  Rust would need a compiler shipped with CodeSmith and a compile on every
+  call, and the result would be native code limited only by the OS sandbox.
+  Models write tool-calling code best in JavaScript, and the tool catalog is
+  shown to them as TypeScript signatures.
+- **Why Boa:** it's pure Rust, so it builds into the static release binaries
+  without a C toolchain, and it has no host access unless CodeSmith adds it.
+  QuickJS is faster but written in C, so a memory bug in it could reach the
+  whole process. V8 adds tens of MB and a far heavier build. Rhai and Lua
+  are written much less reliably by models.
+- **The cost:** Boa is slower, doesn't support every modern JavaScript
+  feature, and can't be interrupted (hence the child process). Programs are
+  short, so this rarely matters. If it ever does, QuickJS is the swap to
+  weigh, inside the sandboxed helper.
+
 ## Providers and models
 
 <a id="d18"></a>
@@ -572,7 +598,13 @@ Answered on 2026-11-29:
   permission asks;
 - pattern redaction applies to every export too.
 
-Design (a plan, not yet approved):
-[`docs/design/context-import.md`](docs/design/context-import.md).
+Built in steps, in the design's order. Step 1 (2026-11-29) is the core:
+the CodeSmith store, last-N and full modes, the `import` record and
+`codesmith context`. Until summary mode is built, last N is the default
+mode and `--mode summary` says it isn't built yet. Imported turns are
+marked with `<user>` and `<assistant>` tags inside the wrapper, escaped
+like the rest, so no text in them can pass as a role marker.
+
+Design: [`docs/design/context-import.md`](docs/design/context-import.md).
 
 - **Why:** moving between tools shouldn't mean losing the conversation.
