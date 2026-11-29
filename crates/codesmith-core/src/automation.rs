@@ -2467,7 +2467,13 @@ impl Runner {
             rules,
             Arc::new(Fixed(Reply::Reject(Some(UNATTENDED.into())))),
         );
+        let sandbox = crate::codemode::helper_sandbox(
+            &crate::sandbox::current(),
+            &crate::sandbox::support(),
+            gate.configured(),
+        );
         let out = crate::codemode::execute(
+            sandbox.as_ref(),
             &program,
             &entries,
             crate::codemode::MAX_TOOL_CALLS,

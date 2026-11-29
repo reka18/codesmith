@@ -4084,7 +4084,17 @@ impl Session {
             .filter(|(t, _)| !crate::codemode::openapi::is_tool(t))
             .collect();
         let own = &own;
+        // The helper runs under the OS sandbox where the session's
+        // commands do (see `codemode::helper_sandbox`).
+        let mut rules = self.gate.configured().to_vec();
+        rules.extend(self.gate.saved());
+        let sandbox = crate::codemode::helper_sandbox(
+            &self.jobs.sandbox_settings(),
+            &self.jobs.sandbox_support(),
+            &rules,
+        );
         let out = crate::codemode::execute(
+            sandbox.as_ref(),
             code,
             &entries,
             crate::codemode::MAX_TOOL_CALLS,
