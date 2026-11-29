@@ -81,7 +81,7 @@ async fn the_ui_answers_a_prompt_and_quits() {
 }
 
 /// The screen's text: escape sequences become spaces, runs of spaces one.
-fn plain(raw: &str) -> String {
+pub(crate) fn plain(raw: &str) -> String {
     let mut out = String::new();
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {

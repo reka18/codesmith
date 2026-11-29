@@ -96,7 +96,12 @@ async fn the_mouse_is_on_with_hover_at_start_and_off_at_exit() {
     // Never the old urxvt encoding crossterm's capture asks for.
     assert!(!ui.screen.contains("\x1b[?1015h"));
     // The first start says how to select natively and how to turn it off.
-    ui.wait_for(NOTE).await;
+    // Anywhere in what was written: the first frame may have come before
+    // the chunk the waits above matched.
+    ui.wait_until("the first-start note", |s| {
+        crate::tui::plain(s).contains(NOTE)
+    })
+    .await;
     ui.quit_reading().await;
     assert!(!on_now(&ui.screen, 0), "{:?}", ui.screen);
     let s = ui.term.screen();
