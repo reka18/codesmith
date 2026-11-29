@@ -1,6 +1,7 @@
 # Design: importing and exporting session context
 
-Status: **plan, waiting for Ray's approval.** Nothing here is built yet.
+Status: **plan; Ray's answers to its questions recorded (2026-11-29),
+building not yet approved.** Nothing here is built yet.
 Decision: [D40](../../DECISIONLOG.md#d40).
 
 `/context-import` brings the conversation from another tool's session, or
@@ -63,10 +64,12 @@ CodeSmith session in a form another tool reads.
    fits ([size limits](#size-limits)).
 6. **Import.** The context is added to this session as one `import` record
    ([below](#what-the-session-records)). Nothing is sent to the model until
-   your next prompt, except the summary request in summary mode.
+   your next prompt, except the summary request in summary mode, whose
+   estimated cost you confirm first.
 
-The UI imports into the current session. When it already has messages, it
-asks: add to this session, or open a new tab with it.
+The UI always imports into the current session, whether or not it has
+messages, without asking. (The CLI has no current session, so it makes a
+new one unless `--session` names one: [below](#headless-and-the-cli).)
 
 ## Context stores
 
@@ -241,7 +244,7 @@ the reader reuses that code's root, project-folder and chain logic.
   (`compactMetadata`), then a `user` line with `isCompactSummary: true`
   holding the summary; `parentUuid` is null at the boundary, so the chain
   stops there and the reader carries on through `logicalParentUuid` only
-  when reading from the start ([open question 4](#open-questions)).
+  when reading from the start (`--from-start`, [decision 4](#decisions-2026-11-29)).
 - **Title:** `custom-title`, else `ai-title`, else the latest `summary`
   line, else the first prompt, as the resume picker chooses.
 - **Dropped:** `isMeta` lines (Claude Code's injected caveats and command
@@ -398,7 +401,7 @@ only (and images, [below](#images)):
 - **A sub-agent** becomes `[sub-agent] <task> → <result>`, clipped.
 - **The tool's own summary** becomes a `Summary` at the start: everything
   before it is skipped in last-N and full modes (summary mode can read from
-  the start, see [open question 4](#open-questions)).
+  the start with `--from-start`, [decision 4](#decisions-2026-11-29)).
 - **Turns:** a turn is a user prompt and everything up to the next one.
 
 ## Modes
@@ -418,7 +421,7 @@ only (and images, [below](#images)):
   `<cwd>`.
 - **The model** is the session's current model, as compaction uses (there
   is no separate compaction model). `--model` picks another for this
-  import. (See [open question 3](#open-questions).)
+  import ([decision 3](#decisions-2026-11-29)).
 - **A conversation too long for the model** is summarised in chunks: the
   first chunk with the plain prompt, each later one with the update prompt
   (`compaction::prompt(true)`) over the summary so far. Chunks are cut at
@@ -426,9 +429,12 @@ only (and images, [below](#images)):
 - **The cost is shown before it runs:** input tokens (from
   `compaction::estimate`), the number of requests, and the estimated USD
   where the model has rates, labelled as an estimate
-  ([D19](../../DECISIONLOG.md#d19)). The UI confirms when the estimate is
-  over `context.import.confirm_usd` (default $0.50) or has no rate.
-  `codesmith context import` needs `--yes` above it.
+  ([D19](../../DECISIONLOG.md#d19)), or "no rate known". **It is always
+  confirmed before the request is sent,** whatever the amount; there is no
+  threshold setting. In the UI and on a phone that's a confirm step after
+  the preview. `codesmith context import` asks in the terminal; without one
+  (a script, CI) it refuses unless `--yes` is given, the only way to skip
+  the confirmation, and it still prints the estimate.
 - **Its usage is recorded** as a `Step` record, so `codesmith stats` and
   the session's usage count it.
 - **The summary request sends no tools,** and only the template-shaped
@@ -532,7 +538,8 @@ model switch to a smaller window is handled by compaction as usual.
   approvals are ([D12](../../DECISIONLOG.md#d12)). `safe_saves` already
   refuses saving the home folder itself; every store root is below it.
 - **Secret guards still apply** ([D10](../../DECISIONLOG.md#d10)). Readers
-  never open a tool's credential files, and three more join the guards:
+  never open a tool's credential files, and three more join the guards
+  ([decision 11](#decisions-2026-11-29)):
   `~/.codex/auth.json` (under `$CODEX_HOME` too), OpenCode's `auth.json`
   in its data folder, and `~/.pi/agent/auth.json`. (Claude Code's
   `.credentials.json` is already guarded.)
@@ -577,7 +584,8 @@ Record::Import {
 - **Phones** ([remote access](remote.md)) get it as a new item type in the
   message list; a client that doesn't know the type skips it, as the
   protocol already allows. The app team's shared fixture gets a case
-  ([D31](../../DECISIONLOG.md#d31)).
+  ([D31](../../DECISIONLOG.md#d31)). Phones can also start imports and
+  exports: [remote access](#remote-access).
 
 ## Export
 
@@ -598,7 +606,9 @@ to open it there.
   calls flattened to text as an import does. Writing real tool calls would
   name CodeSmith's tools, which the other tool doesn't have, and would
   break its replay.
-- **Never overwrites:** a native export is a new session with a new id.
+- **Never overwrites:** a native export is always a new session with a new
+  id, written behind the `external_directory` write ask
+  ([decision 9](#decisions-2026-11-29)).
 - **Portable JSON** is the normalised form, versioned:
   `{"format":"codesmith-context","version":1,"source":{…},"messages":[{"role","text","time"}]}`.
   The CodeSmith store reads it back, so any tool's exporter can target it.
@@ -620,10 +630,13 @@ codesmith context export [SESSION] --to codesmith|claude-code|codex|opencode|pi|
 ```
 
 - **`import` makes a new session** in this folder and prints its id,
-  unless `--session` names one. `--dry-run` prints exactly what would be
+  unless `--session` names one: outside the UI there's no current session
+  to add to. `--dry-run` prints exactly what would be
   imported, without a model call or a write.
 - **`STORE:SESSION`** takes a store id and a session id or a unique prefix;
   `STORE:latest` is the newest session for this folder.
+- **`--yes`** skips the summary's cost confirmation (and only that); see
+  [summary](#summary).
 - **Permission prompts** come through the terminal, or the ask channel
   ([D17](../../DECISIONLOG.md#d17)) when `CODESMITH_ASK` is set. With
   neither, a store read needs a configured allow rule and is otherwise
@@ -634,12 +647,32 @@ codesmith context export [SESSION] --to codesmith|claude-code|codex|opencode|pi|
 
 ## Remote access
 
-A paired phone can run slash commands today
-([remote design](remote.md#decisions), decision 7). **Recommended: not
-these two, for now.** A phone gets `403 forbidden_scope` for
-`/context-import` and `/context-export`, as for `fork`. Both read or write
-folders outside the project, and the preview and the store prompt belong
-at the machine. Seeing an imported block on the phone is fine.
+A paired phone with a **control** grant can import and export
+([decision 8](#decisions-2026-11-29)). A **watch** grant can't: it gets
+`403 forbidden_scope`, as for every control action.
+
+- **Same checks as at the machine.** Reading or writing another tool's
+  folder still asks; the `external_directory` request reaches the phone as
+  any other permission request does, answerable once or for the session
+  (only "always" stays at the terminal, [remote design](remote.md#decisions),
+  decision 7). The cost confirmation reaches it as a question.
+- **Now (M1's slash commands):** `/context-import STORE:SESSION [--mode …]
+  [--turns N]` and `/context-export --to TARGET` with arguments, as typed in
+  the CLI. `STORE:latest` covers the common case without a picker.
+- **Later remote phase: the picker as routes,** all control-only and
+  following `serve`'s payloads:
+  - `GET /v1/context/stores`: the stores found, with session counts. No
+    store is read until its permission is granted;
+  - `GET /v1/context/stores/{store}/sessions?search=&all=`: `SessionRef`s
+    (title, folder, dates, size), for this session's folder first;
+  - `GET /v1/context/stores/{store}/sessions/{id}/preview`: the redacted
+    preview and each mode's estimate;
+  - `POST /v1/sessions/{id}/context-import` `{store, session, mode, turns,
+    images, from_start}` and `POST /v1/sessions/{id}/context-export` `{to,
+    summary}`: 202, then the usual events.
+
+  These go into the protocol notes ([`remote-protocol.md`](../remote-protocol.md))
+  when that phase is planned.
 
 ## Tiers 3 to 6
 
@@ -662,7 +695,7 @@ before its reader is built.
 | Zed | `threads/threads.db` in Zed's data folder: SQLite, JSON compressed with zstd | medium | the JSON schema version |
 | ChatGPT export | a `.zip` you download: `conversations.json`, each with `title` and a `mapping` tree of nodes (`message.author.role`, `content.parts`), current node `current_node` | high | attachments; tool messages from newer features |
 | Claude.ai export | a `.zip`: `conversations.json`, each with `uuid`, `name`, `chat_messages` (`sender` `human`/`assistant`, `text`, `content[]`, `attachments`, `files`) | medium-high | content block kinds; project files |
-| Custom (tier 6) | a store in the global config: `"context": {"stores": {"name": {"path": "~/x/**/*.jsonl", "format": "jsonl", "role": "/role", "text": "/content", "cwd": "/cwd", "title": "/title"}}}`, JSON pointers per field, roles mapped by a table | n/a: ours | whether pointers are enough or it needs a small filter language |
+| Custom (tier 6) | a store in the global config: `"context": {"stores": {"name": {"path": "~/x/**/*.jsonl", "format": "jsonl", "role": "/role", "text": "/content", "cwd": "/cwd", "title": "/title"}}}`, JSON pointers per field, roles mapped by a table | n/a: ours | decided: pointers and a role table only, nothing that runs code |
 
 - **App exports (tier 5) have no folder.** They're listed only by
   `codesmith context import --file EXPORT.zip`, or a path typed in the
@@ -689,8 +722,9 @@ Each step is one pull request with its tests and docs.
 5. **Codex CLI** reader and export.
 6. **OpenCode** reader (database, then legacy files) and export.
 7. **Pi** reader and export.
-8. **Remote:** the `import` item in the protocol and the fixture; phones
-   refused for both commands (the refusal lands in step 3).
+8. **Remote:** the `import` item in the protocol and the fixture; the
+   slash commands with arguments from a control device (watch refused).
+   The picker routes come in a later remote phase.
 9. Tiers 3 to 6, one or two stores per pull request, each after checking
    its format against a current release.
 
@@ -728,7 +762,9 @@ a path outside it.
 - **Permissions:** the store ask comes before any read; a reject reads
   nothing; a `read` deny on one file skips it; "always" saves the root for
   this folder only; secret-guarded files never opened; headless with no
-  rule refuses; a phone gets 403.
+  rule refuses; a control phone's command reaches the phone's permission
+  and cost prompts, and a reject there reads nothing; a watch phone gets
+  403; the cost confirmation is always asked, and only `--yes` skips it.
 - **Bounded property tests,** hand-rolled as `per_repo.rs` does (no new
   dependency): for random records built from each format's grammar, and
   for random bytes, every reader returns or errors, never panics, stays
@@ -744,37 +780,34 @@ a path outside it.
   fixture in each mode against the scripted model server, then a prompt,
   checking the request.
 
-## Open questions
+## Decisions (2026-11-29)
 
-1. **Where the UI puts an import when the session already has messages.**
-   Recommended: ask, defaulting to this session; the CLI makes a new
-   session unless `--session` is given.
-2. **Pattern redaction for the existing `/export` and `session export`.**
-   Recommended: yes, the same detector everywhere, said in the changelog.
-3. **Which model writes the summary.** Recommended: the session's current
-   model, as compaction does; `--model` for one import. (`small_model` is
-   cheaper but often too small for a long session.)
-4. **Summary mode and the tool's own compaction.** A Claude Code or Pi
-   session that was compacted still holds every message. Recommended: start
-   from the tool's latest summary and what follows (cheaper, and what that
-   tool itself would resume from); `--from-start` reads everything.
-5. **Images in last-N and full.** Recommended: named only by default;
-   `--images` sends them within the limits.
-6. **Default N for last-N.** Recommended: 10 turns.
-7. **Confirm threshold for a summary's cost.** Recommended: confirm above
-   $0.50 estimated, or when there's no rate; configurable as
-   `context.import.confirm_usd`.
-8. **Phones.** Recommended: refused for both commands for now; revisit
-   with remote access's later phases.
-9. **Native export to Claude Code and Codex** writes into their folders.
-   Recommended: yes, behind the `external_directory` write ask, always a
-   new session, never touching existing files.
-10. **Custom stores (tier 6): JSON pointers or a filter language.**
-    Recommended: JSON pointers and a role table first; nothing that runs
-    code.
-11. **Guarding other tools' credential files** (Codex, OpenCode and Pi
-    `auth.json`) as secret guards. Recommended: yes, in step 3, since
-    CodeSmith starts reading next to them.
+Ray's answers to the plan's questions.
+
+1. **An import goes into the current session,** always, without asking,
+   even when it has messages. The CLI has no current session, so it makes
+   a new one unless `--session` is given.
+2. **Pattern redaction everywhere:** the same detector for `/export`,
+   `session export` and `/context-export`, noted in the changelog when
+   built.
+3. **The summary is written by the session's current model;** `--model`
+   overrides it for one import.
+4. **A compacted session is read from the tool's latest summary** and
+   what follows; `--from-start` reads everything.
+5. **Images are named only;** `--images` sends them, within the limits.
+6. **Last N defaults to 10 turns.**
+7. **A summary's estimated cost is always confirmed** before it runs, with
+   no threshold. `--yes` is the explicit way to skip it headlessly.
+8. **Phones may import and export with a control grant,** not with a
+   watch grant. Reading or writing other tools' folders still asks, and
+   the ask reaches the phone. Slash commands with arguments now; picker
+   routes in a later remote phase.
+9. **Native export into Claude Code's and Codex's folders:** yes, behind
+   the write ask, always a new session.
+10. **Custom stores** are JSON pointers and a role table; nothing that
+    runs code.
+11. **Codex's, OpenCode's and Pi's `auth.json`** become secret-guarded
+    files.
 
 ## Sources
 
