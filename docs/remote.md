@@ -203,7 +203,12 @@ watch-only grant. In a session that's open somewhere, the phone can:
   that can't see images is told so. The terminal shows it as
   `[Photo <name>, <width>×<height>]` under the phone's text, an editor
   over ACP as an image in the prompt, and `codesmith serve`'s clients in
-  the stored message.
+  the stored message. A message can be photos alone, with no text: nothing
+  is written in for it.
+- **Load a session light.** The app can open a session with its images
+  described (type, size, name) instead of carried, and fetch each one
+  when it shows it: photos, images pasted at the terminal, and tools'
+  images alike.
 - **Undo and redo the latest turn,** as `/undo` and `/redo` do, while the
   session is idle. The terminal says the phone did it. An editor's session
   (ACP) is undone in the editor, not from a phone.

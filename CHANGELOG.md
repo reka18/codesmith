@@ -7,6 +7,23 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **Remote access: no watch-only grant.** A paired phone controls the
+  sessions it's granted. The pairing prompt is `[y] yes  [a] all sessions
+  on this machine  [n] no`, and `w` refuses. `codesmith remote pair
+  --watch` and `/mobile watch` say they're gone, and no route answers 403
+  `forbidden_scope`. A `watch` grant a development build left in remote.db
+  is deleted when it opens, with a `grant_removed` audit entry, never turned
+  into control. `scope` stays in the protocol, always `control`.
+  ([D62](DECISIONLOG.md#d62))
+- **A phone can send photos without text, and load sessions light.** A
+  message from a paired phone can be photos alone; nothing is written in
+  for the missing text. The app can open a session with `?media=meta` to
+  get its images described instead of carried, then fetch each one with
+  `GET /v1/sessions/{id}/media/{ref}`, for photos, images pasted at the
+  terminal and tools' images alike. A request the machine refuses before
+  reading its body (413, 429) is answered in full, then its stream is
+  stopped (`STOP_SENDING` code 0), never reset. See
+  [the protocol](docs/remote-protocol.md#light-loading). ([D61](DECISIONLOG.md#d61))
 - **A paired phone can undo and redo a turn, see a session's changes and
   handle its running commands.** With control, it undoes or redoes the
   latest turn as `/undo` and `/redo` do (not in an editor's session),
@@ -35,15 +52,6 @@ All notable changes to CodeSmith are listed here. Versions follow
   nowhere and connect nowhere, in case a bug in the JavaScript engine ever
   let a program out. See [docs/sandbox.md](docs/sandbox.md#code-mode).
   ([D54](DECISIONLOG.md#d54))
-
-- **Remote access: no watch-only grant.** A paired phone controls the
-  sessions it's granted. The pairing prompt is `[y] yes  [a] all sessions
-  on this machine  [n] no`, and `w` refuses. `codesmith remote pair
-  --watch` and `/mobile watch` say they're gone, and no route answers 403
-  `forbidden_scope`. A `watch` grant a development build left in remote.db
-  is deleted when it opens, with a `grant_removed` audit entry, never turned
-  into control. `scope` stays in the protocol, always `control`.
-  ([D62](DECISIONLOG.md#d62))
 - **Photos from a paired phone.** A phone with control of a session can
   send up to three JPEG or PNG photos (5 MiB each) with a message. The
   machine removes their location and other metadata, turns them upright,

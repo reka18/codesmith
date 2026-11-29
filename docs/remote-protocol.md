@@ -64,7 +64,28 @@ then both sides finish the stream. The connection is the authentication:
 - a request must arrive within 10 seconds of the stream opening (30 on
   `codesmith/remote/1`, and 120 for a photo's upload).
 
-Responses are `application/json` with a `Content-Length`.
+Responses are `application/json` with a `Content-Length`, except an event
+stream ([Events](#events)) and a media item's bytes ([Light
+loading](#light-loading)).
+
+**An answer before the body.** The machine can refuse a request from its
+head alone, before reading its body: 413 `too_large` from its
+`Content-Length`, 429 `too_many_uploads` from the device's quota, 400 for
+a bad head. It doesn't read the rest of the body, nor read and discard
+it. It sends the whole answer, finishes its side of the stream, waits
+until the device has acknowledged the answer, and then stops the request
+stream: QUIC `STOP_SENDING` with application error code 0. It never
+resets the answer's side. So:
+
+- a client that writes the body while it reads gets the whole answer, then
+  its write fails with "stopped, code 0";
+- a client that writes the whole body before reading may find its write
+  blocked (the machine gives no more flow-control credit for a body it
+  won't read) until the `STOP_SENDING` comes, then failing with code 0.
+  The answer is already there to read.
+
+Either way, when writing the body fails because the stream was stopped,
+read the answer and act on its status: it's complete, never cut short.
 
 ## Errors
 
@@ -80,7 +101,7 @@ Every error body is:
 | `not_found` | 404 | No such route, or a session the device has no grant for (never 403, so a device can't probe which sessions exist). |
 | `pairing_refused` | 403 | The terminal refused the pairing, or didn't answer in time. |
 | `code_expired` | 410 | The pairing code is wrong, already used, or expired. |
-| `too_large` | 413 | The request is too large, or a photo is over its size or dimensions. |
+| `too_large` | 413 | The request is too large, or a photo is over its size or dimensions, or a media item is over the most the machine sends (20 MiB). |
 | `unsupported_type` | 415 | A photo that isn't a JPEG or PNG, or that doesn't decode as one. |
 | `rate_limited` | 429 | Too many bad claims from this device key. |
 | `too_many_uploads` | 429 | The device has as many photos waiting, or uploading, as it may. |
@@ -221,6 +242,7 @@ answers 404 `not_found` on every route, and the lists leave it out.
 | `GET /v1/events` | The events of every session the device has grants for. |
 | `GET /v1/sessions/{id}/config` | Its agent, model and effort, and the choices. |
 | `GET /v1/sessions/{id}/commands` | The slash commands a device may run in it. |
+| `GET /v1/sessions/{id}/media/{ref}` | One image or file of its history, as its bytes ([Light loading](#light-loading)). |
 
 The routes that drive a session are in [Control](#control). A device with
 a grant on the session may use all of them: every grant is control.
@@ -229,7 +251,7 @@ a grant on the session may use all of them: every grant is control.
 
 ```json
 {"id": "<node id>", "name": "Rays-Mac-mini", "version": "0.8.0", "protocol": 1,
- "features": ["watch", "control", "session_reply", "attachments", "undo", "diff", "jobs", "read_state"]}
+ "features": ["watch", "control", "session_reply", "attachments", "undo", "diff", "jobs", "read_state", "media_meta"]}
 ```
 
 `features` lists what this machine supports; a client hides what isn't
@@ -245,6 +267,7 @@ listed:
 | `diff` | The changes a session's turns made ([Changes](#changes)). |
 | `jobs` | The session's running commands and their output ([Running commands](#running-commands)). |
 | `read_state` | What the device has read, kept on the machine ([Read state](#read-state)). |
+| `media_meta` | `?media=meta` on the snapshot and messages routes, and the media route ([Light loading](#light-loading)). |
 
 Features name what the machine supports, not what a grant allows: a
 device with a grant may use every one listed. Later ones include `terminal`
@@ -282,7 +305,7 @@ has the held sessions and the 200 most recently changed closed ones.
 | `epoch` | Random per process holding the session; `closed` for a closed one. |
 | `events_seq` | The last event seq whose effect is in this snapshot. 0 before any event. |
 | `turn` | `null` while idle; `{id, start_seq}` while a turn runs. |
-| `messages` | The stored history, in serve's record format: a role, then parts with a type and data (text as a string or `{text}`; `tool_call {id, name, input}`; `tool_result {id, name, content, is_error}`). A user's message with text also has `text`: the prompt exactly as typed, as its `user_message` had it. Show that rather than its text parts. Messages stored before CodeSmith kept the typed prompt have their stored text there instead. A prompt and tool results never share a message: a step's tool results come in a user message of their own, with no `text`. |
+| `messages` | The stored history, in serve's record format: a role, then parts with a type and data (text as a string or `{text}`; `tool_call {id, name, input}`; `tool_result {id, name, content, is_error}`). A user's message with text or media also has `text`: the prompt exactly as typed, as its `user_message` had it, and `""` for photos sent without text. Show that rather than its text parts. Messages stored before CodeSmith kept the typed prompt have their stored text there instead. A prompt and tool results never share a message: a step's tool results come in a user message of their own, with no `text`. |
 | `seqs` | Each message's record seq (`null` for a summary checkpoint). |
 | `effort` | The reasoning effort, when one was set. |
 | `last_seq` | As in the list: the newest stored record's seq, `null` with none. |
@@ -301,6 +324,59 @@ only with `partial` there.
 `limit` messages (50 by default, at most 500) whose record seq is below
 `before`, oldest first: `{"messages": [...], "seqs": [...], "more": true}`.
 `more` says whether older ones remain.
+
+### Light loading
+
+A snapshot carries every image of the history as base64: photos from a
+phone, images pasted at the terminal, a tool's images (`read` on a
+screenshot, say). With `?media=meta` on `GET /v1/sessions/{id}` or `GET
+/v1/sessions/{id}/messages` (with the other parameters, in any order),
+each of them comes without its data instead, and the app fetches the ones
+it shows. Without `media` nothing changes; any other value is 400
+`bad_request`.
+
+A media part's `data`, and each item of a `tool_result`'s `media` (and a
+hosted tool's `result.media`), is then:
+
+```json
+{"type": "image/jpeg", "name": "IMG_0042.jpg", "bytes": 1803344,
+ "width": 4032, "height": 3024, "ref": "41/1"}
+```
+
+| Field | |
+|---|---|
+| `type` | Its media type, as stored: `image/png`, `image/jpeg`, `application/pdf`, … Always there. |
+| `name` | Its file name, when it has one. |
+| `bytes` | Its size, when the machine has its bytes. |
+| `width`, `height` | An image's size in pixels, read from its header, when the header shows it. |
+| `ref` | Where the history has it, to fetch it with. |
+| `url` | Instead of `ref`, for media the provider fetches from a URL itself. The machine never fetches it. |
+
+`ref` is `<seq>/<part>`: the message's record seq (as `seqs` has it) and
+the part's index in `parts`. An item of a tool's result is
+`<seq>/<part>/<n>`, its index in that part's `media`. A message's record
+seq never changes, so a `ref` is good for as long as the message is in
+the history: an undo that hides the message makes it 404. A message whose
+seq is `null` (a summary checkpoint) has no `ref`s. An image whose stored
+bytes are gone is the note a full snapshot has in its place (`[media
+unavailable: …]`), there too.
+
+```
+GET /v1/sessions/{id}/media/{ref}
+```
+
+answers 200 with the item's bytes: `content-type` its type (a stored type
+that isn't a plain `type/subtype` is sent as `application/octet-stream`),
+`content-length`, `x-content-type-options: nosniff` and `cache-control:
+private`. A grant on the session is enough to fetch. A session the
+device has no grant for is 404, as everywhere. So is a `ref` that names no message
+in this session's history, a part past the message's, a part that isn't
+media (text, a tool call, a tool's result without `/<n>`), an item past
+the result's, media fetched from a URL, and anything but plain decimal
+numbers (`01` and `+1` aren't `1`). An item over 20 MiB is 413
+`too_large`. The machine sends four items at once at most; more wait their
+turn. One that takes longer than 120 seconds to send has its stream
+reset, so a cut body is never taken for a whole one.
 
 ## Events
 
@@ -492,7 +568,7 @@ POST /v1/sessions/{id}/messages
 
 | Field | |
 |---|---|
-| `text` | Required, not blank, at most 64 KiB (the body limit). |
+| `text` | Required, not blank, at most 64 KiB (the body limit), unless `attachments` has a photo: then it may be left out, empty or blank, and goes as `""`. |
 | `client_id` | Optional, 1 to 64 of `A-Z a-z 0-9 - _ .`: echoed in the turn's `user_message`, so the app can match its own prompt. |
 | `attachments` | Optional: up to 3 photos uploaded first, as `[{"id": "att_…"}]` ([Sending photos](#sending-photos)). |
 
@@ -501,7 +577,7 @@ The answer comes at once, before the model is asked anything:
 | Status | |
 |---|---|
 | 202 | `{"turn": "trn_9c0e5f7a1b2c3d4e_7"}`: the turn started. Its events follow on the session's stream, starting with `turn_start` (`origin: {"kind": "device", "name": "<the device's name>"}`) and `user_message` (the text exactly as sent). |
-| 400 `bad_request` | No text, a blank one, a bad `client_id`, or `attachments` that aren't a list of up to 3 different ids, or sent with a command that takes no images. |
+| 400 `bad_request` | No text and no photos, a blank text without photos, a `text` that isn't a string, a bad `client_id`, or `attachments` that aren't a list of up to 3 different ids, or sent with a command that takes no images. |
 | 404 `not_found` | An attachment id that isn't this device's upload in this session (or it expired, or was sent already). |
 | 409 `busy` | A turn is running, or the last one is still stopping, or a photo is going with another message right now. Nothing is queued: send it again when `session_status {busy: false}` comes. |
 | 409 `closed` | No process holds the session. |
@@ -559,8 +635,10 @@ and `\` are removed and it's cut to 128 characters; without one it's
 | 429 `too_many_uploads` | The device already has 10 photos waiting (or 50 MiB of them), or 3 uploading at once, or the machine has 256 MiB waiting from all devices. Send or delete some first. |
 
 A 413 or 429 can come before the body has been sent: the machine doesn't
-read a body it won't keep. A client reads the answer even when writing
-the body fails.
+read a body it won't keep. It answers, then stops the request stream
+with `STOP_SENDING` code 0, never resetting the answer: see [An answer
+before the body](#requests). A client reads the answer when writing the
+body fails.
 
 **What the machine keeps.** It decodes the whole image before it answers,
 and keeps a cleaned copy: its EXIF (with any location), XMP, comments and
@@ -586,8 +664,21 @@ POST /v1/sessions/{id}/messages
 {"text": "what's wrong with this screen?", "attachments": [{"id": "att_…"}]}
 ```
 
-`text` is still required. The photos go after the text, in the order
-given. A slash command takes them when its prompt does (a custom command,
+The photos go after the text, in the order given. `text` may be left out
+when there are photos:
+
+```
+POST /v1/sessions/{id}/messages
+{"attachments": [{"id": "att_…"}]}
+```
+
+Nothing is made up for it: the `user_message` has `"text": ""`, the
+stored message has the photos and no text part, the snapshot's message
+has `"text": ""`, and the terminal shows `📱 From <device name>` with the
+photos under it. The session's title waits for a message with text. A
+provider that refuses a message without text would get the least it needs
+when the request is made, never in the history; none of CodeSmith's do
+today. A slash command is text, so it still needs its `/name`. A slash command takes them when its prompt does (a custom command,
 an MCP prompt); `/compact` and the native commands take none, so a
 message naming one with photos is 400. Each id must be this device's, in
 this session, and not expired or sent (404 otherwise).
@@ -607,7 +698,8 @@ The turn's `user_message` lists them, without their data:
 
 The stored history, in a snapshot, has the images as the model was sent
 them (`media` parts with their base64), as it has for images pasted at
-the terminal.
+the terminal. With `?media=meta` it has each one's description and `ref`
+instead ([Light loading](#light-loading)).
 
 ### Aborting
 

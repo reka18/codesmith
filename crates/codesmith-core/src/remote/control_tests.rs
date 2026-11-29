@@ -443,10 +443,10 @@ async fn bad_bodies_are_refused() {
             m,
             json!({"text": "x", "attachments": [{"id": "att_00000000000000000000000000000000"}, {"id": "att_11111111111111111111111111111111"}, {"id": "att_22222222222222222222222222222222"}, {"id": "att_33333333333333333333333333333333"}]}),
         ),
-        (
-            m,
-            json!({"attachments": [{"id": "att_00000000000000000000000000000000"}]}),
-        ),
+        // Photos without text are taken now (D61): no text and no photos
+        // isn't.
+        (m, json!({"attachments": []})),
+        (m, json!({"text": null})),
         (m, json!({"text": "x", "client_id": ""})),
         (m, json!({"text": "x", "client_id": "a b"})),
         (m, json!({"text": "x", "client_id": "x".repeat(65)})),
@@ -828,6 +828,10 @@ async fn watch_grants_from_an_older_build_are_gone_and_give_404() {
         ("GET", "/v1/sessions/ses_a", Value::Null),
         ("GET", "/v1/sessions/ses_a/events", Value::Null),
         ("GET", "/v1/sessions/ses_a/config", Value::Null),
+        // Light loading (D61) is behind the same check.
+        ("GET", "/v1/sessions/ses_a?media=meta", Value::Null),
+        ("GET", "/v1/sessions/ses_a/messages?media=meta", Value::Null),
+        ("GET", "/v1/sessions/ses_a/media/1/0", Value::Null),
         ("POST", "/v1/sessions/ses_a/messages", json!({"text": "x"})),
         ("POST", "/v1/sessions/ses_a/abort", Value::Null),
         ("PUT", "/v1/sessions/ses_a/config", json!({"agent": "plan"})),

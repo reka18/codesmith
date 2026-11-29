@@ -27,6 +27,8 @@ mod parity_tests;
 mod parity_ws;
 pub mod partial_json;
 #[cfg(test)]
+mod photo_only_tests;
+#[cfg(test)]
 mod replay_tests;
 mod responses;
 mod schema;
