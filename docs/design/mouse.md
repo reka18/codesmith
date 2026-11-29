@@ -37,11 +37,11 @@ it itself. Every key stays: the mouse adds a way in.
 - **`tui.mouse`** (default `true`): `false` never turns on reporting, and
   everything works as it does today. The first start with the mouse on
   shows a toast once: "The mouse is on. Shift-drag selects natively;
-  /mouse or ctrl+x shift+m turns it off." (Remembered in `tui-state.json`.)
+  /mouse turns it off." (Remembered in `tui-state.json`.)
 - **`/mouse`** turns reporting off or on for this run, with a toast. It's
-  also the keymap command `tui.mouse.toggle`, on **Ctrl+X Shift+M** by
-  default. Ray asked for Ctrl+X m, but that's the model picker
-  (`model.list`); Shift+M is the nearest free leader key.
+  also the keymap command `tui.mouse.toggle`, with **no default key**
+  (Ctrl+X m stays the model picker); bind one in `tui.keybinds` if you
+  want it.
 - **The modes:** CodeSmith writes its own sequences, not crossterm's
   `EnableMouseCapture`, which also asks for the old urxvt encoding
   (`?1015`):
@@ -318,7 +318,7 @@ table moves to the user docs with what was found.
 - Hover, selection and the transcript cursor don't rely on colour alone:
   `NO_COLOR` and the light themes use reverse video.
 - Nothing animates for the mouse.
-- `tui.mouse: false`, `/mouse` or Ctrl+X Shift+M gives back the
+- `tui.mouse: false`, `/mouse` or a key bound to `tui.mouse.toggle` gives back the
   terminal's own selection, for anyone whose tools (a screen reader's
   review cursor, a magnifier's tracking, dictation's clicking) expect it.
 
@@ -338,7 +338,7 @@ table moves to the user docs with what was found.
 - **Modes:** the e2e UI test (`tests/e2e/tui.rs`, `script(1)` and a
   `vt100` screen) checks the screen's mouse mode and encoding:
   - on at start with `?1003`; `?1002` only with `tui.hover: false`;
-  - off with `tui.mouse: false`, after `/mouse` and Ctrl+X Shift+M, while
+  - off with `tui.mouse: false`, after `/mouse` and a bound `tui.mouse.toggle`, while
     `$EDITOR` runs (an `EDITOR` script that waits for a file), after exit,
     and after a panic;
   - off during the pairing dialog;
@@ -437,7 +437,7 @@ table moves to the user docs with what was found.
 Each is one pull request, and the UI works fully at each step.
 
 1. **Reporting and the wheel.** `tui.mouse`, `tui.hover`, `/mouse` and
-   Ctrl+X Shift+M, the first-start toast, `term::Modes` on every path and
+   `tui.mouse.toggle` (unbound), the first-start toast, `term::Modes` on every path and
    the panic hook, mouse events through the input thread, wheel scrolling
    everywhere above, and the docs. Checking the terminal table by hand.
 2. **Clicks and hover.** The hit map recorded while drawing, every target
@@ -474,7 +474,6 @@ Ray's answers to the open questions:
    guard.
 8. **The 300 ms prompt guard applies always,** to keys and clicks, phone
    or not.
-9. **`tui.mouse.toggle` gets a default key.** Ray asked for Ctrl+X m,
-   which is already the model picker (`model.list`), so this design uses
-   the nearest free one, **Ctrl+X Shift+M**, unless he'd rather move the
-   model picker.
+9. **`tui.mouse.toggle` has no default key.** Ctrl+X m stays the model
+   picker (`model.list`). The mouse is switched with `/mouse`, or with a
+   key you bind to the command.

@@ -300,7 +300,7 @@ Every key stays. Design, awaiting approval before code:
   - middle-click does nothing;
   - every permission option is clickable, under the 300 ms prompt guard,
     which applies always, phone or not;
-  - `tui.mouse.toggle` is on Ctrl+X Shift+M (Ctrl+X m is the model
+  - `tui.mouse.toggle` has no default key (Ctrl+X m stays the model
     picker).
 
 - **Why:** you should be able to click things and still select text.
