@@ -367,5 +367,11 @@ Requirements S17–S26.
 Import another tool's session, from CodeSmith, Claude Code, Codex, OpenCode,
 Pi and others in a set order, as a summary by default. Export a CodeSmith
 session for another tool too.
+- Imported text is untrusted data, never instructions, and is redacted.
+- Reading another tool's store asks as any read outside the project does.
+- Another tool's settings and permissions are never imported.
+
+Design (a plan, not yet approved):
+[`docs/design/context-import.md`](docs/design/context-import.md).
 
 - **Why:** moving between tools shouldn't mean losing the conversation.
