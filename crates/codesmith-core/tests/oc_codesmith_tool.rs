@@ -100,7 +100,9 @@ async fn oc_codesmith_lists_image_models_through_the_models_type_filter() {
 }
 
 fn git(dir: &Path, args: &[&str]) {
+    // A fixture repository: never signed, whatever the machine's git says.
     let out = Command::new("git")
+        .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
         .args(args)
         .current_dir(dir)
         .output()

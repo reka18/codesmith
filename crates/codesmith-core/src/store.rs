@@ -108,9 +108,33 @@ pub enum Record {
         seq: i64,
         metadata: serde_json::Value,
     },
+    /// The prompt exactly as the user typed it, for the message at `seq`,
+    /// when that message's text differs (a skill, a command's template or
+    /// a mentioned file joined in). Shown to phones (remote access); never
+    /// sent to the model.
+    Typed {
+        seq: i64,
+        text: String,
+    },
     /// A record kind from a newer CodeSmith; ignored.
     #[serde(other)]
     Unknown,
+}
+
+/// A message's text as stored: its text parts, joined by blank lines,
+/// without the engine's own (a mentioned skill's content, which views
+/// leave out too).
+pub fn stored_text(m: &Message) -> String {
+    m.parts
+        .iter()
+        .filter_map(|p| match p {
+            codesmith_ai::Part::Text(t) if !crate::runner::is_engine_message(t.as_str()) => {
+                Some(t.as_str())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// The most text (before and after together) a [`Record::Change`] keeps.

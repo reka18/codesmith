@@ -339,6 +339,9 @@ pub struct Session {
     /// Metadata plugins' prompt hooks kept with messages, by sequence
     /// number (see [`crate::plugin::Prompt`]).
     metadata: std::collections::HashMap<i64, serde_json::Value>,
+    /// The next prompt as the user typed it, when its owner says (see
+    /// [`Session::set_typed`]).
+    typed: Option<String>,
     /// The model spec the history last ran with (its latest step's), to
     /// tell a variant switch since then: see [`Session::effort_switch`].
     ran_with: Option<String>,
@@ -806,6 +809,7 @@ impl Session {
             messages,
             seqs,
             metadata,
+            typed: None,
             ran_with,
             usage,
             unbilled,
@@ -1453,6 +1457,16 @@ impl Session {
 
     pub fn seqs(&self) -> &[Option<i64>] {
         &self.seqs
+    }
+
+    /// The newest record this session has in its store (0 with none):
+    /// its stored history up to here is what a remote snapshot shows.
+    pub fn stored_seq(&self) -> i64 {
+        self.store
+            .as_ref()
+            .filter(|_| self.stored)
+            .and_then(|st| st.last_seq(&self.id).ok())
+            .unwrap_or(0)
     }
 
     /// Give the session another id (a host that names its sessions itself
@@ -2105,6 +2119,15 @@ impl Session {
         t
     }
 
+    /// The next prompt as its user typed it (the terminal's prompt, a
+    /// client's or a phone's), when what the turn sends differs: the
+    /// mentioned files, skills or command template joined in. Kept with
+    /// the stored message for the phones (see [`Record::Typed`]); the next
+    /// turn uses it, whether or not it sends a prompt.
+    pub fn set_typed(&mut self, text: &str) {
+        self.typed = Some(text.to_string());
+    }
+
     /// One user turn: runs steps until the model answers without tool calls.
     ///
     /// Boxed with an explicit `Send` bound: a subagent's turn runs inside its
@@ -2191,6 +2214,8 @@ impl Session {
         attached: Vec<Part>,
         sink: &mut dyn Sink,
     ) -> Result<()> {
+        // Only this turn's prompt was typed so.
+        let as_typed = self.typed.take();
         let _lease = self.take_turn(sink).await?;
         self.take_interrupted()?;
         let plugins = crate::plugin::active();
@@ -2304,6 +2329,7 @@ impl Session {
             parts: skills.into_iter().map(Part::text).chain(typed).collect(),
         };
         user.parts.extend(attached);
+        let as_typed = as_typed.filter(|t| *t != crate::store::stored_text(&user));
         self.push(user)?;
         if let (Some(metadata), Some(Some(seq))) = (prompt_metadata, self.seqs.last().copied()) {
             self.record(&Record::Metadata {
@@ -2311,6 +2337,9 @@ impl Session {
                 metadata: metadata.clone(),
             })?;
             self.metadata.insert(seq, metadata);
+        }
+        if let (Some(text), Some(Some(seq))) = (as_typed, self.seqs.last().copied()) {
+            self.record(&Record::Typed { seq, text })?;
         }
         plugins.event(
             &self.loaded.config,
@@ -3394,6 +3423,8 @@ impl Session {
         media: Vec<codesmith_ai::Media>,
         sink: &mut dyn Sink,
     ) -> Result<()> {
+        // Its prompt, if it sends one here, was typed as `shown`.
+        self.typed = Some(shown.to_string());
         if let Some(name) = &c.plugin {
             let plugins = crate::plugin::active();
             let found = plugins
