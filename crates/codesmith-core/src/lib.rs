@@ -15,6 +15,7 @@ pub mod codemode_catalog;
 pub mod command;
 pub mod compaction;
 pub mod config;
+pub mod context;
 #[cfg(unix)]
 pub mod daemon;
 pub mod events;

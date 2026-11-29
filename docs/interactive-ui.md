@@ -524,10 +524,17 @@ roles, ids, tool names, model and agent, times and token counts) and
 replaces every text, tool input and output, reasoning, file change, path
 and title with a `[redacted:…]` marker; it still imports. Every form has the
 credentials CodeSmith holds (provider keys and tokens, their key variables'
-values, MCP headers and environment) replaced with `[redacted:credential]`.
-A secret CodeSmith does not know of, say one a command printed, is not
-recognized: use sanitized JSON, or leave tools out, for a transcript you
-share.
+values, MCP headers and environment) replaced with `[redacted:credential]`,
+and secret-shaped text replaced with `[redacted:secret]`: private key
+blocks, keys with a well-known prefix (`sk-`, `ghp_`, `glpat-`, `xoxb-`,
+`AKIA`, `AIza` and others), `Authorization: Bearer` and `Basic` values,
+JSON web tokens, and the values of `password=`, `token=`, `api_key=` and
+the like (in URLs, env lines and JSON). Media bytes and provider state are
+left alone. A secret that looks like ordinary text is not recognized: the
+patterns lower the risk, they don't remove it. Use sanitized JSON, or
+leave tools out, for a transcript you share. An
+[imported context](sessions.md#importing-context) block is shown in its
+place under **Imported context**.
 
 ## Shell commands
 

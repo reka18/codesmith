@@ -187,6 +187,12 @@ enum Command {
         #[command(subcommand)]
         what: SessionCmd,
     },
+    /// Import another session's conversation: list the context stores and
+    /// their sessions, preview one, import it.
+    Context {
+        #[command(subcommand)]
+        what: crate::contextctl::ContextCmd,
+    },
     /// List, edit or remove the approvals "always" answers saved.
     Permissions {
         #[command(subcommand)]
@@ -1542,6 +1548,7 @@ async fn run(cli: Cli) -> Result<()> {
             serve::run(st, &host, port).await
         }
         Some(Command::Session { what }) => session_cmd(cwd, what),
+        Some(Command::Context { what }) => crate::contextctl::run(cwd, what),
         Some(Command::Permissions { what }) => permissions_cmd(
             &cwd,
             what.unwrap_or(PermissionsCmd::List {

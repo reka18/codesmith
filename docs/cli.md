@@ -159,6 +159,21 @@ codesmith session migrate-media [ID]      # move inline media into the blob stor
 `messages`, `fork`, `diff`, `undo` and `redo` default to the latest session in this folder. See
 [sessions](sessions.md).
 
+## `codesmith context`
+
+```sh
+codesmith context stores [--json]                       # each context store: found or not, where it looked, session count
+codesmith context list [--store S] [--all] [--search TEXT] [--json]   # this folder's sessions first (--all: every folder's)
+codesmith context show STORE:SESSION [--turns N] [--json]             # the preview, redacted; or --file FILE
+codesmith context import STORE:SESSION [--mode last|full] [--turns N] [--session ID] [--dry-run]
+```
+
+`SESSION` is an id, a unique id prefix, or `latest` (the newest for this
+folder); `--file FILE` names a `codesmith session export` file instead.
+`import` makes a new session unless `--session` names one. The only store
+so far is `codesmith`; `--mode summary` isn't built yet. See
+[importing context](sessions.md#importing-context).
+
 ## `codesmith permissions`
 
 ```sh

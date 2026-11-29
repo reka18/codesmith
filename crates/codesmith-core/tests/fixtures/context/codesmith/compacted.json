@@ -1,0 +1,14 @@
+{
+  "info": {"id": "ses_fixture_compacted", "directory": "/work/app", "title": "Long session",
+           "agent": "build", "model": "fake/test-model", "parent_id": null,
+           "created": 1764000000000, "updated": 1764000900000, "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}},
+  "entries": [
+    {"seq": 1, "created": 1, "record": {"kind": "message", "message": {"role": "user", "parts": [{"type": "text", "data": "old prompt"}]}}},
+    {"seq": 2, "created": 2, "record": {"kind": "message", "message": {"role": "assistant", "parts": [{"type": "text", "data": "old answer"}]}}},
+    {"seq": 3, "created": 3, "record": {"kind": "message", "message": {"role": "user", "parts": [{"type": "text", "data": "kept prompt"}]}}},
+    {"seq": 4, "created": 4, "record": {"kind": "message", "message": {"role": "assistant", "parts": [{"type": "text", "data": "kept answer"}]}}},
+    {"seq": 5, "created": 5, "record": {"kind": "checkpoint", "summary": "## Objective\n- finish the login fix", "keep_from": 3}},
+    {"seq": 6, "created": 6, "record": {"kind": "message", "message": {"role": "user", "parts": [{"type": "text", "data": "new prompt"}]}}},
+    {"seq": 7, "created": 7, "record": {"kind": "message", "message": {"role": "assistant", "parts": [{"type": "text", "data": "new answer"}]}}}
+  ]
+}

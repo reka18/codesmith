@@ -1260,6 +1260,33 @@ impl Session {
         Ok(())
     }
 
+    /// Add imported context ([`Record::Import`], see [`crate::context`]) to
+    /// this session, whatever it holds already (decision 1 of the context
+    /// import design): recorded, and in the history as one user-role
+    /// message from now on. Nothing is sent until the next prompt. A turn
+    /// snapshot goes first, so undo removes the import alone. Call it
+    /// between turns.
+    pub fn import_context(&mut self, record: Record) -> Result<Option<i64>> {
+        let Record::Import { text, media, .. } = &record else {
+            return Err(anyhow!("not an import record"));
+        };
+        let message = store::import_message(text, media);
+        if self.parent.is_none()
+            && self.store.is_some()
+            && self.loaded.config.snapshots.unwrap_or(true)
+        {
+            if let Some(snaps) = Snapshots::for_project(&self.root) {
+                if let Ok(tree) = snaps.capture() {
+                    self.record(&Record::Snapshot { tree })?;
+                }
+            }
+        }
+        let seq = self.record(&record)?;
+        self.messages.push(message);
+        self.seqs.push(seq);
+        Ok(seq)
+    }
+
     /// Run `command` as the user (OpenCode's `Session.shell`, `!command` at
     /// the prompt): no permission check and no model call. When it ends, its
     /// notification joins the history for the model's next step (see

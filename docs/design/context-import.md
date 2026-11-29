@@ -1,7 +1,11 @@
 # Design: importing and exporting session context
 
-Status: **plan; Ray's answers to its questions recorded (2026-11-29),
-building not yet approved.** Nothing here is built yet.
+Status: **approved; step 1 of the [order](#order) (the core) built.**
+Built: the `context/` module, the CodeSmith store, the normalised form,
+the redaction detector (on for `/export` and `session export` too), the
+`import` record, and `codesmith context stores|list|show|import` in
+last-N and full modes. Until summary mode (step 2) is built, last N is the
+CLI's default mode and `--mode summary` says it isn't built.
 Decision: [D40](../../DECISIONLOG.md#d40).
 
 `/context-import` brings the conversation from another tool's session, or

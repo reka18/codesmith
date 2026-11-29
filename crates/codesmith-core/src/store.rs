@@ -116,6 +116,38 @@ pub enum Record {
         seq: i64,
         text: String,
     },
+    /// Context imported from another session (see
+    /// `docs/design/context-import.md` and [`crate::context`]): `text` is
+    /// exactly what the model sees, as one user-role message at this place
+    /// in the log, wrapper included. A checkpoint after it replaces it, as
+    /// it replaces messages; undo removes it as it removes a message. Older
+    /// CodeSmith reads it as [`Record::Unknown`] and leaves it out.
+    Import {
+        /// The context store's id (`codesmith`, `claude-code`, …).
+        store: String,
+        /// The session's id in that store.
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// The folder the session recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        /// When the source session was last updated (ms).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_updated: Option<i64>,
+        /// `summary`, `last` or `full`.
+        mode: String,
+        /// Turns used, of the session's total.
+        turns: (u32, u32),
+        /// How many secrets were redacted.
+        redacted: u32,
+        /// The model that wrote a summary.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<codesmith_ai::Media>,
+    },
     /// A record kind from a newer CodeSmith; ignored.
     #[serde(other)]
     Unknown,
@@ -1376,7 +1408,10 @@ fn insert_record(
     let blobs = blobs && crate::blob::has_inline(record);
     let ends_redo = matches!(
         record,
-        Record::Message { .. } | Record::Checkpoint { .. } | Record::Native { .. }
+        Record::Message { .. }
+            | Record::Checkpoint { .. }
+            | Record::Native { .. }
+            | Record::Import { .. }
     );
     let seq: i64 = tx.query_row(
         "SELECT COALESCE(MAX(seq), 0) + 1 FROM record WHERE session_id = ?1",
@@ -1491,6 +1526,9 @@ pub fn history_for(entries: &[Entry], model: Option<&str>) -> Vec<(Option<i64>, 
         }
         match &e.record {
             Record::Message { message } => out.push((Some(e.seq), message.clone())),
+            Record::Import { text, media, .. } => {
+                out.push((Some(e.seq), import_message(text, media)))
+            }
             Record::Instructions {
                 text: Some(text), ..
             } if e.seq >= epoch => out.push((Some(e.seq), Message::system(text.clone()))),
@@ -1498,6 +1536,15 @@ pub fn history_for(entries: &[Entry], model: Option<&str>) -> Vec<(Option<i64>, 
         }
     }
     out
+}
+
+/// The user-role message an import record stands for in history: its text
+/// (the wrapper included) and, when it kept any, its images.
+pub fn import_message(text: &str, media: &[codesmith_ai::Media]) -> Message {
+    let mut m = Message::user(text);
+    m.parts
+        .extend(media.iter().cloned().map(codesmith_ai::Part::Media));
+    m
 }
 
 /// `[from, to)` sequence ranges hidden by reverts that have not been redone.
@@ -1556,9 +1603,10 @@ pub fn undo_target(entries: &[Entry]) -> Option<(i64, String)> {
         .rev()
         .find_map(|(i, e)| match &e.record {
             Record::Snapshot { tree } if visible(e.seq) => {
-                let has_messages = entries[i + 1..]
-                    .iter()
-                    .any(|n| matches!(n.record, Record::Message { .. }) && visible(n.seq));
+                let has_messages = entries[i + 1..].iter().any(|n| {
+                    matches!(n.record, Record::Message { .. } | Record::Import { .. })
+                        && visible(n.seq)
+                });
                 has_messages.then(|| (e.seq, tree.clone()))
             }
             _ => None,
@@ -1580,9 +1628,10 @@ pub fn redo_target(entries: &[Entry]) -> Option<(i64, String)> {
         .collect();
     for e in entries.iter().rev() {
         match &e.record {
-            Record::Message { .. } | Record::Checkpoint { .. } | Record::Native { .. } => {
-                return None
-            }
+            Record::Message { .. }
+            | Record::Checkpoint { .. }
+            | Record::Native { .. }
+            | Record::Import { .. } => return None,
             Record::Revert { after, .. } if !redone.contains(&e.seq) => {
                 return Some((e.seq, after.clone()))
             }
