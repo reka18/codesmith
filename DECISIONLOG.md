@@ -371,6 +371,14 @@ session for another tool too.
 - Reading another tool's store asks as any read outside the project does.
 - Another tool's settings and permissions are never imported.
 
+Answered on 2026-11-29:
+- an import always goes into the current session;
+- a summary is written by the session's model, and its estimated cost is
+  always confirmed first;
+- a phone with a control grant may import and export, through the same
+  permission asks;
+- pattern redaction applies to every export too.
+
 Design (a plan, not yet approved):
 [`docs/design/context-import.md`](docs/design/context-import.md).
 
