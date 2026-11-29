@@ -16,7 +16,7 @@ use std::path::Path;
 pub const MAX: usize = 256 * 1024;
 
 /// Whether a built-in secret guard asks before `path` is read.
-fn guarded(path: &Path) -> bool {
+pub(crate) fn guarded(path: &Path) -> bool {
     let p = path.display().to_string();
     crate::permission::secret_guards()
         .iter()

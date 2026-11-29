@@ -102,6 +102,9 @@ pub struct Store {
     conn: Mutex<Connection>,
 }
 
+/// The most read marks one device keeps (the oldest go first).
+pub const MAX_READ_MARKS: usize = 5000;
+
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -173,6 +176,13 @@ impl Store {
                kind TEXT NOT NULL,
                token TEXT NOT NULL,
                updated INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS read_marks (
+               device TEXT NOT NULL,
+               session TEXT NOT NULL,
+               seq INTEGER NOT NULL,
+               at INTEGER NOT NULL,
+               PRIMARY KEY (device, session)
              );
              PRAGMA user_version = 1;
              COMMIT;",
@@ -286,8 +296,45 @@ impl Store {
         )?;
         tx.execute("DELETE FROM grants WHERE device = ?1", [id])?;
         tx.execute("DELETE FROM push_tokens WHERE device = ?1", [id])?;
+        tx.execute("DELETE FROM read_marks WHERE device = ?1", [id])?;
         tx.commit()?;
         Ok(n > 0)
+    }
+
+    /// Mark `session` read by `device` up to record `seq`; a mark only
+    /// goes forward. The mark kept. Each device keeps its
+    /// [`MAX_READ_MARKS`] most recent marks.
+    pub fn mark_read(&self, device: &str, session: &str, seq: i64) -> Result<i64> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO read_marks (device, session, seq, at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (device, session) DO UPDATE
+               SET seq = max(seq, excluded.seq), at = excluded.at",
+            params![device, session, seq, now_ms()],
+        )?;
+        tx.execute(
+            "DELETE FROM read_marks WHERE device = ?1 AND session NOT IN
+               (SELECT session FROM read_marks WHERE device = ?1 ORDER BY at DESC, session LIMIT ?2)",
+            params![device, MAX_READ_MARKS as i64],
+        )?;
+        let kept: i64 = tx.query_row(
+            "SELECT seq FROM read_marks WHERE device = ?1 AND session = ?2",
+            params![device, session],
+            |r| r.get(0),
+        )?;
+        tx.commit()?;
+        Ok(kept)
+    }
+
+    /// `device`'s read marks, by session.
+    pub fn read_marks(&self, device: &str) -> Result<std::collections::HashMap<String, i64>> {
+        let conn = self.conn.lock().unwrap();
+        let mut st = conn.prepare("SELECT session, seq FROM read_marks WHERE device = ?1")?;
+        let rows = st.query_map([device], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Whether `id` is a paired, unrevoked device.
@@ -438,6 +485,35 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // D53: a mark only goes forward, is per device and session, is capped
+    // per device (the oldest go), and goes with a revoke.
+    #[test]
+    fn read_marks_go_forward_are_capped_and_go_with_a_revoke() {
+        let s = Store::memory().unwrap();
+        s.pair("d1", "P", "ios", None, None, None).unwrap();
+        assert_eq!(s.mark_read("d1", "ses_a", 5).unwrap(), 5);
+        assert_eq!(s.mark_read("d1", "ses_a", 3).unwrap(), 5);
+        assert_eq!(s.mark_read("d1", "ses_a", 9).unwrap(), 9);
+        assert_eq!(s.mark_read("d2", "ses_a", 1).unwrap(), 1);
+        assert_eq!(s.read_marks("d1").unwrap()["ses_a"], 9);
+        for i in 0..MAX_READ_MARKS + 10 {
+            s.mark_read("d1", &format!("ses_{i:05}"), 1).unwrap();
+        }
+        let m = s.read_marks("d1").unwrap();
+        assert_eq!(m.len(), MAX_READ_MARKS);
+        assert!(
+            m.contains_key(&format!("ses_{:05}", MAX_READ_MARKS + 9)),
+            "the newest kept"
+        );
+        assert_eq!(
+            s.read_marks("d2").unwrap().len(),
+            1,
+            "another device's untouched"
+        );
+        s.revoke("d1").unwrap();
+        assert!(s.read_marks("d1").unwrap().is_empty());
+    }
 
     fn id(c: char) -> String {
         c.to_string().repeat(64)

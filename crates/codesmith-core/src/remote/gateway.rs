@@ -117,6 +117,9 @@ pub struct Options {
     /// database when `None`.
     pub uploads: Option<PathBuf>,
     pub upload_limits: super::uploads::Limits,
+    /// Where the snapshot repositories are, read for a session's changes:
+    /// `snapshot` beside the database when `None`.
+    pub snapshots: Option<PathBuf>,
 }
 
 /// Overrides of [`Options`] for tests, in milliseconds.
@@ -156,6 +159,7 @@ impl Options {
             control_grace: Duration::from_secs(20),
             uploads: None,
             upload_limits: Default::default(),
+            snapshots: None,
         }
     }
 }
@@ -1442,6 +1446,24 @@ async fn route(
             };
             (Arc::new(recheck), Arc::new(audit))
         };
+        let (mark_read, read_marks) = {
+            let (a, b) = (Arc::downgrade(state), Arc::downgrade(state));
+            let (da, db) = (device.to_string(), device.to_string());
+            let mark = move |session: &str, seq: i64| -> Option<i64> {
+                let st = a.upgrade()?;
+                let st = st.lock().unwrap();
+                st.store.mark_read(&da, session, seq).ok()
+            };
+            let marks = move || {
+                b.upgrade()
+                    .and_then(|st| st.lock().unwrap().store.read_marks(&db).ok())
+                    .unwrap_or_default()
+            };
+            (
+                Arc::new(mark) as super::routes::MarkRead,
+                Arc::new(marks) as super::routes::ReadMarks,
+            )
+        };
         Arc::new(super::routes::Ctx {
             node_id: st.node_id.clone(),
             machine: st.opts.machine.clone(),
@@ -1456,6 +1478,15 @@ async fn route(
             deadline: st.opts.control_deadline,
             grace: st.opts.control_grace,
             uploads: st.uploads.clone(),
+            snapshots: st.opts.snapshots.clone().unwrap_or_else(|| {
+                st.opts
+                    .db
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join("snapshot")
+            }),
+            mark_read,
+            read_marks,
         })
     };
     super::routes::route_with(ctx, &req, ticket).await

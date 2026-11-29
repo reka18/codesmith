@@ -698,6 +698,40 @@ impl Server {
         }
     }
 
+    /// Undo session `id`'s latest turn (or redo the latest undo), held in
+    /// `g`, and reload it: 409 while a turn runs, 400 without snapshots.
+    fn undo_live(
+        &self,
+        live: &Arc<tokio::sync::Mutex<Live>>,
+        g: &mut Live,
+        id: &str,
+        is_undo: bool,
+    ) -> Result<Option<Vec<codesmith_core::snapshot::Change>>, ApiError> {
+        if g.session.is_none() {
+            return Err(busy());
+        }
+        let root = codesmith_core::config::project_root(&self.cwd);
+        let snaps = Snapshots::for_project(&root).ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                "snapshots are not kept for this project".into(),
+            )
+        })?;
+        let db = self.store()?;
+        let changes = if is_undo {
+            session::undo(&db, id, &snaps)?
+        } else {
+            session::redo(&db, id, &snaps)?
+        };
+        self.reload(g, id)?;
+        if let Some(s) = &g.session {
+            g.tap.history_changed(s);
+        }
+        // Undo restores files, not commands: the background ones keep running.
+        wake(live, g);
+        Ok(changes)
+    }
+
     /// The selection a device sees (`GET /v1/sessions/{id}/config`).
     fn config_json(&self, g: &Live) -> Value {
         let (agent, model) = self.selected(g);
@@ -809,6 +843,26 @@ impl Server {
             Command::Commands => Ok(codesmith_core::command::listed(
                 &codesmith_core::command::all_with(&self.cwd, &self.loaded, &self.mcp),
             )),
+            Command::Undo(undo) => {
+                let mut g = live.lock().await;
+                if late() {
+                    return Err(Refusal::late());
+                }
+                let internal = |e: String| Refusal::new(500, "internal", e);
+                let changes = self
+                    .undo_live(&live, &mut g, &id, undo)
+                    .map_err(|e| match e.0 {
+                        StatusCode::CONFLICT => Refusal::busy(),
+                        StatusCode::BAD_REQUEST => Refusal::no_snapshots(),
+                        _ => internal(e.1),
+                    })?;
+                Ok(remote::undone(changes))
+            }
+            // The hub answers these from the session's jobs.
+            Command::Jobs
+            | Command::JobOutput { .. }
+            | Command::CancelJob(_)
+            | Command::Background => Err(Refusal::bad("not a command for the server")),
         }
     }
 }
@@ -2081,28 +2135,7 @@ async fn undo_redo(
 ) -> Result<Json<Value>, ApiError> {
     let live = st.live(&id).await?;
     let mut g = live.lock().await;
-    if g.session.is_none() {
-        return Err(busy());
-    }
-    let root = codesmith_core::config::project_root(&st.cwd);
-    let snaps = Snapshots::for_project(&root).ok_or_else(|| {
-        ApiError(
-            StatusCode::BAD_REQUEST,
-            "snapshots are not kept for this project".into(),
-        )
-    })?;
-    let db = st.store()?;
-    let changes = if is_undo {
-        session::undo(&db, &id, &snaps)?
-    } else {
-        session::redo(&db, &id, &snaps)?
-    };
-    st.reload(&mut g, &id)?;
-    if let Some(s) = &g.session {
-        g.tap.history_changed(s);
-    }
-    // Undo restores files, not commands: the background ones keep running.
-    wake(&live, &mut g);
+    let changes = st.undo_live(&live, &mut g, &id, is_undo)?;
     Ok(Json(
         json!({"files": changes.map(|c| c.into_iter().map(|c| c.path).collect::<Vec<_>>())}),
     ))
@@ -2846,6 +2879,15 @@ mod tests {
             "{got}"
         );
         next_of(&mut ev, "session_status").await;
+        // D52: without snapshots there's nothing to undo; the session's
+        // commands come from its own jobs, through the hub.
+        let r = req("POST", format!("/v1/sessions/{id}/undo"), Value::Null).await;
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body, json!({"done": false, "files": []}));
+        let r = req("GET", format!("/v1/sessions/{id}/jobs"), Value::Null).await;
+        assert_eq!((r.status, r.body.clone()), (200, json!([])));
+        let r = req("POST", format!("/v1/sessions/{id}/background"), Value::Null).await;
+        assert_eq!(r.body, json!({"backgrounded": []}));
         drop(hub);
         let _ = ready.stop.send(true);
         tokio::time::timeout(wait, gw)

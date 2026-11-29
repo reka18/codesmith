@@ -204,6 +204,17 @@ watch-only grant. In a session that's open somewhere, the phone can:
   `[Photo <name>, <width>×<height>]` under the phone's text, an editor
   over ACP as an image in the prompt, and `codesmith serve`'s clients in
   the stored message.
+- **Undo and redo the latest turn,** as `/undo` and `/redo` do, while the
+  session is idle. The terminal says the phone did it. An editor's session
+  (ACP) is undone in the editor, not from a phone.
+- **See what the session changed:** the latest turn's changes or the
+  whole session's, as a diff from its snapshots, even for a session that
+  isn't open. Secret files such as `.env` are named but never shown.
+- **See the session's running commands,** read a background command's
+  output, stop one, or move the running turn's commands to the background.
+
+Each phone's read state (which sessions it has read up to where) is kept
+in `remote.db`, so it survives reinstalling the app.
 
 Everything a phone does goes in the machine's audit log (in `remote.db`),
 never what it said.

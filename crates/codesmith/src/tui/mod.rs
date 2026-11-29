@@ -418,6 +418,31 @@ impl Runner {
         t
     }
 
+    /// Undo the shown session's latest turn (or redo the latest undo),
+    /// reload it, and tell the phones its history changed. `None` when
+    /// there was nothing to do; an error without snapshots.
+    pub(super) fn undo_redo(
+        &mut self,
+        undo: bool,
+    ) -> Result<Option<Vec<codesmith_core::snapshot::Change>>> {
+        let db = open_store().ok_or_else(|| anyhow!("the session store is unavailable"))?;
+        let root = config::project_root(&self.cwd);
+        let snaps = Snapshots::for_project(&root)
+            .ok_or_else(|| anyhow!("snapshots are not kept for {}", root.display()))?;
+        let changes = if undo {
+            session::undo(&db, &self.session_id, &snaps)?
+        } else {
+            session::redo(&db, &self.session_id, &snaps)?
+        };
+        if changes.is_some() {
+            self.reload()?;
+            if let Some(s) = &self.session {
+                self.tap_slot.get().history_changed(s);
+            }
+        }
+        Ok(changes)
+    }
+
     /// Run a custom or MCP command: its prompt (an MCP prompt fetched
     /// first, `` !`cmd` `` output filled in) sent, or run in a child session.
     fn submit_command(&mut self, shown: String, c: command::Command, args: String) {
@@ -855,18 +880,9 @@ impl Runner {
                 self.app.modal = Some(Modal::Picker(Picker::new(Pick::Fork, "Fork", items)));
             }
             "undo" | "redo" if self.idle_or_say() => {
-                let db = open_store().ok_or_else(|| anyhow!("the session store is unavailable"))?;
-                let root = config::project_root(&self.cwd);
-                let snaps = Snapshots::for_project(&root)
-                    .ok_or_else(|| anyhow!("snapshots are not kept for {}", root.display()))?;
-                let changes = if name == "undo" {
-                    session::undo(&db, &self.session_id, &snaps)?
-                } else {
-                    session::redo(&db, &self.session_id, &snaps)?
-                };
+                let changes = self.undo_redo(name == "undo")?;
                 match changes {
                     Some(ch) => {
-                        self.reload()?;
                         let files: Vec<String> = ch.iter().map(|c| c.path.clone()).collect();
                         self.app.notice(format!(
                             "{} the latest turn; {} file(s): {}",
