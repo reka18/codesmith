@@ -545,7 +545,13 @@ Answered on 2026-11-29:
   permission asks;
 - pattern redaction applies to every export too.
 
-Design (a plan, not yet approved):
-[`docs/design/context-import.md`](docs/design/context-import.md).
+Built in steps, in the design's order. Step 1 (2026-11-29) is the core:
+the CodeSmith store, last-N and full modes, the `import` record and
+`codesmith context`. Until summary mode is built, last N is the default
+mode and `--mode summary` says it isn't built yet. Imported turns are
+marked with `<user>` and `<assistant>` tags inside the wrapper, escaped
+like the rest, so no text in them can pass as a role marker.
+
+Design: [`docs/design/context-import.md`](docs/design/context-import.md).
 
 - **Why:** moving between tools shouldn't mean losing the conversation.

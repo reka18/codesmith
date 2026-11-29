@@ -180,13 +180,15 @@ fn exploring(name: &str) -> bool {
 
 /// The grouping path of an assistant part: adjacent thoughts group, as do
 /// reads, searches and web fetches; at `low`, every run of tools and
-/// thoughts is wrapped in one activity group. Questions always stand alone.
+/// thoughts is wrapped in one activity group. Questions and imported context
+/// always stand alone.
 pub fn part_path(part: Part, v: Verbosity) -> &'static [GroupKind] {
     use GroupKind::*;
     let low = v == Verbosity::Low;
     match part {
         Part::Text => &[],
-        Part::Tool(n) if n.eq_ignore_ascii_case("question") => &[],
+        // Questions and imported context always stand alone.
+        Part::Tool(n) if n.eq_ignore_ascii_case("question") || n == super::app::IMPORT_TOOL => &[],
         Part::Reasoning if low => &[Activity, Reasoning],
         Part::Reasoning => &[Reasoning],
         Part::Tool(n) if exploring(&n.to_ascii_lowercase()) => {
