@@ -580,3 +580,147 @@ async fn a_prompt_typed_in_the_terminal_reaches_the_phone_as_typed() {
     drop(ui);
     let _ = run(&e, &["remote", "stop"]).await;
 }
+
+/// Phase B (C1, C2, S9, S11): a phone sends a prompt to a real terminal
+/// app; the turn runs there as the phone's (`📱 From Test Phone`), its
+/// permission request shows on both, the phone's answer wins and the
+/// terminal's dialog closes, and the session goes idle (C10).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_drives_the_terminal_app() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    let e = Env::new();
+    let check = M::tools().and(M::prompt("run the check"));
+    let m = Model::start(
+        Script::new()
+            .titled("Check")
+            .then(
+                "run",
+                check.clone().and(M::step(0)),
+                Reply::call(
+                    "shell",
+                    json!({"command": "echo CHECKED", "description": "Check"}),
+                ),
+            )
+            .then("end", check.and(M::step(1)), Reply::text("All checked.")),
+    )
+    .await;
+    e.config(
+        &m.url,
+        json!({"remote": {"enabled": true, "relay": "none"},
+               "permissions": [{"action": "shell", "resource": "*", "effect": "ask"}]}),
+    );
+    let phone = phone::Phone::new().await.unwrap();
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &[],
+    );
+    let (l, at) = p.link(0).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let c = phone
+        .connect(&l.node_id, &addrs(&l), codesmith::core::remote::REMOTE_ALPN)
+        .await
+        .unwrap();
+    let ui = Pairing::app(&e, &[]);
+    // The terminal app's session, once it's held.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let sid = loop {
+        let list = phone_get(&c, "/v1/sessions").await;
+        if let Some(s) = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["owner"] == "tui")
+        {
+            break s["id"].as_str().unwrap().to_string();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not held: {list}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let snap = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+    let cursor = format!(
+        "{}:{}",
+        snap["epoch"].as_str().unwrap(),
+        snap["events_seq"].as_u64().unwrap()
+    );
+    let mut ev = tokio::time::timeout(
+        WAIT,
+        phone::events(&c, &format!("/v1/sessions/{sid}/events"), Some(&cursor)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut until = async |t: &str| -> Value {
+        loop {
+            let (_, v) = tokio::time::timeout(WAIT, ev.event())
+                .await
+                .unwrap_or_else(|_| panic!("no {t}"))
+                .expect("the stream is open");
+            if v["type"] == t {
+                return v;
+            }
+        }
+    };
+    let post = |path: String, body: Value| {
+        let c = c.clone();
+        async move {
+            let b = serde_json::to_vec(&body).unwrap();
+            tokio::time::timeout(WAIT, phone::request(&c, "POST", &path, &[], &b))
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let r = post(
+        format!("/v1/sessions/{sid}/messages"),
+        json!({"text": "run the check", "client_id": "c1"}),
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.body);
+    let start = until("turn_start").await;
+    assert_eq!(start["turn"], r.body["turn"]);
+    assert_eq!(
+        start["origin"],
+        json!({"kind": "device", "name": "Test Phone"})
+    );
+    let said = until("user_message").await;
+    assert_eq!(said["text"], "run the check");
+    assert_eq!(said["client_id"], "c1");
+    // The emoji and the name are drawn apart: look for the name.
+    let at = ui.until(0, "From Test Phone").await;
+    let perm = until("permission").await;
+    assert_eq!(perm["action"], "shell");
+    // The terminal shows the request too.
+    let at = ui.until(at, "echo CHECKED").await;
+    let busy = post(format!("/v1/sessions/{sid}/messages"), json!({"text": "x"})).await;
+    assert_eq!(busy.status, 409);
+    let r = post(
+        format!(
+            "/v1/sessions/{sid}/permissions/{}",
+            perm["id"].as_str().unwrap()
+        ),
+        json!({"reply": "once"}),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let resolved = until("prompt_resolved").await;
+    assert_eq!(
+        resolved["by"],
+        json!({"kind": "device", "name": "Test Phone"})
+    );
+    ui.until(at, "Answered on Test Phone").await;
+    let done = until("done").await;
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(until("session_status").await["busy"], false);
+    ui.until(at, "checked.").await;
+    drop(ui);
+    let _ = run(&e, &["remote", "stop"]).await;
+}
