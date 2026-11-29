@@ -1028,3 +1028,47 @@ async fn answers_at_the_deadline_are_won_or_refused_never_both() {
     }
     w.stop().await;
 }
+
+/// A stopped turn's records reach the snapshot once its session is
+/// rebuilt (`settled`, which every owner's rebuild runs through
+/// `Hub::tap`): its `done` couldn't say, as the session hadn't come back.
+/// `settled` does nothing mid-turn and never goes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_turn_reaches_the_snapshot_once_settled() {
+    use codesmith_ai::{Message, Part, Role};
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    w.append("ses_a", Message::user("earlier"));
+    let tap = w.tap("ses_a").await;
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let count = |v: &Value| v["messages"].as_array().unwrap().len();
+    let before = count(&get(&c, "/v1/sessions/ses_a").await.body);
+    tap.turn_start(&Origin::device("Phone"), Some("stop me"));
+    w.append("ses_a", Message::user("stop me"));
+    let last = w.append(
+        "ses_a",
+        Message {
+            role: Role::Assistant,
+            parts: vec![Part::text("Half an ans")],
+        },
+    );
+    tap.settled(last);
+    assert!(tap.mirror().unwrap().turn_running(), "mid-turn: no effect");
+    tap.end_stopped("aborted");
+    tap.idle();
+    assert!(w.hub.sync().await);
+    let snap = get(&c, "/v1/sessions/ses_a").await.body;
+    assert_eq!(count(&snap), before, "until settled: what its done said");
+    tap.settled(last);
+    tap.settled(last - 1);
+    assert!(w.hub.sync().await);
+    let snap = get(&c, "/v1/sessions/ses_a").await.body;
+    assert_eq!(count(&snap), before + 2, "{snap}");
+    assert!(snap["turn"].is_null());
+    // Its events are all at or before the cursor: nothing replays twice.
+    assert_eq!(
+        snap["events_seq"].as_u64(),
+        Some(tap.mirror().unwrap().last_seq())
+    );
+    w.stop().await;
+}

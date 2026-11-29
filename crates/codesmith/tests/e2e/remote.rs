@@ -604,7 +604,12 @@ async fn a_phone_drives_the_terminal_app() {
                     json!({"command": "echo CHECKED", "description": "Check"}),
                 ),
             )
-            .then("end", check.and(M::step(1)), Reply::text("All checked.")),
+            .then("end", check.and(M::step(1)), Reply::text("All checked."))
+            .then(
+                "slow",
+                M::tools().and(M::prompt("take your time")),
+                Reply::text("Thinking it over").then_stall(),
+            ),
     )
     .await;
     e.config(
@@ -721,6 +726,28 @@ async fn a_phone_drives_the_terminal_app() {
     assert!(done["error"].is_null(), "{done}");
     assert_eq!(until("session_status").await["busy"], false);
     ui.until(at, "checked.").await;
+    // A turn the phone stops: a snapshot afterwards still has it, as the
+    // store does, so a phone opening the session then doesn't lose it.
+    let r = post(
+        format!("/v1/sessions/{sid}/messages"),
+        json!({"text": "take your time"}),
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.body);
+    until("text").await;
+    let r = post(format!("/v1/sessions/{sid}/abort"), json!({})).await;
+    assert_eq!(r.body["aborted"], true, "{}", r.body);
+    assert_eq!(until("done").await["error"], "aborted");
+    assert_eq!(until("session_status").await["busy"], false);
+    let snap = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+    let typed: Vec<&str> = snap["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["text"].as_str())
+        .collect();
+    assert_eq!(typed, ["run the check", "take your time"], "{snap}");
+    assert!(snap["turn"].is_null());
     drop(ui);
     let _ = run(&e, &["remote", "stop"]).await;
 }

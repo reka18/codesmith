@@ -636,6 +636,26 @@ impl Mirror {
         );
     }
 
+    /// Between turns, the store has the session's history up to
+    /// `history_seq`, beyond what the last `done` said (a stopped turn's
+    /// records, written before its session came back). Snapshots cover
+    /// it from now on; its events are all at or before `events_seq`
+    /// already, so nothing else changes.
+    pub fn settled(&self, history_seq: i64) {
+        let mut st = self.state.lock().unwrap();
+        if st.turn.is_some() || history_seq <= st.history_seq {
+            return;
+        }
+        st.history_seq = history_seq;
+        self.send(
+            &st,
+            Out::Info {
+                info: info_json(&st),
+                busy: st.busy,
+            },
+        );
+    }
+
     /// The title changed outside a turn's end.
     pub fn title(&self, title: Option<String>) {
         let mut st = self.state.lock().unwrap();

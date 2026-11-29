@@ -343,6 +343,9 @@ impl Hub {
         let t = self.tap_for(&s.id, info.clone(), s.stored_seq());
         t.config(&info.agent, &info.model, info.effort.as_deref());
         t.title(info.title);
+        // A session rebuilt after a stopped turn (an abort, a cancel, an
+        // interrupt) has that turn in the store: snapshots cover it now.
+        t.settled(s.stored_seq());
         t
     }
 
@@ -843,6 +846,15 @@ impl Tap {
                 let seq = t.mirror.snapshot().history_seq;
                 t.mirror.done(Some(error), json!({}), seq, None);
             }
+        }
+    }
+
+    /// The store holds the session up to record `history_seq`, and no
+    /// turn runs: snapshots cover that much (a stopped turn's `done`
+    /// couldn't say, as its session hadn't come back yet).
+    pub fn settled(&self, history_seq: i64) {
+        if let Some(t) = &self.0 {
+            t.mirror.settled(history_seq);
         }
     }
 

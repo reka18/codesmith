@@ -1623,10 +1623,6 @@ impl Agent {
         let result = self
             .run_turn(&mut s, &slot, &text, media, &mut sink, &mut phones)
             .await;
-        tap.end(
-            &s,
-            result.as_ref().err().map(|e| format!("{e:#}")).as_deref(),
-        );
         if let Err(e) = &result {
             self.conn.update(
                 &slot.id,
@@ -1636,10 +1632,16 @@ impl Agent {
         sink.settle();
         {
             let mut g = slot.session.lock().await;
-            // A cancel took the turn: it reloads the session.
+            // A cancel took the turn: it reloads the session, and tells
+            // the phones the turn was stopped (even when, declined on the
+            // way, it ended by itself first).
             if slot.running.lock().unwrap().take() != Some(Running::Device) {
                 return;
             }
+            tap.end(
+                &s,
+                result.as_ref().err().map(|e| format!("{e:#}")).as_deref(),
+            );
             if s.title != title_before {
                 self.conn.update(
                     &slot.id,
@@ -2843,10 +2845,6 @@ impl Agent {
                     &mut phones,
                 )
                 .await;
-            tap.end(
-                &s,
-                result.as_ref().err().map(|e| format!("{e:#}")).as_deref(),
-            );
             sink.settle();
             #[cfg(test)]
             tests::settle_pause(&sid).await;
@@ -2855,10 +2853,15 @@ impl Agent {
             // request taken knows the turn is settled. A cancel that took
             // it first answers, and reloads the session.
             let mut g = slot2.session.lock().await;
+            // A cancel that took it tells the phones the turn stopped.
             let rpc = match slot2.running.lock().unwrap().take() {
                 Some(Running::Prompt(rpc)) => rpc,
                 _ => return,
             };
+            tap.end(
+                &s,
+                result.as_ref().err().map(|e| format!("{e:#}")).as_deref(),
+            );
             if s.title != title_before {
                 me.conn.update(
                     &sid,
@@ -3040,11 +3043,7 @@ impl Agent {
         };
         #[cfg(not(test))]
         let resumed = s.resume_background(&mut tee).await;
-        tap.end_with(
-            &s,
-            resumed.as_ref().err().map(|e| format!("{e:#}")).as_deref(),
-            json!({"resumed": true}),
-        );
+        let error = resumed.as_ref().err().map(|e| format!("{e:#}"));
         match resumed {
             Ok(()) => {
                 slot.failures.store(0, Ordering::SeqCst);
@@ -3064,6 +3063,7 @@ impl Agent {
             if slot.running.lock().unwrap().take() != Some(Running::Resumed) {
                 return;
             }
+            tap.end_with(&s, error.as_deref(), json!({"resumed": true}));
             if s.title != title_before {
                 self.conn.update(
                     &slot.id,
@@ -4259,6 +4259,45 @@ mod tests {
         assert_eq!(resolved["by"], json!({"kind": "device", "name": "Phone"}));
         let done = evs.iter().find(|e| e["type"] == "done").unwrap();
         assert!(done["error"].is_null(), "{done}");
+        // A turn the phone stops: once the session is rebuilt, snapshots
+        // cover the stopped turn's records too.
+        let before = m.snapshot().history_seq;
+        let idles = |evs: &[Value]| evs.iter().filter(|e| e["type"] == "session_status").count();
+        let idle_before = idles(&events());
+        hub.run_control(
+            &sid,
+            &phone,
+            Command::Message {
+                text: "run it".into(),
+                client_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        c.wait(|m| m["method"] == "session/request_permission")
+            .await;
+        let r = hub.run_control(&sid, &phone, Command::Abort).await.unwrap();
+        assert_eq!(r, json!({"aborted": true}));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while idles(&events()) == idle_before {
+            assert!(tokio::time::Instant::now() < deadline, "{:?}", events());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let stopped = events()
+            .into_iter()
+            .rev()
+            .find(|e| e["type"] == "done")
+            .unwrap();
+        assert_eq!(stopped["error"], "aborted");
+        let stored = Store::open(&cwd.join("acp.db"))
+            .unwrap()
+            .last_seq(&sid)
+            .unwrap();
+        assert!(
+            m.snapshot().history_seq > before,
+            "the stopped turn is covered"
+        );
+        assert_eq!(m.snapshot().history_seq, stored);
         // Config, while idle.
         let cfg = hub
             .run_control(&sid, &phone, Command::GetConfig)
