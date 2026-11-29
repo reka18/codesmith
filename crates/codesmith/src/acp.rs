@@ -1581,6 +1581,15 @@ impl Agent {
                 &slot.loaded,
                 &slot.mcp,
             ))),
+            // The editor shows the session's history: it's undone there.
+            Command::Undo(_) => Err(Refusal::unsupported(
+                "an editor holds this session; undo there",
+            )),
+            // The hub answers these from the session's jobs.
+            Command::Jobs
+            | Command::JobOutput { .. }
+            | Command::CancelJob(_)
+            | Command::Background => Err(Refusal::bad("not a command for the editor's agent")),
         }
     }
 
@@ -4132,6 +4141,12 @@ mod tests {
         };
         let r = hub.run_control(&sid, &phone, msg("/compact")).await;
         assert_eq!(r.unwrap_err().status, 400);
+        // D52: an editor's session isn't undone from a device.
+        let r = hub.run_control(&sid, &phone, Command::Undo(true)).await;
+        assert_eq!(r.unwrap_err().code, "unsupported");
+        // Its commands are answered from its jobs.
+        let r = hub.run_control(&sid, &phone, Command::Jobs).await.unwrap();
+        assert_eq!(r, json!([]));
         let r = hub
             .run_control(&sid, &phone, msg("linked phone photo"))
             .await

@@ -7,6 +7,18 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **A paired phone can undo and redo a turn, see a session's changes and
+  handle its running commands.** With control, it undoes or redoes the
+  latest turn as `/undo` and `/redo` do (not in an editor's session),
+  reads the latest turn's or the whole session's diff from its snapshots
+  (secret files named, never shown), and lists, reads, stops or
+  backgrounds the session's commands. See
+  [the protocol](docs/remote-protocol.md#undo-and-redo). ([D52](DECISIONLOG.md#d52))
+- **A phone's read state is kept on the machine,** per device, so it
+  survives reinstalling the app. ([D53](DECISIONLOG.md#d53))
+- **The terminal's `/undo` and `/redo` tell paired phones to reload** the
+  session (`reset history`); before, a phone kept showing the undone turn
+  until it reconnected. ([D52](DECISIONLOG.md#d52))
 - **Photos from a paired phone.** A phone with control of a session can
   send up to three JPEG or PNG photos (5 MiB each) with a message. The
   machine removes their location and other metadata, turns them upright,
