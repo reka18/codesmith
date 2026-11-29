@@ -348,6 +348,10 @@ fn rules_and_settings_add_folders_and_denies_win() {
     let (_a, allowed) = outside();
     let (_b, extra) = outside();
     let secret = allowed.join("secret");
+    // A folder that exists when the command starts: on Linux, Landlock
+    // can't cover a file made later directly in a folder that holds a
+    // protected path (see docs/sandbox.md, Limits).
+    std::fs::create_dir(allowed.join("w")).unwrap();
     std::fs::write(&secret, "s").unwrap();
     let rules = vec![
         Rule::new(
@@ -366,12 +370,12 @@ fn rules_and_settings_add_folders_and_denies_win() {
         support: None,
     };
     let start = format!(
-        "echo a > {}/a && echo b > {}/b",
+        "echo a > {}/w/a && echo b > {}/b",
         allowed.display(),
         extra.display()
     );
     create(&cfg(&r, &start), &r.root, &opts("granted", sandbox.clone())).unwrap();
-    assert!(allowed.join("a").exists() && extra.join("b").exists());
+    assert!(allowed.join("w/a").exists() && extra.join("b").exists());
     let e = create(
         &cfg(&r, &format!("cat {}", secret.display())),
         &r.root,
