@@ -120,6 +120,42 @@ notarized with a Developer ID.
 - **Why:** without a signature, anyone who could change a release could
   change its checksums too.
 
+<a id="d49"></a>
+### D49. Debian and Ubuntu install with apt, from reka18's repository (2026-11-29)
+
+Each release's two static Linux binaries are also packaged as `.deb` files
+(amd64 and arm64) and added to [reka18/apt](https://github.com/reka18/apt),
+a signed flat apt repository held in the assets of its `stable` GitHub
+release and shared with tailbus and tailhop. `scripts/ship-release.sh` does
+it last, after the Homebrew tap; nothing is committed to the apt repository.
+
+- **Why:** Homebrew is rarely used on Ubuntu, and apt is how Debian and
+  Ubuntu users expect to install and upgrade. The apt repository's own
+  decision log says why it's a release's assets with its own OpenPGP key.
+- **Only the released binaries.** `scripts/update-apt.sh` packages the
+  published release's Linux tarballs after checking `SHA256SUMS`'s minisign
+  signature ([D9](#d9)) and each tarball's checksum, and checks that each
+  package holds exactly the released binary. A package is never a second
+  build, and it can be made on any Mac with the tag.
+- **No dependencies.** The binaries are static musl builds, so one package
+  per architecture runs on every Debian and Ubuntu release.
+- **The apt key is checked first.** `ship-release.sh` clones the apt
+  repository and runs its `publish.sh --check`, which signs a test message,
+  in its pre-flight, so a missing tool or a wrong passphrase stops the
+  release before it's public.
+- **Same bytes on a re-run.** `update-apt.sh` sets `SOURCE_DATE_EPOCH` to
+  the tag's commit time. cargo-deb otherwise dates the files with the build
+  day, and the apt repository refuses a published version whose bytes
+  changed.
+- **apt owns the copy.** The package installs `/usr/bin/codesmith`, which
+  `codesmith upgrade` already treats as a system package manager's and
+  never replaces; it's upgraded with `sudo apt upgrade`.
+- **Cost:** releasing needs `cargo-deb`, `gpg` and the apt key's passphrase
+  on the signing Mac, asked for at the start (and again at the end if
+  gpg-agent has forgotten it). Releases up to 0.8.0 predate the packaging
+  and aren't in the repository. The repository keeps the ten newest
+  versions, about 25 MB each for CodeSmith.
+
 ## Permissions and safety
 
 <a id="d10"></a>

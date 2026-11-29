@@ -53,10 +53,22 @@ brew install reka18/tap/codesmith
 cargo install --locked --git https://github.com/reka18/codesmith codesmith
 ```
 
+On Debian or Ubuntu, CodeSmith is also in reka18's
+[apt repository](https://github.com/reka18/apt), as the same static Linux
+binary (amd64 and arm64). Set it up once, then install:
+
+```sh
+sudo install -d -m 755 /etc/apt/keyrings
+sudo curl -fsSL https://raw.githubusercontent.com/reka18/apt/main/reka18-apt.asc -o /etc/apt/keyrings/reka18-apt.asc
+echo "deb [signed-by=/etc/apt/keyrings/reka18-apt.asc] https://github.com/reka18/apt/releases/download/stable ./" \
+  | sudo tee /etc/apt/sources.list.d/reka18.list
+sudo apt update && sudo apt install codesmith
+```
+
 `codesmith upgrade` updates a copy installed from a release tarball (it
-checks `SHA256SUMS` first); Homebrew and cargo installs update through those
-tools. CodeSmith never checks for updates unless you
-[opt in](docs/cli.md#update-checks).
+checks `SHA256SUMS` first); Homebrew, apt (`sudo apt upgrade`) and cargo
+installs update through those tools. CodeSmith never checks for updates
+unless you [opt in](docs/cli.md#update-checks).
 
 Release binaries are for macOS (signed and notarized) and Linux (static, any
 distribution). See [installation](docs/getting-started.md#install) for details

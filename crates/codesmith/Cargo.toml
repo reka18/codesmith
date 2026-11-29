@@ -57,6 +57,27 @@ regex.workspace = true
 toml_edit.workspace = true
 qrcode = { workspace = true, optional = true }
 
+# The .deb packages in reka18's apt repository (scripts/update-apt.sh). They
+# hold the released static (musl) Linux binary, never a build of their own,
+# so they depend on nothing. Paths are relative to this crate; cargo-deb reads
+# `target/release/` as the target's own release folder.
+[package.metadata.deb]
+maintainer = "reka18 <reka18@users.noreply.github.com>"
+copyright = "2026 Skeptic Dog Software, 2025 opencode"
+section = "devel"
+depends = ""
+extended-description = """\
+Fully local: no hosted services, no accounts, no telemetry. Every shell \
+command is checked, secret files ask, and your keys are kept from the \
+commands it runs. Works with hosted providers or a model on your own \
+hardware."""
+assets = [
+    ["target/release/codesmith", "usr/bin/", "755"],
+    ["../../README.md", "usr/share/doc/codesmith/", "644"],
+    ["../../LICENSE", "usr/share/doc/codesmith/", "644"],
+    ["../../CHANGELOG.md", "usr/share/doc/codesmith/", "644"],
+]
+
 [dev-dependencies]
 vt100 = "0.15"
 tempfile.workspace = true
