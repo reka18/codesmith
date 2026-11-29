@@ -45,12 +45,15 @@ pub struct Device {
 /// owner: the hub settles them itself ([`Hub::answer`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Send a message or a slash command (C1, C4): start a turn with
-    /// [`Tap::turn_start_with`] and [`Origin::device`], and answer
-    /// `{"turn": <its id>}` at once, or refuse with `busy`.
+    /// Send a message or a slash command (C1, C4), with the photos the
+    /// device uploaded for it: start a turn with [`Tap::turn_start_with`]
+    /// and [`Origin::device`], and answer `{"turn": <its id>}` at once, or
+    /// refuse with `busy` (or 400 when a command that takes no images has
+    /// some).
     Message {
         text: String,
         client_id: Option<String>,
+        attachments: Vec<Photo>,
     },
     /// Stop the running turn: `{"aborted": bool}`.
     Abort,
@@ -62,6 +65,101 @@ pub enum Command {
     Config(crate::selection::Change),
     /// The slash commands a device may run ([`crate::command::listed`]).
     Commands,
+}
+
+/// A photo a device sent with a message, as the gateway read it back: a
+/// JPEG or PNG it checked and cleaned of its metadata (see
+/// `remote::photo`), at most 5 MiB.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Photo {
+    pub id: String,
+    /// `image/jpeg` or `image/png`.
+    pub mime: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    /// Its size, in bytes.
+    pub bytes: usize,
+    /// Its bytes, base64.
+    pub data: String,
+}
+
+impl Photo {
+    /// What a `user_message` lists: everything but the data.
+    pub fn info(&self) -> Value {
+        json!({"id": self.id, "type": self.mime, "bytes": self.bytes, "name": self.name,
+               "width": self.width, "height": self.height})
+    }
+
+    /// How a transcript on the machine shows it: `[Photo IMG_0042.jpg,
+    /// 4032×3024]`.
+    pub fn shown(&self) -> String {
+        format!("[Photo {}, {}×{}]", self.name, self.width, self.height)
+    }
+
+    /// The photo for the model, fitted to `limits` as a pasted image is;
+    /// a refusal says why it can't be.
+    pub fn media(
+        &self,
+        limits: &crate::media::ImageLimits,
+    ) -> Result<codesmith_ai::Media, Refusal> {
+        if !matches!(self.mime.as_str(), "image/jpeg" | "image/png") {
+            return Err(Refusal::bad("only JPEG and PNG photos are taken"));
+        }
+        let (mime, data) = match crate::media::normalize(&self.mime, &self.data, limits) {
+            Ok(None) => (self.mime.clone(), self.data.clone()),
+            Ok(Some(fit)) => fit,
+            Err(e) => return Err(Refusal::bad(e.message(&self.name, limits))),
+        };
+        Ok(codesmith_ai::Media::base64(mime, data).named(&self.name))
+    }
+
+    /// Every photo of `photos` for the model, or the first refusal.
+    pub fn all_media(
+        photos: &[Photo],
+        limits: &crate::media::ImageLimits,
+    ) -> Result<Vec<codesmith_ai::Media>, Refusal> {
+        photos.iter().map(|p| p.media(limits)).collect()
+    }
+
+    fn json(&self) -> Value {
+        let mut v = self.info();
+        v["data"] = json!(self.data);
+        v
+    }
+
+    fn from_json(v: &Value) -> Option<Photo> {
+        let s = |k: &str| v[k].as_str().map(str::to_string);
+        Some(Photo {
+            id: s("id")?,
+            mime: s("type")?,
+            name: s("name").unwrap_or_default(),
+            width: v["width"].as_u64()? as u32,
+            height: v["height"].as_u64()? as u32,
+            bytes: v["bytes"].as_u64()? as usize,
+            data: s("data")?,
+        })
+    }
+}
+
+/// What a command a device's message runs can't take: photos sent with
+/// `/compact` or a native command (only a prompt carries images).
+pub fn refuse_photos_for(
+    text: &str,
+    all: &std::collections::BTreeMap<String, crate::command::Command>,
+    photos: &[Photo],
+) -> Result<(), Refusal> {
+    use crate::command::Invoked;
+    if photos.is_empty() {
+        return Ok(());
+    }
+    match crate::command::invoked(text, all) {
+        Some(Invoked::Compact) => Err(Refusal::bad("/compact takes no photos")),
+        Some(Invoked::Command { name, command, .. }) if command.native => {
+            Err(Refusal::bad(format!("/{name} takes no photos")))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// A device's request refused: the status and error code it answers.
@@ -467,8 +565,13 @@ impl Command {
     /// On the owner line, as the gateway sends it.
     pub fn json(&self) -> Value {
         match self {
-            Command::Message { text, client_id } => {
-                json!({"kind": "message", "text": text, "client_id": client_id})
+            Command::Message {
+                text,
+                client_id,
+                attachments,
+            } => {
+                let a: Vec<Value> = attachments.iter().map(Photo::json).collect();
+                json!({"kind": "message", "text": text, "client_id": client_id, "attachments": a})
             }
             Command::Abort => json!({"kind": "abort"}),
             Command::GetConfig => json!({"kind": "get_config"}),
@@ -485,6 +588,14 @@ impl Command {
             "message" => Command::Message {
                 text: s("text")?,
                 client_id: s("client_id"),
+                attachments: match &v["attachments"] {
+                    Value::Null => vec![],
+                    a => a
+                        .as_array()?
+                        .iter()
+                        .map(Photo::from_json)
+                        .collect::<Option<Vec<_>>>()?,
+                },
             },
             "abort" => Command::Abort,
             "get_config" => Command::GetConfig,
@@ -688,22 +799,24 @@ impl Tap {
     /// one (`user_message`, exactly as typed or sent). Its id ("" for an
     /// inert tap).
     pub fn turn_start(&self, origin: &Origin, text: Option<&str>) -> String {
-        self.turn_start_with(origin, text, None)
+        self.turn_start_with(origin, text, None, &[])
     }
 
     /// [`Tap::turn_start`] for a device's message, with the `client_id` it
-    /// was sent with (S26).
+    /// was sent with (S26) and its photos (listed without their data).
     pub fn turn_start_with(
         &self,
         origin: &Origin,
         text: Option<&str>,
         client_id: Option<&str>,
+        photos: &[Photo],
     ) -> String {
         match &self.0 {
             Some(t) => {
                 *t.children.lock().unwrap() = Default::default();
                 t.calls.lock().unwrap().clear();
-                t.mirror.turn_start_with(origin, text, client_id)
+                let a: Vec<Value> = photos.iter().map(Photo::info).collect();
+                t.mirror.turn_start_with(origin, text, client_id, a)
             }
             None => String::new(),
         }
@@ -1224,7 +1337,8 @@ mod link {
         }
         let mut reader = conn.reader;
         loop {
-            let l = match control::read_line(&mut reader).await {
+            // A device's message carries its photos: up to 3 of 5 MiB.
+            let l = match control::read_line_max(&mut reader, control::MAX_OWNER_LINE).await {
                 Ok(Some(l)) => l,
                 _ => break,
             };

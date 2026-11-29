@@ -7,6 +7,13 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **Photos from a paired phone.** A phone with control of a session can
+  send up to three JPEG or PNG photos (5 MiB each) with a message. The
+  machine removes their location and other metadata, turns them upright,
+  and keeps them privately in the data folder until the message goes (an
+  hour at most); the model gets them as it gets a pasted image. See
+  [docs/remote.md](docs/remote.md#what-a-phone-can-and-cant-do-yet) and
+  [the protocol](docs/remote-protocol.md#sending-photos). ([D51](DECISIONLOG.md#d51))
 - **`codesmith context`: import another session's conversation.**
   `context stores`, `context list`, `context show STORE:SESSION` (a
   redacted preview) and `context import STORE:SESSION` bring a CodeSmith

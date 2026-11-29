@@ -59,9 +59,10 @@ then both sides finish the stream. The connection is the authentication:
 - `Host` is ignored;
 - a request with an `Origin` header is refused (400 `bad_request`);
 - a body needs a `Content-Length` (no transfer encodings) and may be at
-  most 64 KiB (413 `too_large`); the head may be at most 16 KiB;
+  most 64 KiB (413 `too_large`), except a photo's upload, which may be 5
+  MiB ([Sending photos](#sending-photos)); the head may be at most 16 KiB;
 - a request must arrive within 10 seconds of the stream opening (30 on
-  `codesmith/remote/1`).
+  `codesmith/remote/1`, and 120 for a photo's upload).
 
 Responses are `application/json` with a `Content-Length`.
 
@@ -80,8 +81,10 @@ Every error body is:
 | `forbidden_scope` | 403 | A control route on a session the device may only watch. |
 | `pairing_refused` | 403 | The terminal refused the pairing, or didn't answer in time. |
 | `code_expired` | 410 | The pairing code is wrong, already used, or expired. |
-| `too_large` | 413 | The request is too large. |
+| `too_large` | 413 | The request is too large, or a photo is over its size or dimensions. |
+| `unsupported_type` | 415 | A photo that isn't a JPEG or PNG, or that doesn't decode as one. |
 | `rate_limited` | 429 | Too many bad claims from this device key. |
+| `too_many_uploads` | 429 | The device has as many photos waiting, or uploading, as it may. |
 | `busy` | 409 | A turn is running in the session (or still stopping). |
 | `closed` | 409 | No process holds the session, so nothing can run it. Open it on the machine first. |
 | `unavailable` | 503 | The process holding the session couldn't take the request: nothing was done. On a control route this is definite (see [Control](#control)). |
@@ -223,7 +226,7 @@ may only watch the session gets 403 `forbidden_scope` on every one of them.
 
 ```json
 {"id": "<node id>", "name": "Rays-Mac-mini", "version": "0.8.0", "protocol": 1,
- "features": ["watch", "control", "session_reply"]}
+ "features": ["watch", "control", "session_reply", "attachments"]}
 ```
 
 `features` lists what this machine supports; a client hides what isn't
@@ -234,6 +237,7 @@ listed:
 | `watch` | The read routes and the event streams. |
 | `control` | Aborting, answering permission requests and questions, and changing the agent, model and effort ([Control](#control)). |
 | `session_reply` | Sending messages and slash commands. |
+| `attachments` | Sending photos with a message ([Sending photos](#sending-photos)). |
 
 Later ones include `terminal` and `push`.
 
@@ -319,7 +323,7 @@ Every event has an envelope:
 | Type | Fields |
 |---|---|
 | `turn_start` | `origin: {kind, name}`: `kind` is `terminal` (a prompt on this machine: the TUI, an editor or a `serve` client), `device`, `bus` (another session, `name` saying which) or `resumed` (the machine resumed the session itself when a background command finished). |
-| `user_message` | `text`, the prompt exactly as it was typed in the terminal or posted, never with a skill's or command's content joined in, and `attachments`. A device's message also has the `client_id` it was sent with, if any. |
+| `user_message` | `text`, the prompt exactly as it was typed in the terminal or posted, never with a skill's or command's content joined in, and `attachments`: a device's photos as `{id, type, bytes, name, width, height}`, never their data (a prompt typed on the machine has `[]`). A device's message also has the `client_id` it was sent with, if any. |
 | `text`, `reasoning` | `delta`. |
 | `tool_start` | `id`, `name`, `input`. |
 | `tool_output` | `id`, `delta`: a running command's output so far. |
@@ -451,6 +455,8 @@ content: the prompt sent, the reply given, the abort, the change.
 | Route | |
 |---|---|
 | `POST /v1/sessions/{id}/messages` | Send a message or a slash command. |
+| `POST /v1/sessions/{id}/attachments` | Upload a photo for a message. |
+| `DELETE /v1/sessions/{id}/attachments/{aid}` | Throw away a photo not sent yet. |
 | `POST /v1/sessions/{id}/abort` | Stop the running turn. |
 | `POST /v1/sessions/{id}/permissions/{pid}` | Answer a permission request. |
 | `POST /v1/sessions/{id}/questions/{qid}` | Answer a question. |
@@ -467,15 +473,16 @@ POST /v1/sessions/{id}/messages
 |---|---|
 | `text` | Required, not blank, at most 64 KiB (the body limit). |
 | `client_id` | Optional, 1 to 64 of `A-Z a-z 0-9 - _ .`: echoed in the turn's `user_message`, so the app can match its own prompt. |
-| `attachments` | Not taken yet: a body with it answers 400 `bad_request`. |
+| `attachments` | Optional: up to 3 photos uploaded first, as `[{"id": "att_…"}]` ([Sending photos](#sending-photos)). |
 
 The answer comes at once, before the model is asked anything:
 
 | Status | |
 |---|---|
 | 202 | `{"turn": "trn_9c0e5f7a1b2c3d4e_7"}`: the turn started. Its events follow on the session's stream, starting with `turn_start` (`origin: {"kind": "device", "name": "<the device's name>"}`) and `user_message` (the text exactly as sent). |
-| 400 `bad_request` | No text, a blank one, a bad `client_id`, or `attachments`. |
-| 409 `busy` | A turn is running, or the last one is still stopping. Nothing is queued: send it again when `session_status {busy: false}` comes. |
+| 400 `bad_request` | No text, a blank one, a bad `client_id`, or `attachments` that aren't a list of up to 3 different ids, or sent with a command that takes no images. |
+| 404 `not_found` | An attachment id that isn't this device's upload in this session (or it expired, or was sent already). |
+| 409 `busy` | A turn is running, or the last one is still stopping, or a photo is going with another message right now. Nothing is queued: send it again when `session_status {busy: false}` comes. |
 | 409 `closed` | No process holds the session. |
 
 The turn runs in the process holding the session exactly as a prompt
@@ -497,6 +504,90 @@ for that command as any shell command does. The terminal's own commands
 (`/exit`, `/sessions`, `/mobile`, `/undo` and the rest) are never run from
 a device: a text naming one goes to the model as an ordinary message, as
 does any `/text` that names no command.
+
+### Sending photos
+
+A message can carry up to 3 photos. Each is uploaded first, on a stream
+of its own, then the message names it.
+
+```
+POST /v1/sessions/{id}/attachments?name=IMG_0042.jpg
+Content-Length: 1834522
+
+<the photo's bytes>
+```
+
+The body is one JPEG or PNG file's bytes, at most 5 MiB (5,242,880
+bytes): the only route whose body may be over 64 KiB. Its type is read
+from the bytes; `Content-Type` is ignored. A HEIC, WebP, GIF, video or
+anything else is 415 `unsupported_type`: re-encode it as a JPEG first. A
+photo may take 120 seconds to arrive.
+
+`name` is optional, percent-encoded: the file's name, kept for people
+(the terminal and the `user_message` show it). Control characters and `/`
+and `\` are removed and it's cut to 128 characters; without one it's
+`photo.jpg` or `photo.png`.
+
+| Status | |
+|---|---|
+| 200 | `{"id": "att_…", "type": "image/jpeg", "bytes": 1803344, "name": "IMG_0042.jpg", "width": 4032, "height": 3024, "expires_in": 3600}` |
+| 403 `forbidden_scope` | A `watch` grant: uploading needs control. |
+| 404 `not_found` | No grant on the session. |
+| 409 `closed` | No process holds the session. |
+| 413 `too_large` | Over 5 MiB (refused from its `Content-Length`, before the body is read), over 50 megapixels, or over 16,384 pixels on a side. |
+| 415 `unsupported_type` | Not a JPEG or PNG, or it doesn't decode as one: a truncated file, say. |
+| 429 `too_many_uploads` | The device already has 10 photos waiting (or 50 MiB of them), or 3 uploading at once, or the machine has 256 MiB waiting from all devices. Send or delete some first. |
+
+A 413 or 429 can come before the body has been sent: the machine doesn't
+read a body it won't keep. A client reads the answer even when writing
+the body fails.
+
+**What the machine keeps.** It decodes the whole image before it answers,
+and keeps a cleaned copy: its EXIF (with any location), XMP, comments and
+text chunks are removed, the EXIF orientation is applied to the pixels,
+and any bytes after the image's end are dropped. `bytes`, `width` and
+`height` are the cleaned copy's. That copy is what the model gets, fitted
+to the session's image limits (by default 2,000 pixels a side and 5 MiB of
+base64); a model that can't see images gets a note saying so instead.
+
+**Whose it is.** An upload belongs to the device that sent it and the
+session it was sent to: an id from another device or another session is
+404 everywhere. It waits, for the message that names it, at most an hour
+(`expires_in` seconds), then it's deleted. It's also deleted when a
+message that names it starts its turn (202), when the device is revoked,
+when no process holds the session any more, and when the gateway
+restarts. `DELETE /v1/sessions/{id}/attachments/{aid}` throws one away
+sooner: 200 `{"deleted": true}`, or 404.
+
+**Sending it.**
+
+```
+POST /v1/sessions/{id}/messages
+{"text": "what's wrong with this screen?", "attachments": [{"id": "att_…"}]}
+```
+
+`text` is still required. The photos go after the text, in the order
+given. A slash command takes them when its prompt does (a custom command,
+an MCP prompt); `/compact` and the native commands take none, so a
+message naming one with photos is 400. Each id must be this device's, in
+this session, and not expired or sent (404 otherwise).
+
+Only a 202 uses the photos up. After a 400, 404, 409 or 503 they're still
+there: send the message again with the same ids. After a 504 they're gone
+whether or not the turn started (look for its `user_message`; upload them
+again if it never came).
+
+The turn's `user_message` lists them, without their data:
+
+```json
+{"type": "user_message", "text": "what's wrong with this screen?", "client_id": "c_7",
+ "attachments": [{"id": "att_…", "type": "image/jpeg", "bytes": 1803344,
+                  "name": "IMG_0042.jpg", "width": 4032, "height": 3024}]}
+```
+
+The stored history, in a snapshot, has the images as the model was sent
+them (`media` parts with their base64), as it has for images pasted at
+the terminal.
 
 ### Aborting
 

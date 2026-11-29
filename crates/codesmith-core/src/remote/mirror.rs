@@ -490,16 +490,18 @@ impl Mirror {
     /// prompt's text as `user_message` when it has one (prompts typed in
     /// the terminal too). Its id.
     pub fn turn_start(&self, origin: &Origin, text: Option<&str>) -> String {
-        self.turn_start_with(origin, text, None)
+        self.turn_start_with(origin, text, None, vec![])
     }
 
     /// [`Mirror::turn_start`], with the `client_id` a device sent its
-    /// prompt with (S26), which `user_message` echoes.
+    /// prompt with (S26), which `user_message` echoes, and its photos'
+    /// `attachments` (their metadata, never their data).
     pub fn turn_start_with(
         &self,
         origin: &Origin,
         text: Option<&str>,
         client_id: Option<&str>,
+        attachments: Vec<Value>,
     ) -> String {
         let id = {
             let mut st = self.state.lock().unwrap();
@@ -539,7 +541,7 @@ impl Mirror {
             id
         };
         if let Some(t) = text {
-            let mut ev = json!({"type": "user_message", "text": t, "attachments": []});
+            let mut ev = json!({"type": "user_message", "text": t, "attachments": attachments});
             if let Some(c) = client_id {
                 ev["client_id"] = json!(c);
             }
