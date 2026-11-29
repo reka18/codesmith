@@ -37,7 +37,7 @@ with `auth login`.
 
 **`OpenAI Chat stream ended without finish_reason`.** CodeSmith treats a
 Chat stream that stops without a finish reason as cut short and retries the
-step, as OpenCode does. If a server always ends its streams that way, set
+step. If a server always ends its streams that way, set
 `"compatibility": {"requireFinishReason": false}` on the provider or model
 (see [compatibility overrides](configuration.md#compatibility-overrides)).
 Malformed stream events (fields of the wrong type, a tool call without an id)

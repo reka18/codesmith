@@ -8,8 +8,11 @@
 //!   with `[redacted:credential]` wherever they appear ([`known_secrets`]:
 //!   the providers' configured and saved keys and tokens, the values of
 //!   their key variables, and the MCP servers' configured headers and
-//!   environment). A secret CodeSmith does not know of (one a command
-//!   printed, a key in a file a tool read) is not recognized.
+//!   environment), then secret-shaped text with `[redacted:secret]`
+//!   ([`redact_patterns`]: private keys, well-known key prefixes,
+//!   authorization headers, JSON web tokens, `password=` and the like). A
+//!   secret that looks like ordinary text is not recognized. Context
+//!   imports ([`crate::context`]) use the same detector.
 //! - **Markdown** keeps the conversation as shown: prompts, replies,
 //!   thinking when asked for, and tool calls with their input and output
 //!   when asked for. URL query strings in tool input and output are
@@ -26,7 +29,7 @@
 //!   token counts. It still imports.
 
 use crate::config::Config;
-use crate::store::Export;
+use crate::store::{Export, Record};
 use codesmith_ai::{Message, Part, Role};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -107,40 +110,419 @@ fn collect_strings(v: &Value, out: &mut Vec<String>) {
 
 /// `text` with each of `secrets` replaced by `[redacted:credential]`.
 pub fn scrub(text: &str, secrets: &[String]) -> String {
+    scrub_counted(text, secrets, &mut Redactions::default())
+}
+
+fn scrub_counted(text: &str, secrets: &[String], counts: &mut Redactions) -> String {
     let mut text = text.to_string();
     for s in secrets.iter().filter(|s| s.chars().count() >= MIN_SECRET) {
-        if text.contains(s.as_str()) {
+        let n = text.matches(s.as_str()).count();
+        if n > 0 {
             text = text.replace(s.as_str(), CREDENTIAL);
+            counts.credential += n;
         }
     }
     text
 }
 
-/// Every string in `v` scrubbed (keys of maps too).
-fn scrub_value(v: &mut Value, secrets: &[String]) {
+/// The marker secret-shaped text is replaced with.
+pub const SECRET: &str = "[redacted:secret]";
+
+/// How many secrets a redaction replaced, by kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Redactions {
+    /// Credentials CodeSmith holds ([`known_secrets`]).
+    pub credential: usize,
+    /// PEM private key blocks.
+    pub private_key: usize,
+    /// Keys and tokens with a well-known prefix (`sk-`, `ghp_`, `AKIA`, …).
+    pub key: usize,
+    /// `Authorization: Bearer …` and `Basic …` values.
+    pub authorization: usize,
+    /// JSON Web Tokens.
+    pub jwt: usize,
+    /// Values of `password=`, `"token": "…"` and the like.
+    pub assignment: usize,
+}
+
+impl Redactions {
+    pub fn total(&self) -> usize {
+        self.credential
+            + self.private_key
+            + self.key
+            + self.authorization
+            + self.jwt
+            + self.assignment
+    }
+
+    pub fn add(&mut self, o: &Redactions) {
+        self.credential += o.credential;
+        self.private_key += o.private_key;
+        self.key += o.key;
+        self.authorization += o.authorization;
+        self.jwt += o.jwt;
+        self.assignment += o.assignment;
+    }
+
+    /// `2 credentials, 1 private key`, or `none`.
+    pub fn describe(&self) -> String {
+        let kinds = [
+            (self.credential, "credential", "credentials"),
+            (self.private_key, "private key", "private keys"),
+            (self.key, "API key or token", "API keys or tokens"),
+            (
+                self.authorization,
+                "authorization header",
+                "authorization headers",
+            ),
+            (self.jwt, "JSON web token", "JSON web tokens"),
+            (
+                self.assignment,
+                "password or secret value",
+                "password or secret values",
+            ),
+        ];
+        let parts: Vec<String> = kinds
+            .iter()
+            .filter(|(n, ..)| *n > 0)
+            .map(|(n, one, many)| format!("{n} {}", if *n == 1 { one } else { many }))
+            .collect();
+        if parts.is_empty() {
+            "none".into()
+        } else {
+            parts.join(", ")
+        }
+    }
+}
+
+/// `text` with the credentials in `secrets` replaced by
+/// `[redacted:credential]`, then secret-shaped text (see [`redact_patterns`])
+/// by `[redacted:secret]`.
+pub fn redact_text(text: &str, secrets: &[String]) -> String {
+    redact(text, secrets, &mut Redactions::default())
+}
+
+/// [`redact_text`], counting what it replaced into `counts`.
+pub fn redact(text: &str, secrets: &[String], counts: &mut Redactions) -> String {
+    let text = scrub_counted(text, secrets, counts);
+    redact_patterns(&text, counts)
+}
+
+/// Secret-shaped text replaced by `[redacted:secret]`, counted into
+/// `counts`. A small, conservative list, so ordinary text is left alone:
+///
+/// - PEM private key blocks (`-----BEGIN … PRIVATE KEY-----`), through
+///   their END line, or through the key's lines when it has none;
+/// - keys with a well-known prefix: `sk-`/`sk-ant-`, `ghp_`, `gho_`,
+///   `ghs_`, `ghu_`, `ghr_`, `github_pat_`, `glpat-`, `xox[abpr]-`, `AKIA`/`ASIA`
+///   access key ids, `AIza…`;
+/// - the value of an `Authorization: Bearer …` (or `Basic`, `Token`) header;
+/// - JSON web tokens (three base64url segments starting `eyJ`);
+/// - the value of `password=`, `secret=`, `token=`, `api_key=` and the
+///   like (URL queries and env lines, no spaces around the `=`), and of
+///   JSON fields so named. Empty values, `$VAR` references, `<…>` and
+///   placeholders (`your…`, `example`, `changeme`, `xxx`, `***`) stay.
+///
+/// Patterns miss secrets that look like ordinary text: redaction lowers the
+/// risk of sharing a transcript; it doesn't remove it.
+pub fn redact_patterns(text: &str, counts: &mut Redactions) -> String {
+    use regex::{Captures, Regex};
+    use std::sync::LazyLock;
+    static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\b(?:(sk-ant-|sk-|xox[abpr]-|glpat-)([A-Za-z0-9_\-]+)",
+            r"|(gh[opsur]_|github_pat_)([A-Za-z0-9_]+)",
+            r"|(AKIA|ASIA)([0-9A-Z]{16})\b",
+            r"|(AIza)([0-9A-Za-z_\-]{35}))",
+        ))
+        .unwrap()
+    });
+    static AUTH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?i)(\bauthorization"?\s*[:=]\s*"?\s*(?:bearer|basic|token)\s+)([A-Za-z0-9._~+/\-]+=*)"#,
+        )
+        .unwrap()
+    });
+    static JWT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\beyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}").unwrap()
+    });
+    static JSON_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r#"(?i)("[A-Za-z0-9_\-]*{SECRET_NAME}"\s*:\s*")((?:[^"\\]|\\.)*)""#
+        ))
+        .unwrap()
+    });
+    static ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r#"(?i)(\b[A-Za-z0-9_\-]*{SECRET_NAME}=)([^\s&"'<>;,#()\[\]{{}}]+)"#
+        ))
+        .unwrap()
+    });
+    let mut text = redact_pem(text, counts);
+    let mut n = 0;
+    text = PREFIX
+        .replace_all(&text, |c: &Captures| {
+            let (prefix, body) = (1..=8)
+                .step_by(2)
+                .find_map(|i| Some((c.get(i)?.as_str(), c.get(i + 1)?.as_str())))
+                .unwrap_or(("", ""));
+            let long = match prefix {
+                "sk-" | "sk-ant-" | "glpat-" => body.len() >= 20,
+                "github_pat_" => body.len() >= 30,
+                p if p.starts_with("gh") => body.len() >= 30,
+                p if p.starts_with("xox") => body.len() >= 10,
+                _ => true,
+            };
+            // A hyphenated phrase (`sk-learn-…`) is no key: keys mix in
+            // digits.
+            let keyish = match prefix {
+                "sk-" | "sk-ant-" | "glpat-" | "xoxa-" | "xoxb-" | "xoxp-" | "xoxr-" => {
+                    body.bytes().any(|b| b.is_ascii_digit())
+                }
+                _ => true,
+            };
+            if long && keyish {
+                n += 1;
+                SECRET.to_string()
+            } else {
+                c[0].to_string()
+            }
+        })
+        .into_owned();
+    counts.key += n;
+    let mut n = 0;
+    text = AUTH
+        .replace_all(&text, |c: &Captures| {
+            if c[2].len() >= 8 {
+                n += 1;
+                format!("{}{SECRET}", &c[1])
+            } else {
+                c[0].to_string()
+            }
+        })
+        .into_owned();
+    counts.authorization += n;
+    let mut n = 0;
+    text = JWT
+        .replace_all(&text, |_: &Captures| {
+            n += 1;
+            SECRET
+        })
+        .into_owned();
+    counts.jwt += n;
+    let mut n = 0;
+    text = JSON_FIELD
+        .replace_all(&text, |c: &Captures| {
+            if secret_value(&c[2]) {
+                n += 1;
+                format!("{}{SECRET}\"", &c[1])
+            } else {
+                c[0].to_string()
+            }
+        })
+        .into_owned();
+    // `n` goes on counting: both are assignments.
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for c in ASSIGN.captures_iter(&text) {
+        let all = c.get(0).unwrap();
+        // The value must end the token (`token=abc&`, `PASSWORD=x\n`), not
+        // run into code (`token=parse(x)`).
+        let ends = text[all.end()..]
+            .chars()
+            .next()
+            .is_none_or(|ch| ch.is_whitespace() || "&\"';,#<>".contains(ch));
+        if ends && secret_value(&c[2]) {
+            out.push_str(&text[last..all.start()]);
+            out.push_str(&c[1]);
+            out.push_str(SECRET);
+            last = all.end();
+            n += 1;
+        }
+    }
+    out.push_str(&text[last..]);
+    counts.assignment += n;
+    out
+}
+
+/// What a field or variable holding a secret is called: the name ends in
+/// one of these.
+const SECRET_NAME: &str = "(?:password|passwd|passphrase|secret|token|api_?key|api-key|access_?key|private_?key|credentials?)";
+
+/// Whether a value assigned to a secret-named field is one, not empty, a
+/// reference, a placeholder or a number.
+fn secret_value(v: &str) -> bool {
+    let l = v.to_ascii_lowercase();
+    !(v.trim().is_empty()
+        || v.starts_with(['$', '<', '{', '%', '*', '='])
+        || v.starts_with("[redacted")
+        || v.bytes().all(|b| b.is_ascii_digit())
+        || matches!(l.as_str(), "true" | "false" | "null" | "none" | "undefined")
+        || l.starts_with("your")
+        || [
+            "example",
+            "changeme",
+            "placeholder",
+            "xxx",
+            "***",
+            "...",
+            "…",
+        ]
+        .iter()
+        .any(|p| l.contains(p)))
+}
+
+/// PEM private key blocks replaced by `[redacted:secret]`: from the BEGIN
+/// line through the END line within 64 KiB, or, with none, through the
+/// lines of key text that follow (a block cut short).
+fn redact_pem(text: &str, counts: &mut Redactions) -> String {
+    const BEGIN: &str = "-----BEGIN ";
+    const SPAN: usize = 64 * 1024;
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(BEGIN) {
+        let after = &rest[i + BEGIN.len()..];
+        // The label: `RSA PRIVATE KEY`, `OPENSSH PRIVATE KEY`, `PGP PRIVATE KEY BLOCK`.
+        let label_end = after.find("-----").filter(|e| *e <= 64);
+        let private = label_end.is_some_and(|e| {
+            let label = &after[..e];
+            (label.ends_with("PRIVATE KEY") || label.ends_with("PRIVATE KEY BLOCK"))
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b' ')
+        });
+        let Some(label_end) = label_end.filter(|_| private) else {
+            out.push_str(&rest[..i + BEGIN.len()]);
+            rest = after;
+            continue;
+        };
+        out.push_str(&rest[..i]);
+        let body = &after[label_end + 5..];
+        let window = &body[..floor_boundary(body, SPAN)];
+        let end = match window.find("-----END ") {
+            Some(e) => {
+                let tail = &body[e + 9..];
+                match tail.find("-----").filter(|t| *t <= 64) {
+                    Some(t) => e + 9 + t + 5,
+                    None => e + 9,
+                }
+            }
+            // No END: the key's own lines (base64, and headers such as
+            // `Proc-Type:`), up to the first line that is anything else.
+            None => {
+                let mut end = 0;
+                for line in body.split_inclusive('\n') {
+                    let t = line.trim();
+                    let keyish = t
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"+/=:-, ".contains(&b));
+                    if !keyish {
+                        break;
+                    }
+                    end += line.len();
+                }
+                // Keep the line break that ended the key.
+                if body[..end].ends_with('\n') {
+                    end -= 1;
+                }
+                end
+            }
+        };
+        out.push_str(SECRET);
+        counts.private_key += 1;
+        rest = &body[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The largest char boundary of `s` at or below `i`.
+fn floor_boundary(s: &str, i: usize) -> usize {
+    if i >= s.len() {
+        return s.len();
+    }
+    let mut i = i;
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// Fields whose values are opaque provider state or media bytes, never
+/// text: left alone by pattern redaction (base64 can hold anything).
+const OPAQUE: [&str; 5] = ["source", "meta", "encrypted", "tree", "after"];
+
+/// Every string in `v` redacted (keys of maps too, for the credentials):
+/// the credentials in `secrets`, then secret-shaped text, and the value of
+/// a field whose name says it holds a secret (`"password": "…"`).
+fn scrub_value(v: &mut Value, secrets: &[String], counts: &mut Redactions) {
     match v {
-        Value::String(s) => *s = scrub(s, secrets),
-        Value::Array(a) => a.iter_mut().for_each(|x| scrub_value(x, secrets)),
+        Value::String(s) => *s = redact(s, secrets, counts),
+        Value::Array(a) => a.iter_mut().for_each(|x| scrub_value(x, secrets, counts)),
         Value::Object(o) => {
             let old = std::mem::take(o);
             for (k, mut x) in old {
-                scrub_value(&mut x, secrets);
-                o.insert(scrub(&k, secrets), x);
+                if OPAQUE.contains(&k.as_str()) {
+                    // Credentials still go, wherever they are.
+                    scrub_known(&mut x, secrets, counts);
+                } else if secret_field(&k) {
+                    match &mut x {
+                        Value::String(s) if secret_value(s) => {
+                            *s = SECRET.to_string();
+                            counts.assignment += 1;
+                        }
+                        _ => scrub_value(&mut x, secrets, counts),
+                    }
+                } else {
+                    scrub_value(&mut x, secrets, counts);
+                }
+                o.insert(scrub_counted(&k, secrets, counts), x);
             }
         }
         _ => {}
     }
 }
 
-/// The raw JSON export, credentials scrubbed.
+/// Only the credentials in `secrets` scrubbed from every string in `v`.
+fn scrub_known(v: &mut Value, secrets: &[String], counts: &mut Redactions) {
+    match v {
+        Value::String(s) => *s = scrub_counted(s, secrets, counts),
+        Value::Array(a) => a.iter_mut().for_each(|x| scrub_known(x, secrets, counts)),
+        Value::Object(o) => {
+            let old = std::mem::take(o);
+            for (k, mut x) in old {
+                scrub_known(&mut x, secrets, counts);
+                o.insert(scrub_counted(&k, secrets, counts), x);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a JSON field's name says it holds a secret.
+fn secret_field(name: &str) -> bool {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!(r"(?i)^[A-Za-z0-9_\-]*{SECRET_NAME}$")).unwrap());
+    NAME.is_match(name)
+}
+
+/// The raw JSON export, credentials and secret-shaped text redacted.
 pub fn raw_json(e: &Export, secrets: &[String]) -> Value {
+    raw_json_counted(e, secrets).0
+}
+
+/// [`raw_json`] and what it redacted.
+pub fn raw_json_counted(e: &Export, secrets: &[String]) -> (Value, Redactions) {
     let mut v = serde_json::to_value(e).unwrap_or(Value::Null);
-    scrub_value(&mut v, secrets);
-    v
+    let mut counts = Redactions::default();
+    scrub_value(&mut v, secrets, &mut counts);
+    (v, counts)
 }
 
 /// OpenCode's redaction marker: empty text stays empty.
-fn redact(kind: &str, id: &str, value: &str) -> String {
+fn marker(kind: &str, id: &str, value: &str) -> String {
     if value.trim().is_empty() {
         value.to_string()
     } else {
@@ -168,11 +550,11 @@ pub fn sanitized(e: &Export) -> Value {
     let id = e.info.id.as_str();
     let mut info = serde_json::to_value(&e.info).unwrap_or(Value::Null);
     if let Some(t) = e.info.title.as_deref() {
-        info["title"] = json!(redact("session-title", id, t));
+        info["title"] = json!(marker("session-title", id, t));
     }
     info["directory"] = json!(format!(
         "/{}",
-        redact("session-directory", id, &e.info.directory)
+        marker("session-directory", id, &e.info.directory)
     ));
     let entries: Vec<Value> = e
         .entries
@@ -197,7 +579,7 @@ fn sanitize_value(v: &mut Value, key: &str, seq: &str, tool: bool) {
         Value::String(s) => {
             let keep = KEEP.contains(&key) || (tool && key == "name");
             if !keep {
-                *s = redact(key, seq, s);
+                *s = marker(key, seq, s);
             }
         }
         Value::Array(a) => a
@@ -210,8 +592,8 @@ fn sanitize_value(v: &mut Value, key: &str, seq: &str, tool: bool) {
             // Free-form maps (instruction values, metadata, tool input)
             // keep no keys of their own: their keys may be paths or data.
             if matches!(key, "changed" | "metadata" | "input") {
-                let marker = redact(key, seq, "x");
-                *o = Map::from_iter([("redacted".to_string(), json!(marker))]);
+                let m = marker(key, seq, "x");
+                *o = Map::from_iter([("redacted".to_string(), json!(m))]);
                 return;
             }
             for (k, x) in o.iter_mut() {
@@ -225,7 +607,7 @@ fn sanitize_value(v: &mut Value, key: &str, seq: &str, tool: bool) {
 /// Strip control characters but newlines and tabs, and Unicode format
 /// characters ([`crate::unicode::format_char`]: bidi controls, zero-width
 /// characters), so a transcript is safe to print to a terminal.
-fn printable(s: &str) -> String {
+pub(crate) fn printable(s: &str) -> String {
     s.chars()
         .filter(|c| {
             (!c.is_control() || matches!(c, '\n' | '\t')) && !crate::unicode::format_char(*c)
@@ -267,6 +649,15 @@ fn media_name(m: &codesmith_ai::Media) -> String {
 /// Credentials in `secrets` are scrubbed.
 pub fn markdown(e: &Export, opts: Transcript, secrets: &[String]) -> String {
     let visible = crate::fork::messages(&e.entries);
+    // Imported context, by sequence number, shown in its place.
+    let hidden = crate::store::hidden_ranges(&e.entries);
+    let imports: Vec<(i64, &Record)> = e
+        .entries
+        .iter()
+        .filter(|en| matches!(en.record, Record::Import { .. }))
+        .filter(|en| !hidden.iter().any(|(f, t)| en.seq >= *f && en.seq < *t))
+        .map(|en| (en.seq, &en.record))
+        .collect();
     // Each tool call's result, by call id.
     let results: HashMap<&str, (&str, bool)> = visible
         .iter()
@@ -281,10 +672,14 @@ pub fn markdown(e: &Export, opts: Transcript, secrets: &[String]) -> String {
             _ => None,
         })
         .collect();
-    let clean = |s: &str| printable(&scrub(s, secrets));
+    let clean = |s: &str| printable(&redact_text(s, secrets));
     let tool_text = |s: &str| clean(&codesmith_ai::redact_urls(s));
     let mut body: Vec<String> = Vec::new();
-    for (_, m) in &visible {
+    let mut imports = imports.into_iter().peekable();
+    for (seq, m) in &visible {
+        while let Some((_, r)) = imports.next_if(|(s, _)| s < seq) {
+            body.push(import_block(r, &clean));
+        }
         if crate::runner::is_engine(m) {
             continue;
         }
@@ -314,6 +709,9 @@ pub fn markdown(e: &Export, opts: Transcript, secrets: &[String]) -> String {
             }
         }
     }
+    for (_, r) in imports {
+        body.push(import_block(r, &clean));
+    }
     let title = e
         .info
         .title
@@ -327,6 +725,21 @@ pub fn markdown(e: &Export, opts: Transcript, secrets: &[String]) -> String {
         local_time(e.info.created),
         local_time(e.info.updated),
         body.join("\n\n---\n\n")
+    )
+}
+
+/// An import record in the Markdown transcript: its one-line description,
+/// then exactly the text the model was given, fenced.
+fn import_block(r: &Record, clean: &dyn Fn(&str) -> String) -> String {
+    let Record::Import { text, .. } = r else {
+        return String::new();
+    };
+    let line = crate::context::describe_record(r).unwrap_or_default();
+    let text = clean(text);
+    let f = fence(&text);
+    format!(
+        "## Imported context\n\n_{}_\n\n{f}\n{text}\n{f}",
+        clean(&line)
     )
 }
 

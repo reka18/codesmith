@@ -18,7 +18,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-async fn send(c: &iroh::endpoint::Connection, method: &str, path: &str, body: &Value) -> Response {
+pub(super) async fn send(
+    c: &iroh::endpoint::Connection,
+    method: &str,
+    path: &str,
+    body: &Value,
+) -> Response {
     let body = if body.is_null() {
         vec![]
     } else {
@@ -30,16 +35,16 @@ async fn send(c: &iroh::endpoint::Connection, method: &str, path: &str, body: &V
         .unwrap()
 }
 
-async fn post(c: &iroh::endpoint::Connection, path: &str, body: Value) -> Response {
+pub(super) async fn post(c: &iroh::endpoint::Connection, path: &str, body: Value) -> Response {
     send(c, "POST", path, &body).await
 }
 
-fn code(r: &Response) -> (u16, Option<&str>) {
+pub(super) fn code(r: &Response) -> (u16, Option<&str>) {
     (r.status, r.body["error"]["code"].as_str())
 }
 
 /// The next event of type `t`, skipping others.
-async fn until(e: &mut Events, t: &str) -> Value {
+pub(super) async fn until(e: &mut Events, t: &str) -> Value {
     loop {
         let (_, v) = next(e).await;
         if v["type"] == t {
@@ -51,17 +56,21 @@ async fn until(e: &mut Events, t: &str) -> Value {
 /// A scripted owner: a message starts a turn on the session's tap and
 /// hands it to the test; abort ends it as stopped and goes idle (C10).
 #[derive(Default)]
-struct Owner {
+pub(super) struct Owner {
     taps: Mutex<HashMap<String, Tap>>,
     busy: Mutex<HashSet<String>>,
     turns: Mutex<Option<mpsc::UnboundedSender<(String, String, Device)>>>,
     config: Mutex<Value>,
     /// Hold the next command until this says go.
-    gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    pub(super) gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    /// The photos each message brought, in order.
+    pub(super) photos: Mutex<Vec<Vec<super::tap::Photo>>>,
+    /// Refuse the next message with this, as an owner would.
+    pub(super) refuse: Mutex<Option<Refusal>>,
 }
 
 impl Owner {
-    fn new(
+    pub(super) fn new(
         taps: &[&Tap],
     ) -> (
         Arc<Owner>,
@@ -82,7 +91,7 @@ impl Owner {
     }
 
     /// The turn of `session` ended.
-    fn finish(&self, session: &str) {
+    pub(super) fn finish(&self, session: &str) {
         let tap = self.taps.lock().unwrap()[session].clone();
         let seq = tap.mirror().unwrap().snapshot().history_seq;
         tap.mirror().unwrap().done(None, json!({}), seq, None);
@@ -118,15 +127,26 @@ impl Controller for Owner {
         let tap = self.taps.lock().unwrap().get(session).cloned();
         let r = match (command, tap) {
             (_, None) => Err(Refusal::new(409, "closed", "not here")),
-            (Command::Message { text, client_id }, Some(tap)) => {
-                if !self.busy.lock().unwrap().insert(session.to_string()) {
+            (
+                Command::Message {
+                    text,
+                    client_id,
+                    attachments,
+                },
+                Some(tap),
+            ) => {
+                if let Some(r) = self.refuse.lock().unwrap().take() {
+                    Err(r)
+                } else if !self.busy.lock().unwrap().insert(session.to_string()) {
                     Err(Refusal::busy())
                 } else {
                     let id = tap.turn_start_with(
                         &Origin::device(&device.name),
                         Some(&text),
                         client_id.as_deref(),
+                        &attachments,
                     );
+                    self.photos.lock().unwrap().push(attachments);
                     if let Some(tx) = self.turns.lock().unwrap().as_ref() {
                         let _ = tx.send((session.to_string(), text, device.clone()));
                     }
@@ -391,7 +411,26 @@ async fn bad_bodies_are_refused() {
         (m, json!({"text": ""})),
         (m, json!({"text": " \n\t"})),
         (m, json!({"text": 3})),
-        (m, json!({"text": "x", "attachments": []})),
+        (m, json!({"text": "x", "attachments": {}})),
+        (m, json!({"text": "x", "attachments": [1]})),
+        (m, json!({"text": "x", "attachments": [{}]})),
+        (
+            m,
+            json!({"text": "x", "attachments": [{"id": "../etc/passwd"}]}),
+        ),
+        (m, json!({"text": "x", "attachments": [{"id": "att_x"}]})),
+        (
+            m,
+            json!({"text": "x", "attachments": [{"id": "att_00000000000000000000000000000000"}, {"id": "att_00000000000000000000000000000000"}]}),
+        ),
+        (
+            m,
+            json!({"text": "x", "attachments": [{"id": "att_00000000000000000000000000000000"}, {"id": "att_11111111111111111111111111111111"}, {"id": "att_22222222222222222222222222222222"}, {"id": "att_33333333333333333333333333333333"}]}),
+        ),
+        (
+            m,
+            json!({"attachments": [{"id": "att_00000000000000000000000000000000"}]}),
+        ),
         (m, json!({"text": "x", "client_id": ""})),
         (m, json!({"text": "x", "client_id": "a b"})),
         (m, json!({"text": "x", "client_id": "x".repeat(65)})),
@@ -987,5 +1026,49 @@ async fn answers_at_the_deadline_are_won_or_refused_never_both() {
             }
         }
     }
+    w.stop().await;
+}
+
+/// A stopped turn's records reach the snapshot once its session is
+/// rebuilt (`settled`, which every owner's rebuild runs through
+/// `Hub::tap`): its `done` couldn't say, as the session hadn't come back.
+/// `settled` does nothing mid-turn and never goes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_turn_reaches_the_snapshot_once_settled() {
+    use codesmith_ai::{Message, Part, Role};
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    w.append("ses_a", Message::user("earlier"));
+    let tap = w.tap("ses_a").await;
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let count = |v: &Value| v["messages"].as_array().unwrap().len();
+    let before = count(&get(&c, "/v1/sessions/ses_a").await.body);
+    tap.turn_start(&Origin::device("Phone"), Some("stop me"));
+    w.append("ses_a", Message::user("stop me"));
+    let last = w.append(
+        "ses_a",
+        Message {
+            role: Role::Assistant,
+            parts: vec![Part::text("Half an ans")],
+        },
+    );
+    tap.settled(last);
+    assert!(tap.mirror().unwrap().turn_running(), "mid-turn: no effect");
+    tap.end_stopped("aborted");
+    tap.idle();
+    assert!(w.hub.sync().await);
+    let snap = get(&c, "/v1/sessions/ses_a").await.body;
+    assert_eq!(count(&snap), before, "until settled: what its done said");
+    tap.settled(last);
+    tap.settled(last - 1);
+    assert!(w.hub.sync().await);
+    let snap = get(&c, "/v1/sessions/ses_a").await.body;
+    assert_eq!(count(&snap), before + 2, "{snap}");
+    assert!(snap["turn"].is_null());
+    // Its events are all at or before the cursor: nothing replays twice.
+    assert_eq!(
+        snap["events_seq"].as_u64(),
+        Some(tap.mirror().unwrap().last_seq())
+    );
     w.stop().await;
 }

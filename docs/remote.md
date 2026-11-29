@@ -192,6 +192,16 @@ it come alive when you open it again.
   can. An edit's request shows the phone its diff.
 - **Switch the agent, model and effort.** A change made during a turn
   applies when the turn ends.
+- **Send photos with a message,** up to three, JPEG or PNG, 5 MiB each
+  (the app turns other formats into JPEG). The machine removes a photo's
+  location and other metadata, turns it upright, and keeps it in
+  `remote-uploads` in the data folder (only readable by you, never in the
+  project) until the message goes, for at most an hour. The model gets it
+  as it gets a pasted image, made to fit the `media.image` limits; a model
+  that can't see images is told so. The terminal shows it as
+  `[Photo <name>, <width>×<height>]` under the phone's text, an editor
+  over ACP as an image in the prompt, and `codesmith serve`'s clients in
+  the stored message.
 
 Everything a phone does goes in the machine's audit log (in `remote.db`),
 never what it said.

@@ -48,7 +48,7 @@ In a Mercurial project (the nearest marker above the working directory is
 `.hg`, not `.git`), `/review` takes no target: it reviews the working copy
 (`hg diff --git`, with new and missing files written out as patches), else
 the named branch against where it left `default`. Commits, ranges and bases
-are refused, as OpenCode's Mercurial support refuses them.
+are refused in a Mercurial project.
 
 The report joins the session, so "fix 1" works as the next message.
 `--comment` posts the report to the pull request. Without a

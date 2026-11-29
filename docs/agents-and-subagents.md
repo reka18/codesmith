@@ -10,7 +10,7 @@ to. **Subagents** are the ones the model delegates to, through the
 | Agent | Mode | What it is |
 |---|---|---|
 | `build` | primary | The default. Uses every tool your rules allow. |
-| `plan` | primary | Read-only planning: investigates and proposes changes without editing the project. It may write plan files only in the Plan directory (`~/.local/share/codesmith/plan`); `edit`, `write` and `patch` are denied everywhere else, and so are shell redirects that write files. As in OpenCode, it reaches folders outside the project without an `external_directory` prompt, to read code it plans around; a configured `external_directory` deny or ask still applies. See [the plan plugin](plugins.md#the-plan-plugin). |
+| `plan` | primary | Read-only planning: investigates and proposes changes without editing the project. It may write plan files only in the Plan directory (`~/.local/share/codesmith/plan`); `edit`, `write` and `patch` are denied everywhere else, and so are shell redirects that write files. It reaches folders outside the project without an `external_directory` prompt, to read code it plans around; a configured `external_directory` deny or ask still applies. See [the plan plugin](plugins.md#the-plan-plugin). |
 | `general` | subagent | General-purpose work in parallel. Can't ask questions or start subagents. |
 | `explore` | subagent | Fast, read-only codebase search: `read`, `grep`, `glob`, web tools and read-only shell commands. |
 | `review` | subagent | The read-only reviewer used by [`/review` and `/calibrate`](code-review.md). |
@@ -58,7 +58,7 @@ one:
 | `model` | Model as `provider/model` (or `provider/model#variant`), or `{"providerID": "...", "model": "...", "variant": "..."}`; otherwise the session's model. |
 | `steps` | The most model calls per turn (default 200). |
 | `hidden` | `true` leaves a subagent out of the list the `subagent` tool shows, and a primary agent out of agent cycling; it is never the default agent, but can still be chosen by name. |
-| `color` | A `#rrggbb` color. Anything else (such as an OpenCode theme name) is ignored. |
+| `color` | A `#rrggbb` color. Anything else (such as a theme name) is ignored. |
 | `request` | Extra `headers` and `body` fields for the agent's model requests, over the model's own: `{"body": {"temperature": 0.2, "top_p": 0.9}}`. |
 | `disabled` | `true` removes the agent. |
 | `permissions` | Rules added after the agent's built-in ones. |
@@ -131,7 +131,7 @@ The body is the prompt in both formats; a header `prompt` is ignored.
 ## Model prompts
 
 An agent without a `system` prompt gets one chosen by the model's id (as in
-config or the catalog): GPT models get OpenCode's GPT prompt (`astra`
+config or the catalog): GPT models get a GPT prompt (`astra`
 models their own), Kimi, Arcee Trinity and Meta Muse models get theirs
 (Muse's names the model by its configured or catalog `name`), Claude models
 get the default prompt with a short appendix, and the rest get the default.

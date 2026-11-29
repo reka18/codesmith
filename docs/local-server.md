@@ -127,7 +127,7 @@ not wait forever.
 
 When the model delegates with the `subagent` tool, the subagent runs as a
 child session inside the call, and its activity streams on the same turn
-(and to followers), as OpenCode's child-session events do:
+(and to followers):
 
 1. `tool_start` for the `subagent` call (in the parent, no `session`).
 2. `child_start`: `session` is the child session's id, `parent` the session
@@ -155,7 +155,7 @@ background commands are still running.
 
 A turn ends when the model answers, even while shell commands it started
 with `background: true` still run. When one finishes while the session is
-idle, the server resumes the session by itself, as OpenCode does: a new turn
+idle, the server resumes the session by itself: a new turn
 that starts with a `background command shell_1 finished (…)` notice and lets
 the model act on the result. Nobody's request started it, so its events go
 only to clients following `GET /sessions/{id}/events`, and it ends with a
@@ -176,7 +176,8 @@ attached across aborts and undo.
 
 ## Stopping and backgrounding commands
 
-`POST /sessions/{id}/background` is OpenCode's "move to background": every
+`POST /sessions/{id}/background` moves the turn's commands to the
+background: every
 shell command the running turn is waiting on keeps running in the
 background, its call returns at once (`Command moved to the background
 …`), and before its next step the model is told the user moved the work, so
@@ -195,8 +196,8 @@ and its output file is kept; a foreground command's call fails with
 ## Session environment
 
 `PUT /sessions/{id}/environment {"variables": {"NAME": "value", …}}` sets
-the environment the session's shell commands run in, as OpenCode's route of
-the same name does: a command then gets exactly these variables (plus
+the environment the session's shell commands run in: a command then gets
+exactly these variables (plus
 CodeSmith's markers, `AGENT`, `CODESMITH`, `AI_AGENT` and
 `CODESMITH_SESSION_ID`) instead of the server's own. A client on another
 terminal can send its own environment, so commands see its `PATH` and
@@ -207,7 +208,7 @@ session (across aborts, undo and redo), and goes with `DELETE`.
 ## Aborting
 
 `POST /sessions/{id}/abort` stops the running turn and reloads the session
-from the store. Its background commands keep running (as in OpenCode) and
+from the store. Its background commands keep running and
 still resume the session when they finish; undo and redo keep them too. The
 response is
 `{"aborted": true}`, and the turn's stream (and every follower) gets `done`
@@ -225,7 +226,7 @@ followers' streams.
 
 ## File watching
 
-As OpenCode's server does, the server tells clients about files that change,
+The server tells clients about files that change,
 on `GET /events`:
 
 ```
@@ -251,7 +252,7 @@ branch watch. See [file watching](configuration.md#file-watching).
 
 ## Terminals
 
-As OpenCode's server does, the server runs terminals for its clients: a
+The server runs terminals for its clients: a
 program (your shell by default) on a pseudo-terminal that keeps running
 between requests, for a client to type into and show. The model has no
 terminal tool; terminals are for the people using the client.
@@ -266,7 +267,7 @@ terminal tool; terminals are for the people using the client.
 
 - `command` defaults to `shell` from config, else `$SHELL`, else the platform default (see [`shell`](configuration.md#key-reference)).
   A login-capable shell (`bash`, `zsh`, `sh`, `dash`, `ksh`, `fish`) gets
-  `-l` after `args`, as in OpenCode.
+  `-l` after `args`.
 - `cwd` defaults to the server's directory; a relative one is taken from it.
   It must be an existing directory (400 otherwise).
 - `env` is added to the server's environment, with `TERM=xterm-256color`
@@ -284,8 +285,8 @@ A terminal made with `POST /sessions/{id}/terminals` belongs to that session
 current terminal is the one last written to, resized or attached to; `GET
 /sessions/{id}/terminals/read?lines=N` returns its last `N` lines (its height
 by default, at most 65535) with control sequences taken out, or `null`.
-OpenCode reads a terminal emulator's screen there; CodeSmith reads the kept
-output, so full-screen programs come out roughly.
+They are the kept output, not an emulated screen, so full-screen programs
+come out roughly.
 
 ### Attaching
 
@@ -325,7 +326,7 @@ hands them over.
 
 ## The shell daemon
 
-As OpenCode's server does with its process daemon, the server runs its
+The server runs its
 sessions' shell commands and its terminals in a background helper,
 `codesmith __shelld` (the same binary), so they can outlive a server
 restart. The server starts it when the first command or terminal is
@@ -414,7 +415,7 @@ if it is outside the project, then `read`. These are asked over the turn's
 stream, or settled by your permission rules. A refusal ends the turn with an
 error before anything is sent to the model. An image or PDF attached by path
 reaches the model announced by its absolute path (`Attached file:
-/project/screenshots/shot.png`) just before it, as in OpenCode, so the model
+/project/screenshots/shot.png`) just before it, so the model
 can refer to the file; inline data is not announced. A path naming a
 directory attaches its listing (folders first, at most 2000 entries) as
 text, `Attached directory: /project/src` followed by the entries, so the

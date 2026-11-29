@@ -409,7 +409,9 @@ impl Runner {
         let t = self.tap_slot.get();
         let id = match &self.from_device {
             // A device's: its origin, and its text exactly as sent.
-            Some(d) => t.turn_start_with(&d.origin, Some(&d.text), d.client_id.as_deref()),
+            Some(d) => {
+                t.turn_start_with(&d.origin, Some(&d.text), d.client_id.as_deref(), &d.photos)
+            }
             None => t.turn_start(&origin, text),
         };
         self.last_turn = Some(id);
@@ -432,12 +434,14 @@ impl Runner {
         self.app.entries.push(Entry::User(shown.clone()));
         self.app.start_turn();
         let tap = self.remote_start(Origin::terminal(), Some(&shown));
+        // A device's photos go with the command's prompt.
+        let media = self.device_media();
         let tx = self.tx.clone();
         let cwd = s.cwd.clone();
         self.task = Some(tokio::spawn(async move {
             let mut sink = turn_sink(tx.clone(), cwd, &tap);
             let result = s
-                .run_command(&shown, &c, &args, vec![], &mut sink)
+                .run_command(&shown, &c, &args, media, &mut sink)
                 .await
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(Ev::Done {

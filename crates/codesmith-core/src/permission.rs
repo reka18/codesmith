@@ -957,7 +957,7 @@ pub fn base_rules() -> Vec<Rule> {
 /// login file (`~/.claude/.credentials.json`, or under
 /// `$CLAUDE_CONFIG_DIR`); CodeSmith's own saved keys (`auth.json`,
 /// `mcp-auth.json`, where a Claude Code token is kept) and global config
-/// file; remote access's machine key, `remote.db` and the gateway's
+/// file; remote access's machine key, `remote.db`, its waiting photos and the gateway's
 /// folder (edits to them ask too); shell commands that read secrets out
 /// of the macOS keychain (`security find-generic-password` and the like);
 /// and the agent's `codesmith remote` commands but `id` and `status`. Each
@@ -1099,6 +1099,12 @@ pub fn secret_guards_for(
         for f in [crate::remote::KEY_FILE, crate::remote::DB_FILE] {
             rules.push(ask(&format!("{d}/{f}*")));
             rules.push(Rule::new("edit", &format!("{d}/{f}*"), Effect::Ask).into_guard());
+        }
+        // The photos phones uploaded, waiting for their message.
+        let up = crate::remote::UPLOADS_DIR;
+        for p in [format!("{d}/{up}"), format!("{d}/{up}/*")] {
+            rules.push(ask(&p));
+            rules.push(Rule::new("edit", &p, Effect::Ask).into_guard());
         }
     }
     // `codesmith remote …` (but `id` and `status`) and the gateway itself

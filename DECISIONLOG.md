@@ -308,6 +308,32 @@ Follows [D15](#d15).
 - **The lock files are protected on macOS only:** on Linux, protecting them
   would split `/tmp` into one Landlock rule per entry for every command.
 
+<a id="d60"></a>
+### D60. Code Mode programs are JavaScript, run in Boa (2026-11-29)
+
+The model writes Code Mode programs in JavaScript, and they run in
+[Boa](https://boajs.dev), a JavaScript engine written in Rust. A program
+starts with no file, network, process or environment access. Its only way
+out is a tool call, and every tool call goes through the permission checks.
+Each program runs in a child process with resource limits, killed on
+timeout. Code: `crates/codesmith-core/src/codemode.rs`;
+docs: [`docs/mcp.md`](docs/mcp.md).
+
+- **Why JavaScript, not Rust:** programs are written while the session runs.
+  Rust would need a compiler shipped with CodeSmith and a compile on every
+  call, and the result would be native code limited only by the OS sandbox.
+  Models write tool-calling code best in JavaScript, and the tool catalog is
+  shown to them as TypeScript signatures.
+- **Why Boa:** it's pure Rust, so it builds into the static release binaries
+  without a C toolchain, and it has no host access unless CodeSmith adds it.
+  QuickJS is faster but written in C, so a memory bug in it could reach the
+  whole process. V8 adds tens of MB and a far heavier build. Rhai and Lua
+  are written much less reliably by models.
+- **The cost:** Boa is slower, doesn't support every modern JavaScript
+  feature, and can't be interrupted (hence the child process). Programs are
+  short, so this rarely matters. If it ever does, QuickJS is the swap to
+  weigh, inside the sandboxed helper.
+
 ## Providers and models
 
 <a id="d18"></a>
@@ -535,6 +561,33 @@ exist. Changes requirement G6, which waited for "the relay URLs".
   same LAN or tailnet it connects directly. Waiting for every region would
   hold the feature back for nothing that matters to safety.
 
+<a id="d51"></a>
+### D51. Photos from a phone (2026-11-29)
+
+A device with control uploads a photo with `POST
+/v1/sessions/{id}/attachments` (the raw JPEG or PNG, at most 5 MiB; the
+only route over the 64 KiB body limit) and names its id in a message's
+`attachments`, at most 3. The type comes from the bytes: anything else,
+HEIC included, is 415, and never video. The gateway decodes the whole
+image after checking its header (at most 50 megapixels and 16,384
+pixels a side), drops EXIF, XMP, comments and text chunks and anything
+after the image's end, and applies the EXIF orientation. It keeps the
+copy under the data folder (`remote-uploads`, 0700, files 0600, an index
+in memory only), bound to that device and session, until a message's
+turn starts with it, an hour passes, the device is revoked, no process
+holds the session, or the gateway stops; each device may have 10 (50
+MiB) waiting and 3 arriving, the machine 256 MiB. The owner fits it to
+`media.image` as a pasted image. `user_message.attachments` carries
+metadata only, and `GET /v1/machine` lists `attachments`. Protocol:
+[`docs/remote-protocol.md`](docs/remote-protocol.md#sending-photos).
+The ownership, expiry, detection, metadata and feature name are
+proposed to the app team, not yet confirmed.
+
+- **Why:** a photo of a screen or a whiteboard is often the quickest way
+  to say what's wrong, and a phone shouldn't be able to fill the disk,
+  leak where it was taken, or slip something that isn't an image past
+  the machine.
+
 ## Planned
 
 <a id="d40"></a>
@@ -555,7 +608,13 @@ Answered on 2026-11-29:
   permission asks;
 - pattern redaction applies to every export too.
 
-Design (a plan, not yet approved):
-[`docs/design/context-import.md`](docs/design/context-import.md).
+Built in steps, in the design's order. Step 1 (2026-11-29) is the core:
+the CodeSmith store, last-N and full modes, the `import` record and
+`codesmith context`. Until summary mode is built, last N is the default
+mode and `--mode summary` says it isn't built yet. Imported turns are
+marked with `<user>` and `<assistant>` tags inside the wrapper, escaped
+like the rest, so no text in them can pass as a role marker.
+
+Design: [`docs/design/context-import.md`](docs/design/context-import.md).
 
 - **Why:** moving between tools shouldn't mean losing the conversation.

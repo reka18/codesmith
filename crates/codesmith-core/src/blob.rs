@@ -77,6 +77,9 @@ fn messages_of(record: &mut Record) -> Vec<&mut Message> {
 
 /// Every media item of a record's messages.
 fn each_media(record: &mut Record, f: &mut dyn FnMut(&mut Media)) {
+    if let Record::Import { media, .. } = record {
+        media.iter_mut().for_each(&mut *f);
+    }
     for m in messages_of(record) {
         for p in &mut m.parts {
             match p {
@@ -225,6 +228,17 @@ pub(crate) fn resolve(record: &mut Record, blobs: &BTreeMap<String, String>) {
             Source::Base64(_) => Ok(None),
         }
     };
+    // An import's image that is gone is named in its text already.
+    if let Record::Import { media, .. } = record {
+        media.retain_mut(|m| match found(m) {
+            Ok(Some(data)) => {
+                m.source = Source::Base64(data);
+                true
+            }
+            Ok(None) => true,
+            Err(()) => false,
+        });
+    }
     for msg in messages_of(record) {
         for p in &mut msg.parts {
             match p {
