@@ -105,6 +105,14 @@ All notable changes to CodeSmith are listed here. Versions follow
   saved permission rules. ACP's selection and slash-command logic moved
   into core, so all three owners take the same values. ([D41](DECISIONLOG.md#d41),
   [D42](DECISIONLOG.md#d42), [D43](DECISIONLOG.md#d43), [D44](DECISIONLOG.md#d44))
+- **Fixed: a stopped turn missing from a phone's snapshot.** After an
+  abort, a cancel or an interrupt, `GET /v1/sessions/{id}` left the
+  stopped turn out of `messages` until another turn ended, though the
+  store had it, so a phone opening the session then lost it (since part
+  two). The snapshot now covers it as soon as the session is rebuilt, in
+  the TUI, `codesmith serve` and ACP. And an editor's or phone's cancel
+  of an ACP turn that a declined prompt ended first now says `done`
+  `cancelled` (or `aborted`) instead of a clean end.
 - The `remote` cargo feature (on by default) builds it in;
   `--no-default-features` leaves it out.
 
