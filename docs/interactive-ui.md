@@ -23,7 +23,7 @@ See [CLI](cli.md#codesmith) for every flag.
   command shows the last lines it printed (marked `│`) until its result
   replaces them. Images and files a tool returned, and images a model
   generates (Gemini image models), are listed by type and size (`▣`).
-  A `subagent` call's row follows its subagent, as OpenCode's does
+  A `subagent` call's row follows its subagent
   (`│ General Subagent — <description>`): while it runs, its latest three
   tool calls and a status line (`running · shell · 4 tool calls`); once it
   ends, `✓` (or `✗`, `■` when interrupted) and how it ended. **ctrl+o**
@@ -43,7 +43,7 @@ See [CLI](cli.md#codesmith) for every flag.
   output and a running subagent's row stay in view below their collapsed
   group, then fold into it. **ctrl+o** opens every group (and shows tool
   output in full), and closes them again. Questions are never grouped.
-- **Turn footers.** After each turn, OpenCode's footer: the agent, the
+- **Turn footers.** After each turn, a footer: the agent, the
   model, how long the turn took and its throughput (`Build · openai/gpt-5
   · 12.3s · 48.2 tok/s`). The throughput counts output and reasoning
   tokens over the time the model spent streaming them, so tool time and
@@ -57,7 +57,7 @@ See [CLI](cli.md#codesmith) for every flag.
 - **Tabs.** The open [session tabs](#session-tabs) along the top: each
   one's title, its status, and `+ New session` for a new one.
 - **Header.** The agent, model, session id and title.
-- **Status line.** As OpenCode's prompt footer, first what runs beside
+- **Status line.** First what runs beside
   the turn (`1 subagent · 2 shells`: a running subagent and the
   [background commands](#background-commands)), then context in use (the last call's tokens, and the share of
   the model's `limit.context` when it is configured), the session's cost when
@@ -66,8 +66,8 @@ See [CLI](cli.md#codesmith) for every flag.
 
 ## Keys
 
-These are the defaults, which are OpenCode's (with a few kept from
-earlier CodeSmith, noted below); every one can be changed (see [key
+These are the defaults (a few are CodeSmith's own, noted below); every one
+can be changed (see [key
 bindings](#key-bindings)), and `/help` lists the bindings in effect.
 
 ### Editing the prompt
@@ -110,7 +110,7 @@ attached, when they are still there. Each tab keeps its own unsent prompt
 while another is shown.
 
 Pastes go in at the cursor. A long paste (three lines or more, or over
-150 characters) shows as a `[Pasted ~N lines]` chip, as in OpenCode, and
+150 characters) shows as a `[Pasted ~N lines]` chip, and
 is sent in full while the chip is whole in the prompt; pasting the same
 text again right after its chip expands it. `tui.prompt.paste: "full"`
 (or `app.toggle.paste_summary`, unbound by default, from the command
@@ -147,12 +147,12 @@ dropped, and the UI takes the terminal back however the editor ended.
 | **alt+↓** / **alt+↑**, **ctrl+tab** / **ctrl+shift+tab** | Next or previous [session tab](#session-tabs). |
 | **alt+shift+↓** / **alt+shift+↑** | Next or previous tab that is unread or waiting for you. |
 | **ctrl+shift+t**, **ctrl+x shift+t** | Reopen the last closed tab (the second is CodeSmith's: most terminals send ctrl+shift+t as ctrl+t). |
-| **ctrl+x**, then a key | OpenCode's leader keys: **m** models, **a** agents, **l** sessions, **n** new session (in a new tab), CodeSmith's **o** [open menu](#projects-worktrees-and-other-folders), **w** close the tab, **1**…**9**, **0** go to tab 1 to 10, **c** compact, **u** undo, **r** redo, **q** quit, and CodeSmith's **h** help, **b** background, **↑** select a [tool group](#tool-groups) and **shift+←/→** move the tab. The input box's title shows `ctrl+x …` while it waits (2 seconds). |
+| **ctrl+x**, then a key | Leader keys: **m** models, **a** agents, **l** sessions, **n** new session (in a new tab), CodeSmith's **o** [open menu](#projects-worktrees-and-other-folders), **w** close the tab, **1**…**9**, **0** go to tab 1 to 10, **c** compact, **u** undo, **r** redo, **q** quit, and CodeSmith's **h** help, **b** background, **↑** select a [tool group](#tool-groups) and **shift+←/→** move the tab. The input box's title shows `ctrl+x …` while it waits (2 seconds). |
 
-Reasoning has no key by default (OpenCode's `session.toggle.thinking`);
+Reasoning has no key by default (`session.toggle.thinking`);
 `/thinking` shows or hides it. Nor have the verbosity and grouping
 commands (`session.verbosity.cycle`, `session.toggle.exploration_grouping`);
-`/verbosity` cycles the level. As in OpenCode, jumping between messages
+`/verbosity` cycles the level. Jumping between messages
 is unbound by default: `session.message.next` and `.previous` move to the
 next or previous prompt or answer, `session.message.user.next` and
 `.previous` to prompts only, scrolling it to the top of the transcript
@@ -247,7 +247,7 @@ reported when the UI opens, as are unknown commands and keys.
 
 ## Verbosity
 
-How much tool activity the transcript shows is OpenCode's
+How much tool activity the transcript shows is the
 `session.verbosity` level, set in [`tui`](configuration.md#the-terminal-ui-tui)
 and cycled with `/verbosity` (or `session.verbosity.cycle` when bound):
 
@@ -356,7 +356,7 @@ Groups are only how the terminal UI draws calls: `codesmith run`, the
 
 ## The diff viewer and review panel
 
-`/diff` (or `diff.open`, when bound) opens OpenCode's diff viewer on the
+`/diff` (or `diff.open`, when bound) opens the diff viewer on the
 session's folder; `/diff` again closes it. On a terminal 108 columns or
 wider it is docked on the right half, beside the session, with the keys
 going to it; **ctrl+x ←** gives them back to the prompt and **ctrl+x →**
@@ -373,7 +373,7 @@ What it compares (**d** chooses):
 | Uncommitted | Local changes, against `HEAD` (`· vs HEAD`). |
 | Last turn | The files the session's last finished turn changed, from the snapshots undo keeps; it follows each new turn. |
 
-The base is found as OpenCode finds it: the branch the current one was
+The base is the branch the current one was
 created from (its reflog), or the default branch when that is the one
 checked out. When neither tells, the viewer asks you to choose rather than
 guess: the chooser's **Base** row lists local and remote branches (type to
@@ -410,7 +410,7 @@ under 1 MB, not through a symlink.
 
 The review count (`2/5`) is in the header. Review marks belong to the
 viewer: they are cleared when its files change (another source, a new
-turn) or it closes, and, as in OpenCode, they are not sent to the model or
+turn) or it closes, and they are not sent to the model or
 to `/review`. A file's title stays at the top while its card is in view.
 Only the rows in view are drawn, so a diff of thousands of lines scrolls as
 fast as a small one. While a permission or question waits, the docked
@@ -425,8 +425,8 @@ image previews) have no counterpart.
 
 ## Themes
 
-The UI draws in a theme: OpenCode's `opencode` theme by default, or one of
-its others (`tokyonight`, `catppuccin`, `gruvbox`, `nord`, `dracula`,
+The UI draws in a theme: the `opencode` theme by default, or one of
+the others (`tokyonight`, `catppuccin`, `gruvbox`, `nord`, `dracula`,
 `rosepine`, `github`, `solarized`, `one-dark`, `everforest`, …, all MIT,
 from OpenCode), or `system`, built from the terminal's own sixteen colors on
 the terminal's background. Every color follows it: the transcript,
@@ -439,8 +439,8 @@ The choice is remembered across runs; set a default in
 [`tui.theme`](configuration.md#the-terminal-ui-tui).
 
 Each theme has a light and/or a dark mode. The mode follows the terminal's
-background, which CodeSmith asks the terminal for as it starts (OSC 11, as
-OpenCode does); if the terminal does not answer, it is dark. `/themes
+background, which CodeSmith asks the terminal for as it starts (OSC 11); if
+the terminal does not answer, it is dark. `/themes
 dark` or `/themes light` pins a mode, `/themes system` follows the terminal
 again, and `tui.theme.mode` sets it in config. A theme with only one mode
 shows that one, and the pinned mode comes back with the next theme that
@@ -456,7 +456,7 @@ Both of OpenCode's theme formats load: the current one (a `base` of
 semantic tokens, and `light`/`dark` modes with their hue scales, see
 OpenCode's `opencode.json`) and the first one (`defs` and a flat `theme`
 of named colors with `{"dark", "light"}` pairs), which is migrated as it
-loads, as OpenCode migrates it. A theme that does not load is reported
+loads. A theme that does not load is reported
 and `opencode` is used.
 
 ## Slash commands
@@ -469,7 +469,7 @@ and `opencode` is used.
 | `/worktrees` | Open, make or remove one of the project's worktrees, or move the session to one. |
 | `/fork` | Fork the session: all of it, or before a prompt you pick, which comes back in the input (after anything typed there). The fork opens in a tab of its own. See [sessions](sessions.md#forking). |
 | `/undo`, `/redo` | Undo or redo the latest turn's file changes. See [sessions](sessions.md#undo-and-redo). |
-| `/agent [id]` | Switch agent, or pick one. As in OpenCode, an agent takes the model (and variant) it last had in this session, else its configured model, else the session's. |
+| `/agent [id]` | Switch agent, or pick one. An agent takes the model (and variant) it last had in this session, else its configured model, else the session's. |
 | `/provider [name]` | Switch provider, or pick one; a provider that needs a key or sign-in opens the sign-in picker on it. |
 | `/model [provider/model]` | Switch model, or pick one of the current provider's. |
 | `/effort [level]` | Pick the model's reasoning effort (`low`, `high`, `max`, …), or set the one named; `/effort default` goes back to the provider's default. Offered only for a model whose provider has effort levels for it, and the levels are the provider's: from its API where it lists them (see [model lists from the provider](configuration.md#model-lists-from-the-provider)). A level is the model's [variant](configuration.md#provider-options-and-variants) of that name. |
@@ -499,7 +499,7 @@ while tabs are on: the running turn goes on in its tab.
 
 ## Exporting a session
 
-`/export` (`session.export`, **<leader>x**) opens OpenCode's export dialog:
+`/export` (`session.export`, **<leader>x**) opens the export dialog:
 **Export as** Markdown or JSON; for Markdown, **Include thinking** (on when
 the transcript shows thinking) and **Include tools**; for JSON, **Sanitize
 sensitive data**; then **Copy** or **Save**. Tab and Shift+Tab (or the
@@ -524,15 +524,22 @@ roles, ids, tool names, model and agent, times and token counts) and
 replaces every text, tool input and output, reasoning, file change, path
 and title with a `[redacted:…]` marker; it still imports. Every form has the
 credentials CodeSmith holds (provider keys and tokens, their key variables'
-values, MCP headers and environment) replaced with `[redacted:credential]`.
-A secret CodeSmith does not know of, say one a command printed, is not
-recognized: use sanitized JSON, or leave tools out, for a transcript you
-share.
+values, MCP headers and environment) replaced with `[redacted:credential]`,
+and secret-shaped text replaced with `[redacted:secret]`: private key
+blocks, keys with a well-known prefix (`sk-`, `ghp_`, `glpat-`, `xoxb-`,
+`AKIA`, `AIza` and others), `Authorization: Bearer` and `Basic` values,
+JSON web tokens, and the values of `password=`, `token=`, `api_key=` and
+the like (in URLs, env lines and JSON). Media bytes and provider state are
+left alone. A secret that looks like ordinary text is not recognized: the
+patterns lower the risk, they don't remove it. Use sanitized JSON, or
+leave tools out, for a transcript you share. An
+[imported context](sessions.md#importing-context) block is shown in its
+place under **Imported context**.
 
 ## Shell commands
 
-A prompt that starts with `!` runs the rest as a shell command, as you, as
-OpenCode's shell mode does: no permission prompt and no model call. It runs
+A prompt that starts with `!` runs the rest as a shell command, as you: no
+permission prompt and no model call. It runs
 in the session's folder (and [environment](local-server.md#session-environment)),
 is drawn as a shell row (Ctrl+O shows its output), and its output and exit
 code join the conversation, so the model sees them with your next message.
@@ -540,8 +547,8 @@ Esc leaves it running; it is recorded when it ends.
 The prompt is labelled `SHELL` while it holds one. A command that cannot
 run at all says why in a toast and comes back in the prompt to fix.
 
-The words after the command complete to directories as you type, as
-OpenCode completes a location: relative to the session's folder, or after
+The words after the command complete to directories as you type: relative to
+the session's folder, or after
 `~/`, `/` or `../` from there (`..` and `~` themselves are offered too);
 dot directories show once you type the `.`. **tab** takes the highlighted
 one.
@@ -585,13 +592,13 @@ automations and the server API cannot. While the server loads, it serves
 nothing, so a turn sent to it meanwhile fails. ctrl+f does not make such an
 entry a favourite until it is loaded.
 
-**ctrl+p** opens the command palette, as in OpenCode: every UI command
+**ctrl+p** opens the command palette: every UI command
 with its keys, and the slash commands, filtered as you type; **enter**
 runs the one highlighted. It is also how to reach commands that have no
 key by default, such as `Copy session ID` (which puts the session's ID on
 the clipboard through the terminal, `OSC 52`).
 
-As in OpenCode, the model picker lists your favourite models first (`★`),
+The model picker lists your favourite models first (`★`),
 then the ones used recently, then the rest; **ctrl+f** adds the
 highlighted model to the favourites or takes it off. **F2** and
 **shift+F2** step through the ten models used last
@@ -650,11 +657,11 @@ characters escaped. The picker is keyboard-only. See
 ## Autocomplete and `@` mentions
 
 Typing `/` lists commands: built-in, custom, and MCP prompts. Typing `@`
-lists the [skills](skills-and-commands.md) and subagents first, as
-OpenCode does (at most ten once something is typed), then the project
+lists the [skills](skills-and-commands.md) and subagents first (at most ten
+once something is typed), then the project
 files, matched fuzzily and respecting `.gitignore`. Before anything is
 typed after `@`, the files mentioned most and most lately come first
-(OpenCode's frecency, kept in `frecency.jsonl`). **↑/↓** choose, **Tab**
+(by frecency, kept in `frecency.jsonl`). **↑/↓** choose, **Tab**
 completes, **Enter** runs the command or inserts the name or file, and
 **Esc** closes the list.
 
@@ -663,9 +670,9 @@ stays in the message for the model, which can hand the work to that
 subagent.
 
 Each `@path` in a message that names a file is attached to the message as a
-`read` result, as in OpenCode, so the model sees it without a round trip. A
+`read` result, so the model sees it without a round trip. A
 directory is attached as its listing, and an image, PDF or video as itself.
-As in OpenCode, `@path#12-20` attaches lines 12 to 20, and `@path#12` (or
+`@path#12-20` attaches lines 12 to 20, and `@path#12` (or
 `@path#12-`) from line 12 on; a `#` that is part of the file's name stays
 part of it (`@report#2026.md#3`).
 
@@ -699,7 +706,7 @@ one) stops them. See [background commands](sessions.md#background-commands).
 ### The subagent and shell panel
 
 **↓** on an empty prompt (`session.child.first`, also *Toggle subagent
-picker* in the command palette) opens OpenCode's panel of the session's
+picker* in the command palette) opens a panel of the session's
 subagents and background commands; **←**/**→** switch between its
 **Subagents** and **Shell** tabs, **Esc** or **ctrl+c** close it.
 
@@ -724,7 +731,7 @@ back to the panel. Output redirected to files is not shown.
 
 ## Session tabs
 
-As in OpenCode, sessions open as tabs: `/new` (**ctrl+x n**) starts one in
+Sessions open as tabs: `/new` (**ctrl+x n**) starts one in
 a tab of its own, and a session picked in `/sessions` opens in a tab, or
 shows its tab when it is open. Every tab's session runs on its own: a turn,
 its [background commands](#background-commands) and the resumes they bring
@@ -756,8 +763,7 @@ background commands; the tab shown before it comes back (else its right or
 left neighbour), and closing the last one leaves a new session.
 **ctrl+x shift+t** (or **ctrl+shift+t**) reopens closed tabs, newest
 first, where they were. A new
-session left with nothing done or typed in it closes by itself, as
-OpenCode's new session page does.
+session left with nothing done or typed in it closes by itself.
 
 The open tabs are kept for the next start, one set per folder
 (`tui.tabs.scope: "global"` shares one set); a kept tab loads its session
@@ -803,15 +809,15 @@ and the folder chosen (or a worktree made) becomes the session's.
 The UI works in one folder at a time, with that folder's configuration,
 tabs and files. A session or folder elsewhere closes it and starts it
 again there, once no turn is running (interrupt it first). `/new` then
-goes back to the folder CodeSmith was started in, as OpenCode's
-`session.new_location: "launch"` does; with `tui.session.new_location:
+goes back to the folder CodeSmith was started in; with
+`tui.session.new_location:
 "inherit"` it stays in the folder opened last (see
 [configuration](configuration.md#the-terminal-ui-tui)). Sessions are listed
 from the store, so the menu works without Git; worktrees need it.
 
 ## The terminal title, notifications and exit
 
-As in OpenCode, the UI keeps the terminal window's title on the shown
+The UI keeps the terminal window's title on the shown
 session's: `CS | <title>` (cut to 40 characters), or `CodeSmith` until the
 session has one. `tui.terminal.title: false` leaves the title alone, and
 the `terminal.title.toggle` command (unbound by default) switches it off
@@ -819,7 +825,7 @@ and on. The title is cleared on exit, and when the terminal hangs up
 (`SIGHUP`) the UI closes as on exit.
 
 Short messages (a copied session ID or link, a turn that failed in another
-tab) show as toasts at the top right, as in OpenCode, for five seconds; one
+tab) show as toasts at the top right for five seconds; one
 shows at a time, with `+N more` waiting behind it. A toast about another
 session than the shown one (or its parent or subagents) carries that
 session's title. A toast over the cursor hides it.
@@ -837,8 +843,7 @@ is stripped of escape sequences and control characters.
 
 In terminals that show progress reports (Ghostty, Windows Terminal,
 ConEmu), the tab or taskbar shows when a session is working and when one
-waits for you. OpenCode reports each session separately through OpenTUI's
-program status records; CodeSmith reports the summary with `OSC 9;4`.
+waits for you. It reports one summary for all sessions, with `OSC 9;4`.
 
 On exit the UI prints the session and the command that continues it:
 
@@ -856,7 +861,7 @@ Permission requests and the agent's questions open as dialogs:
   your text as feedback to the model. Edits and writes show a diff preview.
   See [answering a request](permissions.md#answering-a-request).
 - **Question:** the `question` tool's questions (and an MCP server's
-  requests for input) open as a form, as OpenCode's: a tab for each
+  requests for input) open as a form: a tab for each
   question and a **Submit** tab with a summary of the answers. **←**/**→**
   (or **h**/**l**, **Tab**/**Shift+Tab**) move between tabs, **↑**/**↓** (or
   **j**/**k**) between choices, a number picks one, and **Enter**

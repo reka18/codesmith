@@ -372,6 +372,7 @@ fn own_protected() -> Vec<String> {
     let mut out = vec![
         format!("{}/remote-key*", data.display()),
         format!("{}/remote.db*", data.display()),
+        format!("{}/{}", data.display(), crate::remote::UPLOADS_DIR),
         format!("{}/remote", data.display()),
         state.join("shelld").display().to_string(),
         state.join("bus").display().to_string(),

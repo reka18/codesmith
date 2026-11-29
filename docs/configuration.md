@@ -54,8 +54,7 @@ your own config, so they still load. Set `$CODESMITH_DISABLE_GLOBAL_CONFIG`
 to skip steps 1 and 2 together with every other global source: the global
 folder's agents, commands, skills and `AGENTS.md`, and the home folder's
 `.claude` and `.agents` folders (and `AGENTS.md`), even when the project
-walk passes through the global or home folder, as OpenCode's
-`global: false` does. Steps 3 and 4 still load.
+walk passes through the global or home folder. Steps 3 and 4 still load.
 
 Objects merge key by key. `permissions` and `instructions` are the exception:
 those lists are appended, so a later file's rules come after an earlier
@@ -148,7 +147,7 @@ is parsed:
 |---|---|---|
 | `$schema` | | Ignored; allowed for editors. |
 | `model` | none | Default model as `provider/model` (or `provider/model#variant`), or `{"providerID": "...", "model": "...", "variant": "..."}`. Unset (or on a disabled provider), a session runs the newest available chat model that takes and makes text: of a configured provider, a provider with a key, or a local server, by catalog release date. A configured `model` is used as given, even when its provider has no key. |
-| `disabled_providers` | `[]` | Providers never to use, by id (OpenCode's `disabled_providers`): their models are not listed or picked, a model naming one is refused, and a default `model` on one is passed over. Every config file's list counts; a later file cannot turn a provider back on. |
+| `disabled_providers` | `[]` | Providers never to use, by id: their models are not listed or picked, a model naming one is refused, and a default `model` on one is passed over. Every config file's list counts; a later file cannot turn a provider back on. |
 | `default_agent` | `build` | Primary agent for new sessions. |
 | `small_model` | the session's model | The model that writes session titles, as `provider/model[#variant]`. See [Session titles](#session-titles). |
 | `title` | `true` | `false` names sessions after their first line, with no model request. See [Session titles](#session-titles). |
@@ -255,7 +254,7 @@ everything after the first `/`, so ids that contain slashes work
 
 ### The model catalog (models.dev)
 
-As in OpenCode, CodeSmith knows the [models.dev](https://models.dev) catalog:
+CodeSmith knows the [models.dev](https://models.dev) catalog:
 every provider it lists, with each model's input and output modalities, tool
 support, reasoning controls, context and output limits, and prices. A copy is
 bundled with the binary, so this works offline and with no network request at
@@ -265,7 +264,7 @@ all. A model resolves from it like this:
   configured, so compaction knows the context window of any listed model. The
   output limit asked for is the catalog's, capped at 256k tokens.
 - **Costs**: the catalog's prices are used for the session cost and
-  `codesmith stats` unless the model has a `cost`. As in OpenCode, each step
+  `codesmith stats` unless the model has a `cost`. Each step
   pays the price of the largest context tier its prompt (input and cache)
   passes, such as the catalog's price over 200k tokens, else the default
   price. A configured `cost` has no tiers.
@@ -326,7 +325,7 @@ else the bundled snapshot. Reading it never waits for the network.
   `CODESMITH_MODELS_FETCH=1`, turns on the background refresh: the
   interactive UI, `codesmith run`, `serve` and `acp` then refresh the cache
   when it is more than five minutes old, and every five minutes while they
-  run, as OpenCode's server does. Naming a server (`catalog.url` or
+  run. Naming a server (`catalog.url` or
   `CODESMITH_MODELS_URL`) turns it on too, unless `fetch` is `false`.
 
 ```jsonc
@@ -458,7 +457,7 @@ Model fields:
 | `options` | [Provider options](#provider-options-and-variants) for this model, merged over the provider's. |
 | `variants` | Named sets of options, picked with `provider/model#name`. See [variants](#provider-options-and-variants). |
 | `cost` | Dollars per million tokens: `input`, `output`, `cache_read`, `cache_write`. Used for the session cost and `codesmith stats --cost` when the provider does not report what it billed (see [Billed cost](#billed-cost)). |
-| `modalities` | `{"input": [...], "output": [...]}`, as in OpenCode and models.dev. See [images and PDFs](tools.md#images-and-pdfs). |
+| `modalities` | `{"input": [...], "output": [...]}`, as in models.dev. See [images and PDFs](tools.md#images-and-pdfs). |
 | `attachment` | OpenCode's older flag: `false` means text input only. |
 | `cache` | [Prompt caching](#prompt-caching) for this model, over the provider's (`options.cache` also works). |
 | `compaction` | `{"type": "native"}`: [the provider compacts](#native-compaction) this model's sessions. Overrides the provider's. |
@@ -506,7 +505,7 @@ prompt (prefill). CodeSmith is built to keep that cost down:
   reads them once. When instruction files, skills or MCP servers change
   during a session, the change is sent as an update after the history
   instead of rewriting the system prompt. The date is not in the system
-  prompt (where hosted providers get it, as in OpenCode): many chat
+  prompt (where hosted providers get it): many chat
   templates, Qwen's among them, put the tool definitions after the system
   text, so a date there would make the first session of each day read the
   tools again. It is sent as a short update right after that prefix,
@@ -753,7 +752,7 @@ The built-in `azure` provider takes the resource name or a base URL:
 } }
 ```
 
-As in OpenCode, a `*.openai.azure.com` base URL (or the one built from
+A `*.openai.azure.com` base URL (or the one built from
 `resourceName`) gets the v1 API under `/openai/v1` with
 `?api-version=v1` (`settings.apiVersion` changes it), and the key goes in the
 `api-key` header. `settings.useDeploymentBasedUrls: true` uses
@@ -795,7 +794,7 @@ catalog's models.
 `amazon-bedrock` runs models on the Converse API
 (`https://bedrock-runtime.<region>.amazonaws.com`), and models the catalog
 lists only on Bedrock Mantle on its Responses, Chat or Messages API
-(`https://bedrock-mantle.<region>.api.aws`), as OpenCode does.
+(`https://bedrock-mantle.<region>.api.aws`).
 
 - **Region**: `settings.region`, else `AWS_REGION`, else `AWS_DEFAULT_REGION`,
   else `us-east-1`. `settings.endpoint` (a private or VPC endpoint) becomes the
@@ -876,8 +875,8 @@ Without one the login stops and says so.
 git and CI usually set without Copilot access). Requests identify
 themselves as `codesmith/<version>` in `User-Agent`; Copilot needs no
 editor identification headers. Each model goes to the API Copilot serves it on: the catalog's
-(Anthropic Messages, OpenAI Responses or Chat Completions), else, as in
-OpenCode, Responses for GPT-5 and later (but GPT-5 mini), Grok and MAI Code,
+(Anthropic Messages, OpenAI Responses or Chat Completions), else
+Responses for GPT-5 and later (but GPT-5 mini), Grok and MAI Code,
 and Chat for the rest. Requests go to the account's own API endpoint, looked
 up once per run (the one saved at login until then), with Copilot's headers:
 who started the request (`x-initiator`), whether it carries images, and the
@@ -1222,12 +1221,11 @@ instead of an API key. It's OAuth with PKCE in the browser (a redirect to
 the `chatgpt.tokens.use.direct` scope for the OpenAI API.
 
 The sign-in runs as an OAuth client of your own: CodeSmith ships none, and
-never uses another product's (not OpenCode's, not Codex CLI's). Give its id
+never uses another product's. Give its id
 with `--client-id`, `settings.clientId` on the `openai` provider, or
 `CODESMITH_CHATGPT_CLIENT_ID`; without one the sign-in stops and says so.
 
-Or opt in to OpenAI's agent registration, as OpenCode's first sign-in
-does:
+Or opt in to OpenAI's agent registration:
 
 ```sh
 codesmith auth login openai --oauth --register
@@ -1269,7 +1267,7 @@ usage limit, an ineligible account, an unsupported request) aren't
 retried, and the error starts with what to do about them.
 
 On the `openai` provider, signed in or with a key, a session's steps and
-compaction summaries ask for no output limit, as OpenCode's do: the ChatGPT
+compaction summaries ask for no output limit: the ChatGPT
 backend rejects one, and OpenAI counts a requested limit against rate
 limits. The model's output limit still sizes the context budget. Other
 providers, Azure included, are sent it.
@@ -1340,7 +1338,7 @@ else `<AI_API_URL>/v2/inference/deployments/<id>` with the id from
 } }
 ```
 
-OpenCode drives SAP's AI SDK here; CodeSmith speaks Chat Completions to the
+CodeSmith speaks Chat Completions to the
 deployment itself, which suits deployments that serve that API (OpenAI
 models; set `"protocol"` for others). Without a service key the deployment
 settings are not used and `settings.baseURL` takes a plain key.
@@ -1348,8 +1346,8 @@ settings are not used and `settings.baseURL` takes a plain key.
 ### Claude Agent (your Claude Code login)
 
 `claude-agent` runs the `claude` you installed and signed in to (Claude
-Code, found on `PATH`, or set `CODESMITH_CLAUDE_PATH`), as OpenCode's
-Claude Agent provider does. CodeSmith speaks to it the stream-json protocol
+Code, found on `PATH`, or set `CODESMITH_CLAUDE_PATH`). CodeSmith speaks to
+it the stream-json protocol
 the Claude Agent SDK uses: one long-running process per session, which
 stops after five minutes idle and resumes its Claude session next time (at
 most four processes at once by default; see
@@ -1439,7 +1437,7 @@ A provider's config reaches Claude Code as its environment:
 | `body` | `CLAUDE_CODE_EXTRA_BODY` |
 | a model's `limit.output` | `CLAUDE_CODE_MAX_OUTPUT_TOKENS` (else Claude Code picks) |
 
-Unlike OpenCode, `settings.apiKey` and `settings.authToken` are not passed:
+`settings.apiKey` and `settings.authToken` are not passed:
 put a key where Claude Code reads it. Changing any of these, the system
 prompt or the tools starts a new process; the model and effort change on
 the running one. Temperature and other sampling options do not apply, and
@@ -1508,19 +1506,19 @@ list says (limits, prices, modalities, reasoning variants) over the
 catalog's; nothing is fetched in the background. For `modal` the list is the
 proxy's `<baseURL>/models` (with `MODAL_PROXY_TOKEN` or a saved key), each
 live model built on the catalog model of its base model (`base_model_id`,
-else `hugging_face_id`), as in OpenCode. Run it again to pick up changes.
+else `hugging_face_id`). Run it again to pick up changes.
 
 ### Local model discovery (Ollama, LM Studio, vLLM, llama.cpp)
 
-The local providers list what their server has loaded, as OpenCode's
-provider plugins do: LM Studio's `/api/v1/models` (language and decision
+The local providers list what their server has loaded: LM Studio's
+`/api/v1/models` (language and decision
 models, with the smallest loaded context), Ollama's `/api/tags` with
 `/api/show` for each model (models that complete text, with their tool and
 vision support and context length; details are asked again only when a
 model's digest changes), vLLM's `/health` then `/v1/models` (the models it
 serves itself, with `max_model_len`), and for `llamacpp` the OpenAI
 `/v1/models`. A discovered model resolves with what the server said (its
-context window, tools, images); what it does not say takes OpenCode's
+context window, tools, images); what it does not say takes the
 defaults for a custom model (200,000 tokens of context, no tools).
 
 Only the provider's own endpoint is asked: the configured `settings.baseURL`
@@ -1549,7 +1547,7 @@ context), `lmstudio`, `ollama` or `vllm`:
 
 ### Responses over WebSocket
 
-As in OpenCode, an `openai-responses` provider can carry a session's steps
+An `openai-responses` provider can carry a session's steps
 over the Responses WebSocket API instead of one HTTP request each. The
 session opens one socket on its first step and reuses it for the steps that
 follow; once a response completes, the next step sends only its new input
@@ -1565,7 +1563,7 @@ server-side: requests still go with `store: false`.
 "providers": { "openai": { "settings": { "transport": "http" } } }
 ```
 
-Like OpenCode, the built-in `openai` provider, `xai` with
+The built-in `openai` provider, `xai` with
 `"protocol": "openai-responses"`, and `azure` on its v1 API (a
 `resourceName`, or a `*.openai.azure.com` base URL, with no other
 `apiVersion` and no deployment URLs) default to `websocket`; every other
@@ -1612,7 +1610,7 @@ or a model (the model's wins) overrides it, with OpenCode's names:
 ### Billed cost
 
 When a provider reports what it charged for a response, CodeSmith uses that
-instead of pricing the tokens with `cost`, as OpenCode does: `usage.cost`
+instead of pricing the tokens with `cost`: `usage.cost`
 (OpenRouter, LiteLLM, OpenCode Zen and other gateways; Bifrost's
 `{"total_cost": …}` object when more than 0) and GitHub Copilot's
 `copilot_usage.total_nano_aiu` credits (converted at $0.01 a credit). Steps
@@ -1628,7 +1626,7 @@ Reasoning effort and other provider options go in a provider's or a model's
 (Gemini), `reasoning` (OpenRouter) and more. Each protocol sends the ones it
 knows and ignores the rest.
 
-As in OpenCode, OpenAI models known to take a text verbosity (GPT-5, 5.1 to
+OpenAI models known to take a text verbosity (GPT-5, 5.1 to
 5.6, mini and nano, and GPT-6, but no `-chat` or `-image` model) get
 `textVerbosity: "low"` on OpenAI's Responses API, Azure, Bedrock Mantle
 (`openai.` models) and Cloudflare AI Gateway's OpenAI passthrough, for every
@@ -1645,8 +1643,8 @@ in the UI, and editors over ACP show them as an Effort option (see
 
 Switching between effort variants (`none`, `minimal`, `low`, `medium`,
 `high`, `xhigh`, `max`, or back to the default) of the same model in a
-running session stores an effort update in the conversation, as OpenCode
-does. Models that take it in place (Claude Opus 5, Claude 5.1 and later,
+running session stores an effort update in the conversation. Models that
+take it in place (Claude Opus 5, Claude 5.1 and later,
 GPT-6 and later on Responses) keep the effort the conversation started with
 at the top of the request, so its prompt cache survives the switch; other
 models get the new effort for the whole request.
@@ -1663,14 +1661,14 @@ Reasoning is sent back with what each provider needs to accept it
 reasoning, Gemini thought signatures), so thinking models keep their
 reasoning across tool calls. On Responses, replies also keep their message
 item ids and phases (`commentary`, `final_answer`) and tool calls their item
-ids, which go back with the history as OpenCode sends them. Sessions that
+ids, which go back with the history. Sessions that
 contain signed reasoning or these ids can't be opened by CodeSmith builds
 older than these features.
 
 CodeSmith's own instructions to the model in the middle of a conversation
 (carry on after a compaction, answer in text on the last allowed step, and
 [instructions that changed](#when-instructions-change)) are
-system updates, sent as OpenCode does: native `system` messages on Claude
+system updates: native `system` messages on Claude
 Opus 4.8, Claude 5 and later on Anthropic Messages, `developer` messages on
 Responses, and `<system-update>` text in a user message elsewhere. Set
 `"systemUpdates": true` (or `false`) in a model's `options` to override the
@@ -1718,7 +1716,7 @@ builds older than this feature.
 
 ### Prompt caching
 
-Prompt caching is on by default, as in OpenCode, so a long session pays the
+Prompt caching is on by default, so a long session pays the
 cached-input price for the prefix it has already sent:
 
 - **Anthropic Messages** (Anthropic, and Anthropic-format endpoints such as
@@ -1733,7 +1731,7 @@ cached-input price for the prefix it has already sent:
   `"alibaba"`, which leaves tools out).
 - **OpenAI Responses**: a `prompt_cache_key` that stays the same for the
   session (its id; a subagent uses its parent's), so requests go to the
-  same cache. An OpenCode-style id (`ses_` and 64 hex digits) loses its
+  same cache. An id of `ses_` and 64 hex digits loses its
   prefix to fit OpenAI's 64 characters. Every model request also carries
   the session's correlation headers: `x-session-affinity` and
   `X-Session-Id` (the same id), `x-parent-session-id` for a subagent, and
@@ -1807,9 +1805,9 @@ for.
 ## Session titles
 
 A new session gets a short title, written by a model from your first
-message (OpenCode's title prompt). The model is, in order:
+message. The model is, in order:
 
-1. `agents.title.model` (OpenCode's hidden `title` agent; `title` is never
+1. `agents.title.model` (the hidden `title` agent; `title` is never
    an agent you can pick),
 2. `small_model`,
 3. the session's own model.
@@ -1851,7 +1849,7 @@ each file once:
 Folders below the working directory can have their own `AGENTS.md` (or
 `CLAUDE.md`). When the agent reads a file or lists a folder inside the
 project, the `AGENTS.md` files of the folders from there up to the working
-directory are given to it after the read, nearest first, as OpenCode does.
+directory are given to it after the read, nearest first.
 Each is given once while it is in the conversation: one dropped by
 compaction or undo comes again with the next read under it.
 
@@ -1866,7 +1864,7 @@ The system prompt is built from instruction sources: the [Code
 Mode](mcp.md#code-mode) catalog, MCP server instructions,
 [references](#references), [skills](skills-and-commands.md#skills), the
 instruction files above, then today's date and the environment. They are
-read again before each model request, as in OpenCode.
+read again before each model request.
 
 The first request of a session records what they said, and the system prompt
 is rendered from that baseline. When something changes later (you edit
@@ -1912,9 +1910,8 @@ repository:
 ```
 
 - A string that starts with `.`, `/` or `~` is a local path; any other
-  string is a repository. A relative path is relative to the project root
-  (OpenCode resolves it against the folder of the config file that names
-  it), and `~/` is your home folder.
+  string is a repository. A relative path is relative to the project root,
+  and `~/` is your home folder.
 - A repository is GitHub `owner/repo` (or `github:owner/repo`), `host/path`
   (`gitlab.com/group/repo`), scp-style `git@host:path`, or an `https://` or
   `ssh://` URL. Local `file://` repositories are not supported; name the
@@ -2101,7 +2098,7 @@ theme):
 |---|---|---|
 | `theme.name` | `opencode` | The theme. See [themes](interactive-ui.md#themes). |
 | `theme.mode` | `system` | `system` follows the terminal's background; `dark` or `light` pins one. |
-| `keybinds` | OpenCode's | Key bindings by command id. See [key bindings](interactive-ui.md#key-bindings). |
+| `keybinds` | built in | Key bindings by command id. See [key bindings](interactive-ui.md#key-bindings). |
 | `leader.timeout` | `2000` | Milliseconds the leader key (and any key sequence) waits for its next key. |
 | `cursor.style` | `block` | `block`, `underline`, `line`, or `default` to keep the terminal's. |
 | `cursor.blinking` | `true` | Whether the cursor blinks. |
@@ -2146,8 +2143,9 @@ shown).
 
 ### Notifications and sounds: `tui.attention`
 
-How the UI [tells you a session needs you](interactive-ui.md#the-terminal-title-notifications-and-exit),
-as OpenCode's `attention` settings; both are off by default:
+How the UI [tells you a session needs
+you](interactive-ui.md#the-terminal-title-notifications-and-exit);
+both are off by default:
 
 ```jsonc
 { "tui": { "attention": { "notifications": true, "sound": true, "sounds": { "done": "~/sounds/done.wav" } } } }
@@ -2174,12 +2172,12 @@ reported when the UI opens; the default is used instead.
 The theme picked with `/themes` is remembered (in
 `~/.local/share/codesmith/tui-state.json`) and wins over `theme.name`
 until `theme.name` itself changes. So are the diff viewer's layout choices
-(`tui-diff.json` beside it), until `diffs` changes: OpenCode writes them
-back to its config, and CodeSmith's UI never writes the config.
+(`tui-diff.json` beside it), until `diffs` changes: the UI never writes the
+config.
 
 ## File watching
 
-As in OpenCode, CodeSmith watches files only where something uses the
+CodeSmith watches files only where something uses the
 changes:
 
 - **Language servers** (when [`lsp`](language-servers-and-formatters.md#language-servers)

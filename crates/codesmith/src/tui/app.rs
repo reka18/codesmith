@@ -3826,6 +3826,9 @@ mod tests {
 }
 
 /// Rebuild the transcript from a session's stored history (when continuing).
+/// The name an imported context block is drawn under.
+pub const IMPORT_TOOL: &str = "context-import";
+
 pub fn replay(messages: &[codesmith_ai::Message]) -> Vec<Entry> {
     use codesmith_ai::{Part, Role};
     let mut out: Vec<Entry> = Vec::new();
@@ -3836,6 +3839,19 @@ pub fn replay(messages: &[codesmith_ai::Message]) -> Vec<Entry> {
                 (Role::System, _) => {}
                 (Role::User, Part::Text(t)) if t.starts_with("<conversation-checkpoint>") => {
                     out.push(Entry::Notice("(earlier conversation summarized)".into()));
+                }
+                // Imported context: a block of its own, never your message;
+                // Ctrl+O shows exactly what the model is given.
+                (Role::User, Part::Text(t)) if codesmith_core::context::is_import_text(t) => {
+                    let line = codesmith_core::context::describe_text(t);
+                    out.push(Entry::Tool(Tool {
+                        id: format!("import-{}", out.len()),
+                        name: IMPORT_TOOL.into(),
+                        detail: line,
+                        result: Some(("context for the model, not a prompt".into(), false)),
+                        output: t.to_string(),
+                        ..Default::default()
+                    }))
                 }
                 // A command the user ran with `!`.
                 (Role::User, Part::Text(t)) if codesmith_core::user_shell::parse(t).is_some() => {
@@ -3925,6 +3941,32 @@ mod replay_tests {
     use super::*;
     use codesmith_ai::{Message, Part, Role};
     use serde_json::json;
+
+    /// Imported context is a block of its own, expandable to exactly what
+    /// the model is given; never shown as the user's message. Text that
+    /// only looks like an import is the user's.
+    #[test]
+    fn replays_an_import_as_its_own_block() {
+        let text = format!(
+            "<imported-context store=\"CodeSmith\" session=\"s\" title=\"Fix &quot;it&quot;\" folder=\"~/app\" mode=\"last\" turns=\"3 of 9\" redacted=\"2\">\n{}\n</imported-context>",
+            codesmith_core::context::normal::DATA_NOT_INSTRUCTIONS
+        );
+        let e = replay(&[
+            Message::user(text.clone()),
+            Message::user("<imported-context x>hi"),
+        ]);
+        let Entry::Tool(t) = &e[0] else {
+            panic!("{e:?}");
+        };
+        assert_eq!(t.name, IMPORT_TOOL);
+        assert_eq!(
+            t.detail,
+            "Imported from CodeSmith · \"Fix \"it\"\" · ~/app · last 3 of 9 turns · 2 redacted"
+        );
+        assert_eq!(t.output, text);
+        assert_eq!(e[1], Entry::User("<imported-context x>hi".into()));
+        assert_eq!(e.len(), 2);
+    }
 
     #[test]
     fn replays_a_stored_conversation() {

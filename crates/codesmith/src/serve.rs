@@ -754,7 +754,19 @@ impl Server {
             .cloned()
             .ok_or_else(closed)?;
         match command {
-            Command::Message { text, client_id } => {
+            Command::Message {
+                text,
+                client_id,
+                attachments,
+            } => {
+                // Photos go only where a prompt does, fitted as a client's
+                // inline images are.
+                let media =
+                    remote::Photo::all_media(&attachments, &self.loaded.config.media.image)?;
+                if !attachments.is_empty() && text.trim_start().starts_with('/') {
+                    let all = codesmith_core::command::all_with(&self.cwd, &self.loaded, &self.mcp);
+                    remote::refuse_photos_for(&text, &all, &attachments)?;
+                }
                 let mut g = live.lock().await;
                 if late() {
                     return Err(Refusal::late());
@@ -769,6 +781,8 @@ impl Server {
                         text,
                         device: device.name,
                         client_id,
+                        photos: attachments,
+                        media,
                     },
                     None,
                 );
@@ -1356,6 +1370,10 @@ enum Turn {
         text: String,
         device: String,
         client_id: Option<String>,
+        /// The photos it brought, as the phones list them, and for the
+        /// model.
+        photos: Vec<remote::Photo>,
+        media: Vec<codesmith_ai::Media>,
     },
 }
 
@@ -1384,7 +1402,14 @@ fn start_turn(
             text,
             device,
             client_id,
-        } => tap.turn_start_with(&Origin::device(device), Some(text), client_id.as_deref()),
+            photos,
+            ..
+        } => tap.turn_start_with(
+            &Origin::device(device),
+            Some(text),
+            client_id.as_deref(),
+            photos,
+        ),
     };
     match &turn {
         Turn::Client { text, .. } | Turn::Device { text, .. } => s.set_typed(text),
@@ -1422,7 +1447,9 @@ fn start_turn(
                     None => s.prompt_attached(&text, media, &mut sink).await,
                 }
             }
-            Turn::Device { text, .. } => device_text(&st2, &mut s, &text, &mut sink).await,
+            Turn::Device { text, media, .. } => {
+                device_text(&st2, &mut s, &text, media, &mut sink).await
+            }
         };
         let error = r.err().map(|e| format!("{e:#}"));
         let done = json!({"type": "done", "error": error, "usage": s.usage, "title": s.title});
@@ -1449,6 +1476,7 @@ async fn device_text(
     st: &Server,
     s: &mut Session,
     text: &str,
+    media: Vec<codesmith_ai::Media>,
     sink: &mut dyn session::Sink,
 ) -> Result<()> {
     use codesmith_core::command::{self, Invoked};
@@ -1479,9 +1507,15 @@ async fn device_text(
         }
         Some(Invoked::Command {
             args, command: c, ..
-        }) => s.run_command(text, &c, &args, vec![], sink).await,
+        }) => s.run_command(text, &c, &args, media, sink).await,
         Some(Invoked::Compact) => s.compact(sink).await,
-        None => s.prompt_attached(text, vec![], sink).await,
+        None => {
+            let files = media
+                .into_iter()
+                .map(codesmith_core::attachment::Attached::inline)
+                .collect();
+            s.prompt_attached(text, files, sink).await
+        }
     }
 }
 
@@ -2726,6 +2760,15 @@ mod tests {
         )
         .await;
         assert_eq!(r.status, 200);
+        let shown = |snap: &Value| -> Vec<String> {
+            snap["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|m| m["text"].as_str().map(str::to_string))
+                .collect()
+        };
+        let before = req("GET", format!("/v1/sessions/{id}"), Value::Null).await;
         let r = req(
             "POST",
             format!("/v1/sessions/{id}/messages"),
@@ -2738,6 +2781,20 @@ mod tests {
         assert_eq!(r.body["aborted"], true, "{:?}", r.body);
         assert_eq!(next_of(&mut ev, "done").await["error"], "aborted");
         next_of(&mut ev, "session_status").await;
+        // The stopped turn is in the snapshot, as the store has it: a
+        // phone opening the session now doesn't lose it.
+        let after = req("GET", format!("/v1/sessions/{id}"), Value::Null).await;
+        assert!(
+            after.body["messages"].as_array().unwrap().len()
+                > before.body["messages"].as_array().unwrap().len(),
+            "{:?}",
+            after.body
+        );
+        assert_eq!(
+            shown(&after.body).last().map(String::as_str),
+            Some("run it again")
+        );
+        assert!(after.body["turn"].is_null());
         let late = req(
             "POST",
             format!(
@@ -2748,6 +2805,61 @@ mod tests {
         )
         .await;
         assert_eq!(late.status, 404);
+        // D51: a photo uploaded, then sent with a message, reaches the
+        // model as an image after the text; /compact takes none (400,
+        // and the photo waits to be sent again).
+        let png = codesmith_core::media::unbase64(PIXEL).unwrap();
+        let up = {
+            let conn = conn.clone();
+            tokio::time::timeout(
+                wait,
+                phone::request(
+                    &conn,
+                    "POST",
+                    &format!("/v1/sessions/{id}/attachments?name=dot.png"),
+                    &[],
+                    &png,
+                ),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(up.status, 200, "{:?}", up.body);
+        let att = json!([{"id": up.body["id"]}]);
+        let r = req(
+            "POST",
+            format!("/v1/sessions/{id}/messages"),
+            json!({"text": "/compact", "attachments": att}),
+        )
+        .await;
+        assert_eq!(r.status, 400, "{:?}", r.body);
+        let r = req(
+            "POST",
+            format!("/v1/sessions/{id}/messages"),
+            json!({"text": "look at this", "attachments": att}),
+        )
+        .await;
+        assert_eq!(r.status, 202, "{:?}", r.body);
+        let said = next_of(&mut ev, "user_message").await;
+        assert_eq!(
+            said["attachments"],
+            json!([{"id": up.body["id"], "type": "image/png", "bytes": png.len(), "name": "dot.png", "width": 1, "height": 1}])
+        );
+        let mut got = String::new();
+        loop {
+            let v = next_of(&mut ev, "text").await;
+            got.push_str(v["delta"].as_str().unwrap_or(""));
+            if got.contains("image_url") {
+                break;
+            }
+        }
+        assert!(got.contains("look at this"), "{got}");
+        assert!(
+            got.contains(&format!("data:image/png;base64,{PIXEL}")),
+            "{got}"
+        );
+        next_of(&mut ev, "session_status").await;
         drop(hub);
         let _ = ready.stop.send(true);
         tokio::time::timeout(wait, gw)

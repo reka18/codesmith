@@ -59,7 +59,7 @@ A tool call that times out is cancelled on the server
 stop being offered and calls to them say the server exited. CodeSmith
 starts it again once, on the next call or before the model's next step;
 if that fails too, the server stays unavailable until the session is
-restarted. (OpenCode marks such a server failed without restarting it.)
+restarted.
 A remote server that answers `404` to a request in its session (it
 restarted, or expired the session) gets a new session, as the MCP spec
 asks: CodeSmith initializes again, lists its tools, and sends the tool call
@@ -111,7 +111,7 @@ example `{"action": "github_create_issue", "resource": "*", "effect": "allow"}`.
 
 ## Code Mode
 
-As in OpenCode, MCP tools are offered through Code Mode by default. Instead
+MCP tools are offered through Code Mode by default. Instead
 of calling them one at a time, the model writes a short JavaScript program in
 a single `execute` call, and gets back the result and any `console.log`
 output:
@@ -123,7 +123,7 @@ return issues.filter(i => i.labels.some(l => l.name === "bug")).map(i => i.title
 
 `console.log`, `info`, `debug`, `warn`, `error`, `dir` and `table` each add
 a line (`warn`, `error` and `debug` lines start `[warn]`, `[error]` and
-`[debug]`). Values are shown as OpenCode's Code Mode shows them, without
+`[debug]`). Values are shown without
 running any of the program's code: objects and arrays as compact JSON with
 accessors as `[Getter]`, `[Setter]` or `[Getter/Setter]`, an error as
 `Name: message`, `Map(1) [["a",1]]` and `Set(1) [1]`, a class instance
@@ -135,8 +135,8 @@ prints a tab-separated table. A line is cut at 100,000 characters.
 A promise the program rejects and never awaits or handles (a tool call it
 forgot to `await` that failed, say) does not fail the program, but it is not
 dropped either: the result ends with a `Warnings:` list, one
-`Unhandled rejection from an un-awaited promise: <reason>` line each, as
-OpenCode warns. At most ten are listed (then a count of the rest), each cut
+`Unhandled rejection from an un-awaited promise: <reason>` line each. At
+most ten are listed (then a count of the rest), each cut
 at 500 characters with control characters escaped. A rejection the program
 returns is its error instead.
 
@@ -168,7 +168,7 @@ and the [`fetch`](#fetch) global, which goes through the same checks as the
 only the loop, recursion and size caps apply.)
 
 While a program runs, its `execute` call reports a row for each tool call
-it makes, as OpenCode does (the server's `tool_progress`): at most one
+it makes (the server's `tool_progress`): at most one
 update per 100 ms, and a failed program's latest rows before its result.
 
 A tool that declares an `outputSchema` is listed with that result type
@@ -188,8 +188,8 @@ offer its tools as direct calls instead. That suits models that write
 JavaScript poorly. An agent whose rules deny `execute` gets every MCP tool
 as a direct call too.
 
-Known servers that have a Code Mode of their own get defaults, as in
-OpenCode, so one Code Mode is never nested in the other. A server with
+Known servers that have a Code Mode of their own get defaults, so one Code
+Mode is never nested in the other. A server with
 `codemode` set is left exactly as configured:
 
 - [Executor](https://executor.sh) (`https://executor.sh/<workspace>/mcp`,
@@ -203,7 +203,7 @@ OpenCode, so one Code Mode is never nested in the other. A server with
 
 ### `fetch`
 
-As in OpenCode, programs have a `fetch` global for HTTP requests, with the
+Programs have a `fetch` global for HTTP requests, with the
 `webfetch` tool's checks:
 
 ```js
@@ -214,13 +214,13 @@ return res.ok ? await res.json() : res.status;
 - The URL, without its fragment, must be `http(s)://` with no user name or
   password in it, and asks the `webfetch` permission (a rule for
   `webfetch` covers `fetch` too) for the URL as it is requested (see
-  [URL rules](permissions.md#actions-and-resources)). "Always" saves the URL's origin, not every
-  URL as OpenCode does.
+  [URL rules](permissions.md#actions-and-resources)). "Always" saves the
+  URL's origin, not the whole URL.
 - Redirects are followed one hop at a time, at most 10; each target must
   be `http(s)` without credentials, and is checked against `webfetch` deny
   rules. A redirect to another origin asks the `webfetch` permission for
   its target, like the first URL, since a 307 or 308 keeps the method and
-  body (OpenCode does not ask); it drops the `Authorization`, `Cookie`
+  body; it drops the `Authorization`, `Cookie`
   and `Proxy-Authorization` headers. A 303, or a 301 or 302 after a POST,
   becomes a GET without a body. A public host may not redirect to
   `localhost` or a loopback, private or link-local address. The time spent
@@ -237,7 +237,7 @@ return res.ok ? await res.json() : res.status;
 ### OpenAPI tools
 
 An OpenAPI 3.x spec named in config becomes Code Mode tools, one for each
-operation, as OpenCode's `OpenAPI.fromSpec` makes them: `tools.<name>.<operationId>(input)`,
+operation: `tools.<name>.<operationId>(input)`,
 where the input holds the path, query and header parameters and the JSON
 body's fields, and the result is the decoded response.
 
@@ -261,7 +261,7 @@ const invoice = await tools.billing.invoices.get({ invoiceId: "inv_42" });
   (YAML is not read), at most 20 MiB, and are loaded once per process (a
   failed load is tried again after a minute and reported once). Swagger
   2.0, cookie parameters and authentication, binary bodies and responses,
-  SSE and WebSocket operations are left out, as in OpenCode.
+  SSE and WebSocket operations are left out.
 - Each call asks the `openapi` permission for `<METHOD> <url>`, for
   example `GET https://billing.example.com/v2/invoices/inv_42`; "always"
   saves that method on that origin (`GET https://billing.example.com/*`).
@@ -286,13 +286,13 @@ const invoice = await tools.billing.invoices.get({ invoiceId: "inv_42" });
 
 ### Built-in tools in Code Mode: `full_codemode`
 
-`"full_codemode": true` (off by default; OpenCode's `full_codemode` flag)
-moves the built-in tools as well, per model, as OpenCode places them:
+`"full_codemode": true` (off by default)
+moves the built-in tools as well, per model:
 
 - `glob`, `grep` and `webfetch` are hidden for every model: programs search
   through `shell` and fetch with the [`fetch`](#fetch) global. A model
   offered no `execute` (no Code Mode tools at all) keeps `webfetch`, since
-  it has nowhere to call `fetch` from (OpenCode hides it anyway).
+  it has nowhere to call `fetch` from.
 - GPT and Claude models (by provider `anthropic`, or a model id or catalog
   family naming `gpt` or `claude`) call `read`, `write`, `edit`, `patch`,
   `shell` and `websearch` from inside `execute`, as `tools.read({...})` and
@@ -412,7 +412,7 @@ that contains spaces:
 ## Elicitation
 
 A server can ask you for input while one of its tools runs
-(`elicitation/create`), as OpenCode lets it. The request is asked in the
+(`elicitation/create`). The request is asked in the
 question UI of the session whose call it came from: the UI's question
 dialog, a `question` event on the [server's](local-server.md) turn stream
 (answered with `POST /sessions/{id}/questions/{qid}`), or ACP's question
@@ -436,8 +436,8 @@ requests.
 Besides the configured servers, a client embedding CodeSmith's core can
 attach an MCP server it hosts itself over a connection it opened
 (`Mcp::attach`, newline-delimited JSON-RPC), scoped to whoever holds the
-attachment: dropping it, or the connection closing, detaches it. As in
-OpenCode:
+attachment: dropping it, or the connection closing, detaches it. An attached
+server:
 
 - Its tools are offered as `<name>_<tool>` (in Code Mode by default) and
   go through the same permission rules, plugin hooks and output handling as

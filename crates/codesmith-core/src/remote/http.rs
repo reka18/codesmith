@@ -10,6 +10,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub const MAX_HEAD: usize = 16 * 1024;
 /// The most a request's body may be.
 pub const MAX_BODY: usize = 64 * 1024;
+/// The most a photo's upload may be (`POST /v1/sessions/{id}/attachments`):
+/// the only body over [`MAX_BODY`].
+pub const MAX_UPLOAD: usize = 5 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
@@ -53,8 +56,24 @@ pub enum ReadError {
     TooLarge,
 }
 
-/// Read one request from `r`.
+/// Read one request from `r`, its body at most [`MAX_BODY`].
 pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> Result<Request, ReadError> {
+    let head = read_head(r).await?;
+    read_body(r, head, MAX_BODY).await
+}
+
+/// A request's head, read: the request without its body, the body's
+/// bytes read with the head, and its `Content-Length`.
+#[derive(Debug)]
+pub struct Head {
+    pub request: Request,
+    pub length: usize,
+    got: Vec<u8>,
+}
+
+/// Read a request's head from `r`; its body comes with [`read_body`], once
+/// the caller knows what the route may take.
+pub async fn read_head<R: AsyncRead + Unpin>(r: &mut R) -> Result<Head, ReadError> {
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
     let head_end = loop {
@@ -125,10 +144,29 @@ pub async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> Result<Request, Re
             .map_err(|_| ReadError::Bad("a bad Content-Length"))?,
         _ => return Err(ReadError::Bad("more than one Content-Length")),
     };
-    if len > MAX_BODY {
+    Ok(Head {
+        request,
+        length: len,
+        got: buf[head_end..].to_vec(),
+    })
+}
+
+/// Read `head`'s body from `r`: 413 when its `Content-Length` is over
+/// `max`, before any more of it is read.
+pub async fn read_body<R: AsyncRead + Unpin>(
+    r: &mut R,
+    head: Head,
+    max: usize,
+) -> Result<Request, ReadError> {
+    let Head {
+        request,
+        length: len,
+        got: mut body,
+    } = head;
+    if len > max {
         return Err(ReadError::TooLarge);
     }
-    let mut body = buf[head_end..].to_vec();
+    let mut chunk = [0u8; 16 * 1024];
     if body.len() > len {
         return Err(ReadError::Bad("more body than its Content-Length"));
     }
@@ -205,9 +243,11 @@ fn reason(status: u16) -> &'static str {
         409 => "Conflict",
         410 => "Gone",
         413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
+        504 => "Gateway Timeout",
         _ => "",
     }
 }

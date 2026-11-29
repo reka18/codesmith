@@ -53,6 +53,7 @@ pub fn is_engine_message(text: &str) -> bool {
         || t == crate::fork::NOTICE
         || crate::nearby::paths_of(t).is_some()
         || crate::skill_mention::is_content(t)
+        || crate::context::is_import_text(t)
 }
 
 /// Whether a stored message is the engine's, not the user's: a system update

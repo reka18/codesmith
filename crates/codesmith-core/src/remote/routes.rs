@@ -24,7 +24,8 @@
 use super::http::{Request, Response};
 use super::owners::{Granted, Item, Owners, CLOSED_EPOCH};
 use super::store::{Grant, Scope, ALL_SESSIONS};
-use super::tap::{Answer, Command};
+use super::tap::{Answer, Command, Photo};
+use super::uploads::{self, Ticket, Uploads};
 use crate::permission::Reply as PermissionReply;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -32,8 +33,12 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 /// What a device may use, as this machine supports it (S16): watching,
-/// control, and sending messages; no `terminal` or `push` yet.
-pub const FEATURES: &[&str] = &["watch", "control", "session_reply"];
+/// control, sending messages, and photos with them; no `terminal` or
+/// `push` yet.
+pub const FEATURES: &[&str] = &["watch", "control", "session_reply", "attachments"];
+
+/// The most photos one message may carry.
+pub const MAX_PHOTOS: usize = 3;
 
 /// The longest `message` a permission's `reject` may carry.
 pub const MAX_REJECT_MESSAGE: usize = 4096;
@@ -71,6 +76,15 @@ pub struct Ctx {
     /// the gateway waits for the answer.
     pub deadline: std::time::Duration,
     pub grace: std::time::Duration,
+    /// The photos devices uploaded and haven't sent yet.
+    pub uploads: Arc<Uploads>,
+}
+
+/// Whether a request is a photo's upload, whose body may be up to
+/// [`super::http::MAX_UPLOAD`] (every other's is at most 64 KiB).
+pub fn is_upload(method: &str, path: &str) -> bool {
+    let parts: Vec<&str> = path.trim_end_matches('/').split('/').collect();
+    method == "POST" && matches!(parts.as_slice(), ["", "v1", "sessions", _, "attachments"])
 }
 
 pub enum Reply {
@@ -147,6 +161,12 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 pub async fn route(ctx: Arc<Ctx>, req: &Request) -> Reply {
+    route_with(ctx, req, None).await
+}
+
+/// [`route`], with the room the gateway took for a photo's upload before
+/// its body was read ([`is_upload`]).
+pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) -> Reply {
     let parts: Vec<&str> = req.path.trim_end_matches('/').split('/').collect();
     let get = req.method == "GET";
     match parts.as_slice() {
@@ -176,6 +196,12 @@ pub async fn route(ctx: Arc<Ctx>, req: &Request) -> Reply {
                 (true, ["commands"]) => drive(ctx, &id, sc, Drive::Read(Command::Commands)).await,
                 // A watch grant never may (C8).
                 (false, _) if sc == Scope::Watch => forbidden(),
+                (false, ["attachments"]) if req.method == "POST" => {
+                    upload(ctx, &id, req, ticket).await
+                }
+                (false, ["attachments", aid]) if req.method == "DELETE" => {
+                    delete_upload(ctx, &id, aid).await
+                }
                 (false, rest) => match control_request(&req.method, rest, &req.body) {
                     Ok(Some(d)) => drive(ctx, &id, sc, d).await,
                     Ok(None) => not_found(),
@@ -205,6 +231,14 @@ enum Drive {
     Do(Command, &'static str, Option<String>),
     /// An answer to prompt `id`.
     Answer(String, Answer),
+    /// A message, with the ids of the photos uploaded for it, and its
+    /// audit detail.
+    Message {
+        text: String,
+        client_id: Option<String>,
+        photos: Vec<String>,
+        detail: Option<String>,
+    },
 }
 
 fn bad(m: &str) -> Response {
@@ -236,9 +270,30 @@ fn control_request(method: &str, rest: &[&str], body: &[u8]) -> Result<Option<Dr
     Ok(Some(match (method, rest) {
         ("POST", ["messages"]) => {
             let o = o()?;
-            if o.contains_key("attachments") {
-                return Err(bad("attachments aren't taken from devices yet"));
-            }
+            let photos = match o.get("attachments") {
+                None | Some(Value::Null) => vec![],
+                Some(Value::Array(a)) if a.len() <= MAX_PHOTOS => {
+                    let mut ids: Vec<String> = Vec::new();
+                    for p in a {
+                        match p.get("id").and_then(Value::as_str) {
+                            Some(id) if valid_upload_id(id) && !ids.iter().any(|i| i == id) => {
+                                ids.push(id.to_string())
+                            }
+                            _ => {
+                                return Err(bad(
+                                    "attachments are up to 3 different uploads, as [{\"id\": \"att_…\"}]",
+                                ))
+                            }
+                        }
+                    }
+                    ids
+                }
+                _ => {
+                    return Err(bad(
+                        "attachments are up to 3 different uploads, as [{\"id\": \"att_…\"}]",
+                    ))
+                }
+            };
             let text = match o.get("text") {
                 Some(Value::String(t)) if !t.trim().is_empty() => t.clone(),
                 _ => return Err(bad("\"text\" is required, and not blank")),
@@ -249,11 +304,20 @@ fn control_request(method: &str, rest: &[&str], body: &[u8]) -> Result<Option<Dr
                 _ => return Err(bad("client_id is 1 to 64 of A-Z a-z 0-9 - _ .")),
             };
             let slash = text.trim_start().starts_with('/');
-            Drive::Do(
-                Command::Message { text, client_id },
-                "prompt_sent",
+            let detail = [
                 slash.then(|| "command".to_string()),
-            )
+                (!photos.is_empty()).then(|| format!("photos={}", photos.len())),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(",");
+            Drive::Message {
+                text,
+                client_id,
+                photos,
+                detail: (!detail.is_empty()).then_some(detail),
+            }
         }
         ("POST", ["abort"]) => Drive::Do(Command::Abort, "abort", None),
         ("POST", ["permissions", pid]) => {
@@ -352,7 +416,55 @@ async fn drive(ctx: Arc<Ctx>, id: &str, sc: Scope, d: Drive) -> Reply {
         _ => {}
     }
     let device = json!({"id": ctx.device, "name": ctx.device_name});
+    // The photos a message takes, held for it until the owner answers.
+    let mut claimed: Vec<String> = Vec::new();
     let body = match d {
+        Drive::Message {
+            text,
+            client_id,
+            photos,
+            detail,
+        } => {
+            let attachments = if photos.is_empty() {
+                vec![]
+            } else {
+                let (u, dev, sid, ids) = (
+                    ctx.uploads.clone(),
+                    ctx.device.clone(),
+                    id.to_string(),
+                    photos.clone(),
+                );
+                let got = blocking(move || u.claim(&dev, &sid, &ids)).await;
+                match got {
+                    Some(Ok(l)) => {
+                        claimed = photos;
+                        l.into_iter().map(photo).collect()
+                    }
+                    Some(Err(uploads::Refusal::InUse)) => {
+                        return Reply::Json(Response::error(
+                            409,
+                            "busy",
+                            "a photo is being sent with another message",
+                        ))
+                    }
+                    Some(Err(uploads::Refusal::NotFound)) => return no_upload(),
+                    _ => {
+                        return Reply::Json(Response::error(
+                            500,
+                            "internal",
+                            "the machine couldn't read the photo",
+                        ))
+                    }
+                }
+            };
+            (ctx.audit)("prompt_sent", Some(id), detail.as_deref());
+            let c = Command::Message {
+                text,
+                client_id,
+                attachments,
+            };
+            json!({"device": device, "command": c.json()})
+        }
         Drive::Read(c) => json!({"device": device, "command": c.json()}),
         Drive::Do(c, action, detail) => {
             (ctx.audit)(action, Some(id), detail.as_deref());
@@ -378,7 +490,18 @@ async fn drive(ctx: Arc<Ctx>, id: &str, sc: Scope, d: Drive) -> Reply {
         }
     };
     use super::owners::Controlled;
-    match ctx.owners.control(id, body, ctx.deadline, ctx.grace).await {
+    let outcome = ctx.owners.control(id, body, ctx.deadline, ctx.grace).await;
+    if !claimed.is_empty() {
+        // Used when its turn started (202), and when nobody can tell
+        // (504): never sent twice. Anything else leaves them to send again.
+        let used = match &outcome {
+            Controlled::Answered(l) => l["status"].as_u64() == Some(202),
+            Controlled::Unknown(_) => true,
+            Controlled::NotDone(_) => false,
+        };
+        ctx.uploads.finish(&claimed, used);
+    }
+    match outcome {
         Controlled::NotDone(e) => Reply::Json(Response::error(
             503,
             "unavailable",
@@ -405,6 +528,146 @@ async fn drive(ctx: Arc<Ctx>, id: &str, sc: Scope, d: Drive) -> Reply {
                 },
             })
         }
+    }
+}
+
+/// An upload id as the gateway makes them: `att_` and 32 hex digits.
+fn valid_upload_id(s: &str) -> bool {
+    s.len() == 36 && s.starts_with("att_") && s[4..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn no_upload() -> Reply {
+    Reply::Json(Response::error(
+        404,
+        "not_found",
+        "no such photo: it isn't this device's in this session, it expired after an hour, or it was sent already; upload it again",
+    ))
+}
+
+/// A photo read back for a message, for the owner.
+fn photo(l: uploads::Loaded) -> Photo {
+    Photo {
+        bytes: l.bytes.len(),
+        data: crate::media::base64(&l.bytes),
+        id: l.id,
+        mime: l.mime,
+        name: l.name,
+        width: l.width,
+        height: l.height,
+    }
+}
+
+/// `POST /v1/sessions/{id}/attachments`: a photo for a message to come
+/// (control only). It's checked and cleaned ([`super::photo`]) before
+/// it's kept, under the device's quota ([`Uploads::begin`]).
+async fn upload(ctx: Arc<Ctx>, id: &str, req: &Request, ticket: Option<Ticket>) -> Reply {
+    if ctx.owners.held(id).is_none() {
+        return Reply::Json(Response::error(
+            409,
+            "closed",
+            "no process holds this session; open it on the machine first",
+        ));
+    }
+    let recheck = |ctx: &Ctx| -> Option<Reply> {
+        let Some(grants) = (ctx.recheck)() else {
+            return Some(not_found());
+        };
+        match scope(&grants, id) {
+            None => Some(not_found()),
+            Some(Scope::Watch) => Some(forbidden()),
+            Some(Scope::Control) => None,
+        }
+    };
+    if let Some(r) = recheck(&ctx) {
+        return r;
+    }
+    let ticket = match ticket {
+        Some(t) => t,
+        None => match ctx.uploads.begin(&ctx.device, req.body.len()) {
+            Ok(t) => t,
+            Err(e) => return upload_refused(e),
+        },
+    };
+    let cleaned = {
+        let Ok(_one) = ctx.uploads.decoding.acquire().await else {
+            return Reply::Json(Response::error(
+                503,
+                "unavailable",
+                "the gateway is stopping",
+            ));
+        };
+        let body = req.body.clone();
+        blocking(move || super::photo::clean(&body)).await
+    };
+    let photo = match cleaned {
+        Some(Ok(p)) => p,
+        Some(Err(e)) => return Reply::Json(Response::error(e.status(), e.code(), e.message())),
+        None => {
+            return Reply::Json(Response::error(
+                500,
+                "internal",
+                "the photo couldn't be read",
+            ))
+        }
+    };
+    // Revoked, or the session let go, while it was being cleaned.
+    if let Some(r) = recheck(&ctx) {
+        return r;
+    }
+    if ctx.owners.held(id).is_none() {
+        return Reply::Json(Response::error(
+            409,
+            "closed",
+            "no process holds this session; open it on the machine first",
+        ));
+    }
+    let name = url::form_urlencoded::parse(req.query.as_bytes())
+        .find(|(k, _)| k == "name")
+        .map(|(_, v)| v.into_owned());
+    let name = uploads::clean_name(name.as_deref(), photo.mime);
+    let mime = photo.mime;
+    let (u, sid) = (ctx.uploads.clone(), id.to_string());
+    let kept = blocking(move || u.commit(ticket, &sid, photo, &name)).await;
+    match kept {
+        Some(Ok((_, mut info))) => {
+            info["expires_in"] = json!(ctx.uploads.limits().ttl.as_secs());
+            (ctx.audit)("photo_uploaded", Some(id), Some(mime));
+            Reply::Json(Response::ok(info))
+        }
+        Some(Err(e)) => upload_refused(e),
+        None => Reply::Json(Response::error(
+            500,
+            "internal",
+            "the photo couldn't be kept",
+        )),
+    }
+}
+
+fn upload_refused(e: uploads::Refusal) -> Reply {
+    Reply::Json(match e {
+        uploads::Refusal::Full(m) => Response::error(429, "too_many_uploads", &m),
+        uploads::Refusal::NotFound => return no_upload(),
+        uploads::Refusal::InUse => {
+            Response::error(409, "busy", "a photo is being sent with another message")
+        }
+        uploads::Refusal::Io(_) => {
+            Response::error(500, "internal", "the machine couldn't keep the photo")
+        }
+    })
+}
+
+/// `DELETE /v1/sessions/{id}/attachments/{aid}`: throw away a photo not
+/// sent yet.
+async fn delete_upload(ctx: Arc<Ctx>, id: &str, aid: &str) -> Reply {
+    let (u, dev, sid, aid) = (
+        ctx.uploads.clone(),
+        ctx.device.clone(),
+        id.to_string(),
+        aid.to_string(),
+    );
+    match blocking(move || u.delete(&dev, &sid, &aid)).await {
+        Some(true) => Reply::Json(Response::ok(json!({"deleted": true}))),
+        _ => no_upload(),
     }
 }
 
@@ -618,8 +881,12 @@ mod tests {
         owners: Arc<Owners>,
         now: Option<Vec<Grant>>,
         audited: Arc<Mutex<Vec<String>>>,
+        tmp: &tempfile::TempDir,
     ) -> Arc<Ctx> {
         Arc::new(Ctx {
+            uploads: Arc::new(
+                Uploads::open(&tmp.path().join(uploads::DIR), Default::default()).unwrap(),
+            ),
             node_id: "n".into(),
             machine: "m".into(),
             version: "v".into(),
@@ -684,11 +951,17 @@ mod tests {
         ] {
             let (owners, mut sent) = held();
             let audited = Arc::new(Mutex::new(vec![]));
-            let c = ctx(owners, now.clone(), audited.clone());
+            let tmp = tempfile::tempdir().unwrap();
+            let c = ctx(owners, now.clone(), audited.clone(), &tmp);
             for (path, body) in [
                 ("/v1/sessions/ses_a/messages", r#"{"text": "x"}"#),
                 ("/v1/sessions/ses_a/abort", ""),
                 ("/v1/sessions/ses_a/permissions/p", r#"{"reply": "once"}"#),
+                ("/v1/sessions/ses_a/attachments", "\u{ff}\u{d8}"),
+                (
+                    "/v1/sessions/ses_a/messages",
+                    r#"{"text": "x", "attachments": [{"id": "att_00000000000000000000000000000000"}]}"#,
+                ),
             ] {
                 let (s, b) = status(route(c.clone(), &post(path, body)).await).await;
                 assert_eq!(s, want, "{now:?} {path} {b}");
