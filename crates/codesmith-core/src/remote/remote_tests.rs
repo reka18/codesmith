@@ -520,6 +520,37 @@ async fn a_paired_device_connects_and_revoking_it_closes_the_connection() {
     gw.stop().await;
 }
 
+/// When the machine can't read its pairings, a paired device is told to try
+/// again (code 0), not that it isn't paired (code 1), which the apps take as
+/// final and forget the machine over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_cant_be_read_closes_with_code_0_not_1() {
+    let gw = Gw::start(|_| {}).await;
+    let p = Phone::new().await.unwrap();
+    paired(&gw, &p, "ses_1").await;
+    // Another connection takes the devices table away, so the gateway's
+    // next read of it fails.
+    let db = rusqlite::Connection::open(&gw.db).unwrap();
+    db.execute_batch("ALTER TABLE devices RENAME TO devices_gone")
+        .unwrap();
+    let c = gw.dial(&p, REMOTE_ALPN).await;
+    assert_eq!(
+        tokio::time::timeout(WAIT, phone::close_code(&c))
+            .await
+            .unwrap(),
+        Some(close::STOPPING as u64)
+    );
+    // Once it can read them again, the device connects as before.
+    db.execute_batch("ALTER TABLE devices_gone RENAME TO devices")
+        .unwrap();
+    let c = gw.dial(&p, REMOTE_ALPN).await;
+    let r = phone::request(&c, "GET", "/v1/sessions", &[], b"")
+        .await
+        .unwrap();
+    assert_eq!(r.status, 200, "{:?}", r.body);
+    gw.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_expired_code_is_replaced_and_refused() {
     let gw = Gw::start(|o| o.code_ttl = Duration::from_millis(400)).await;
