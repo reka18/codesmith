@@ -147,15 +147,19 @@ tools, changed signatures), and the system prompt stays as it was; see
 [instructions that change](configuration.md#when-instructions-change).
 
 Programs run in [Boa](https://boajs.dev), a JavaScript engine written in
-Rust. They have no filesystem, process or timer access of their own: the
-only ways out are the listed tools and the [`fetch`](#fetch) global, which
-goes through the same checks as the `webfetch` tool. Limits:
+Rust. They have no filesystem, process, network, environment, timer or
+native-module access of their own: the only ways out are the listed tools
+and the [`fetch`](#fetch) global, which goes through the same checks as the
+`webfetch` tool. Limits:
 
 - at most 50 tool calls and three minutes per program, with bounded loops and
   recursion;
 - each program runs in a child `codesmith` process that is killed at the
   timeout, with a CPU-time limit, a 512 MiB resident-memory limit, and on
-  Linux an address-space limit;
+  Linux an address-space limit. It starts with an empty environment, so your
+  API keys never reach it, and where the session's shell commands are
+  sandboxed it runs under the [sandbox](sandbox.md#code-mode) too, allowed
+  to write nowhere and connect nowhere;
 - single buffers, typed arrays and repeated strings are capped, so
   `new ArrayBuffer(2**30)` fails with a `RangeError`.
 

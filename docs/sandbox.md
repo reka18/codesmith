@@ -22,6 +22,12 @@ repository can't.
   [Skills and commands](skills-and-commands.md)): it runs with the policy a
   `shell` command in that session would get. See
   [Command templates](#command-templates) below.
+- A worktree's `start` command (`worktree.start`, see
+  [Sessions](sessions.md#worktrees)): it runs with the policy a `shell`
+  command in the new worktree would get. See
+  [Worktree start commands](#worktree-start-commands) below.
+- [Code Mode](mcp.md#code-mode)'s helper process, with a stricter policy of
+  its own. See [Code Mode](#code-mode) below.
 
 Not sandboxed:
 
@@ -168,6 +174,60 @@ the command with the `shell` tool, which offers the folder. To let a
 template's commands write somewhere outside the project from the start,
 allow the folder with an `external_directory` rule (see
 [Permissions](permissions.md)) or add it to `sandbox.write`.
+
+## Worktree start commands
+
+`worktree.start` comes from your config, but it runs in a fresh checkout of
+the repository: `npm install` runs the packages' install scripts, `cargo
+build` a crate's `build.rs`, `pip install -e .` its `setup.py`. So it runs
+in the sandbox, with the policy a `shell` command in the new worktree's
+session would get:
+
+- it may write the new worktree (its git folders in the main checkout
+  included, so `git` works there), the package caches, the folders in
+  `sandbox.write` and the folders an `external_directory` allow rule names;
+- it gets a temp folder of its own as `TMPDIR`, removed when it ends;
+- it reads everywhere but the protected paths, and the network follows
+  `sandbox.network`.
+
+It can't write the main checkout (`$CODESMITH_WORKTREE_BASE`), only read
+it. `npm install`, `cargo fetch` and `pip install -e .` into a `.venv` in
+the worktree work as they are.
+
+When the sandbox refuses it something, the command fails, the worktree stays
+where it was made, and the error says what was refused and what to allow:
+
+```
+the worktree start command failed (exit status: 1): the sandbox refused a write
+to /opt/cache/x, outside the folders it may write. To let it, add /opt/cache to
+"sandbox": {"write": [...]} or allow it with an "external_directory" rule in your
+config. It wasn't run again outside the sandbox.; the worktree is at …
+```
+
+It isn't run again, and nothing asks: making a worktree isn't a tool call,
+and a rerun would repeat everything the command did before the refused step.
+A machine that can't sandbox refuses it before the worktree is made (unless
+`"unsupported": "run"`), and so does `"network": "allowlist"`; with
+`"enabled": false` it runs without the sandbox.
+
+## Code Mode
+
+A [Code Mode](mcp.md#code-mode) program can't reach files, processes, the
+network, environment variables or native modules itself: the JavaScript
+engine has no API for any of them, `import()` loads only the four modules
+Code Mode makes from its own globals, and the only way out is a tool call,
+which goes through the permission rules (and a `shell` call through this
+sandbox) like any other. Its helper process starts with an empty
+environment.
+
+Where the session's commands are sandboxed, the helper runs in the sandbox
+too, as a floor under the engine in case a bug in it ever let a program run
+code of its own. Its policy is stricter than a command's, since a program
+needs nothing from the system: it writes nowhere, connects to nothing but
+local Unix sockets, and reads everywhere but the protected paths. With
+`"enabled": false` or on a machine that can't sandbox, the helper runs
+without it, and the engine is the only boundary; Code Mode isn't refused
+there, since its programs' commands still go through `shell`, which is.
 
 ## The session's temp folder
 

@@ -308,6 +308,46 @@ Follows [D15](#d15).
 - **The lock files are protected on macOS only:** on Linux, protecting them
   would split `/tmp` into one Landlock rule per entry for every command.
 
+<a id="d54"></a>
+### D54. Code Mode's helper runs in the sandbox, with a policy of its own (2026-11-29)
+
+A Code Mode program has no direct way to files, processes, the network,
+environment variables or native modules: Boa has no host APIs, `import()`
+loads only Code Mode's four built-in modules, and the only way out is a
+tool call. Tests hold each of these in place. On top of that, where the
+session's commands are sandboxed, the helper process runs in the sandbox
+too, with a stricter policy than a command's: no writes, no network but
+local Unix sockets, no protected paths. With the sandbox off, or on a
+machine that can't sandbox, it runs unsandboxed and isn't refused.
+
+Design: [`docs/design/sandbox.md`](docs/design/sandbox.md#code-mode).
+Follows [D15](#d15).
+
+- **Why:** there was no gap in the interpreter, but a bug in an engine with
+  `unsafe` code could let a program run native code with all of your
+  access; the kernel is the floor under that. Not refused where it can't
+  be sandboxed, because the interpreter has no way out but tool calls and
+  those go through `shell`, which is refused there.
+
+<a id="d55"></a>
+### D55. A worktree's start command runs in the sandbox, without a rerun (2026-11-29)
+
+`worktree.start` runs with the policy a `shell` command in the new worktree
+would get: writes to the worktree and its git folders, the package caches,
+`sandbox.write` and folders an `external_directory` rule allows, its own
+`TMPDIR`; the network per `sandbox.network`. A refusal fails it with a
+message naming the path and `sandbox.write` / `external_directory`; it
+isn't run again outside the sandbox. A machine that can't sandbox (without
+`"unsupported": "run"`) refuses it before the worktree is made.
+
+Design: [`docs/design/sandbox.md`](docs/design/sandbox.md#worktree-start-commands).
+Follows [D15](#d15) and [D47](#d47).
+
+- **Why:** the command is yours, but `npm install` and the like run the
+  repository's own scripts, which must get no more than the agent's
+  commands. No rerun, as for templates: it isn't a tool call, there may be
+  nobody to ask, and a rerun repeats what ran before the refusal.
+
 <a id="d60"></a>
 ### D60. Code Mode programs are JavaScript, run in Boa (2026-11-29)
 
@@ -316,7 +356,7 @@ The model writes Code Mode programs in JavaScript, and they run in
 starts with no file, network, process or environment access. Its only way
 out is a tool call, and every tool call goes through the permission checks.
 Each program runs in a child process with resource limits, killed on
-timeout. Code: `crates/codesmith-core/src/codemode.rs`;
+timeout, and inside the OS sandbox ([D54](#d54)). Code: `crates/codesmith-core/src/codemode.rs`;
 docs: [`docs/mcp.md`](docs/mcp.md).
 
 - **Why JavaScript, not Rust:** programs are written while the session runs.
