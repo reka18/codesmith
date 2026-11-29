@@ -11,19 +11,18 @@
 //!
 //! # Control (Phase B, C1–C10)
 //!
-//! A device with a `control` grant drives a held session through the
-//! process holding it: messages and slash commands, abort, prompt
-//! answers, and the agent, model and effort. A `watch` grant answers 403
-//! `forbidden_scope` on all of them (C8). The device's grants are read
-//! again just before the request goes to the owner, so a revoke or a
-//! narrowed grant that lands meanwhile wins. Every action is audited,
+//! A device with a grant on a held session drives it through the process
+//! holding it: messages and slash commands, abort, prompt answers, and the
+//! agent, model and effort. Every grant is control (D62); there's no
+//! watch-only grant. The device's grants are read again just before the
+//! request goes to the owner, so a revoke that lands meanwhile wins (404). Every action is audited,
 //! never its content (U1). Nothing outside a turn's own permission checks
 //! is offered (C9): no shell, fork, delete, archive, environment or saved
 //! rules.
 
 use super::http::{Request, Response};
 use super::owners::{Granted, Item, Owners, CLOSED_EPOCH};
-use super::store::{Grant, Scope, ALL_SESSIONS};
+use super::store::{Grant, ALL_SESSIONS};
 use super::tap::{Answer, Command, Photo};
 use super::uploads::{self, Ticket, Uploads};
 use crate::permission::Reply as PermissionReply;
@@ -101,13 +100,12 @@ fn not_found() -> Reply {
     ))
 }
 
-/// The device's scope on `session`, if any.
-pub fn scope(grants: &[Grant], session: &str) -> Option<Scope> {
+/// Whether the device has a grant on `session` (its own, or every
+/// session's). A grant is control of the session (D62).
+pub fn has_grant(grants: &[Grant], session: &str) -> bool {
     grants
         .iter()
-        .find(|g| g.session == session)
-        .or_else(|| grants.iter().find(|g| g.session == ALL_SESSIONS))
-        .map(|g| g.scope)
+        .any(|g| g.session == session || g.session == ALL_SESSIONS)
 }
 
 fn granted(grants: &[Grant]) -> Granted {
@@ -184,18 +182,16 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
             Reply::Stream(rx)
         }
         ["", "v1", "sessions", id, rest @ ..] => {
-            let Some(sc) = scope(&ctx.grants, id) else {
+            if !has_grant(&ctx.grants, id) {
                 return not_found();
-            };
+            }
             let id = id.to_string();
             match (get, rest) {
-                (true, []) => show(ctx, &id, sc).await,
+                (true, []) => show(ctx, &id).await,
                 (true, ["messages"]) => messages(ctx, &id, req).await,
                 (true, ["events"]) => events(ctx, &id, req).await,
-                (true, ["config"]) => drive(ctx, &id, sc, Drive::Read(Command::GetConfig)).await,
-                (true, ["commands"]) => drive(ctx, &id, sc, Drive::Read(Command::Commands)).await,
-                // A watch grant never may (C8).
-                (false, _) if sc == Scope::Watch => forbidden(),
+                (true, ["config"]) => drive(ctx, &id, Drive::Read(Command::GetConfig)).await,
+                (true, ["commands"]) => drive(ctx, &id, Drive::Read(Command::Commands)).await,
                 (false, ["attachments"]) if req.method == "POST" => {
                     upload(ctx, &id, req, ticket).await
                 }
@@ -203,7 +199,7 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
                     delete_upload(ctx, &id, aid).await
                 }
                 (false, rest) => match control_request(&req.method, rest, &req.body) {
-                    Ok(Some(d)) => drive(ctx, &id, sc, d).await,
+                    Ok(Some(d)) => drive(ctx, &id, d).await,
                     Ok(None) => not_found(),
                     Err(e) => Reply::Json(e),
                 },
@@ -214,20 +210,11 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
     }
 }
 
-fn forbidden() -> Reply {
-    Reply::Json(Response::error(
-        403,
-        "forbidden_scope",
-        "this device may only watch this session",
-    ))
-}
-
 /// What a control route asks of the owner.
 enum Drive {
-    /// A read any grant may make (the config, the commands).
+    /// A read (the config, the commands): not audited.
     Read(Command),
-    /// A command only a control grant may give, with its audit action and
-    /// detail.
+    /// A command, with its audit action and detail.
     Do(Command, &'static str, Option<String>),
     /// An answer to prompt `id`.
     Answer(String, Answer),
@@ -395,9 +382,9 @@ fn control_request(method: &str, rest: &[&str], body: &[u8]) -> Result<Option<Dr
 }
 
 /// Send a control route's request to the owner holding `id`, after
-/// checking the device's grant again (a revoke or a narrowed grant that
-/// landed since the request began wins), and answer as it does.
-async fn drive(ctx: Arc<Ctx>, id: &str, sc: Scope, d: Drive) -> Reply {
+/// checking the device's grant again (a revoke that landed since the
+/// request began wins), and answer as it does.
+async fn drive(ctx: Arc<Ctx>, id: &str, d: Drive) -> Reply {
     if ctx.owners.held(id).is_none() {
         return Reply::Json(Response::error(
             409,
@@ -405,15 +392,12 @@ async fn drive(ctx: Arc<Ctx>, id: &str, sc: Scope, d: Drive) -> Reply {
             "no process holds this session; open it on the machine first",
         ));
     }
-    let _ = sc;
     // Checked again now, not as the request found it.
     let Some(grants) = (ctx.recheck)() else {
         return not_found();
     };
-    match scope(&grants, id) {
-        None => return not_found(),
-        Some(Scope::Watch) if !matches!(d, Drive::Read(_)) => return forbidden(),
-        _ => {}
+    if !has_grant(&grants, id) {
+        return not_found();
     }
     let device = json!({"id": ctx.device, "name": ctx.device_name});
     // The photos a message takes, held for it until the owner answers.
@@ -558,7 +542,7 @@ fn photo(l: uploads::Loaded) -> Photo {
 }
 
 /// `POST /v1/sessions/{id}/attachments`: a photo for a message to come
-/// (control only). It's checked and cleaned ([`super::photo`]) before
+/// It's checked and cleaned ([`super::photo`]) before
 /// it's kept, under the device's quota ([`Uploads::begin`]).
 async fn upload(ctx: Arc<Ctx>, id: &str, req: &Request, ticket: Option<Ticket>) -> Reply {
     if ctx.owners.held(id).is_none() {
@@ -572,11 +556,7 @@ async fn upload(ctx: Arc<Ctx>, id: &str, req: &Request, ticket: Option<Ticket>) 
         let Some(grants) = (ctx.recheck)() else {
             return Some(not_found());
         };
-        match scope(&grants, id) {
-            None => Some(not_found()),
-            Some(Scope::Watch) => Some(forbidden()),
-            Some(Scope::Control) => None,
-        }
+        (!has_grant(&grants, id)).then(not_found)
     };
     if let Some(r) = recheck(&ctx) {
         return r;
@@ -671,9 +651,12 @@ async fn delete_upload(ctx: Arc<Ctx>, id: &str, aid: &str) -> Reply {
     }
 }
 
-fn item(id: &str, info: &Value, busy: bool, owner: &str, sc: Scope) -> Value {
+/// A session as the lists and snapshots show it. `scope` is always
+/// `control` (D62): kept so the apps that read it needn't change.
+fn item(id: &str, info: &Value, busy: bool, owner: &str) -> Value {
     json!({"id": id, "title": info["title"], "agent": info["agent"], "model": info["model"],
-           "directory": info["directory"], "busy": busy, "owner": owner, "scope": sc})
+           "directory": info["directory"], "busy": busy, "owner": owner,
+           "scope": super::store::Control})
 }
 
 fn stored_info(i: &crate::store::Info) -> Value {
@@ -685,9 +668,9 @@ async fn list(ctx: Arc<Ctx>) -> Response {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for (id, h) in ctx.owners.all_held() {
-        if let Some(sc) = scope(&ctx.grants, &id) {
+        if has_grant(&ctx.grants, &id) {
             seen.insert(id.clone());
-            out.push(item(&id, &h.info, h.busy, &h.kind, sc));
+            out.push(item(&id, &h.info, h.busy, &h.kind));
         }
     }
     let c = ctx.clone();
@@ -711,10 +694,8 @@ async fn list(ctx: Arc<Ctx>) -> Response {
         infos.truncate(LIST_CLOSED);
         infos
             .iter()
-            .filter_map(|i| {
-                let sc = scope(&c.grants, &i.id)?;
-                Some(item(&i.id, &stored_info(i), false, "closed", sc))
-            })
+            .filter(|i| has_grant(&c.grants, &i.id))
+            .map(|i| item(&i.id, &stored_info(i), false, "closed"))
             .collect::<Vec<_>>()
     })
     .await
@@ -726,7 +707,7 @@ async fn list(ctx: Arc<Ctx>) -> Response {
 /// `GET /v1/sessions/{id}`: a snapshot (S12, S18, S20, S23). Its messages
 /// are the store's up to the history the owner's cursor covers; the
 /// running turn's events all come after `events_seq`.
-async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope) -> Reply {
+async fn show(ctx: Arc<Ctx>, id: &str) -> Reply {
     if let Some(h) = ctx.owners.held(id) {
         let snap = match ctx.owners.snapshot(id).await {
             Ok(s) => s,
@@ -746,13 +727,7 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope) -> Reply {
         .await
         .unwrap_or_default();
         let info = &snap["info"];
-        let mut v = item(
-            id,
-            info,
-            snap["busy"].as_bool().unwrap_or(h.busy),
-            &h.kind,
-            sc,
-        );
+        let mut v = item(id, info, snap["busy"].as_bool().unwrap_or(h.busy), &h.kind);
         v["effort"] = info["effort"].clone();
         v["epoch"] = snap["epoch"].clone();
         v["events_seq"] = snap["events_seq"].clone();
@@ -772,7 +747,7 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope) -> Reply {
     let Some((info, (messages, seqs))) = found else {
         return not_found();
     };
-    let mut v = item(id, &stored_info(&info), false, "closed", sc);
+    let mut v = item(id, &stored_info(&info), false, "closed");
     v["epoch"] = json!(CLOSED_EPOCH);
     v["events_seq"] = json!(0);
     v["turn"] = Value::Null;
@@ -865,6 +840,7 @@ async fn events(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
 
 #[cfg(test)]
 mod tests {
+    use super::super::store::Control;
     use super::*;
     use std::sync::Mutex;
 
@@ -892,7 +868,7 @@ mod tests {
             version: "v".into(),
             grants: vec![Grant {
                 session: "ses_a".into(),
-                scope: Scope::Control,
+                scope: Control,
                 granted: 0,
             }],
             owners,
@@ -924,8 +900,9 @@ mod tests {
     }
 
     // The grant the request began with isn't trusted: it's read again
-    // just before the owner is asked, and a revoke (none left) or a
-    // narrowing to watch that landed meanwhile wins. Nothing reaches the
+    // just before the owner is asked, and a revoke (none left), or a grant
+    // on another session only, that landed meanwhile wins: 404, never 403
+    // (D62: there's no watch grant to narrow to). Nothing reaches the
     // owner, and nothing is audited as done.
     #[tokio::test]
     async fn a_grant_that_changed_since_the_request_began_wins() {
@@ -934,16 +911,8 @@ mod tests {
             (Some(vec![]), 404),
             (
                 Some(vec![Grant {
-                    session: "ses_a".into(),
-                    scope: Scope::Watch,
-                    granted: 0,
-                }]),
-                403,
-            ),
-            (
-                Some(vec![Grant {
                     session: "ses_other".into(),
-                    scope: Scope::Control,
+                    scope: Control,
                     granted: 0,
                 }]),
                 404,

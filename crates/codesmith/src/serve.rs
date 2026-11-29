@@ -2454,14 +2454,7 @@ mod tests {
         let ph = phone::Phone::new().await.unwrap();
         store::Store::open(&dir.join("remote.db"))
             .unwrap()
-            .pair(
-                &ph.id(),
-                "Phone",
-                "ios",
-                None,
-                None,
-                Some((&id, store::Scope::Watch)),
-            )
+            .pair(&ph.id(), "Phone", "ios", None, None, Some(&id))
             .unwrap();
         let conn = ph
             .connect(
@@ -2631,14 +2624,7 @@ mod tests {
         let ph = phone::Phone::new().await.unwrap();
         store::Store::open(&dir.join("remote.db"))
             .unwrap()
-            .pair(
-                &ph.id(),
-                "Phone",
-                "ios",
-                None,
-                None,
-                Some((&id, store::Scope::Control)),
-            )
+            .pair(&ph.id(), "Phone", "ios", None, None, Some(&id))
             .unwrap();
         let conn = ph
             .connect(

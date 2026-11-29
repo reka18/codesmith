@@ -47,7 +47,7 @@ phone or other client. The **gateway** is `codesmith __remoted`.
 
 | Id | Requirement |
 |---|---|
-| P1 | `/mobile` and `codesmith remote pair [--session ID] [--all] [--watch]` start the gateway if needed, wait up to 5 s for the home relay, and show a QR code with Unicode half-blocks, a quiet zone and error correction level L. The mouse is never captured. |
+| P1 | **Changed** 2026-11-29 ([D62](../../DECISIONLOG.md#d62)). No `--watch` (it says it's gone and does nothing), and no `/mobile watch`. `/mobile` and `codesmith remote pair [--session ID] [--all]` start the gateway if needed, wait up to 5 s for the home relay, and show a QR code with Unicode half-blocks, a quiet zone and error correction level L. The mouse is never captured. |
 | P2 | Under the QR: the machine name, the session title, a countdown, and the `codesmith://pair?…` link as text under a copy key. |
 | P3 | The link is `codesmith://pair?v=1&n=&r=&a=&m=&s=&c=` exactly as in the brief's A4, with every value percent-encoded using RFC 3986 unreserved characters only. Its builder passes the app's published test vectors. |
 | P4 | The pairing code is 16 bytes from the OS RNG as base64url without padding, valid 180 s, single use, one live code per gateway, and replaced when it expires until the dialog is closed. |
@@ -55,7 +55,7 @@ phone or other client. The **gateway** is `codesmith __remoted`.
 | P6 | **Changed** (brief: one global limit). The claim rate limit is per device key: more than 5 bad claims in 60 s lock that key out for 5 minutes (429), and a locked key's claims don't burn the live code. |
 | P7 | **Changed** (brief: the code's last four characters). The check code shown on both screens is derived from SHA-256 over `"codesmith-pair-check/1\n" + code + "\n" + machine id + "\n" + device id` (ids lower-case hex). It has 12 digits (Ray, 2026-11-26): the first 8 bytes as a big-endian u64, mod 10^12, zero-padded, shown `ddd ddd ddd ddd`. It must match the app's vectors (P11). |
 | P11 | CodeSmith's link builder and check code pass the app's `transport/fixtures/pairing.json`: every valid link parses and round-trips, and every check-code vector matches For example:<br>• code `pn00cOpwBxfLmPR62H1EaQ`, machine `aa980150be84faa3788d7d170f02984f084bcaeb6871fe1fe7805ff2505a375c`, device `f8820d751e90d88eca3b848440efc98ae226f1552a6fb5c76c7ad09c96832dc6` gives `779 852 318 371`;<br>• the same code and machine with device `2862abb1…2dc6` give `425 748 398 457`;<br>• code `0123456789abcdef_-xy`, device `65b2276e47` followed by 54 zeros, gives `203 664 825 594`.<br>The full ids are in pairing.json. |
-| P8 | The terminal asks `Allow "<name>" (<platform>, <10-hex short id>) to control "<session>"?`, with the check code, and `[y] yes [w] watch only [a] all sessions [n] no`. A paired device's prompt says "(paired device)" and adds only the new grant. |
+| P8 | The terminal asks `Allow "<name>" (<platform>, <10-hex short id>) to control "<session>"?`, with the check code, and `[y] yes [a] all sessions [n] no`. **Changed** 2026-11-29 ([D62](../../DECISIONLOG.md#d62)): there's no `[w] watch only`; `w` refuses like any answer but `y`, `yes` or `a`. A paired device's prompt says "(paired device)" and adds only the new grant. |
 | P9 | Only `y` or `yes` allows. Enter alone, `n`, Esc or 90 s without an answer refuses. **Changed:** `a` asks a second time (`Type "all" to confirm`). |
 | P10 | The confirmation is read from the controlling terminal, never stdin. With no terminal, or a piped answer, pairing refuses. |
 
@@ -103,7 +103,7 @@ rules let a phone that reconnects during a turn rebuild it exactly.
 | Id | Requirement |
 |---|---|
 | E1 | **(app)** Every `/v1` error body is `{"error": {"code": "...", "message": "..."}}`, never serve's `{"error": "string"}`. |
-| E2 | **(app)** The codes are `bad_request` (400), `not_found` (404), `forbidden_scope` (403), `pairing_refused` (403), `busy` (409), `code_expired` (410), `too_large` (413), `rate_limited` (429), `unlock_required` (401), `unlock_failed` (401) and `unlock_locked` (429). New codes may be added; clients treat an unknown code by its status. |
+| E2 | **(app)** **Changed** 2026-11-29 ([D62](../../DECISIONLOG.md#d62)): `forbidden_scope` is gone. The codes are `bad_request` (400), `not_found` (404), `pairing_refused` (403), `busy` (409), `code_expired` (410), `too_large` (413), `rate_limited` (429), `unlock_required` (401), `unlock_failed` (401) and `unlock_locked` (429). New codes may be added; clients treat an unknown code by its status. |
 | E3 | **(app)** A reply to a permission request or question that is no longer open (answered elsewhere, or timed out) answers 404 `not_found`. |
 
 ## C. Control (Phase B)
@@ -116,8 +116,8 @@ rules let a phone that reconnects during a turn rebuild it exactly.
 | C4 | A control device may run slash commands, including ones that expand to shell commands, which still go through the normal permission checks. Slash command expansion moves into core. |
 | C5 | A control device may approve reads of secret-guarded files. |
 | C6 | `permission` events carry `origin`, and for edit, write and patch, a unified diff of at most 256 KiB. |
-| C7 | `remote.prompt_timeout` (default `30m`, `0` forever) replaces serve's fixed 30 s refusal for sessions with a control grant. |
-| C8 | A `watch` device gets 403 `forbidden_scope` on every control route. |
+| C7 | `remote.prompt_timeout` (default `30m`, `0` forever) replaces serve's fixed 30 s refusal for sessions with a grant (every grant is control, C8). |
+| C8 | **Changed** 2026-11-29 ([D62](../../DECISIONLOG.md#d62)) (was: a `watch` device gets 403 `forbidden_scope` on every control route). There's one kind of grant: a paired phone controls the sessions it's granted. No route answers 403 for a grant; a session without one is 404 (S2). `scope` stays on the wire, always `control`. A `watch` grant left in remote.db is deleted on open with a `grant_removed` audit entry, never turned into control. |
 | C10 | **(app)** When a session actually goes idle, its stream gets `session_status {busy: false}`, also when an abort's `done {error: "aborted"}` was sent before the turn had stopped. (Today serve can send that `done` while the session still reports busy, and sends nothing when it finally stops, so the phones poll.) |
 | C9 | Never offered to devices: shell commands outside a turn, fork, delete, archive, the environment, and editing saved permission rules. |
 
@@ -128,7 +128,7 @@ unlock.
 
 | Id | Requirement |
 |---|---|
-| T1 | A control device may open an interactive terminal in the session's directory: at most 4 per device and 16 per machine. `remote.terminal: false` turns them off, and a `watch` device gets 403. It's a plain terminal, like serve's session terminals: its shell doesn't run under the session's permission rules, and the unlock is its protection (Ray, 2026-11-26). |
+| T1 | A control device may open an interactive terminal in the session's directory: at most 4 per device and 16 per machine. `remote.terminal: false` turns them off. **Changed** 2026-11-29 ([D62](../../DECISIONLOG.md#d62)): no `watch` case; every device with a grant on the session may open one, within the limits and the unlock. It's a plain terminal, like serve's session terminals: its shell doesn't run under the session's permission rules, and the unlock is its protection (Ray, 2026-11-26). |
 | T2 | Routes: `POST`/`GET /v1/sessions/{id}/terminals`, `PUT`/`DELETE /v1/terminals/{pty}`, and an attach upgrade carrying framed data, resize, cursor and exit messages. |
 | T3 | With `remote.terminal_unlock` on (the default), every open needs an unlock, checked on the machine. One unlock covers one terminal. `remote.terminal_unlock: false`, set only in the global config, turns it off. |
 | T4 | Passkey: the claim may carry `unlock_key: {alg: "ES256", spki}`, where `spki` is standard base64 with padding of the DER SubjectPublicKeyInfo. It's a P-256 key in the Secure Enclave or Android Keystore that needs biometrics or the device credential for each signature, separate from the iroh key. It's replaced only by pairing again. |

@@ -651,9 +651,9 @@ codesmith context export [SESSION] --to codesmith|claude-code|codex|opencode|pi|
 
 ## Remote access
 
-A paired phone with a **control** grant can import and export
-([decision 8](#decisions-2026-11-29)). A **watch** grant can't: it gets
-`403 forbidden_scope`, as for every control action.
+A paired phone with a grant on the session can import and export
+([decision 8](#decisions-2026-11-29)). Every grant is control: there's no
+watch-only grant ([D62](../../DECISIONLOG.md#d62)).
 
 - **Same checks as at the machine.** Reading or writing another tool's
   folder still asks; the `external_directory` request reaches the phone as
@@ -803,7 +803,8 @@ Ray's answers to the plan's questions.
 7. **A summary's estimated cost is always confirmed** before it runs, with
    no threshold. `--yes` is the explicit way to skip it headlessly.
 8. **Phones may import and export with a control grant,** not with a
-   watch grant. Reading or writing other tools' folders still asks, and
+   watch grant (since [D62](../../DECISIONLOG.md#d62) every grant is
+   control). Reading or writing other tools' folders still asks, and
    the ask reaches the phone. Slash commands with arguments now; picker
    routes in a later remote phase.
 9. **Native export into Claude Code's and Codex's folders:** yes, behind

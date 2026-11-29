@@ -386,7 +386,7 @@ The [local bus](bus.md) between sessions on this machine.
 
 | Command | |
 |---|---|
-| `codesmith remote pair [--session ID] [--all] [--watch]` | Show a QR code for a phone to scan, then ask here before pairing it: control of the session, `--watch` for watching only, `--all` for every session, or with neither `--session` nor `--all` no session yet. Needs a terminal; turns `remote.enabled` on. |
+| `codesmith remote pair [--session ID] [--all]` | Show a QR code for a phone to scan, then ask here before pairing it: control of the session, `--all` for every session, or with neither `--session` nor `--all` no session yet. Needs a terminal; turns `remote.enabled` on. |
 | `codesmith remote devices [--all] [--json]` | The paired devices and their grants (`--all`: revoked ones too). |
 | `codesmith remote revoke DEVICE` | Unpair a device (its id, a prefix of it, or its name) and close its connections. |
 | `codesmith remote start` | Start the gateway, turning `remote.enabled` on. |

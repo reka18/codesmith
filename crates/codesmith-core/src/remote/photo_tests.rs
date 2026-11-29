@@ -8,7 +8,6 @@ use super::control_tests::{code, post, send, until, Owner};
 use super::http::{Response, MAX_UPLOAD};
 use super::phone;
 use super::photo::tests::{jpeg, png};
-use super::store::Scope;
 use super::tap::Refusal;
 use super::uploads::Limits;
 use super::watch_tests::{instant, subscribe, W, WAIT};
@@ -86,7 +85,7 @@ async fn a_photo_is_uploaded_cleaned_and_sent_once() {
     let tap = w.tap("ses_a").await;
     let (owner, mut turns) = Owner::new(&[&tap]);
     w.hub.set_controller(owner.clone());
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = subscribe(&c, "ses_a").await;
     let r = upload(&c, "ses_a", "IMG%200042.jpg", &tagged_jpeg()).await;
     assert_eq!(r.status, 200, "{}", r.body);
@@ -148,8 +147,8 @@ async fn a_photo_is_uploaded_cleaned_and_sent_once() {
     w.stop().await;
 }
 
-/// A watch grant may not upload or delete (403); no grant is 404; a
-/// session no process holds is 409; another device's upload, or one from
+/// No grant on a session, even one a process holds, is 404 to an upload
+/// and a delete, never 403 (D62); a session no process holds is 409; another device's upload, or one from
 /// another session, is 404 to a message and to a delete.
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_device_and_session_it_came_from_may_use_it() {
@@ -162,19 +161,12 @@ async fn only_the_device_and_session_it_came_from_may_use_it() {
     let wt = w.tap("ses_w").await;
     let (owner, mut turns) = Owner::new(&[&a, &b, &wt]);
     w.hub.set_controller(owner);
-    let (_p, c) = w
-        .phone(&[
-            ("ses_a", Scope::Control),
-            ("ses_b", Scope::Control),
-            ("ses_w", Scope::Watch),
-            ("ses_closed", Scope::Control),
-        ])
-        .await;
-    let (_q, other) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a", "ses_b", "ses_closed"]).await;
+    let (_q, other) = w.phone(&["ses_a"]).await;
     let img = jpeg(8, 8);
     assert_eq!(
         code(&upload(&c, "ses_w", "", &img).await),
-        (403, Some("forbidden_scope"))
+        (404, Some("not_found"))
     );
     let r = send(
         &c,
@@ -183,7 +175,7 @@ async fn only_the_device_and_session_it_came_from_may_use_it() {
         &Value::Null,
     )
     .await;
-    assert_eq!(code(&r), (403, Some("forbidden_scope")));
+    assert_eq!(code(&r), (404, Some("not_found")));
     assert_eq!(
         code(&upload(&c, "ses_nope", "", &img).await),
         (404, Some("not_found"))
@@ -247,7 +239,7 @@ async fn bad_files_are_refused_and_nothing_is_kept() {
     let tap = w.tap("ses_a").await;
     let (owner, _turns) = Owner::new(&[&tap]);
     w.hub.set_controller(owner);
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let full = jpeg(64, 64);
     let mut bomb = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
     bomb.extend_from_slice(&100_000u32.to_be_bytes());
@@ -331,7 +323,7 @@ async fn three_photos_at_most_and_a_refused_message_keeps_them() {
     let tap = w.tap("ses_a").await;
     let (owner, mut turns) = Owner::new(&[&tap]);
     w.hub.set_controller(owner.clone());
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut ids = Vec::new();
     for (i, b) in [jpeg(10, 10), png(11, 11), jpeg(12, 12), png(13, 13)]
         .iter()
@@ -382,7 +374,7 @@ async fn an_expired_upload_is_gone() {
     let tap = w.tap("ses_a").await;
     let (owner, mut turns) = Owner::new(&[&tap]);
     w.hub.set_controller(owner);
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let r = upload(&c, "ses_a", "", &jpeg(8, 8)).await;
     assert_eq!(r.body["expires_in"], 0, "whole seconds");
     let id = r.body["id"].as_str().unwrap().to_string();
@@ -410,10 +402,8 @@ async fn revoking_or_closing_the_session_deletes_them() {
     w.stored("ses_b");
     let a = w.tap("ses_a").await;
     let _b = w.tap("ses_b").await;
-    let (_p, c) = w
-        .phone(&[("ses_a", Scope::Control), ("ses_b", Scope::Control)])
-        .await;
-    let (q, qc) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a", "ses_b"]).await;
+    let (q, qc) = w.phone(&["ses_a"]).await;
     assert_eq!(upload(&c, "ses_a", "", &jpeg(8, 8)).await.status, 200);
     assert_eq!(upload(&c, "ses_b", "", &jpeg(8, 8)).await.status, 200);
     assert_eq!(upload(&qc, "ses_a", "", &jpeg(8, 8)).await.status, 200);
@@ -441,7 +431,7 @@ async fn a_photo_goes_with_one_message_at_a_time() {
     let tap = w.tap("ses_a").await;
     let (owner, _turns) = Owner::new(&[&tap]);
     w.hub.set_controller(owner.clone());
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let id = upload(&c, "ses_a", "", &jpeg(8, 8)).await.body["id"].clone();
     let (go, gate) = tokio::sync::oneshot::channel();
     *owner.gate.lock().unwrap() = Some(gate);
@@ -480,7 +470,7 @@ async fn concurrent_uploads_keep_to_the_limits() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
     let _tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let img = jpeg(200, 200);
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..24 {
@@ -519,7 +509,7 @@ async fn the_upload_matches_the_published_schema() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
     let _tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let r = upload(&c, "ses_a", "", &png(3, 3)).await;
     for k in defs["upload"]["required"].as_array().unwrap() {
         assert!(

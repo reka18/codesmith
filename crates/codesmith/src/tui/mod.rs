@@ -1987,7 +1987,7 @@ impl Runner {
         }
     }
 
-    /// `/mobile [watch|all|devices|status|id|stop|revoke DEVICE]`: the
+    /// `/mobile [all|devices|status|id|stop|revoke DEVICE]`: the
     /// terminal is handed to `codesmith remote …`, which shows the QR code
     /// and asks its confirmation on this terminal (docs/remote.md).
     fn mobile_command(&mut self, args: &str) {
@@ -3090,8 +3090,9 @@ pub(crate) fn mobile_args(
     match words.as_slice() {
         [] => pair(&mut a),
         ["watch"] => {
-            pair(&mut a);
-            a.push("--watch".into());
+            return Err(
+                "/mobile watch is gone: a paired phone controls the sessions it's granted. Use /mobile to pair it with this session.".into(),
+            )
         }
         ["all"] => {
             pair(&mut a);
@@ -3101,7 +3102,7 @@ pub(crate) fn mobile_args(
         ["revoke", d] => a.extend(["revoke".into(), d.to_string()]),
         _ => {
             return Err(
-                "/mobile pairs a phone with this session; or /mobile watch, all, devices, status, id, stop, or revoke DEVICE".into(),
+                "/mobile pairs a phone with this session; or /mobile all, devices, status, id, stop, or revoke DEVICE".into(),
             )
         }
     }
@@ -3163,7 +3164,9 @@ mod mobile_tests {
             a(""),
             ["remote", "pair", "--session", "ses_1", "--title", "fix it"]
         );
-        assert_eq!(a("watch").last().unwrap(), "--watch");
+        // D62: watching only is gone, and it says so rather than pairing.
+        let e = mobile_args("watch", "ses_1", None).unwrap_err();
+        assert!(e.contains("/mobile watch is gone"), "{e}");
         assert_eq!(a("all").last().unwrap(), "--all");
         assert_eq!(a("devices"), ["remote", "devices"]);
         assert_eq!(a("revoke ab12"), ["remote", "revoke", "ab12"]);

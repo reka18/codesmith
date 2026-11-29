@@ -10,11 +10,9 @@
       "pattern": "^[0-9a-f]{64}$"
     },
     "scope": {
+      "description": "Always \"control\": every grant is control of its session (D62). Kept so clients that read it keep working; development builds also had \"watch\", which is gone.",
       "type": "string",
-      "enum": [
-        "control",
-        "watch"
-      ]
+      "const": "control"
     },
     "grant": {
       "type": "object",
@@ -53,7 +51,6 @@
               "examples": [
                 "bad_request",
                 "not_found",
-                "forbidden_scope",
                 "pairing_refused",
                 "code_expired",
                 "too_large",
@@ -263,7 +260,7 @@
           "const": 1
         },
         "features": {
-          "description": "What this machine supports; a client hides what isn't listed. \"watch\": the read routes and event streams; \"control\": abort, prompt answers and config; \"session_reply\": sending messages and slash commands; \"attachments\": photos with a message. Later ones include terminal and push.",
+          "description": "What this machine supports; a client hides what isn't listed. \"watch\": the read routes and event streams (a feature, not a grant: every grant may use every feature listed); \"control\": abort, prompt answers and config; \"session_reply\": sending messages and slash commands; \"attachments\": photos with a message. Later ones include terminal and push.",
           "type": "array",
           "items": {
             "type": "string"

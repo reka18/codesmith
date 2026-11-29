@@ -78,7 +78,6 @@ Every error body is:
 |---|---|---|
 | `bad_request` | 400 | A malformed request or body. |
 | `not_found` | 404 | No such route, or a session the device has no grant for (never 403, so a device can't probe which sessions exist). |
-| `forbidden_scope` | 403 | A control route on a session the device may only watch. |
 | `pairing_refused` | 403 | The terminal refused the pairing, or didn't answer in time. |
 | `code_expired` | 410 | The pairing code is wrong, already used, or expired. |
 | `too_large` | 413 | The request is too large, or a photo is over its size or dimensions. |
@@ -172,8 +171,10 @@ A 200's body:
 ```
 
 `grants` lists every grant the device now has. A grant's `session` is a
-session id, or `*` for every session on the machine, now and future;
-`scope` is `control` or `watch`. A device paired with no session has an
+session id, or `*` for every session on the machine, now and future. A
+grant is control of the session: `scope` is always `control`. (There was a
+`watch` scope in development builds; it's gone, and the field stays so
+clients that read it keep working.) A device paired with no session has an
 empty list. A device that was already paired keeps its grants and gets the
 new one (replacing any it had on that session).
 
@@ -219,8 +220,8 @@ answers 404 `not_found` on every route, and the lists leave it out.
 | `GET /v1/sessions/{id}/config` | Its agent, model and effort, and the choices. |
 | `GET /v1/sessions/{id}/commands` | The slash commands a device may run in it. |
 
-The routes that drive a session are in [Control](#control). A device that
-may only watch the session gets 403 `forbidden_scope` on every one of them.
+The routes that drive a session are in [Control](#control). A device with
+a grant on the session may use all of them: every grant is control.
 
 ### The machine
 
@@ -239,7 +240,9 @@ listed:
 | `session_reply` | Sending messages and slash commands. |
 | `attachments` | Sending photos with a message ([Sending photos](#sending-photos)). |
 
-Later ones include `terminal` and `push`.
+Features name what the machine supports, not what a grant allows: a
+device with a grant may use every one listed. Later ones include `terminal`
+and `push`.
 
 ## Sessions
 
@@ -257,7 +260,8 @@ sessions it holds with the gateway itself.
   "busy": true, "owner": "tui", "scope": "control"}]
 ```
 
-`owner` is `tui`, `serve`, `acp` or `closed`. `busy` is a JSON boolean:
+`owner` is `tui`, `serve`, `acp` or `closed`. `scope` is always
+`control`. `busy` is a JSON boolean:
 whether a turn is running. With a grant for every session (`*`), the list
 has the held sessions and the 200 most recently changed closed ones.
 
@@ -421,11 +425,10 @@ the `user_message`'s.
 
 ## Control
 
-A device with a `control` grant on a session can drive it, as the person
-at the terminal can, through the process that holds it: the TUI,
-`codesmith serve` or an editor over ACP. Every route here checks the
-grant first, on every request: no grant on the session is 404
-`not_found`, a `watch` grant is 403 `forbidden_scope`. A device revoked
+A device with a grant on a session can drive it, as the person at the
+terminal can, through the process that holds it: the TUI, `codesmith
+serve` or an editor over ACP. Every route here checks the grant first, on
+every request: no grant on the session is 404 `not_found`. A device revoked
 while its request is on the way is refused, and the grant is checked again
 just before the request reaches the session.
 
@@ -531,7 +534,6 @@ and `\` are removed and it's cut to 128 characters; without one it's
 | Status | |
 |---|---|
 | 200 | `{"id": "att_…", "type": "image/jpeg", "bytes": 1803344, "name": "IMG_0042.jpg", "width": 4032, "height": 3024, "expires_in": 3600}` |
-| 403 `forbidden_scope` | A `watch` grant: uploading needs control. |
 | 404 `not_found` | No grant on the session. |
 | 409 `closed` | No process holds the session. |
 | 413 `too_large` | Over 5 MiB (refused from its `Content-Length`, before the body is read), over 50 megapixels, or over 16,384 pixels on a side. |
@@ -675,7 +677,7 @@ GET /v1/sessions/{id}/config
 ```
 
 `efforts` are the current model's levels (empty when it has none), with
-`default` for none chosen. A `watch` device may read this too.
+`default` for none chosen.
 
 ```
 PUT /v1/sessions/{id}/config

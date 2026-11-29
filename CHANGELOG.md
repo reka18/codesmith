@@ -24,6 +24,14 @@ All notable changes to CodeSmith are listed here. Versions follow
   let a program out. See [docs/sandbox.md](docs/sandbox.md#code-mode).
   ([D54](DECISIONLOG.md#d54))
 
+- **Remote access: no watch-only grant.** A paired phone controls the
+  sessions it's granted. The pairing prompt is `[y] yes  [a] all sessions
+  on this machine  [n] no`, and `w` refuses. `codesmith remote pair
+  --watch` and `/mobile watch` say they're gone, and no route answers 403
+  `forbidden_scope`. A `watch` grant a development build left in remote.db
+  is deleted when it opens, with a `grant_removed` audit entry, never turned
+  into control. `scope` stays in the protocol, always `control`.
+  ([D62](DECISIONLOG.md#d62))
 - **Photos from a paired phone.** A phone with control of a session can
   send up to three JPEG or PNG photos (5 MiB each) with a message. The
   machine removes their location and other metadata, turns them upright,
@@ -112,8 +120,9 @@ All notable changes to CodeSmith are listed here. Versions follow
   for release until Skeptic Dog's relays are ready). `/mobile`, or
   `codesmith remote pair`, shows a QR code for CodeSmith Mobile to scan,
   then asks you at the terminal, showing a 12-digit check code to compare
-  with the phone's. Only `y` allows; `w` gives watching only, and `a`
-  every session after you type `all`. The answer is read from the terminal
+  with the phone's. Only `y` allows, giving control of the session, and `a`
+  every session after you type `all`; there's no watch-only pairing
+  ([D62](DECISIONLOG.md#d62)). The answer is read from the terminal
   itself, never from piped input. `codesmith remote devices`, `revoke`,
   `start`, `stop`, `id` and `status` manage devices and the gateway
   (`codesmith __remoted`), which connects over iroh through Skeptic Dog's
@@ -160,13 +169,15 @@ All notable changes to CodeSmith are listed here. Versions follow
   `Nobody answered within 30 minutes.` A phone's request the session's
   process takes after a 10-second deadline is refused unrun, so a 503
   means nothing was done; 504 `outcome_unknown` covers a process that
-  went quiet after taking it. A watch-only phone gets 403
-  on every control route; the grant is checked again on each request, and
+  went quiet after taking it. Every grant is control: a session the phone
+  has no grant for is 404 on every route, and the grant is checked again
+  on each request ([D62](DECISIONLOG.md#d62)); and
   every action is audited without its content. Phones are never offered
   shell commands outside a turn, fork, delete, archive, the environment or
   saved permission rules. ACP's selection and slash-command logic moved
   into core, so all three owners take the same values. ([D41](DECISIONLOG.md#d41),
-  [D42](DECISIONLOG.md#d42), [D43](DECISIONLOG.md#d43), [D44](DECISIONLOG.md#d44))
+  [D42](DECISIONLOG.md#d42), [D43](DECISIONLOG.md#d43), [D44](DECISIONLOG.md#d44),
+  [D62](DECISIONLOG.md#d62))
 - **Fixed: a stopped turn missing from a phone's snapshot.** After an
   abort, a cancel or an interrupt, `GET /v1/sessions/{id}` left the
   stopped turn out of `messages` until another turn ended, though the

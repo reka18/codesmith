@@ -8,7 +8,7 @@
 
 use codesmith_core::remote::control::{self, Answer, Asking, Frame, GrantAnswer};
 use codesmith_core::remote::key;
-use codesmith_core::remote::store::{Scope, ALL_SESSIONS};
+use codesmith_core::remote::store::ALL_SESSIONS;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::time::{Duration, Instant};
@@ -260,17 +260,16 @@ impl LineEdit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     Yes,
-    Watch,
     All,
     No,
 }
 
-/// The answer to the confirmation: only `y` or `yes` allows; `w` and `a`
-/// pick the other grants; anything else, Enter alone included, refuses.
+/// The answer to the confirmation: only `y` or `yes` allows; `a` asks for
+/// every session; anything else, Enter alone included, refuses. `w` is
+/// nothing now (D62: there's no watch-only grant), so it refuses too.
 pub fn choice(line: &str) -> Choice {
     match line.trim().to_ascii_lowercase().as_str() {
         "y" | "yes" => Choice::Yes,
-        "w" | "watch" => Choice::Watch,
         "a" | "all" => Choice::All,
         _ => Choice::No,
     }
@@ -288,30 +287,19 @@ pub struct Offer {
     pub title: Option<String>,
     /// `--all`: every session.
     pub all: bool,
-    /// `--watch`: watch only.
-    pub watch: bool,
 }
 
 impl Offer {
-    fn scope(&self) -> Scope {
-        if self.watch {
-            Scope::Watch
-        } else {
-            Scope::Control
-        }
-    }
-
     fn what(&self) -> String {
-        let verb = if self.watch { "watch" } else { "control" };
         if self.all {
-            return format!("to {verb} every session on this machine");
+            return "to control every session on this machine".into();
         }
         match (&self.session, &self.title) {
             (Some(_), Some(t)) => format!(
-                "to {verb} \"{}\"",
+                "to control \"{}\"",
                 codesmith_core::remote::link::printable(t)
             ),
-            (Some(s), None) => format!("to {verb} session {s}"),
+            (Some(s), None) => format!("to control session {s}"),
             (None, _) => "to pair with this machine (no session yet)".into(),
         }
     }
@@ -319,32 +307,27 @@ impl Offer {
     fn keys(&self) -> &'static str {
         if self.all {
             "[y] yes   [n] no"
-        } else if self.session.is_none() || self.watch {
-            "[y] yes   [a] all sessions on this machine   [n] no"
         } else {
-            "[y] yes   [w] watch only   [a] all sessions on this machine   [n] no"
+            "[y] yes   [a] all sessions on this machine   [n] no"
         }
     }
 
-    /// The grant a first answer gives, or `Err(scope)` when it needs the
-    /// second confirmation for every session; `None` to refuse.
-    pub fn grant(&self, c: Choice) -> Option<Result<Option<GrantAnswer>, Scope>> {
-        let one = |scope| {
-            Some(Ok(self.session.as_ref().map(|s| GrantAnswer {
-                session: s.clone(),
-                scope,
-            })))
-        };
+    /// The grant a first answer gives (always control, D62), or
+    /// `Err(NeedsAll)` when it needs the second confirmation for every
+    /// session; `None` to refuse.
+    pub fn grant(&self, c: Choice) -> Option<Result<Option<GrantAnswer>, NeedsAll>> {
         match c {
             Choice::No => None,
-            Choice::All => Some(Err(self.scope())),
-            Choice::Yes if self.all => Some(Err(self.scope())),
-            Choice::Yes => one(self.scope()),
-            Choice::Watch if self.all => Some(Err(Scope::Watch)),
-            Choice::Watch => one(Scope::Watch),
+            Choice::All => Some(Err(NeedsAll)),
+            Choice::Yes if self.all => Some(Err(NeedsAll)),
+            Choice::Yes => Some(Ok(self.session.as_ref().map(GrantAnswer::new))),
         }
     }
 }
+
+/// The answer asks for every session: it needs typing `all` to confirm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NeedsAll;
 
 /// The confirmation's lines (P8).
 pub fn prompt_lines(offer: &Offer, device: &Asking, check: &str) -> Vec<String> {
@@ -475,8 +458,8 @@ enum Stage {
         deadline: Instant,
         since: Instant,
         edit: LineEdit,
-        /// After `a`: the scope every session would get.
-        all: Option<Scope>,
+        /// After `a`: waiting for `all` to confirm every session.
+        all: bool,
     },
 }
 
@@ -564,7 +547,7 @@ fn draw_countdown(out: &mut dyn Write, stage: &Stage) -> io::Result<()> {
                 )?;
                 return out.flush();
             }
-            let ask = if all.is_some() {
+            let ask = if *all {
                 "Type \"all\" to confirm"
             } else {
                 "Answer"
@@ -588,7 +571,7 @@ fn draw_asking(out: &mut dyn Write, stage: &Stage) -> io::Result<()> {
     for l in lines {
         writeln!(out, "{l}")?;
     }
-    if all.is_some() {
+    if *all {
         writeln!(
             out,
             "\nThat grants every session on this machine, now and future."
@@ -658,7 +641,7 @@ pub async fn run(
                             deadline: now + Duration::from_millis(expires_in_ms),
                             since: now,
                             edit: LineEdit::default(),
-                            all: None,
+                            all: false,
                         };
                         write!(out, "\x07")?;
                         draw_asking(out, &s)?;
@@ -714,21 +697,18 @@ pub async fn run(
                                 conn.send(&refuse).await?;
                                 return Ok(Outcome::Closed);
                             }
-                            Edit::Submit(line) => match all.take() {
-                                Some(scope) if confirms_all(&line) => Some(Answer {
+                            Edit::Submit(line) => match std::mem::take(all) {
+                                true if confirms_all(&line) => Some(Answer {
                                     id,
                                     allow: true,
-                                    grant: Some(GrantAnswer {
-                                        session: ALL_SESSIONS.into(),
-                                        scope,
-                                    }),
+                                    grant: Some(GrantAnswer::new(ALL_SESSIONS)),
                                 }),
-                                Some(_) => Some(refuse),
-                                None => match offer.grant(choice(&line)) {
+                                true => Some(refuse),
+                                false => match offer.grant(choice(&line)) {
                                     None => Some(refuse),
                                     Some(Ok(grant)) => Some(Answer { id, allow: true, grant }),
-                                    Some(Err(scope)) => {
-                                        *all = Some(scope);
+                                    Some(Err(NeedsAll)) => {
+                                        *all = true;
                                         None
                                     }
                                 },
@@ -744,7 +724,7 @@ pub async fn run(
                             }
                             None => {
                                 if let Some(s) = &stage {
-                                    if matches!(s, Stage::Asking { all: Some(_), edit, .. } if edit.text.is_empty()) {
+                                    if matches!(s, Stage::Asking { all: true, edit, .. } if edit.text.is_empty()) {
                                         draw_asking(out, s)?;
                                     }
                                     draw_countdown(out, s)?;
@@ -874,7 +854,10 @@ mod tests {
         for n in ["", "n", "no", "yy", "ye", "yes please", "1", "true", "ok"] {
             assert_eq!(choice(n), Choice::No, "{n:?}");
         }
-        assert_eq!(choice("w"), Choice::Watch);
+        // D62: `w` was watch only; now it's no answer, so it refuses.
+        for w in ["w", "W", "watch", " watch ", "w y", "yw"] {
+            assert_eq!(choice(w), Choice::No, "{w:?}");
+        }
         assert_eq!(choice("a"), Choice::All);
         assert!(confirms_all("all") && confirms_all(" ALL "));
         assert!(!confirms_all("a") && !confirms_all("") && !confirms_all("yes"));
@@ -907,39 +890,18 @@ mod tests {
         let g = |o: &Offer, c| o.grant(c);
         assert_eq!(
             g(&s, Choice::Yes),
-            Some(Ok(Some(GrantAnswer {
-                session: "ses_1".into(),
-                scope: Scope::Control
-            })))
+            Some(Ok(Some(GrantAnswer::new("ses_1"))))
         );
-        assert_eq!(
-            g(&s, Choice::Watch),
-            Some(Ok(Some(GrantAnswer {
-                session: "ses_1".into(),
-                scope: Scope::Watch
-            })))
-        );
-        assert_eq!(g(&s, Choice::All), Some(Err(Scope::Control)));
+        assert_eq!(g(&s, Choice::All), Some(Err(NeedsAll)));
         assert_eq!(g(&s, Choice::No), None);
-        // --watch caps every grant at watch.
-        let w = Offer {
-            watch: true,
-            ..s.clone()
-        };
-        assert_eq!(
-            g(&w, Choice::Yes),
-            Some(Ok(Some(GrantAnswer {
-                session: "ses_1".into(),
-                scope: Scope::Watch
-            })))
-        );
-        assert_eq!(g(&w, Choice::All), Some(Err(Scope::Watch)));
+        assert_eq!(g(&s, choice("w")), None, "D62: w grants nothing");
         // --all: yes still needs the second confirmation.
         let a = Offer {
             all: true,
             ..s.clone()
         };
-        assert_eq!(g(&a, Choice::Yes), Some(Err(Scope::Control)));
+        assert_eq!(g(&a, Choice::Yes), Some(Err(NeedsAll)));
+        assert_eq!(g(&a, choice("w")), None);
         // No session: yes pairs the device alone.
         let none = Offer::default();
         assert_eq!(g(&none, Choice::Yes), Some(Ok(None)));
@@ -964,7 +926,8 @@ mod tests {
             "Allow \"Ray's iPhone\" (ios, f8820d751e) to control \"fix-the-login-page\"?"
         );
         assert_eq!(l[1], "Check code on the phone: 779 852 318 371");
-        assert!(l[2].starts_with("[y] yes   [w] watch only   [a] all sessions"));
+        assert_eq!(l[2], "[y] yes   [a] all sessions on this machine   [n] no");
+        assert!(!l.iter().any(|l| l.contains("watch")), "D62: {l:?}");
         let paired = Asking {
             paired: true,
             ..d.clone()
@@ -1068,6 +1031,7 @@ mod dialog_tests {
 
     struct World {
         _tmp: tempfile::TempDir,
+        db: std::path::PathBuf,
         ready: gateway::Ready,
         keys: mpsc::UnboundedSender<Pressed>,
         screen: Screen,
@@ -1081,6 +1045,7 @@ mod dialog_tests {
         let mut o = Options::new(base.join("run"), Relay::None);
         o.key = base.join("remote-key");
         o.db = base.join("remote.db");
+        let db = o.db.clone();
         o.config_dir = None;
         o.loopback = true;
         o.online_wait = Duration::ZERO;
@@ -1106,6 +1071,7 @@ mod dialog_tests {
             tokio::spawn(async move { run(&mut conn, &offer, &mut rx, &mut out, 100).await });
         World {
             _tmp: tmp,
+            db,
             ready,
             keys,
             screen,
@@ -1115,6 +1081,10 @@ mod dialog_tests {
     }
 
     impl World {
+        fn store(&self) -> codesmith_core::remote::store::Store {
+            codesmith_core::remote::store::Store::open(&self.db).unwrap()
+        }
+
         /// The code in the newest link on the screen.
         async fn code(&self) -> String {
             let deadline = tokio::time::Instant::now() + WAIT;
@@ -1191,10 +1161,19 @@ mod dialog_tests {
             &["\x1b"],
             &["a\r", "yes\r"],
             &["yy\r"],
+            // D62: `w` (watch only, once) grants nothing: it refuses.
+            &["w\r"],
+            &["W\r"],
+            &["watch\r"],
+            &["a\r", "w\r"],
             &[],
         ] {
             assert_eq!(w.claim(&p, answers).await, 403, "{answers:?}");
             w.screen.until("Not paired").await;
+            assert!(
+                !w.store().is_paired(&p.id()).unwrap(),
+                "{answers:?} paired it"
+            );
         }
         assert_eq!(w.claim(&p, &["y\r"]).await, 200);
         match tokio::time::timeout(WAIT, w.dialog)
@@ -1203,13 +1182,7 @@ mod dialog_tests {
             .unwrap()
             .unwrap()
         {
-            Outcome::Paired { grant, .. } => assert_eq!(
-                grant,
-                Some(GrantAnswer {
-                    session: "ses_1".into(),
-                    scope: Scope::Control
-                })
-            ),
+            Outcome::Paired { grant, .. } => assert_eq!(grant, Some(GrantAnswer::new("ses_1"))),
             o => panic!("{o:?}"),
         }
     }
