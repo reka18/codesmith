@@ -283,6 +283,8 @@ impl Picker {
 
 /// How long keys are ignored after a prompt appears or is replaced (S10).
 pub const PROMPT_GUARD: std::time::Duration = std::time::Duration::from_millis(300);
+/// Overrides [`PROMPT_GUARD`], in milliseconds (end-to-end tests).
+pub const PROMPT_GUARD_VAR: &str = "CODESMITH_PROMPT_GUARD_MS";
 
 pub enum Modal {
     Permission {
@@ -895,7 +897,10 @@ impl App {
         a.prompt_guard = if cfg!(test) {
             std::time::Duration::ZERO
         } else {
-            PROMPT_GUARD
+            std::env::var(PROMPT_GUARD_VAR)
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .map_or(PROMPT_GUARD, std::time::Duration::from_millis)
         };
         a
     }
