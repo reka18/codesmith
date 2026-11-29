@@ -1447,6 +1447,7 @@ done
 case "$target" in x86_64-*) arch=amd64 ;; aarch64-*) arch=arm64 ;; *) exit 1 ;; esac
 dir=${CARGO_TARGET_DIR:-$(dirname "$manifest")/../../target}
 s=$(mktemp -d)
+trap 'rm -rf "$s"' EXIT
 mkdir -p "$s/data/usr/bin"
 if [ -n "${STUB_DEB_SWAP:-}" ]; then echo swapped > "$s/data/usr/bin/codesmith"
 else cp "$dir/$target/release/codesmith" "$s/data/usr/bin/codesmith" || exit 1; fi
@@ -1635,12 +1636,12 @@ done
             let deb = w.path(&format!("apt/codesmith_2.0.0-1_{arch}.deb"));
             assert_eq!(binary_in(&deb), format!("binary {t}\n"));
         }
-        // Its work folder is gone.
+        // Its work folder (holding dl/, src/ and debs/) is gone.
         let left: Vec<_> = fs::read_dir(w.dir.path())
             .unwrap()
             .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("tmp."))
+            .map(|e| e.path())
+            .filter(|p| p.join("dl").exists() || p.join("debs").exists())
             .collect();
         assert!(left.is_empty(), "{left:?}");
     }

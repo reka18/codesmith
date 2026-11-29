@@ -68,7 +68,9 @@ gh release download "$tag" --repo "$repo" --dir "$work/dl" \
     --pattern "codesmith-${version}-*-linux-musl.tar.gz" >/dev/null \
     || die "cannot download $tag's assets"
 sums="$work/dl/SHA256SUMS"
-[ -f "$sums" ] && [ -f "${sums}.minisig" ] || die "$tag has no SHA256SUMS or SHA256SUMS.minisig"
+if [ ! -f "$sums" ] || [ ! -f "${sums}.minisig" ]; then
+    die "$tag has no SHA256SUMS or SHA256SUMS.minisig"
+fi
 
 comment=""
 verified=""
@@ -119,16 +121,19 @@ for t in $targets; do
 
     bin="$src/target/$t/release"
     mkdir -p "$bin"
-    tar -xzOf "$work/dl/$tarball" "codesmith-${version}-${t}/codesmith" > "$bin/codesmith" 2>/dev/null \
-        && [ -s "$bin/codesmith" ] \
-        || die "$tarball has no codesmith-${version}-${t}/codesmith"
+    if ! tar -xzOf "$work/dl/$tarball" "codesmith-${version}-${t}/codesmith" > "$bin/codesmith" 2>/dev/null \
+        || [ ! -s "$bin/codesmith" ]; then
+        die "$tarball has no codesmith-${version}-${t}/codesmith"
+    fi
     chmod 755 "$bin/codesmith"
     out="$work/deb-$t"
     mkdir "$out"
     cargo deb --manifest-path "$manifest" --target "$t" --no-build --no-strip \
         --offline -Z xz -o "$out/" >/dev/null || die "cargo deb failed for $t"
     set -- "$out"/*.deb
-    [ $# -eq 1 ] && [ -f "$1" ] || die "cargo deb made no single package for $t"
+    if [ $# -ne 1 ] || [ ! -f "$1" ]; then
+        die "cargo deb made no single package for $t"
+    fi
     deb=$1
     [ "${deb##*/}" = "codesmith_${debversion}_${arch}.deb" ] \
         || die "cargo deb made ${deb##*/}, not codesmith_${debversion}_${arch}.deb"
