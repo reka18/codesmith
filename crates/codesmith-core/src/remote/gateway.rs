@@ -1296,9 +1296,15 @@ async fn remote_conn(state: &Shared, conn: Connection) {
     while let Ok((mut send, mut recv)) = conn.accept_bi().await {
         let (state, device) = (state.clone(), device.clone());
         tokio::spawn(async move {
+            // Refused before the whole body was read (a 413 or 429 from
+            // the head alone, say): the rest is never wanted.
+            let mut unread = false;
             let reply = match read(&state, &device, &mut recv).await {
                 Err(None) => return,
-                Err(Some(r)) => Reply::Json(r),
+                Err(Some(r)) => {
+                    unread = true;
+                    Reply::Json(r)
+                }
                 Ok((req, ticket)) => route(&state, &device, req, ticket).await,
             };
             match reply {
@@ -1309,9 +1315,17 @@ async fn remote_conn(state: &Shared, conn: Connection) {
                     let ping = state.lock().unwrap().opts.ping;
                     stream(&mut send, rx, ping).await;
                 }
+                Reply::Media(m) => send_media(&mut send, m).await,
             }
             let _ = send.finish();
+            // The answer is never reset: the device has all of it before
+            // its request stream is stopped.
             let _ = send.stopped().await;
+            if unread {
+                // STOP_SENDING: the device's write of the rest fails with
+                // this code, after its answer arrived (D61).
+                let _ = recv.stop(STOP_UNREAD.into());
+            }
         });
     }
     let mut guard = state.lock().unwrap();
@@ -1322,6 +1336,27 @@ async fn remote_conn(state: &Shared, conn: Connection) {
         if v.is_empty() {
             st.conns.remove(&device);
         }
+    }
+}
+
+/// The code a request stream is stopped with (QUIC `STOP_SENDING`) when
+/// the machine answered it without reading all of its body.
+pub const STOP_UNREAD: u32 = 0;
+
+/// Send one media item: its head, then its bytes a piece at a time, within
+/// [`super::light::SEND_TIME`]; a device too slow for that gets the stream
+/// reset (its body is incomplete, and says so).
+async fn send_media(send: &mut iroh::endpoint::SendStream, m: super::light::Sending) {
+    let sent = tokio::time::timeout(super::light::SEND_TIME, async {
+        send.write_all(m.head().as_bytes()).await?;
+        for piece in m.bytes.chunks(64 * 1024) {
+            send.write_all(piece).await?;
+        }
+        Ok::<_, iroh::endpoint::WriteError>(())
+    })
+    .await;
+    if sent.is_err() {
+        let _ = send.reset(0u32.into());
     }
 }
 

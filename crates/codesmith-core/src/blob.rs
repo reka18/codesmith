@@ -216,13 +216,59 @@ pub(crate) fn hydrate(conn: &Connection, record: &mut Record) -> Result<()> {
     Ok(())
 }
 
+/// [`hydrate`] without the bytes: a reference whose blob is kept stays a
+/// reference, and one whose blob is gone becomes the same note
+/// [`hydrate`] makes, so the record has a hydrated one's shape, part for
+/// part.
+pub(crate) fn mark_missing(conn: &Connection, record: &mut Record) -> Result<()> {
+    let wanted = hashes(record);
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let mut kept = BTreeSet::new();
+    for h in wanted {
+        let there = conn
+            .query_row("SELECT 1 FROM blob WHERE hash = ?1", [&h], |_| Ok(()))
+            .optional()?;
+        if there.is_some() {
+            kept.insert(h);
+        }
+    }
+    resolve_with(record, &|h| {
+        kept.contains(h).then(|| Source::Url(reference(h)))
+    });
+    Ok(())
+}
+
+/// A blob's type, its size, and at most its first `n` bytes (enough to
+/// read an image's dimensions), without reading the rest.
+pub(crate) fn head(
+    conn: &Connection,
+    hash: &str,
+    n: usize,
+) -> Result<Option<(String, usize, Vec<u8>)>> {
+    Ok(conn
+        .query_row(
+            "SELECT mime, bytes, substr(data, 1, ?2) FROM blob WHERE hash = ?1",
+            params![hash, n as i64],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize, r.get(2)?)),
+        )
+        .optional()?)
+}
+
 /// [`hydrate`] against `blobs` (base64 by hash): what is missing there is
 /// unavailable.
 pub(crate) fn resolve(record: &mut Record, blobs: &BTreeMap<String, String>) {
-    let found = |m: &Media| -> Result<Option<String>, ()> {
+    resolve_with(record, &|h| blobs.get(h).cloned().map(Source::Base64))
+}
+
+/// [`resolve`], with `look` giving a kept blob's new source (`None` for
+/// one that is gone).
+fn resolve_with(record: &mut Record, look: &dyn Fn(&str) -> Option<Source>) {
+    let found = |m: &Media| -> Result<Option<Source>, ()> {
         match &m.source {
             Source::Url(u) => match ref_hash(u) {
-                Some(h) => blobs.get(h).cloned().map(Some).ok_or(()),
+                Some(h) => look(h).map(Some).ok_or(()),
                 None => Ok(None),
             },
             Source::Base64(_) => Ok(None),
@@ -231,8 +277,8 @@ pub(crate) fn resolve(record: &mut Record, blobs: &BTreeMap<String, String>) {
     // An import's image that is gone is named in its text already.
     if let Record::Import { media, .. } = record {
         media.retain_mut(|m| match found(m) {
-            Ok(Some(data)) => {
-                m.source = Source::Base64(data);
+            Ok(Some(source)) => {
+                m.source = source;
                 true
             }
             Ok(None) => true,
@@ -243,14 +289,14 @@ pub(crate) fn resolve(record: &mut Record, blobs: &BTreeMap<String, String>) {
         for p in &mut msg.parts {
             match p {
                 Part::Media(m) => match found(m) {
-                    Ok(Some(data)) => m.source = Source::Base64(data),
+                    Ok(Some(source)) => m.source = source,
                     Ok(None) => {}
                     Err(()) => *p = Part::text(unavailable(m)),
                 },
                 Part::ToolResult { content, media, .. } => {
                     media.retain_mut(|m| match found(m) {
-                        Ok(Some(data)) => {
-                            m.source = Source::Base64(data);
+                        Ok(Some(source)) => {
+                            m.source = source;
                             true
                         }
                         Ok(None) => true,
@@ -266,8 +312,8 @@ pub(crate) fn resolve(record: &mut Record, blobs: &BTreeMap<String, String>) {
                 Part::Hosted(h) => {
                     if let Some(r) = &mut h.result {
                         r.media.retain_mut(|m| match found(m) {
-                            Ok(Some(data)) => {
-                                m.source = Source::Base64(data);
+                            Ok(Some(source)) => {
+                                m.source = source;
                                 true
                             }
                             Ok(None) => true,

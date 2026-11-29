@@ -903,6 +903,24 @@ impl Store {
     }
 
     pub fn entries(&self, id: &str) -> Result<Vec<Entry>> {
+        self.entries_with(id, true)
+    }
+
+    /// [`Store::entries`] without the blobs' bytes: a record's media in
+    /// the blob store stay `media:<hash>` references (one whose blob is
+    /// gone reads as the same note), so a reader that wants one image
+    /// fetches it alone ([`Store::blob`]).
+    pub fn entries_light(&self, id: &str) -> Result<Vec<Entry>> {
+        self.entries_with(id, false)
+    }
+
+    /// A blob's type, its size, and at most its first `n` bytes.
+    pub fn blob_head(&self, hash: &str, n: usize) -> Result<Option<(String, usize, Vec<u8>)>> {
+        let conn = self.conn.lock().unwrap();
+        crate::blob::head(&conn, hash, n)
+    }
+
+    fn entries_with(&self, id: &str, hydrate: bool) -> Result<Vec<Entry>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare("SELECT seq, created, body FROM record WHERE session_id = ?1 ORDER BY seq")?;
@@ -919,7 +937,11 @@ impl Store {
             let mut record: Record =
                 serde_json::from_str(&body).with_context(|| format!("record {seq} of {id}"))?;
             if body.contains(crate::blob::PREFIX) {
-                crate::blob::hydrate(&conn, &mut record)?;
+                if hydrate {
+                    crate::blob::hydrate(&conn, &mut record)?;
+                } else {
+                    crate::blob::mark_missing(&conn, &mut record)?;
+                }
             }
             out.push(Entry {
                 seq,

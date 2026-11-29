@@ -177,7 +177,12 @@ impl Runner {
         self.from_device = None;
         // Shown as the device's (S11), with its photos under the text.
         if let Some(Entry::User(t)) = self.app.entries.get_mut(entries) {
-            let mut v = format!("📱 From {}\n{t}", device.name);
+            // Photos sent without text: no empty line for it.
+            let mut v = format!("📱 From {}", device.name);
+            if !t.is_empty() {
+                v.push('\n');
+                v.push_str(t);
+            }
             for p in &shown {
                 v.push('\n');
                 v.push_str(p);

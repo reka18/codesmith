@@ -201,7 +201,12 @@ it come alive when you open it again.
   that can't see images is told so. The terminal shows it as
   `[Photo <name>, <width>×<height>]` under the phone's text, an editor
   over ACP as an image in the prompt, and `codesmith serve`'s clients in
-  the stored message.
+  the stored message. A message can be photos alone, with no text: nothing
+  is written in for it.
+- **Load a session light.** The app can open a session with its images
+  described (type, size, name) instead of carried, and fetch each one
+  when it shows it: photos, images pasted at the terminal, and tools'
+  images alike.
 
 Everything a phone does goes in the machine's audit log (in `remote.db`),
 never what it said.

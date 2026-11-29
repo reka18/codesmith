@@ -2860,6 +2860,74 @@ mod tests {
             "{got}"
         );
         next_of(&mut ev, "session_status").await;
+        // D61: a photo without text. The model gets the image alone (no
+        // text block, none made up), the stream's user_message has "", and
+        // the stored message has the image and no text part; with
+        // ?media=meta the snapshot describes it, and its ref fetches it.
+        let up = {
+            let conn = conn.clone();
+            tokio::time::timeout(
+                wait,
+                phone::request(
+                    &conn,
+                    "POST",
+                    &format!("/v1/sessions/{id}/attachments?name=dot.png"),
+                    &[],
+                    &png,
+                ),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(up.status, 200, "{:?}", up.body);
+        let r = req(
+            "POST",
+            format!("/v1/sessions/{id}/messages"),
+            json!({"attachments": [{"id": up.body["id"]}], "client_id": "c9"}),
+        )
+        .await;
+        assert_eq!(r.status, 202, "{:?}", r.body);
+        let said = next_of(&mut ev, "user_message").await;
+        assert_eq!(
+            (said["text"].clone(), said["client_id"].clone()),
+            (json!(""), json!("c9"))
+        );
+        let mut got = String::new();
+        while !got.contains(']') {
+            let v = next_of(&mut ev, "text").await;
+            got.push_str(v["delta"].as_str().unwrap_or(""));
+        }
+        let sent: Value = serde_json::from_str(got.trim_start_matches("got: ")).unwrap();
+        assert_eq!(
+            sent,
+            json!([{"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{PIXEL}")}}]),
+            "the image alone"
+        );
+        next_of(&mut ev, "session_status").await;
+        let snap = req("GET", format!("/v1/sessions/{id}?media=meta"), Value::Null).await;
+        let msgs = snap.body["messages"].as_array().unwrap();
+        let last = msgs.iter().rev().find(|m| m["role"] == "user").unwrap();
+        assert_eq!(last["text"], "");
+        assert_eq!(last["parts"].as_array().unwrap().len(), 1, "{last}");
+        let d = &last["parts"][0]["data"];
+        assert_eq!(
+            (d["type"].clone(), d["name"].clone(), d["width"].clone()),
+            (json!("image/png"), json!("dot.png"), json!(1))
+        );
+        // (The model's echo of what it got, in its reply, has the URL.)
+        assert!(!snap.body.to_string().contains("\"base64\":"), "no data");
+        let fetched = tokio::time::timeout(
+            wait,
+            phone::fetch(
+                &conn,
+                &format!("/v1/sessions/{id}/media/{}", d["ref"].as_str().unwrap()),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!((fetched.status, fetched.body), (200, png.clone()));
         drop(hub);
         let _ = ready.stop.send(true);
         tokio::time::timeout(wait, gw)

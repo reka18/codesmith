@@ -2319,7 +2319,14 @@ impl Session {
                 self.title = t.title;
             }
         }
-        if self.title.is_none() && self.title_task.is_none() && self.title_pending.is_none() {
+        // Photos sent without text leave the title to a later prompt that
+        // has some: a title is never made up from nothing.
+        let wordless = text.trim().is_empty() && !attached.is_empty();
+        if self.title.is_none()
+            && self.title_task.is_none()
+            && self.title_pending.is_none()
+            && !wordless
+        {
             // On a local server the title waits for the turn's first
             // response rather than compete with it.
             match self.title_plan() {
