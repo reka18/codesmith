@@ -2726,6 +2726,15 @@ mod tests {
         )
         .await;
         assert_eq!(r.status, 200);
+        let shown = |snap: &Value| -> Vec<String> {
+            snap["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|m| m["text"].as_str().map(str::to_string))
+                .collect()
+        };
+        let before = req("GET", format!("/v1/sessions/{id}"), Value::Null).await;
         let r = req(
             "POST",
             format!("/v1/sessions/{id}/messages"),
@@ -2738,6 +2747,20 @@ mod tests {
         assert_eq!(r.body["aborted"], true, "{:?}", r.body);
         assert_eq!(next_of(&mut ev, "done").await["error"], "aborted");
         next_of(&mut ev, "session_status").await;
+        // The stopped turn is in the snapshot, as the store has it: a
+        // phone opening the session now doesn't lose it.
+        let after = req("GET", format!("/v1/sessions/{id}"), Value::Null).await;
+        assert!(
+            after.body["messages"].as_array().unwrap().len()
+                > before.body["messages"].as_array().unwrap().len(),
+            "{:?}",
+            after.body
+        );
+        assert_eq!(
+            shown(&after.body).last().map(String::as_str),
+            Some("run it again")
+        );
+        assert!(after.body["turn"].is_null());
         let late = req(
             "POST",
             format!(
