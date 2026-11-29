@@ -58,7 +58,9 @@ All notable changes to CodeSmith are listed here. Versions follow
   relays (or one of your own, or none) and opens no listening port.
   Nothing touches the network until you opt in. Settings are read only
   from your global config. The agent's reads and writes of the remote
-  files, and its `codesmith remote` commands, always ask. Following and
+  files, and its `codesmith remote` commands, always ask. A paired phone
+  the machine can't check, because it couldn't read its pairings, is told
+  to try again, never that it isn't paired. Following and
   driving sessions from the phone come next. See
   [remote access](docs/remote.md) and the [protocol](docs/remote-protocol.md). ([D30](DECISIONLOG.md#d30))
 - **Remote access, part two: watching** (in development, like part one).

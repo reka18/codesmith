@@ -1189,10 +1189,21 @@ async fn remote_conn(state: &Shared, conn: Connection) {
         // Checked and registered under one lock, so a revoke can't fall
         // between the two.
         let mut st = state.lock().unwrap();
-        if !st.store.is_paired(&device).unwrap_or(false) {
-            drop(st);
-            conn.close(close::UNPAIRED.into(), b"this device isn't paired");
-            return;
+        match st.store.is_paired(&device) {
+            Ok(true) => {}
+            Ok(false) => {
+                drop(st);
+                conn.close(close::UNPAIRED.into(), b"this device isn't paired");
+                return;
+            }
+            // Not knowing isn't "not paired": the apps forget a machine
+            // that says that, so this one says to try again.
+            Err(e) => {
+                drop(st);
+                eprintln!("codesmith __remoted: couldn't read the pairings: {e:#}");
+                conn.close(close::STOPPING.into(), b"try again");
+                return;
+            }
         }
         st.conns
             .entry(device.clone())

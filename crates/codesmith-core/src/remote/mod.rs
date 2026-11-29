@@ -77,7 +77,8 @@ pub const REMOTE_ALPN: &[u8] = b"codesmith/remote/1";
 
 /// Connection close codes (QUIC application error codes).
 pub mod close {
-    /// The gateway is stopping.
+    /// Try again later: the gateway is stopping, is too busy, or couldn't
+    /// read its pairings.
     pub const STOPPING: u32 = 0;
     /// The device key isn't paired, or was revoked.
     pub const UNPAIRED: u32 = 1;

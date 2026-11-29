@@ -43,7 +43,7 @@ The machine closes a connection with these application error codes:
 
 | Code | When |
 |---|---|
-| 0 | The gateway is stopping, too many connections are open, or a pairing connection is done. |
+| 0 | The gateway is stopping, too many connections are open, a pairing connection is done, or (on `codesmith/remote/1`) the machine couldn't read its pairings. Try again later. |
 | 1 | On `codesmith/remote/1`: the device key isn't paired, or was just revoked. |
 | 2 | A connection whose ALPN the gateway doesn't serve. (In practice the TLS handshake already fails for an ALPN other than the two above, with `no_application_protocol`, so no connection is made.) |
 | 3 | On `codesmith/pair/1`: no pairing code is live (no pairing dialog is open). |
