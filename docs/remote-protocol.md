@@ -1,6 +1,7 @@
 # The remote protocol
 
-> **In development**, like [remote access](remote.md) itself. This page
+> **In development, and not in release builds yet**, like
+> [remote access](remote.md) itself. This page
 > describes the parts built so far: the transport, pairing, the error
 > shape, watching sessions (the read routes and the events) and
 > [control](#control). The remote terminal and push wake-ups come later.

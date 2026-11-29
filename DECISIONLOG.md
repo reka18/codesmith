@@ -156,6 +156,18 @@ it last, after the Homebrew tap; nothing is committed to the apt repository.
   and aren't in the repository. The repository keeps the ten newest
   versions, about 25 MB each for CodeSmith.
 
+<a id="d59"></a>
+### D59. 1.0.0 is a milestone, not a stability promise (2026-11-29)
+
+1.0.0 makes no compatibility promise: CodeSmith is green field, and keeps
+changing whatever makes sense. Two rules stay:
+- breaking changes are listed first in the changelog, with notes on
+  upgrading;
+- a config key that is renamed gets a warning, never a silent break.
+
+- **Why:** in Ray's words, "We are green field so I would expect we can do
+  whatever makes sense."
+
 ## Permissions and safety
 
 <a id="d10"></a>
@@ -524,6 +536,21 @@ exist. Changes requirement G6, which waited for "the relay URLs".
 - **Why:** a phone far from the US relay is slower, not broken, and on the
   same LAN or tailnet it connects directly. Waiting for every region would
   hold the feature back for nothing that matters to safety.
+- **Release builds still leave it out** until the app is available:
+  [D58](#d58).
+
+<a id="d58"></a>
+### D58. Remote access stays out of release builds until CodeSmith Mobile is available (2026-11-29)
+
+Release builds leave out the `remote` cargo feature and keep every other
+default feature; `scripts/release.sh` builds them that way and checks each
+binary it can run. In them, `/mobile` and `codesmith remote` say the build
+doesn't include remote access. A build from source with the default
+features still has it. Follows [D30](#d30) and [D50](#d50): the relay is
+ready, the app isn't yet.
+
+- **Why:** a release shouldn't offer a feature its users can't use: there
+  is no app to pair with yet.
 
 ## Planned
 

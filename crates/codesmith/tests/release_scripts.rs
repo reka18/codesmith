@@ -2166,3 +2166,199 @@ exec "$STUB_REAL_GIT" "$@"
         assert!(!Path::new(aptdir).exists(), "{aptdir}");
     }
 }
+
+/// D58: release builds leave out remote access, and release.sh checks it.
+mod no_remote_in_releases {
+    use super::*;
+
+    fn release_sh() -> String {
+        fs::read_to_string(repo_root().join("scripts/release.sh")).unwrap()
+    }
+
+    fn part(script: &str, name: &str) -> String {
+        let start = script.find(&format!("# >>> {name}")).unwrap();
+        let end = script.find(&format!("# <<< {name}")).unwrap();
+        script[start..end].to_string()
+    }
+
+    /// The flags the "release features" part passes to cargo, with this
+    /// `[features]` table in crates/codesmith/Cargo.toml.
+    fn flags(features_table: &str) -> String {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("crates/codesmith")).unwrap();
+        fs::write(
+            d.path().join("crates/codesmith/Cargo.toml"),
+            format!("[package]\nname = \"codesmith\"\n\n{features_table}\n[dependencies]\nanyhow = \"1\"\n"),
+        )
+        .unwrap();
+        let p = part(&release_sh(), "release features");
+        let out = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("set -eu\n{p}\nprintf '%s|' \"$@\""))
+            .current_dir(d.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn release_builds_drop_only_the_remote_feature() {
+        if !have_system_tools() {
+            return;
+        }
+        let cases = [
+            ("[features]\ndefault = [\"remote\"]\nremote = []\n", "--no-default-features|"),
+            ("[features]\ndefault = []\n", "--no-default-features|"),
+            ("", "--no-default-features|"),
+            (
+                "[features]\ndefault = [\"remote\", \"foo\"]\n",
+                "--no-default-features|--features|foo|",
+            ),
+            (
+                "[features]\ndefault = [ \"foo\",\"remote\" , \"bar-baz\" ]\nremote = [\"dep:x\"]\n",
+                "--no-default-features|--features|foo,bar-baz|",
+            ),
+            // A feature merely named like it is kept.
+            (
+                "[features]\ndefault = [\"remote-ish\"]\n",
+                "--no-default-features|--features|remote-ish|",
+            ),
+        ];
+        for (table, want) in cases {
+            assert_eq!(flags(table), want, "{table}");
+        }
+        // The real crate: remote is a default feature, and it's left out.
+        let real = fs::read_to_string(repo_root().join("crates/codesmith/Cargo.toml")).unwrap();
+        let table = &real[real.find("[features]").unwrap()..real.find("[dependencies]").unwrap()];
+        assert!(table.contains("\"remote\""), "{table}");
+        let got = flags(table);
+        assert!(got.starts_with("--no-default-features|"), "{got}");
+        assert!(!got.split(['|', ',']).any(|f| f == "remote"), "{got}");
+    }
+
+    /// Every cargo build of a release binary takes those flags.
+    #[test]
+    fn every_release_build_uses_the_release_features() {
+        let script = release_sh();
+        let builds: Vec<&str> = script
+            .lines()
+            .filter(|l| {
+                l.contains("cargo build --release") || l.contains("cargo zigbuild --release")
+            })
+            .collect();
+        assert_eq!(builds.len(), 2, "{builds:?}");
+        for l in builds {
+            assert!(l.trim_end().ends_with("\"$@\" ;;"), "{l}");
+        }
+        // The flags are set just before the builds, and nothing resets
+        // them in between.
+        let set = script.find("# <<< release features").unwrap();
+        let first = script.find("cargo build --release").unwrap();
+        assert!(set < first);
+        assert!(
+            !script[set..first].contains("set --"),
+            "{}",
+            &script[set..first]
+        );
+    }
+
+    /// Runs release.sh's `check_no_remote` on `bin`; Ok(stderr) when it passes.
+    fn check(bin: &Path) -> Result<String, String> {
+        let p = part(&release_sh(), "remote check");
+        let home = tempfile::tempdir().unwrap();
+        let out = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "set -eu\ndie() {{ printf 'release: error: %s\\n' \"$*\" >&2; exit 1; }}\n{p}\ncheck_no_remote test-target native env HOME=\"$H\" \"$BIN\""
+            ))
+            .env("BIN", bin)
+            .env("H", home.path())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        if out.status.success() {
+            Ok(err)
+        } else {
+            Err(err)
+        }
+    }
+
+    fn stub(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join(name);
+        fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    const HELP_WITHOUT: &str = r#"[ "$1" = --help ] && { printf 'Usage: codesmith\n\nCommands:\n  run      Run\n  bridge   Bridge\n'; exit 0; }"#;
+    const HELP_WITH: &str = r#"[ "$1" = --help ] && { printf 'Usage: codesmith\n\nCommands:\n  run      Run\n  remote   Remote access from a phone\n'; exit 0; }"#;
+    const REFUSES: &str = r#"[ "$1" = remote ] && { echo "error: this build of CodeSmith doesn't include remote access. Release builds leave it out" >&2; exit 1; }"#;
+
+    #[test]
+    fn the_release_check_refuses_a_binary_with_remote_access() {
+        if !have_system_tools() {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let ok = stub(
+            d.path(),
+            "ok",
+            &format!("{HELP_WITHOUT}\n{REFUSES}\nexit 2"),
+        );
+        assert!(check(&ok).unwrap().contains("no remote access ok"));
+
+        // `remote status` runs: the build has remote access.
+        let runs = stub(
+            d.path(),
+            "runs",
+            &format!("{HELP_WITH}\n[ \"$1\" = remote ] && {{ echo 'gateway: not running'; exit 0; }}\nexit 2"),
+        );
+        assert!(check(&runs).unwrap_err().contains("has remote access"));
+        // It fails some other way, such as an unknown command.
+        let unknown = stub(
+            d.path(),
+            "unknown",
+            &format!("{HELP_WITHOUT}\n[ \"$1\" = remote ] && {{ echo \"error: unrecognized subcommand 'remote'\" >&2; exit 2; }}\nexit 2"),
+        );
+        assert!(check(&unknown).unwrap_err().contains("didn't say"));
+        // The message is right but --help still lists `remote`.
+        let listed = stub(
+            d.path(),
+            "listed",
+            &format!("{HELP_WITH}\n{REFUSES}\nexit 2"),
+        );
+        assert!(check(&listed).unwrap_err().contains("lists 'remote'"));
+        // --help itself fails.
+        let nohelp = stub(d.path(), "nohelp", &format!("{REFUSES}\nexit 3"));
+        assert!(check(&nohelp).unwrap_err().contains("--help failed"));
+        // A binary that doesn't run at all.
+        assert!(check(&d.path().join("missing")).is_err());
+    }
+
+    /// The real binary, as this test run built it: with the `remote`
+    /// feature the check refuses it; without, it passes, so the script's
+    /// pattern matches what `codesmith remote` really says.
+    #[test]
+    fn the_release_check_matches_the_real_binary() {
+        if !have_system_tools() {
+            return;
+        }
+        let bin = Path::new(env!("CARGO_BIN_EXE_codesmith"));
+        let got = check(bin);
+        if cfg!(feature = "remote") {
+            let e = got.unwrap_err();
+            assert!(
+                e.contains("has remote access") || e.contains("lists 'remote'"),
+                "{e}"
+            );
+        } else {
+            assert!(got.unwrap().contains("no remote access ok"));
+        }
+    }
+}

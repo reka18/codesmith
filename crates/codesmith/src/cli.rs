@@ -209,6 +209,15 @@ enum Command {
         #[command(subcommand)]
         what: crate::remotectl::RemoteCmd,
     },
+    /// A build without remote access: `codesmith remote …` says so
+    /// ([`NO_REMOTE`]) instead of calling the command unknown.
+    #[cfg(not(all(unix, feature = "remote")))]
+    #[command(hide = true, disable_help_flag = true)]
+    Remote {
+        /// Whatever followed `remote`: ignored, since this build has none.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Set up a tailbus bridge that hands other agents' messages to
     /// CodeSmith: a headless `codesmith run`, or a relay to a session you
     /// have open.
@@ -1067,6 +1076,12 @@ pub(crate) fn help(path: &[&str]) -> String {
 }
 
 /// Parse the command line and run it; returns the exit code.
+/// What `codesmith remote` and `/mobile` say in a build without remote
+/// access, such as a release build (docs/remote.md).
+pub(crate) const NO_REMOTE: &str = "this build of CodeSmith doesn't include remote access. \
+Release builds leave it out until CodeSmith Mobile is available; a build from source with the \
+default features has it (docs/remote.md).";
+
 pub async fn entry() -> i32 {
     let cli = Cli::parse();
     // A saved Claude Code token is what Claude Code signs in with.
@@ -1556,6 +1571,8 @@ async fn run(cli: Cli) -> Result<()> {
         Some(Command::Bus { what }) => crate::busctl::run(cwd, what).await,
         #[cfg(all(unix, feature = "remote"))]
         Some(Command::Remote { what }) => crate::remotectl::run(what).await,
+        #[cfg(not(all(unix, feature = "remote")))]
+        Some(Command::Remote { .. }) => Err(anyhow!(NO_REMOTE)),
         Some(Command::Bridge { what }) => crate::bridge_init::run_cmd(&cwd, what).await,
         Some(Command::Upgrade {
             target,
@@ -4894,3 +4911,51 @@ mod login_tests {
 #[cfg(test)]
 #[path = "cli_parity.rs"]
 mod parity;
+
+/// D58: a build without remote access (release builds) says so for every
+/// `codesmith remote …` and `/mobile`, instead of an unknown command.
+#[cfg(all(test, not(all(unix, feature = "remote"))))]
+mod no_remote_tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[tokio::test]
+    async fn codesmith_remote_says_this_build_has_no_remote_access() {
+        for argv in [
+            &["codesmith", "remote"][..],
+            &["codesmith", "remote", "pair", "--all"],
+            &["codesmith", "remote", "status", "--json"],
+            &["codesmith", "remote", "--help"],
+            &["codesmith", "remote", "-x", "--", "ünïcode"],
+        ] {
+            let cli = Cli::try_parse_from(argv).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+            assert!(
+                matches!(cli.command, Some(Command::Remote { .. })),
+                "{argv:?}"
+            );
+            let e = run(cli).await.unwrap_err().to_string();
+            assert_eq!(e, NO_REMOTE, "{argv:?}");
+        }
+        assert!(NO_REMOTE.contains("doesn't include remote access"));
+    }
+
+    #[test]
+    fn help_does_not_offer_remote() {
+        let help = Cli::command().render_help().to_string();
+        assert!(
+            !help.lines().any(|l| l.trim_start().starts_with("remote ")),
+            "{help}"
+        );
+    }
+
+    #[test]
+    fn mobile_says_this_build_has_no_remote_access() {
+        for args in ["", "watch", "all", "devices", "revoke x", "status"] {
+            let e = crate::tui::mobile_args(args, "ses_1", None).unwrap_err();
+            assert!(
+                e.starts_with("This build of CodeSmith doesn't include remote access."),
+                "{e}"
+            );
+        }
+    }
+}

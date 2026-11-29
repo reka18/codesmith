@@ -7,6 +7,10 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## 1.0.0 — YYYY-MM-DD
 
+1.0.0 is a milestone, not a stability promise: breaking changes keep being
+listed first, with notes on upgrading, and a renamed config key gets a
+warning. ([D59](DECISIONLOG.md#d59))
+
 **Upgrading from 0.8.0:** the agent's shell commands now run in an
 operating-system sandbox, on by default. They can write only to the
 project, the session's temp folder, the package caches and folders you
@@ -82,8 +86,11 @@ file needs changing. ([D15](DECISIONLOG.md#d15))
 
 ### In development: remote access from a phone
 
-Built in, but [in development](docs/remote.md): nothing touches the network
-until you opt in.
+[In development](docs/remote.md), and **not in release builds**: they leave
+out the `remote` cargo feature until CodeSmith Mobile is available, and
+there `/mobile` and `codesmith remote` say the build doesn't include remote
+access. A build from source with the default features has it, and nothing
+touches the network until you opt in. ([D58](DECISIONLOG.md#d58))
 
 - **Pairing.** `/mobile`, or `codesmith remote pair`, shows a QR code for
   CodeSmith Mobile to scan, then asks at the terminal itself (never piped
@@ -113,8 +120,9 @@ until you opt in.
   30 minutes) is how long a prompt a phone may answer waits. ([D41](DECISIONLOG.md#d41),
   [D42](DECISIONLOG.md#d42), [D43](DECISIONLOG.md#d43), [D44](DECISIONLOG.md#d44))
 - The protocol is public: [docs/remote-protocol.md](docs/remote-protocol.md)
-  and its JSON Schema. The `remote` cargo feature (on by default) builds it
-  in; `--no-default-features` leaves it out. ([D30](DECISIONLOG.md#d30))
+  and its JSON Schema. The `remote` cargo feature (on by default in a build
+  from source) builds it in; `--no-default-features` leaves it out, as
+  release builds do. ([D30](DECISIONLOG.md#d30), [D58](DECISIONLOG.md#d58))
 
 ## 0.8.0 — 2026-11-27
 

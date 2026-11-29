@@ -1,8 +1,10 @@
 # Remote access from a phone
 
-> **In development.** This is being built and is not in a release yet. It
-> ships when Skeptic Dog's relays are ready and Ray says so. What this page
-> describes is what's built so far: pairing a phone, managing paired
+> **In development, and not in release builds yet.** Release builds leave
+> remote access out until CodeSmith Mobile is available
+> ([D58](../DECISIONLOG.md#d58)); in them, `/mobile` and `codesmith remote`
+> say the build doesn't include it. A build from source with the default
+> features has it. What this page describes is what's built so far: pairing a phone, managing paired
 > devices, and watching and driving sessions from the phone. Remote
 > terminals and push notifications come next.
 
@@ -231,13 +233,15 @@ started later, by `/mobile` elsewhere, finds them.
 
 ## Building without it
 
-Remote access is the `remote` cargo feature, on by default. Build without
-it with:
+Remote access is the `remote` cargo feature, on by default in a build from
+source. Release builds leave it out (`scripts/release.sh` builds without it
+and checks each binary it can run), as does:
 
 ```sh
 cargo build --release --no-default-features
 ```
 
-Such a build has no `codesmith remote` command, `/mobile` says it's
-missing, and no networking code for it is compiled in. The guards on the
+In such a build, `codesmith remote` and `/mobile` say that this build of
+CodeSmith doesn't include remote access, `--help` doesn't list `remote`,
+and no networking code for it is compiled in. The guards on the
 remote files stay, in case another build left them.

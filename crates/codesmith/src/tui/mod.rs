@@ -3069,7 +3069,9 @@ pub(crate) fn mobile_args(
     title: Option<&str>,
 ) -> std::result::Result<Vec<String>, String> {
     if !cfg!(all(unix, feature = "remote")) {
-        return Err("This CodeSmith was built without remote access.".into());
+        let mut s = crate::cli::NO_REMOTE.to_string();
+        s[..1].make_ascii_uppercase();
+        return Err(s);
     }
     let words: Vec<&str> = args.split_whitespace().collect();
     let mut a: Vec<String> = vec!["remote".into()];

@@ -116,6 +116,14 @@ scripts/release.sh 0.2.0                  # dry run: build, test, package; no Gi
 scripts/release.sh 0.2.0 --draft-upload   # the same, then create the draft release
 ```
 
+Release binaries are built with `--no-default-features` plus every default
+feature of the `codesmith` crate but `remote`, so remote access stays out
+of releases until CodeSmith Mobile is available
+([D58](DECISIONLOG.md#d58)). Each binary that runs here (natively, under
+Rosetta or in Docker) must answer `codesmith remote status` with "doesn't
+include remote access" and leave `remote` out of `--help`, or the script
+stops.
+
 It checks the version against `Cargo.toml`, then checks every outside page
 the binary shows or opens (`codesmith debug links --check`: the API key pages
 in `/login`, setup and help pages). A page that is gone (404, 410, no answer)

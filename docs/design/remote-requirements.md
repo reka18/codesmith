@@ -1,8 +1,10 @@
 # Requirements: remote access from a phone
 
 Status: **agreed with the CodeSmith Mobile team on 2026-11-26, with Ray's
-answers to the open questions recorded.** Nothing here is built yet, and
-nothing will be until Ray approves building. The app team confirmed every **Changed** item and
+answers to the open questions recorded.** Ray approved building on
+2026-11-28; what's built is listed in [remote.md](remote.md)'s status, and
+release builds leave it out until CodeSmith Mobile is available
+([D58](../../DECISIONLOG.md#d58)). The app team confirmed every **Changed** item and
 added the requirements marked **(app)**, which the phones already depend on.
 
 This is the checklist CodeSmith must meet for remote access. The reasons and

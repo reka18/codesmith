@@ -22,7 +22,9 @@ machine to.
   `codesmith run` for one-shot use, ACP for editors such as Zed, and a local
   HTTP API.
 
-> **Status: early.** CodeSmith is young, so expect rough edges.
+> **Status: 1.0, still young.** Expect rough edges, and changes where they
+> make sense: breaking ones come first in the [changelog](CHANGELOG.md), with
+> notes on upgrading.
 
 ## Why CodeSmith?
 
@@ -147,7 +149,8 @@ git diff | codesmith run "review this change"
   built-in lists for common languages, off until you turn them on.
 - **[Editors (ACP)](docs/editors-acp.md)** and a
   **[local HTTP server](docs/local-server.md)** that requires a token.
-- **[Remote access](docs/remote.md)** (in development): pair a phone to
+- **[Remote access](docs/remote.md)** (in development, not in release
+  builds yet): pair a phone to
   watch and drive a session, over a public [protocol](docs/remote-protocol.md).
 - **[Plugins](docs/plugins.md)**: native Rust plugins compiled into your own
   build. Built in: `/goal`, which keeps a session working until a reviewer

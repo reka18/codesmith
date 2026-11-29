@@ -366,8 +366,9 @@ The [local bus](bus.md) between sessions on this machine.
 
 ## `codesmith remote`
 
-[Remote access from a phone](remote.md), in development. Only `pair` and
-`start` start the gateway or touch the network.
+[Remote access from a phone](remote.md), in development and not in release
+builds yet: there, `codesmith remote` says the build doesn't include remote
+access. Only `pair` and `start` start the gateway or touch the network.
 
 | Command | |
 |---|---|

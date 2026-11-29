@@ -13,6 +13,11 @@
 #                                               as the C compiler and linker
 #                                               (bundled SQLite, ring, zstd)
 #
+# Release builds leave out the `remote` cargo feature, and keep every other
+# default feature of the codesmith crate: remote access stays out of releases
+# until CodeSmith Mobile is available (DECISIONLOG.md, D58). Each binary that
+# can run here is checked to have no remote access.
+#
 # Results go to dist/<version>/: codesmith-<version>-<target>.tar.gz, each
 # holding codesmith-<version>-<target>/ with the binary, LICENSE, README.md,
 # CHANGELOG.md and docs/, plus SHA256SUMS, BUILT-SHA256SUMS (the manifest the
@@ -166,11 +171,24 @@ fi
 
 # ---------------------------------------------------------------- build
 
+# >>> release features
+# Every default feature of the codesmith crate but `remote` (D58).
+defaults=$(sed -n '/^\[features\]/,/^\[/s/^default *= *\[\(.*\)\]/\1/p' crates/codesmith/Cargo.toml \
+    | tr -d '" ' | tr ',' ' ')
+features=""
+for f in $defaults; do
+    [ "$f" = remote ] || features="${features:+${features},}${f}"
+done
+set -- --no-default-features
+[ -z "$features" ] || set -- "$@" --features "$features"
+# <<< release features
+printf 'release: features: %s (remote access left out, D58)\n' "${features:-none}" >&2
+
 for t in $targets; do
     say "build $t"
     case "$t" in
-        *apple-darwin) SDKROOT="$sdk" cargo build --release --locked -p codesmith --target "$t" ;;
-        *linux-musl) cargo zigbuild --release --locked -p codesmith --target "$t" ;;
+        *apple-darwin) SDKROOT="$sdk" cargo build --release --locked -p codesmith --target "$t" "$@" ;;
+        *linux-musl) cargo zigbuild --release --locked -p codesmith --target "$t" "$@" ;;
     esac
 done
 
@@ -183,6 +201,31 @@ if [ "${CODESMITH_SKIP_DOCKER:-}" != 1 ] && command -v docker >/dev/null 2>&1 \
 fi
 
 expect="codesmith ${version}"
+# >>> remote check
+# check_no_remote TARGET HOW COMMAND...: COMMAND runs the binary. It must
+# have no remote access (D58): `codesmith remote status` fails saying the
+# build doesn't include it, and --help doesn't list `remote`.
+check_no_remote() {
+    nr_target=$1
+    nr_how=$2
+    shift 2
+    if nr_out=$("$@" remote status 2>&1); then
+        die "$nr_target ($nr_how) has remote access: 'codesmith remote status' ran: $nr_out"
+    fi
+    case "$nr_out" in
+        *"doesn't include remote access"*) ;;
+        *) die "$nr_target ($nr_how): 'codesmith remote status' didn't say the build has no remote access: $nr_out" ;;
+    esac
+    nr_help=$("$@" --help 2>&1) || die "$nr_target ($nr_how): --help failed: $nr_help"
+    if printf '%s\n' "$nr_help" | grep -Eq '^[[:space:]]+remote([[:space:]]|$)'; then
+        die "$nr_target ($nr_how) lists 'remote' in --help, so it has remote access"
+    fi
+    printf '  %s: no remote access ok\n' "$nr_how" >&2
+}
+# <<< remote check
+# The binaries run with a home of their own, never the build Mac's config.
+run_home=$(mktemp -d)
+trap 'rm -rf "$run_home"' EXIT
 check_output() { # TARGET HOW OUTPUT
     [ "$3" = "$expect" ] || die "$1 ($2) printed '$3', expected '$expect'"
     printf '  %s: %s ok\n' "$2" "$3" >&2
@@ -197,12 +240,16 @@ for t in $targets; do
     case "$t" in
         aarch64-apple-darwin)
             check_output "$t" native "$("$bin" --version)"
+            check_no_remote "$t" native env HOME="$run_home" XDG_CONFIG_HOME="$run_home/config" \
+                XDG_DATA_HOME="$run_home/data" "$bin"
             ;;
         x86_64-apple-darwin)
             # Rosetta's runtime; /usr/bin tools are arm64e-only, so they
             # can't serve as the probe.
             if [ -e /Library/Apple/usr/libexec/oah/libRosettaRuntime ]; then
                 check_output "$t" rosetta "$(arch -x86_64 "$bin" --version)"
+                check_no_remote "$t" rosetta env HOME="$run_home" XDG_CONFIG_HOME="$run_home/config" \
+                    XDG_DATA_HOME="$run_home/data" arch -x86_64 "$bin"
             else
                 printf '  Rosetta is not installed (softwareupdate --install-rosetta); not running it\n' >&2
             fi
@@ -220,6 +267,9 @@ for t in $targets; do
                         -v "${target_dir}/${t}/release:/release:ro" "$image" \
                         /release/codesmith --version) || die "$t did not run in $image ($platform)"
                     check_output "$t" "$image $platform" "$out"
+                    check_no_remote "$t" "$image $platform" docker run --rm --network none \
+                        --platform "$platform" -v "${target_dir}/${t}/release:/release:ro" "$image" \
+                        /release/codesmith
                 done
             else
                 printf '  Docker is not available; not running it\n' >&2
