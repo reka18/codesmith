@@ -3,7 +3,9 @@
 Status: **steps 1 and 2 of the [Order](#order) built** (unreleased, for
 1.0.0): Seatbelt on macOS; Landlock, seccomp (`network: "none"`) and
 `no_new_privs` on Linux; the failure-to-prompt rerun; the settings;
-`codesmith debug sandbox`; the `sudo` refusal. Not built yet: the proxy and
+`codesmith debug sandbox`; the `sudo` refusal; command templates'
+`` !`cmd` `` in the sandbox ([below](#command-templates)); removing the
+session temp folders ([below](#session-temp-folders)). Not built yet: the proxy and
 `allowlist`, Landlock's TCP rules, the network-namespace fallback, and
 sandboxing language servers, formatters and MCP servers. What's built is
 documented in [docs/sandbox.md](../sandbox.md). Ray asked for it on
@@ -20,7 +22,12 @@ the reasons):
 - a linked worktree's git folders are writable;
 - `/tmp`, macOS's per-user temp folder and `/dev/shm` aren't writable by
   default;
-- on macOS, `/bin/ps` (setuid) runs outside the sandbox.
+- on macOS, `/bin/ps` (setuid) runs outside the sandbox;
+- a command template's `` !`cmd` `` runs in the same sandbox as the `shell`
+  tool's commands, and a refusal isn't offered as a rerun
+  ([D47](../../DECISIONLOG.md#d47));
+- a session's temp folder is removed once nothing uses it, and folders
+  left by a crash are swept ([D48](../../DECISIONLOG.md#d48)).
 
 ## Why
 
@@ -43,7 +50,8 @@ at the kernel instead of succeeding.
 ## What it covers
 
 - **Sandboxed:** every command the agent runs through `shell`, including
-  background jobs, and the processes they start.
+  background jobs, and the processes they start; and a command template's
+  `` !`cmd` `` ([below](#command-templates)).
 - **Not sandboxed:**
   - your own terminals (the TUI's, `serve`'s and the phone's remote
     terminal, which are yours, not the agent's);
@@ -96,6 +104,83 @@ and offers the matching permission: for example "write to ../other". If you
 allow it, the command runs again with that one grant added, for that run
 only, or saved if you answered "always". A headless run without an ask
 channel just reports the error.
+
+### Command templates
+
+A slash command's template can hold `` !`cmd` ``, run when the command is
+expanded, before the prompt is sent. A command file can come from the
+repository, so its commands get what the `shell` tool's get, no more:
+
+- **The same checks first.** Each goes through the `shell` tool's
+  permission checks (the commands it runs, the folders it reaches, what it
+  writes, the secrets it reads), and nothing runs unless every one is
+  allowed. A deny refuses, an ask asks.
+- **The same sandbox.** Each runs with the policy a `shell` command in
+  that session would get: the same write folders (folders approved for it
+  by those checks included), protected paths and network, and the
+  session's own `TMPDIR`. The session's `sandbox` settings apply.
+- **The same refusals.** A machine that can't sandbox refuses them
+  (unless `unsupported: "run"`), and so does `sudo` inside the sandbox.
+- **No failure-to-prompt rerun.** When the sandbox refuses a write or a
+  read, the error stays in the command's output, followed by a line saying
+  what was refused; the command isn't run again. Expanding a template isn't
+  a tool call: its output is already part of the prompt, a rerun would
+  repeat everything the command did before the refused step, and a
+  headless `codesmith run /cmd` has nobody to ask. The model sees the
+  refusal and can run the command with the `shell` tool, which offers the
+  folder. To give a template's commands a folder up front, allow it with an
+  `external_directory` rule or `sandbox.write`.
+
+### Session temp folders
+
+Each session's commands get a temp folder of their own (`TMPDIR`), in one
+root per user: `codesmith-sandbox-<uid>/<session>` in the system temp
+folder. Commands may write their session's folder, not the root, so they
+can't reach another session's folder.
+
+**When it goes.** A folder lasts while anything may still run a command
+with it:
+- the session's commands, held by its jobs (which a rebuilt session takes
+  over) from its first sandboxed command until the session is gone and
+  its last command, background jobs included, has exited. A background job
+  outlives the turn that started it, so it keeps the folder; when the
+  session ends its jobs are stopped, and the folder goes once they have;
+- a command the shell daemon runs, until it exits, so a command handed over
+  to the next `serve` keeps its folder.
+
+The same session can be open in several processes at once (the TUI,
+`serve`, ACP, a resumed session): each holds the folder, and it goes when
+the last lets go. A process a command detached from its process group on
+purpose isn't tracked.
+
+**How.** Each folder has a lock file in `<root>/.locks/`. A holder takes a
+shared `flock` on it before making the folder, and checks after locking
+that the file is still the one at that path. Letting go releases the lock
+explicitly (a process another thread is just starting holds a copy of the
+descriptor until it runs its program) and then tries an exclusive lock
+without waiting: if it gets one, nothing else holds the folder, and the
+folder and its lock file are removed under that lock.
+
+**After a crash.** A crashed process's locks go with it. The first
+sandboxed command of each process sweeps the root: every folder whose lock
+it can take, or that has no lock file, is removed, and so are lock files
+whose folder is gone.
+
+**What's never removed:** anything outside the root, or the root itself
+when it is a symlink or another user's; an entry that is a symlink, not a
+folder, another user's, or not named like a session folder; a folder whose
+lock file is a symlink or another user's. Removal doesn't follow a symlink
+inside a folder.
+
+**The lock files are protected on macOS** (a command can't read, lock or
+delete them). On Linux they aren't: Landlock can only refuse a path by
+listing everything around it, here every entry of `/tmp`, for every
+command. A command there could hold a lock, which at worst keeps a folder
+from being removed, or makes another session's first command fail after
+ten seconds with a message saying the folder stayed locked.
+
+Folders made by a build from before this (`codesmith-sandbox-<uid>-<session>`
+directly in the temp folder) aren't in the root and aren't swept.
 
 ## Settings
 
@@ -217,6 +302,18 @@ Things that should keep working, with tests:
   - an unlisted host asks, and is refused headless.
 - **Failure to prompt:** a refused write offers the right permission, and
   re-runs with only that grant.
+- **Command templates:** a template's command can't write outside the
+  policy or read a protected path, gets the session's `TMPDIR`, keeps an
+  approved folder, follows `network: "none"`, `enabled: false` and an
+  unsupported machine's refusal, refuses `sudo`, and a deny still refuses
+  it first.
+- **Session temp folders:** a held folder survives a sweep, in this
+  process and while another process holds it; letting go removes it, and
+  a crash leaves it to the next sweep; a background job keeps it until it
+  ends, and a daemon command until it exits; the sweep never follows a
+  symlink or leaves the root; a command can't touch the lock files or the
+  root; unicode paths, missing folders, concurrent sessions, and a stress
+  run of holders racing sweeps.
 - **Unsupported machines:** with no setting, commands are refused, in the
   terminal and headless, and the error names `unsupported: "run"`. With
   `"run"`, they run unsandboxed with the once-per-session notice.

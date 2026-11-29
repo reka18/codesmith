@@ -28,7 +28,7 @@
 //! but its `agent` only when that agent is in your config (agents are never
 //! read from a repository). Otherwise it runs on the session's agent, with
 //! a one-line notice (see [`settle`]). Any `` !`cmd` `` it expands still
-//! asks permission like any shell command.
+//! asks permission like any shell command, and runs in the same sandbox.
 //!
 //! Deliberate difference: a subagent command's child runs to completion
 //! before the command returns (OpenCode runs it in the background), and
@@ -189,6 +189,83 @@ pub fn plugin_commands(config: &crate::config::Config) -> BTreeMap<String, Comma
             (name, cmd)
         })
         .collect()
+}
+
+/// Every command a session in `cwd` may run: the built-in and plugin
+/// commands, then the custom ones found from `cwd` up to the project root,
+/// in the config folder and at home, and the configured ones. A command
+/// naming an agent your config doesn't define runs on the session's agent
+/// (agents never come from a repository).
+pub fn all(cwd: &Path, loaded: &crate::config::Loaded) -> BTreeMap<String, Command> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let mut builtins = builtins(&loaded.root);
+    builtins.extend(plugin_commands(&loaded.config));
+    let mut all = discover(
+        builtins,
+        &roots(cwd, &loaded.root, &crate::paths::config_dir(), &home),
+        &loaded.config.commands,
+    );
+    settle(&mut all, &loaded.config);
+    all
+}
+
+/// [`all`], with the MCP servers' prompts as `/server:prompt` (a
+/// same-named custom command wins).
+pub fn all_with(
+    cwd: &Path,
+    loaded: &crate::config::Loaded,
+    mcp: &crate::mcp::Mcp,
+) -> BTreeMap<String, Command> {
+    let mut out = mcp.commands();
+    out.extend(all(cwd, loaded));
+    out
+}
+
+/// What a message from an editor over ACP or a phone runs (remote access,
+/// C4): a command of `known` ([`all_with`]), `/compact`, or nothing, in
+/// which case the text is an ordinary message. Neither ever runs the TUI's
+/// own commands (`/exit`, `/sessions`, `/mobile` …): they aren't in
+/// `known`.
+#[derive(Debug, Clone)]
+pub enum Invoked {
+    Command {
+        name: String,
+        args: String,
+        command: Box<Command>,
+    },
+    Compact,
+}
+
+pub fn invoked(text: &str, known: &BTreeMap<String, Command>) -> Option<Invoked> {
+    if !text.trim_start().starts_with('/') {
+        return None;
+    }
+    let (name, args) = find_invocation(text, known)?;
+    match known.get(&name) {
+        Some(c) => Some(Invoked::Command {
+            name,
+            args,
+            command: Box::new(c.clone()),
+        }),
+        None if name == "compact" => Some(Invoked::Compact),
+        None => None,
+    }
+}
+
+/// The commands [`invoked`] runs, as ACP's `available_commands_update` and
+/// a phone's `GET /v1/sessions/{id}/commands` list them: `[{name,
+/// description}]`, `/compact` included.
+pub fn listed(known: &BTreeMap<String, Command>) -> Value {
+    let mut out: Vec<Value> = known
+        .iter()
+        .map(|(n, c)| json!({"name": n, "description": c.description.clone().unwrap_or_default()}))
+        .collect();
+    if !known.contains_key("compact") {
+        out.push(json!({"name": "compact", "description": "Compact the session"}));
+    }
+    Value::Array(out)
 }
 
 /// Claude Code's command folders, lowest precedence first: `<name>.md`
@@ -403,18 +480,21 @@ pub fn expand(template: &str, args: &str) -> String {
         .to_string()
 }
 
-/// What [`interpolate_shell`] asks before it runs a command: `Ok` to run
-/// it, or why not.
-pub type Allow<'a> = &'a (dyn Fn(&str) -> Result<(), String> + Sync);
+/// What [`interpolate_shell`] asks before it runs a command: how to run
+/// it (see [`crate::tool::shell::prepare_template`]), or why not.
+pub type Allow<'a> = &'a (dyn Fn(&str) -> Result<crate::tool::shell::Template, String> + Sync);
 
 /// Replace each `` !`cmd` `` in `text` with what `cmd` prints (stdout and
 /// stderr together), run with `shell` in `cwd` with no input, two at a
 /// time, as OpenCode's command templates do. Runs after argument
 /// expansion, so arguments can supply commands, as in OpenCode. Every
-/// command is put to `allow` first (a session asks permission as for the
-/// `shell` tool, since a command file may come from the repository), and
-/// nothing runs unless all are allowed. A command that cannot start fails
-/// the whole template.
+/// command is put to `allow` first (a session checks it as the `shell`
+/// tool checks its commands, since a command file may come from the
+/// repository), and nothing runs unless all are allowed. Each runs as
+/// `allow` settled: in a session, under the same sandbox as the `shell`
+/// tool's commands, with the session's own `TMPDIR`. A write or read the
+/// sandbox refuses is noted after that command's output; the command
+/// isn't run again. A command that cannot start fails the whole template.
 pub async fn interpolate_shell(
     text: &str,
     shell: &str,
@@ -426,27 +506,33 @@ pub async fn interpolate_shell(
     if sources.is_empty() {
         return Ok(text.to_string());
     }
+    let mut prepared = Vec::with_capacity(sources.len());
     for s in &sources {
-        allow(s).map_err(|e| anyhow::anyhow!("not running {s:?} from the command: {e}"))?;
+        let t = allow(s).map_err(|e| anyhow::anyhow!("not running {s:?} from the command: {e}"))?;
+        prepared.push(t);
     }
-    let run = |source: String| async move {
-        let out = crate::child_env::scrubbed_tokio(shell)
-            .args(crate::tool::shell::shell_args(shell))
-            .arg(&source)
-            .current_dir(cwd)
-            .stdin(std::process::Stdio::null())
-            .env_remove(crate::SERVER_TOKEN_VAR)
+    let run = |(source, t): (String, crate::tool::shell::Template)| async move {
+        let out = crate::tool::shell::template_command(shell, &source, cwd, &t)
+            .map_err(|e| anyhow::anyhow!("Shell interpolation failed for {source:?}: {e}"))?
             .output()
             .await
             .map_err(|e| anyhow::anyhow!("Shell interpolation failed for {source:?}: {e}"))?;
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
+        // Whether or not it failed: a template line's last command decides
+        // its status, and a refusal before it would go unnoticed.
+        if let Some(note) = crate::tool::shell::template_refusal(&t, &text, cwd) {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&note);
+        }
         anyhow::Ok(text)
     };
     let mut outputs = Vec::with_capacity(sources.len());
-    let mut pending = sources.into_iter();
+    let mut pending = sources.into_iter().zip(prepared);
     loop {
-        let batch: Vec<String> = pending.by_ref().take(2).collect();
+        let batch: Vec<_> = pending.by_ref().take(2).collect();
         if batch.is_empty() {
             break;
         }

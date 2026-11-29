@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod macos;
+pub mod tmp;
 
 /// What commands may connect to.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -364,7 +365,7 @@ pub fn cache_dirs() -> Vec<PathBuf> {
 /// What the protected list is made from besides the rules: CodeSmith's own
 /// key and runtime files (the remote-access key and database, the shell
 /// daemon's and the bus's runtime folders, which hold their tokens) and,
-/// on macOS, the keychains.
+/// on macOS, the session temp folders' lock files and the keychains.
 fn own_protected() -> Vec<String> {
     let data = crate::paths::data_dir();
     let state = crate::paths::state_dir();
@@ -377,6 +378,11 @@ fn own_protected() -> Vec<String> {
         format!("{}/remote*", state.display()),
     ];
     if cfg!(target_os = "macos") {
+        // The session temp folders' lock files: a command holding one
+        // could keep a folder from being removed, or stall another
+        // session's commands (see [`tmp`]). Not on Linux, where it would
+        // split `/tmp` into one Landlock rule per entry.
+        out.push(tmp::locks_dir(&tmp::root()).display().to_string());
         if let Some(h) = dirs::home_dir() {
             out.push(h.join("Library").join("Keychains").display().to_string());
         }
@@ -500,28 +506,12 @@ fn gpg_socket_dir() -> Option<PathBuf> {
     None
 }
 
-/// The session's own temp folder: `codesmith-sandbox-<session>` in the
-/// system temp folder, private to this user. Created when missing.
+/// The session's own temp folder: a folder named after the session in
+/// [`tmp::root`] (`codesmith-sandbox-<uid>` in the system temp folder),
+/// private to this user. Created when missing. See [`tmp`] for when it is
+/// removed.
 pub fn session_tmp(session_id: &str) -> std::io::Result<PathBuf> {
-    let safe: String = session_id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || "-_".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(64)
-        .collect();
-    #[cfg(unix)]
-    // SAFETY: getuid has no preconditions.
-    let uid = unsafe { libc::getuid() };
-    #[cfg(not(unix))]
-    let uid = 0;
-    let dir = std::env::temp_dir().join(format!("codesmith-sandbox-{uid}-{safe}"));
-    crate::paths::owned_private_dir(&dir)?;
-    Ok(canonical(&dir))
+    tmp::session_tmp_in(&tmp::root(), session_id)
 }
 
 /// The folders a configured rule or a saved approval lets commands write

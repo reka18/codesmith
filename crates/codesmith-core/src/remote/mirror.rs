@@ -205,6 +205,8 @@ fn cost(e: &Stored) -> usize {
 #[derive(Debug)]
 struct Turn {
     id: String,
+    /// Who started it, as `turn_start` said; its prompts carry it too.
+    origin: Value,
     start_seq: u64,
     events: VecDeque<Stored>,
     bytes: usize,
@@ -372,6 +374,11 @@ impl Mirror {
         &self.epoch
     }
 
+    /// The session's working directory, as its info has it.
+    pub fn directory(&self) -> String {
+        self.state.lock().unwrap().info.directory.clone()
+    }
+
     /// Hand every [`Out`] from now on to `out`, starting with a `Hold`
     /// (`None`: disconnected; events are still kept).
     pub fn connect(&self, out: Option<Outlet>) {
@@ -481,9 +488,20 @@ impl Mirror {
 
     /// A turn starts: `turn_start` with its origin (S7), then the
     /// prompt's text as `user_message` when it has one (prompts typed in
-    /// the terminal too).
-    pub fn turn_start(&self, origin: &Origin, text: Option<&str>) {
-        {
+    /// the terminal too). Its id.
+    pub fn turn_start(&self, origin: &Origin, text: Option<&str>) -> String {
+        self.turn_start_with(origin, text, None)
+    }
+
+    /// [`Mirror::turn_start`], with the `client_id` a device sent its
+    /// prompt with (S26), which `user_message` echoes.
+    pub fn turn_start_with(
+        &self,
+        origin: &Origin,
+        text: Option<&str>,
+        client_id: Option<&str>,
+    ) -> String {
+        let id = {
             let mut st = self.state.lock().unwrap();
             self.flush_locked(&mut st);
             if st.turn.is_some() {
@@ -496,7 +514,8 @@ impl Mirror {
                 TURNS.fetch_add(1, Ordering::Relaxed)
             );
             st.turn = Some(Turn {
-                id,
+                id: id.clone(),
+                origin: origin.json(),
                 start_seq: st.seq + 1,
                 events: VecDeque::new(),
                 bytes: 0,
@@ -517,10 +536,16 @@ impl Mirror {
                 &mut st,
                 json!({"type": "turn_start", "origin": origin.json()}),
             );
-        }
+            id
+        };
         if let Some(t) = text {
-            self.push(json!({"type": "user_message", "text": t, "attachments": []}));
+            let mut ev = json!({"type": "user_message", "text": t, "attachments": []});
+            if let Some(c) = client_id {
+                ev["client_id"] = json!(c);
+            }
+            self.push(ev);
         }
+        id
     }
 
     /// The turn ended: `done` (with `error` null when clean), and the
@@ -544,6 +569,7 @@ impl Mirror {
             );
             st.turn = Some(Turn {
                 id,
+                origin: Origin::terminal().json(),
                 start_seq: st.seq + 1,
                 events: VecDeque::new(),
                 bytes: 0,
@@ -664,6 +690,15 @@ impl Mirror {
             }
         }
         let mut ev = Value::Object(env);
+        // A prompt says who started the turn asking it (C6).
+        if matches!(ev["type"].as_str(), Some("permission" | "question"))
+            && ev.get("origin").is_none()
+        {
+            ev["origin"] = st
+                .turn
+                .as_ref()
+                .map_or_else(|| Origin::terminal().json(), |t| t.origin.clone());
+        }
         fit(&mut ev, self.limits.event_bytes);
         let kind = ev["type"].as_str().unwrap_or("").to_string();
         let id = ev["id"].as_str().map(str::to_string);

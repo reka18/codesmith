@@ -17,19 +17,19 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const WAIT: Duration = Duration::from_secs(20);
+pub(super) const WAIT: Duration = Duration::from_secs(20);
 
-struct W {
+pub(super) struct W {
     _tmp: tempfile::TempDir,
-    dir: PathBuf,
-    db: PathBuf,
+    pub(super) dir: PathBuf,
+    pub(super) db: PathBuf,
     sessions: PathBuf,
-    ready: Ready,
+    pub(super) ready: Ready,
     task: tokio::task::JoinHandle<std::io::Result<()>>,
-    hub: Hub,
+    pub(super) hub: Hub,
 }
 
-fn instant() -> Limits {
+pub(super) fn instant() -> Limits {
     Limits {
         merge_window: Duration::ZERO,
         ..Default::default()
@@ -37,11 +37,11 @@ fn instant() -> Limits {
 }
 
 impl W {
-    async fn start(limits: Limits) -> W {
+    pub(super) async fn start(limits: Limits) -> W {
         W::start_with(limits, |_| {}).await
     }
 
-    async fn start_with(limits: Limits, tweak: impl FnOnce(&mut Options)) -> W {
+    pub(super) async fn start_with(limits: Limits, tweak: impl FnOnce(&mut Options)) -> W {
         let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let mut o = Options::new(base.join("run"), Relay::None);
@@ -70,16 +70,16 @@ impl W {
         }
     }
 
-    fn store(&self) -> Store {
+    pub(super) fn store(&self) -> Store {
         Store::open(&self.db).unwrap()
     }
 
-    fn sessions(&self) -> crate::store::Store {
+    pub(super) fn sessions(&self) -> crate::store::Store {
         crate::store::Store::open(&self.sessions).unwrap()
     }
 
     /// A session in the store, titled after its id.
-    fn stored(&self, id: &str) {
+    pub(super) fn stored(&self, id: &str) {
         let now = crate::store::now();
         self.sessions()
             .create(&crate::store::Info {
@@ -96,14 +96,14 @@ impl W {
             .unwrap();
     }
 
-    fn append(&self, id: &str, m: Message) -> i64 {
+    pub(super) fn append(&self, id: &str, m: Message) -> i64 {
         self.sessions()
             .append(id, &crate::store::Record::Message { message: m })
             .unwrap()
     }
 
     /// The hub's tap for stored session `id`, registered with the gateway.
-    async fn tap(&self, id: &str) -> Tap {
+    pub(super) async fn tap(&self, id: &str) -> Tap {
         let t = self.hub.tap_for(
             id,
             Info {
@@ -120,7 +120,10 @@ impl W {
     }
 
     /// A paired phone with these grants.
-    async fn phone(&self, grants: &[(&str, Scope)]) -> (Phone, iroh::endpoint::Connection) {
+    pub(super) async fn phone(
+        &self,
+        grants: &[(&str, Scope)],
+    ) -> (Phone, iroh::endpoint::Connection) {
         let p = Phone::new().await.unwrap();
         let s = self.store();
         s.pair(&p.id(), "Phone", "ios", None, None, None).unwrap();
@@ -138,7 +141,7 @@ impl W {
         (p, c)
     }
 
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         drop(self.hub);
         let _ = self.ready.stop.send(true);
         tokio::time::timeout(WAIT, self.task)
@@ -149,14 +152,18 @@ impl W {
     }
 }
 
-async fn get(c: &iroh::endpoint::Connection, path: &str) -> Response {
+pub(super) async fn get(c: &iroh::endpoint::Connection, path: &str) -> Response {
     tokio::time::timeout(WAIT, phone::request(c, "GET", path, &[], b""))
         .await
         .unwrap()
         .unwrap()
 }
 
-async fn stream(c: &iroh::endpoint::Connection, path: &str, cursor: Option<&str>) -> Events {
+pub(super) async fn stream(
+    c: &iroh::endpoint::Connection,
+    path: &str,
+    cursor: Option<&str>,
+) -> Events {
     tokio::time::timeout(WAIT, phone::events(c, path, cursor))
         .await
         .unwrap()
@@ -166,7 +173,7 @@ async fn stream(c: &iroh::endpoint::Connection, path: &str, cursor: Option<&str>
 /// Follow a session as the apps do: take its snapshot, then subscribe from
 /// the snapshot's cursor, so events sent while the stream is being set up
 /// are replayed, not missed (as a slow machine otherwise can).
-async fn subscribe(c: &iroh::endpoint::Connection, session: &str) -> Events {
+pub(super) async fn subscribe(c: &iroh::endpoint::Connection, session: &str) -> Events {
     let snap = get(c, &format!("/v1/sessions/{session}")).await.body;
     let cursor = format!(
         "{}:{}",
@@ -176,7 +183,7 @@ async fn subscribe(c: &iroh::endpoint::Connection, session: &str) -> Events {
     stream(c, &format!("/v1/sessions/{session}/events"), Some(&cursor)).await
 }
 
-async fn next(e: &mut Events) -> (Option<String>, Value) {
+pub(super) async fn next(e: &mut Events) -> (Option<String>, Value) {
     tokio::time::timeout(WAIT, e.event())
         .await
         .expect("an event in time")
@@ -206,7 +213,10 @@ async fn the_machine_and_the_granted_sessions() {
     assert_eq!(m.status, 200);
     assert_eq!(m.body["id"], w.ready.node_id);
     assert_eq!(m.body["name"], "test-mac");
-    assert_eq!(m.body["features"], json!(["watch"]));
+    assert_eq!(
+        m.body["features"],
+        json!(["watch", "control", "session_reply"])
+    );
     let l = get(&c, "/v1/sessions").await;
     let items = l.body.as_array().unwrap();
     let ids: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
@@ -231,7 +241,8 @@ async fn the_machine_and_the_granted_sessions() {
     }
     let e = stream(&c, "/v1/sessions/ses_b/events", None).await;
     assert_eq!(e.status, 404);
-    // Control isn't offered yet: watch gets 403, control 404.
+    // Control: watch gets 403; control is let through (to a 400 here,
+    // for a message without text); see control_tests.
     let r = phone::request(&c, "POST", "/v1/sessions/ses_c/messages", &[], b"{}")
         .await
         .unwrap();
@@ -242,7 +253,7 @@ async fn the_machine_and_the_granted_sessions() {
     let r = phone::request(&c, "POST", "/v1/sessions/ses_a/messages", &[], b"{}")
         .await
         .unwrap();
-    assert_eq!(r.status, 404);
+    assert_eq!(r.status, 400);
     let r = phone::request(&c, "POST", "/v1/sessions/ses_b/abort", &[], b"")
         .await
         .unwrap();
@@ -398,7 +409,9 @@ async fn a_closed_session_is_read_only_from_the_store() {
 /// the store holds once it ends.
 fn step(t: &Tap, i: usize) {
     match i {
-        0 => t.turn_start(&Origin::terminal(), Some("list files")),
+        0 => {
+            t.turn_start(&Origin::terminal(), Some("list files"));
+        }
         1 => t.push(json!({"type": "text", "delta": "Look"})),
         2 => t.push(json!({"type": "text", "delta": "ing."})),
         3 => t.push(json!({"type": "tool_start", "id": "c1", "name": "shell", "input": {"command": "ls"}})),

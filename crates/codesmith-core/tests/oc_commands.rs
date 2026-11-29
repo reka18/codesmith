@@ -380,15 +380,17 @@ async fn oc_command_interpolates_shell_output() {
         "A !`cat marker.txt` B !`printf x; printf y >&2` C !`printf $((1+2))`",
         "/bin/sh",
         d.path(),
-        &|_| Ok(()),
+        &|_| Ok(codesmith_core::tool::shell::Template::unchecked()),
     )
     .await
     .unwrap();
     assert_eq!(out, "A here B xy C 3");
     assert_eq!(
-        command::interpolate_shell("no `shell` here! `x`", "/bin/sh", d.path(), &|_| Ok(()))
-            .await
-            .unwrap(),
+        command::interpolate_shell("no `shell` here! `x`", "/bin/sh", d.path(), &|_| Ok(
+            codesmith_core::tool::shell::Template::unchecked()
+        ))
+        .await
+        .unwrap(),
         "no `shell` here! `x`"
     );
 }
@@ -404,7 +406,7 @@ async fn command_shell_runs_nothing_unless_every_command_is_allowed() {
         if c.contains("touch") {
             Err("declined".to_string())
         } else {
-            Ok(())
+            Ok(codesmith_core::tool::shell::Template::unchecked())
         }
     };
     let e = command::interpolate_shell(

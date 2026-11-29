@@ -3,8 +3,8 @@
 > **In development.** This is being built and is not in a release yet. It
 > ships when Skeptic Dog's relays are ready and Ray says so. What this page
 > describes is what's built so far: pairing a phone, managing paired
-> devices, and watching sessions from the phone. Driving a session from
-> the phone comes next.
+> devices, and watching and driving sessions from the phone. Remote
+> terminals and push notifications come next.
 
 Remote access lets you pair a phone with CodeSmith by scanning a QR code.
 Skeptic Dog's CodeSmith Mobile app is the first client; the
@@ -135,8 +135,9 @@ relay.
 
 ```jsonc
 "remote": {
-  "enabled": false,     // set by /mobile, `codesmith remote pair` and `start`
-  "relay": "default"    // "default", a relay URL of your own, or "none"
+  "enabled": false,       // set by /mobile, `codesmith remote pair` and `start`
+  "relay": "default",     // "default", a relay URL of your own, or "none"
+  "prompt_timeout": "30m" // how long a prompt a phone may answer waits; 0 for ever
 }
 ```
 
@@ -145,11 +146,13 @@ relay.
 | `enabled` | `false` | The gateway runs only while this is on. Turning it off stops a running gateway within a few seconds. |
 | `relay` | `"default"` | `"default"` is Skeptic Dog's relays (`relay-us.codesmith.skepticdogsoftware.com`; more regions to come). n0's public relays are never used by default. A URL (`https://…`) uses that one relay. `"none"` uses direct addresses only: your LAN and tailnet. |
 
+| `prompt_timeout` | `"30m"` | In a session a phone has control of, how long a permission request or question waits for an answer from anywhere before it's refused (`"90s"`, `"2h"`, …; `0` waits for ever). In `codesmith serve`, it replaces the 30-second refusal of prompts no client sees. |
+
 A wrong value is an error, not a fallback, so a typo can't send traffic
 somewhere you didn't mean.
 
-The design's other settings (`prompt_timeout`, `notify`, `push_endpoint`,
-`terminal`, `terminal_unlock`) come with the features they control.
+The design's other settings (`notify`, `push_endpoint`, `terminal`,
+`terminal_unlock`) come with the features they control.
 
 ## What a phone can and can't do yet
 
@@ -166,11 +169,37 @@ editor over ACP) shows live. One that's open nowhere shows as closed: the
 phone can read its history but nothing new happens in it. The phone sees
 it come alive when you open it again.
 
-**It can't yet:** send prompts, answer permission requests, switch the
-agent or model, open terminals or get push notifications. Those come in
-the next steps. A phone will never run shell commands outside a turn,
-fork, delete or archive sessions, see your environment, or edit your saved
-permission rules.
+**With control, it can drive.** A phone paired with control (not
+`watch`) of a session can, in a session that's open somewhere:
+
+- **Send a message,** which runs in the session as if you'd typed it
+  there, with the same agent, permission rules and sandbox. The terminal
+  shows it as `📱 From <phone's name>`. While a turn runs, the phone has to
+  wait for it to end; nothing is queued.
+- **Run slash commands:** your custom commands, MCP servers' prompts,
+  `/review` and the other native commands, and `/compact`. A command that
+  runs shell commands to fill in its prompt asks for them as usual. The
+  terminal's own commands (`/exit`, `/sessions`, `/mobile` and the rest)
+  never run from a phone: that text goes to the model as a message.
+- **Stop the running turn,** as Esc does.
+- **Answer permission requests and questions.** They show on the terminal
+  and the phone at once, and the first answer wins. When the phone
+  answers first, the terminal's dialog closes and says so; keys pressed in
+  the 300 ms after a dialog appears or closes are ignored, so a key meant
+  for one never answers the next. A phone answers "once", "for this
+  session" or "no", never "always", which saves a rule and stays at the
+  terminal. It can allow reads of secret files that always ask, as you
+  can. An edit's request shows the phone its diff.
+- **Switch the agent, model and effort.** A change made during a turn
+  applies when the turn ends.
+
+Everything a phone does goes in the machine's audit log (in `remote.db`),
+never what it said.
+
+**It can't yet:** open terminals or get push notifications. Those come
+next. A phone will never run shell commands outside a turn, fork, delete
+or archive sessions, see your environment, or edit your saved permission
+rules.
 
 How each process finds the gateway: while `remote.enabled` is on and the
 gateway runs, every CodeSmith you have open registers its sessions with it

@@ -70,6 +70,7 @@ mod parity_tabs;
 #[cfg(test)]
 mod parity_ui;
 pub(crate) mod provider_pick;
+mod remote_host;
 pub(crate) mod settings;
 mod stash;
 mod swap;
@@ -231,6 +232,15 @@ struct Runner {
     tap_slot: TapSlot,
     /// The running turn told the phones it started (`/compact` doesn't).
     remote_turn: bool,
+    /// The turn about to start is a device's (see `remote_host`).
+    from_device: Option<remote_host::FromDevice>,
+    /// The id of the turn `remote_start` last started.
+    last_turn: Option<String>,
+    /// A device's change of agent and model waiting for the shown tab's
+    /// turn to end (C3).
+    remote_pending: Option<(String, String)>,
+    /// What the phones are told stopped the next interrupted turn.
+    stop_reason: &'static str,
 }
 
 /// How long an interrupt waits for the turn's task to stop. A tool parked
@@ -396,7 +406,12 @@ impl Runner {
     /// Tell the phones a turn starts; the tap its events go to.
     fn remote_start(&mut self, origin: Origin, text: Option<&str>) -> Tap {
         let t = self.tap_slot.get();
-        t.turn_start(&origin, text);
+        let id = match &self.from_device {
+            // A device's: its origin, and its text exactly as sent.
+            Some(d) => t.turn_start_with(&d.origin, Some(&d.text), d.client_id.as_deref()),
+            None => t.turn_start(&origin, text),
+        };
+        self.last_turn = Some(id);
         self.remote_turn = true;
         t
     }
@@ -603,12 +618,14 @@ impl Runner {
         self.app.end_turn(true);
         self.app.drop_forming();
         self.app.notice("interrupted");
+        let reason = std::mem::replace(&mut self.stop_reason, "interrupted");
         if std::mem::take(&mut self.remote_turn) {
-            self.tap_slot.get().end_stopped("interrupted");
+            self.tap_slot.get().end_stopped(reason);
         }
         if let Err(e) = self.reload() {
             self.app.error(format!("{e:#}"));
         }
+        self.apply_remote_pending();
         self.tap_slot.get().idle();
         // The user stopped the turn: commands that already finished wait
         // for the next prompt (or another to finish) instead of resuming
@@ -2337,11 +2354,13 @@ impl Runner {
                 }
                 self.install(*session, false);
                 self.app.diff_turn_done();
+                self.apply_remote_pending();
                 self.bus_turn_done();
                 if self.task.is_none() {
                     tap.idle();
                 }
             }
+            Ev::Remote(r) => self.on_remote(*r).await,
             Ev::Bus(m) => self.on_bus(*m),
             Ev::BusStatus(st) => self.on_bus_status(st),
             Ev::Diff(r) => self.app.diff_answer(*r),
@@ -2715,9 +2734,15 @@ async fn run_in(
         hub: if cfg!(test) {
             Hub::inert()
         } else {
-            Hub::start(remote::kind::TUI)
+            let h = Hub::start(remote::kind::TUI);
+            h.set_controller(std::sync::Arc::new(remote_host::Remote(tx.clone())));
+            h
         },
         remote_turn: false,
+        from_device: None,
+        last_turn: None,
+        remote_pending: None,
+        stop_reason: "interrupted",
         mcp,
         agent: opts.agent,
         model: opts.model,

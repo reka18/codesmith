@@ -12,6 +12,19 @@ All notable changes to CodeSmith are listed here. Versions follow
   holding the same static binary as the release tarball. See the README's
   Install section for the one-time setup, then `sudo apt install codesmith`
   and `sudo apt upgrade`. ([D49](DECISIONLOG.md#d49))
+- **Command templates' `` !`cmd` `` run in the sandbox.** A slash command's
+  shell commands now run with the policy a `shell` command in that session
+  would get: the same write folders, protected paths, network and `TMPDIR`,
+  after the same permission checks. `sudo` and a machine that can't
+  sandbox refuse them too. A refused write or read isn't run again: the
+  output says what the sandbox refused. See
+  [docs/sandbox.md](docs/sandbox.md#command-templates). ([D47](DECISIONLOG.md#d47))
+- **Session temp folders are removed.** A session's `TMPDIR`
+  (`codesmith-sandbox-<uid>/<session>` in the system temp folder) goes once
+  the session has ended and its last command, background jobs included,
+  has exited, unless another CodeSmith process still has the session open.
+  Folders a crash left behind are removed at the next process's first
+  command. ([D48](DECISIONLOG.md#d48))
 - **Shell commands run in an operating-system sandbox.** Every command the
   agent runs with `shell`, background jobs and everything they start
   included, runs under Seatbelt on macOS (`sandbox-exec`, with a profile
@@ -84,6 +97,32 @@ All notable changes to CodeSmith are listed here. Versions follow
   answers included, name it in `child`. A reloaded transcript shows each
   prompt as typed (`text` on a user message), not with the skill, command
   template or file it brought in. ([D31](DECISIONLOG.md#d31))
+- **Remote access, part three: control** (in development, like parts one
+  and two). A phone paired with control of a session can drive it: send a
+  message or a slash command (`POST /v1/sessions/{id}/messages`, 202 with
+  the turn's id at once, 409 while a turn runs), stop the turn, answer
+  permission requests and questions, and switch the agent, model and
+  effort, which applies when the running turn ends. The turn runs in the
+  TUI, `codesmith serve` or the editor holding the session, under the same
+  rules and sandbox, and the terminal shows it as `📱 From <phone>`. A
+  prompt shows on the terminal and every phone at once and the first
+  answer wins; the terminal's dialog closes when the phone answers, and
+  keys are ignored for 300 ms after a dialog appears or closes. A phone
+  answers once, for the session or no, never "always". An edit's request
+  carries its diff (at most 256 KiB, never read from a secret file), and
+  every prompt says who started its turn. `remote.prompt_timeout` (default
+  30 minutes) is how long a prompt in a session a phone controls waits,
+  replacing serve's 30-second refusal there; the model is then told
+  `Nobody answered within 30 minutes.` A phone's request the session's
+  process takes after a 10-second deadline is refused unrun, so a 503
+  means nothing was done; 504 `outcome_unknown` covers a process that
+  went quiet after taking it. A watch-only phone gets 403
+  on every control route; the grant is checked again on each request, and
+  every action is audited without its content. Phones are never offered
+  shell commands outside a turn, fork, delete, archive, the environment or
+  saved permission rules. ACP's selection and slash-command logic moved
+  into core, so all three owners take the same values. ([D41](DECISIONLOG.md#d41),
+  [D42](DECISIONLOG.md#d42), [D43](DECISIONLOG.md#d43), [D44](DECISIONLOG.md#d44))
 - The `remote` cargo feature (on by default) builds it in;
   `--no-default-features` leaves it out.
 

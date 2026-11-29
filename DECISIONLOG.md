@@ -265,6 +265,49 @@ Design: [`docs/design/relay-asks.md`](docs/design/relay-asks.md).
   its terminal. The channel is generic, so any orchestrator can serve it,
   not just tailbus.
 
+<a id="d47"></a>
+### D47. Command templates' commands run in the sandbox, without a rerun (2026-11-28)
+
+A slash command's `` !`cmd` `` runs as the `shell` tool's commands do:
+- the same permission checks first, all before any runs;
+- the same sandbox policy, `TMPDIR` and settings, and the same refusals
+  (`sudo`, a machine that can't sandbox).
+
+When the sandbox refuses one something, it isn't run again and nobody is
+asked: its output keeps the error and a line saying what was refused.
+
+Design: [`docs/design/sandbox.md`](docs/design/sandbox.md#command-templates).
+Follows [D15](#d15).
+
+- **Why:** a command file can come from the repository, so its commands
+  must get no more than the model's. No rerun, because expanding a
+  template isn't a tool call: the output is already part of the prompt, a
+  rerun repeats what ran before the refusal, and a headless run has nobody
+  to ask. The model can run it with `shell`, which offers the folder.
+
+<a id="d48"></a>
+### D48. A session's temp folder goes when nothing uses it (2026-11-28)
+
+The sandbox's per-session temp folders live in one root,
+`codesmith-sandbox-<uid>/<session>`. A folder is held, with a shared lock,
+by whatever may still run a command with it:
+- the session's jobs, until the session is gone and its last command
+  (background jobs included) has exited;
+- the shell daemon, for each command it runs, until it exits.
+
+It's removed when the last holder lets go. Folders nobody holds (left by a
+crash) are swept at each process's first sandboxed command. Nothing outside
+the root is removed, and symlinks are never followed.
+
+Design: [`docs/design/sandbox.md`](docs/design/sandbox.md#session-temp-folders).
+Follows [D15](#d15).
+
+- **Why:** temp folders shouldn't pile up, but one must never vanish under
+  a command that is still running, whichever process (TUI, `serve`, ACP)
+  holds its session. A background job outlives its turn, not its session.
+- **The lock files are protected on macOS only:** on Linux, protecting them
+  would split `/tmp` into one Landlock rule per entry for every command.
+
 ## Providers and models
 
 <a id="d18"></a>
@@ -323,6 +366,21 @@ all groups. The input field's ember is unchanged. Design:
 
 Planned: in-app text selection with copy, clicking to expand, hover
 highlights and wheel scrolling, with `tui.mouse: false` to turn it off.
+Every key stays. Design, awaiting approval before code:
+[`docs/design/mouse.md`](docs/design/mouse.md).
+
+- **The details** (all Ray, 2026-11-29):
+  - the mouse and hover are on by default; `tui.hover: false` turns off
+    just hover;
+  - copying is what's shown, and only on a key (Ctrl+C while a selection
+    shows), never on release;
+  - `http(s)` URLs and existing file paths are clickable: never anything
+    that would run a program, opened locally, copied over SSH;
+  - middle-click does nothing;
+  - every permission option is clickable, under the 300 ms prompt guard,
+    which applies always, phone or not;
+  - `tui.mouse.toggle` has no default key (Ctrl+X m stays the model
+    picker).
 
 - **Why:** you should be able to click things and still select text.
   Drawing the selection inside CodeSmith fixes the problem that ruled the
@@ -368,7 +426,7 @@ agreed with the app team. The main decisions:
 - **Opt in:** nothing touches the network until you opt in.
 - **Transport:** iroh, so the machine opens no listening port.
 - **Relays:** Skeptic Dog's only, never a third party's, and `/mobile`
-  doesn't ship until they exist.
+  doesn't ship until they exist (one region is enough: [D50](#d50)).
 - **Pairing:** a QR code, then your `y` at a real terminal, comparing a
   12-digit check code.
 - **What a phone may do:** answer prompts once or for the session, switch
@@ -395,6 +453,78 @@ Requirements S17–S26.
 
 - **Why:** a phone that loses its connection mid-turn must not lose the turn.
 
+<a id="d41"></a>
+### D41. A phone drives a session through the process holding it (2026-11-29)
+
+A paired phone with control sends messages, aborts, answers prompts and
+changes the selection; each request goes from the gateway to the TUI,
+`codesmith serve` or ACP holding the session, which runs it as its own
+user would. A device's turn has origin `device` and its name. No queue: a
+message while a turn runs is 409 `busy`. A session no process holds is 409
+`closed`; the machine never opens one for a device. The grant is read again
+just before a request reaches the owner, and every action is audited
+without content. A request has a 10-second deadline at the owner, which
+never acts on one it takes later, so a 503 means nothing was done; only an
+owner that took it in time and then went quiet gives 504
+`outcome_unknown`. Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#control);
+requirements C1, C8, C9, C10; PR #57.
+
+- **Why:** the session's rules, sandbox and UI live in its owner; running
+  there keeps one path for every turn, wherever its prompt came from.
+
+<a id="d42"></a>
+### D42. The first answer to a prompt wins, wherever it comes from (2026-11-29)
+
+A permission request or question shows on the terminal and every phone
+with control. The owner's hub keeps each open prompt's race; the first
+answer settles it, every side gets `prompt_resolved` with the same id, and
+a later answer is 404. The terminal's dialog closes when a phone wins
+(ACP withdraws the editor's request), and keys are ignored for 300 ms
+after a dialog appears or closes. Phones answer once, session or reject;
+"always" stays at the terminal. Edit requests carry a unified diff of at
+most 256 KiB that never reads a secret-guarded file. Requirements C2, C5,
+C6, S9, S10.
+
+- **Why:** a key meant for one prompt must never answer another, and
+  approving from a phone must show what's being approved.
+
+<a id="d43"></a>
+### D43. Device selection changes wait for the turn; their logic is in core (2026-11-29)
+
+A phone's change of agent, model or effort applies at once when the
+session is idle and at the end of the running turn otherwise (`pending`
+shows it meanwhile). ACP's selection logic and the lookup of which slash
+commands a client may run (custom, MCP, native, `/compact`; never the
+TUI's own) moved into core (`selection`, `command::invoked`), and every
+owner uses them. Requirements C3, C4.
+
+- **Why:** changing the model under a running turn would split it across
+  two; one implementation keeps the three owners from drifting.
+
+<a id="d44"></a>
+### D44. `remote.prompt_timeout` (2026-11-29)
+
+In a session some device has control of, a prompt waits for an answer
+from anywhere for `remote.prompt_timeout` (default 30 minutes, `0` for
+ever), then is refused with `by: timeout`; the model is told `Nobody
+answered within 30 minutes.`, with the configured time in words. In `codesmith serve` it replaces
+the 30-second refusal of prompts no client sees. The gateway tells the
+owners which sessions devices control. Requirement C7.
+
+- **Why:** a phone in a pocket can't answer in 30 seconds, but a prompt
+  nobody answers mustn't hold a turn for ever by default.
+
+<a id="d50"></a>
+### D50. `/mobile` can ship with one relay region (2026-11-29)
+
+A release may include `/mobile` with `relay-us` as the only Skeptic Dog
+relay. More regions, `relay-eu` first, join the default list when they
+exist. Changes requirement G6, which waited for "the relay URLs".
+
+- **Why:** a phone far from the US relay is slower, not broken, and on the
+  same LAN or tailnet it connects directly. Waiting for every region would
+  hold the feature back for nothing that matters to safety.
+
 ## Planned
 
 <a id="d40"></a>
@@ -403,5 +533,19 @@ Requirements S17–S26.
 Import another tool's session, from CodeSmith, Claude Code, Codex, OpenCode,
 Pi and others in a set order, as a summary by default. Export a CodeSmith
 session for another tool too.
+- Imported text is untrusted data, never instructions, and is redacted.
+- Reading another tool's store asks as any read outside the project does.
+- Another tool's settings and permissions are never imported.
+
+Answered on 2026-11-29:
+- an import always goes into the current session;
+- a summary is written by the session's model, and its estimated cost is
+  always confirmed first;
+- a phone with a control grant may import and export, through the same
+  permission asks;
+- pattern redaction applies to every export too.
+
+Design (a plan, not yet approved):
+[`docs/design/context-import.md`](docs/design/context-import.md).
 
 - **Why:** moving between tools shouldn't mean losing the conversation.

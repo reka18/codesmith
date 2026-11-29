@@ -107,6 +107,12 @@ pub struct Options {
     /// The uid a control connection's peer must have (this user's;
     /// another only in tests).
     pub uid: u32,
+    /// A device's control request must be taken by the session's owner
+    /// within this, or it's refused unrun (503); the gateway waits
+    /// `control_grace` longer for the answer before saying the outcome
+    /// is unknown (504).
+    pub control_deadline: Duration,
+    pub control_grace: Duration,
 }
 
 /// Overrides of [`Options`] for tests, in milliseconds.
@@ -142,6 +148,8 @@ impl Options {
             sessions_db: Some(crate::store::default_path()),
             ping: Duration::from_secs(15),
             uid: fs::euid(),
+            control_deadline: super::tap::CONTROL_DEADLINE,
+            control_grace: Duration::from_secs(20),
         }
     }
 }
@@ -292,6 +300,8 @@ struct State {
     busy_at: Instant,
     /// The owners and the devices following their sessions.
     owners: Arc<super::owners::Owners>,
+    /// What the owners were last told devices have control of.
+    control_grants: Option<(bool, Vec<String>)>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -354,12 +364,13 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
         next: 1,
         busy_at: Instant::now(),
         owners: Default::default(),
+        control_grants: None,
     }));
-    let _ = state
-        .lock()
-        .unwrap()
-        .store
-        .audit(None, "gateway_started", None, None);
+    {
+        let mut st = state.lock().unwrap();
+        let _ = st.store.audit(None, "gateway_started", None, None);
+        control_grants(&mut st);
+    }
     if let Some(r) = ready {
         let _ = r.send(Ready {
             node_id: node_id.clone(),
@@ -369,12 +380,17 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
     }
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     let mut last_settings = Instant::now();
+    let mut last_grants = Instant::now();
     loop {
         tokio::select! {
             _ = stop.changed() => break,
             _ = tick.tick() => {
                 if idle(&state) {
                     break;
+                }
+                if last_grants.elapsed() >= Duration::from_secs(1) {
+                    last_grants = Instant::now();
+                    control_grants(&mut state.lock().unwrap());
                 }
                 if let Some(dir) = &opts.config_dir {
                     if last_settings.elapsed() >= Duration::from_secs(2) {
@@ -658,7 +674,35 @@ fn revoke(state: &Shared, query: &str) -> Result<(), String> {
     for c in st.conns.remove(&d.id).unwrap_or_default() {
         c.close(close::UNPAIRED.into(), b"revoked");
     }
+    control_grants(&mut st);
     Ok(())
+}
+
+/// Tell the owners which sessions some unrevoked device has control of
+/// (for `remote.prompt_timeout`, C7), when that changed. Read from the
+/// store, so a grant `codesmith remote` changes is seen too.
+fn control_grants(st: &mut State) {
+    let devices = st.store.devices(false).unwrap_or_default();
+    let grants = devices
+        .iter()
+        .filter(|d| d.revoked.is_none())
+        .flat_map(|d| d.grants.iter())
+        .filter(|g| g.scope == super::store::Scope::Control);
+    let mut all = false;
+    let mut sessions: Vec<String> = Vec::new();
+    for g in grants {
+        if g.session == store::ALL_SESSIONS {
+            all = true;
+        } else if !sessions.contains(&g.session) {
+            sessions.push(g.session.clone());
+        }
+    }
+    sessions.sort();
+    let now = (all, sessions);
+    if st.control_grants.as_ref() != Some(&now) {
+        st.owners.set_control_grants(now.0, &now.1);
+        st.control_grants = Some(now);
+    }
 }
 
 /// The pairing dialog: codes out, answers in, until it closes.
@@ -1129,7 +1173,7 @@ async fn claim(state: &Shared, endpoint: &Endpoint, device: &str, body: &[u8]) -
         new_code(state, endpoint, dialog);
         return refused();
     }
-    let st = state.lock().unwrap();
+    let mut st = state.lock().unwrap();
     let paired_before = st.store.is_paired(device).unwrap_or(false);
     if let Err(e) = st.store.pair(
         device,
@@ -1159,6 +1203,7 @@ async fn claim(state: &Shared, endpoint: &Endpoint, device: &str, body: &[u8]) -
         a.grant.as_ref().map(|g| g.session.as_str()),
         detail.as_deref(),
     );
+    control_grants(&mut st);
     if let Some(p) = st.pairing.as_ref().filter(|p| p.dialog == dialog) {
         let _ = p.tx.send(Frame::Paired {
             device: asking(paired_before),
@@ -1272,6 +1317,30 @@ async fn route(state: &Shared, device: &str, req: HttpRequest) -> Reply {
         else {
             return Reply::Json(Response::error(404, "not_found", "no such route"));
         };
+        let (recheck, audit) = {
+            let (a, b) = (Arc::downgrade(state), Arc::downgrade(state));
+            let (da, db) = (device.to_string(), device.to_string());
+            let recheck = move || {
+                let st = a.upgrade()?;
+                let st = st.lock().unwrap();
+                st.store
+                    .device(&da)
+                    .ok()
+                    .flatten()
+                    .filter(|d| d.revoked.is_none())
+                    .map(|d| d.grants)
+            };
+            let audit = move |action: &str, session: Option<&str>, detail: Option<&str>| {
+                if let Some(st) = b.upgrade() {
+                    let _ = st
+                        .lock()
+                        .unwrap()
+                        .store
+                        .audit(Some(&db), action, session, detail);
+                }
+            };
+            (Arc::new(recheck), Arc::new(audit))
+        };
         Arc::new(super::routes::Ctx {
             node_id: st.node_id.clone(),
             machine: st.opts.machine.clone(),
@@ -1279,6 +1348,12 @@ async fn route(state: &Shared, device: &str, req: HttpRequest) -> Reply {
             grants: d.grants,
             owners: st.owners.clone(),
             sessions_db: st.opts.sessions_db.clone(),
+            device: device.to_string(),
+            device_name: d.name,
+            recheck,
+            audit,
+            deadline: st.opts.control_deadline,
+            grace: st.opts.control_grace,
         })
     };
     super::routes::route(ctx, &req).await
