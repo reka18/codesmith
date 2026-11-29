@@ -106,6 +106,8 @@ Every error body is:
 | `unsupported_type` | 415 | A photo that isn't a JPEG or PNG, or that doesn't decode as one. |
 | `rate_limited` | 429 | Too many bad claims from this device key. |
 | `too_many_uploads` | 429 | The device has as many photos waiting, or uploading, as it may. |
+| `no_snapshots` | 409 | An undo or redo in a project whose file snapshots are off. |
+| `unsupported` | 409 | The process holding the session can't do this (an editor's session can't be undone from a device). |
 | `busy` | 409 | A turn is running in the session (or still stopping). |
 | `closed` | 409 | No process holds the session, so nothing can run it. Open it on the machine first. |
 | `unavailable` | 503 | The process holding the session couldn't take the request: nothing was done. On a control route this is definite (see [Control](#control)). |
@@ -248,7 +250,7 @@ may only watch the session gets 403 `forbidden_scope` on every one of them.
 
 ```json
 {"id": "<node id>", "name": "Rays-Mac-mini", "version": "0.8.0", "protocol": 1,
- "features": ["watch", "control", "session_reply", "attachments", "media_meta"]}
+ "features": ["watch", "control", "session_reply", "attachments", "undo", "diff", "jobs", "read_state", "media_meta"]}
 ```
 
 `features` lists what this machine supports; a client hides what isn't
@@ -260,6 +262,10 @@ listed:
 | `control` | Aborting, answering permission requests and questions, and changing the agent, model and effort ([Control](#control)). |
 | `session_reply` | Sending messages and slash commands. |
 | `attachments` | Sending photos with a message ([Sending photos](#sending-photos)). |
+| `undo` | Undoing and redoing the latest turn ([Undo and redo](#undo-and-redo)). |
+| `diff` | The changes a session's turns made ([Changes](#changes)). |
+| `jobs` | The session's running commands and their output ([Running commands](#running-commands)). |
+| `read_state` | What the device has read, kept on the machine ([Read state](#read-state)). |
 | `media_meta` | `?media=meta` on the snapshot and messages routes, and the media route ([Light loading](#light-loading)). |
 
 Later ones include `terminal` and `push`.
@@ -281,7 +287,11 @@ sessions it holds with the gateway itself.
 ```
 
 `owner` is `tui`, `serve`, `acp` or `closed`. `busy` is a JSON boolean:
-whether a turn is running. With a grant for every session (`*`), the list
+whether a turn is running. `last_seq` is the seq of the newest record in
+the session's stored history (`null` with none: it rises with each
+message, each turn's start and end, an undo) and `read_seq` the newest one
+this device marked read (`null` before it marked any): see
+[Read state](#read-state). With a grant for every session (`*`), the list
 has the held sessions and the 200 most recently changed closed ones.
 
 `GET /v1/sessions/{id}` adds:
@@ -294,6 +304,7 @@ has the held sessions and the 200 most recently changed closed ones.
 | `messages` | The stored history, in serve's record format: a role, then parts with a type and data (text as a string or `{text}`; `tool_call {id, name, input}`; `tool_result {id, name, content, is_error}`). A user's message with text or media also has `text`: the prompt exactly as typed, as its `user_message` had it, and `""` for photos sent without text. Show that rather than its text parts. Messages stored before CodeSmith kept the typed prompt have their stored text there instead. A prompt and tool results never share a message: a step's tool results come in a user message of their own, with no `text`. |
 | `seqs` | Each message's record seq (`null` for a summary checkpoint). |
 | `effort` | The reasoning effort, when one was set. |
+| `last_seq` | As in the list: the newest stored record's seq, `null` with none. |
 
 While a turn runs, `messages` has the finished turns only, and
 `events_seq` is the seq just before the turn's `turn_start`: the running
@@ -537,6 +548,13 @@ content: the prompt sent, the reply given, the abort, the change.
 | `POST /v1/sessions/{id}/permissions/{pid}` | Answer a permission request. |
 | `POST /v1/sessions/{id}/questions/{qid}` | Answer a question. |
 | `PUT /v1/sessions/{id}/config` | Change the agent, model or effort. |
+| `POST /v1/sessions/{id}/undo` | Undo the latest turn: its file changes and its messages. |
+| `POST /v1/sessions/{id}/redo` | Redo the latest undo. |
+| `GET /v1/sessions/{id}/diff` | The changes the latest turn, or every turn, made. |
+| `GET /v1/sessions/{id}/jobs` | The session's running commands. |
+| `GET /v1/sessions/{id}/jobs/{jid}/output` | A command's output, a page at a time. |
+| `POST /v1/sessions/{id}/jobs/{jid}/cancel` | Stop one. |
+| `POST /v1/sessions/{id}/background` | Move the running turn's commands to the background. |
 
 ### Sending a message
 
@@ -788,8 +806,129 @@ are 409 `busy`, so the next message to run, after `session_status
 {busy: false}`, runs with the new selection.) A second change while one
 is pending replaces it, applied on top of the pending values.
 
+### Undo and redo
+
+```
+POST /v1/sessions/{id}/undo
+POST /v1/sessions/{id}/redo
+```
+
+As `/undo` and `/redo` at the terminal: an undo restores the files the
+session's latest visible turn changed (from its file snapshots) and hides
+its messages; a redo puts back the latest undo, if nothing came since.
+The session must be idle.
+
+| Status | |
+|---|---|
+| 200 | `{"done": true, "files": ["src/a.rs"]}`: the paths restored. `{"done": false, "files": []}`: nothing to undo or redo. |
+| 409 `busy` | A turn is running. |
+| 409 `no_snapshots` | The project keeps no file snapshots (`"snapshots": false`). |
+| 409 `unsupported` | An editor (ACP) holds the session: its history is the editor's, so undo there. |
+
+A `done` undo or redo sends `reset {"reason": "history"}` as a numbered
+event: reload the session. The terminal says `📱 <device> undid the latest
+turn`. It's in the audit log as `undo` or `redo`.
+
+### Changes
+
+```
+GET /v1/sessions/{id}/diff?scope=turn
+```
+
+What the session's turns changed in its files, from their snapshots:
+`scope=turn` (the default) is the latest visible turn, from its start to
+its end; `scope=session` is every visible turn, from the first one's
+start to the last one's end. Undone turns don't count. Changes made
+outside a turn (by you, at the machine) after the last one ended aren't
+in it. It's read from the session store and the snapshots, so it works
+for a closed session too.
+
+```json
+{"scope": "turn", "files": [{"path": "src/a.rs", "status": "modified"}],
+ "diff": "diff --git a/src/a.rs b/src/a.rs\n…", "truncated": false}
+```
+
+`status` is `added`, `modified` or `deleted`. `diff` is one unified diff
+of all the files, at most 1 MiB; a longer one is cut at a line and has
+`"truncated": true`. A file the secret-file guards cover (`.env`, keys)
+is listed, with `"withheld": true`, and never in `diff`. With no turn
+that changed anything, `files` is empty and `diff` is `""`. 400
+`bad_request` for another `scope`.
+
+### Running commands
+
+The commands the agent runs in a session: the running turn's own
+(`"background": false`), and the ones it left running in the
+background. These are answered by the process holding the session, from
+what it runs; a closed session has none (409 `closed`).
+
+```
+GET /v1/sessions/{id}/jobs
+```
+
+```json
+[{"id": "job_1", "command": "npm test", "background": true, "running": true, "pid": 4242}]
+```
+
+A background command that ended stays listed, `"running": false` with
+`exit` (its exit code, or `null` when it was stopped or killed), until the
+session's next turn takes its result.
+
+```
+GET /v1/sessions/{id}/jobs/{jid}/output?offset=0
+```
+
+```json
+{"output": "…", "offset": 0, "next": 65536, "more": true, "running": true}
+```
+
+Up to 64 KiB of the command's output from byte `offset` (cut back to a
+whole UTF-8 character), read from the file it writes to. `next` is the
+offset to ask for next; `more` says the file has more past it now. Only a
+background command has output to read: a foreground one is 404, its
+output comes as `tool_output` events. 404 for an id that isn't this
+session's.
+
+```
+POST /v1/sessions/{id}/jobs/{jid}/cancel
+```
+
+`{"cancelled": true}` when it was running and is being stopped, `false`
+when it had ended. It's audited as `job_cancelled`.
+
+```
+POST /v1/sessions/{id}/background
+```
+
+The running turn's foreground commands move to the background, as the
+terminal's background key does: `{"backgrounded": [{"id": "…", "command": "…"}]}`
+(empty when none ran). The model is told, and goes on. Audited as
+`backgrounded`.
+
+### Read state
+
+What a device has read is kept on the machine, so it's the same after the
+app is reinstalled or the phone reconnects, and each device has its own.
+
+```
+PUT /v1/sessions/{id}/read
+{"seq": 41}
+```
+
+`seq` is a `last_seq` the device was given, in the list or a snapshot,
+for the history it showed: everything stored up to it is read. It only
+goes forward: a lower `seq` than the one kept changes nothing. 200 `{"read_seq": 41}`,
+the one kept. 400 for a `seq` that isn't a non-negative integer. A
+`watch` grant may set it too (it's the device's, not the session's), and
+it isn't in the audit log.
+
+`GET /v1/sessions` gives each session's `read_seq` beside its `last_seq`:
+something happened since the device last read it when `last_seq` is
+above `read_seq` (or `read_seq` is `null`). Revoking the device deletes its read state.
+
 ### Never offered
 
+Nothing is queued: a message sent while a turn runs is 409 `busy`.
 These stay at the machine: shell commands outside a turn, forking,
 deleting or archiving a session, its environment, and editing saved
 permission rules. There are no routes for them.

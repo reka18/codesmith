@@ -67,6 +67,8 @@ pub(super) struct Owner {
     pub(super) photos: Mutex<Vec<Vec<super::tap::Photo>>>,
     /// Refuse the next message with this, as an owner would.
     pub(super) refuse: Mutex<Option<Refusal>>,
+    /// The undos (true) and redos asked, in order.
+    pub(super) undos: Mutex<Vec<bool>>,
 }
 
 impl Owner {
@@ -170,6 +172,22 @@ impl Controller for Owner {
                 Ok(cfg.clone())
             }
             (Command::Commands, Some(_)) => Ok(json!([{"name": "review", "description": "r"}])),
+            (Command::Undo(undo), Some(tap)) => {
+                if self.busy.lock().unwrap().contains(session) {
+                    Err(Refusal::busy())
+                } else if let Some(r) = self.refuse.lock().unwrap().take() {
+                    Err(r)
+                } else {
+                    self.undos.lock().unwrap().push(undo);
+                    let seq = tap.mirror().unwrap().snapshot().history_seq;
+                    tap.mirror().unwrap().history_changed(seq + 1);
+                    Ok(super::tap::undone(Some(vec![crate::snapshot::Change {
+                        status: 'M',
+                        path: "a.rs".into(),
+                    }])))
+                }
+            }
+            (_, Some(_)) => Err(Refusal::bad("the hub answers it")),
         };
         Box::pin(async move { r })
     }
@@ -347,8 +365,16 @@ async fn scopes_grants_and_routes_never_offered() {
         .await;
     // Another device has control of ses_c; this one has nothing there.
     let (_q, _qc) = w.phone(&[("ses_c", Scope::Control)]).await;
-    let routes: [(&str, &str, Value); 6] = [
+    let routes: [(&str, &str, Value); 14] = [
         ("POST", "messages", json!({"text": "x"})),
+        ("POST", "undo", Value::Null),
+        ("POST", "redo", Value::Null),
+        ("GET", "diff", Value::Null),
+        ("GET", "jobs", Value::Null),
+        ("GET", "jobs/job_1/output", Value::Null),
+        ("POST", "jobs/job_1/cancel", Value::Null),
+        ("POST", "background", Value::Null),
+        ("POST", "attachments", Value::Null),
         ("POST", "abort", Value::Null),
         ("POST", "permissions/perm_x", json!({"reply": "once"})),
         ("POST", "questions/q_x", json!({"answers": [["a"]]})),
@@ -383,7 +409,6 @@ async fn scopes_grants_and_routes_never_offered() {
         ("GET", "/v1/sessions/ses_b/environment"),
         ("PUT", "/v1/sessions/ses_b/environment"),
         ("POST", "/v1/sessions/ses_b/shell"),
-        ("POST", "/v1/sessions/ses_b/undo"),
         ("GET", "/v1/permissions/saved"),
         ("PATCH", "/v1/permissions/saved/x"),
         ("DELETE", "/v1/permissions/saved/x"),

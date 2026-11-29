@@ -33,13 +33,18 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 /// What a device may use, as this machine supports it (S16): watching,
-/// control, sending messages, photos with them, and light loading
-/// (`?media=meta` and the media route, D61); no `terminal` or `push` yet.
+/// control, sending messages, photos with them, undo, changes, commands,
+/// read state, and light loading (`?media=meta` and the media route, D61);
+/// no `terminal` or `push` yet.
 pub const FEATURES: &[&str] = &[
     "watch",
     "control",
     "session_reply",
     "attachments",
+    "undo",
+    "diff",
+    "jobs",
+    "read_state",
     "media_meta",
 ];
 
@@ -84,7 +89,18 @@ pub struct Ctx {
     pub grace: std::time::Duration,
     /// The photos devices uploaded and haven't sent yet.
     pub uploads: Arc<Uploads>,
+    /// Where the snapshot repositories are (`<data>/snapshot`).
+    pub snapshots: PathBuf,
+    /// Mark the device's read state of a session (D53): the mark kept.
+    pub mark_read: MarkRead,
+    /// The device's read marks, by session.
+    pub read_marks: ReadMarks,
 }
+
+/// Keeps a device's read mark of a session: the mark kept.
+pub type MarkRead = Arc<dyn Fn(&str, i64) -> Option<i64> + Send + Sync>;
+/// A device's read marks, by session.
+pub type ReadMarks = Arc<dyn Fn() -> std::collections::HashMap<String, i64> + Send + Sync>;
 
 /// Whether a request is a photo's upload, whose body may be up to
 /// [`super::http::MAX_UPLOAD`] (every other's is at most 64 KiB).
@@ -172,7 +188,24 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
                 (true, ["events"]) => events(ctx, &id, req).await,
                 (true, ["config"]) => drive(ctx, &id, sc, Drive::Read(Command::GetConfig)).await,
                 (true, ["commands"]) => drive(ctx, &id, sc, Drive::Read(Command::Commands)).await,
+                // The device's own read state: any grant (D53).
+                (false, ["read"]) if req.method == "PUT" => mark_read(ctx, &id, &req.body).await,
                 // A watch grant never may (C8).
+                (_, ["diff" | "jobs", ..]) if sc == Scope::Watch => forbidden(),
+                (true, ["diff"]) => diff(ctx, &id, req).await,
+                (true, ["jobs"]) => drive(ctx, &id, sc, Drive::Look(Command::Jobs)).await,
+                (true, ["jobs", jid, "output"]) => {
+                    let offset = match req.param("offset").map(str::parse::<u64>) {
+                        None => 0,
+                        Some(Ok(n)) => n,
+                        Some(Err(_)) => return Reply::Json(bad("offset is a non-negative number")),
+                    };
+                    let c = Command::JobOutput {
+                        id: jid.to_string(),
+                        offset,
+                    };
+                    drive(ctx, &id, sc, Drive::Look(c)).await
+                }
                 (false, _) if sc == Scope::Watch => forbidden(),
                 (false, ["attachments"]) if req.method == "POST" => {
                     upload(ctx, &id, req, ticket).await
@@ -204,6 +237,8 @@ fn forbidden() -> Reply {
 enum Drive {
     /// A read any grant may make (the config, the commands).
     Read(Command),
+    /// A read only a control grant may make, not audited (the jobs).
+    Look(Command),
     /// A command only a control grant may give, with its audit action and
     /// detail.
     Do(Command, &'static str, Option<String>),
@@ -306,6 +341,12 @@ fn control_request(method: &str, rest: &[&str], body: &[u8]) -> Result<Option<Dr
             }
         }
         ("POST", ["abort"]) => Drive::Do(Command::Abort, "abort", None),
+        ("POST", ["undo"]) => Drive::Do(Command::Undo(true), "undo", None),
+        ("POST", ["redo"]) => Drive::Do(Command::Undo(false), "redo", None),
+        ("POST", ["background"]) => Drive::Do(Command::Background, "backgrounded", None),
+        ("POST", ["jobs", jid, "cancel"]) => {
+            Drive::Do(Command::CancelJob(jid.to_string()), "job_cancelled", None)
+        }
         ("POST", ["permissions", pid]) => {
             let o = o()?;
             let message = match o.get("message") {
@@ -451,7 +492,7 @@ async fn drive(ctx: Arc<Ctx>, id: &str, sc: Scope, d: Drive) -> Reply {
             };
             json!({"device": device, "command": c.json()})
         }
-        Drive::Read(c) => json!({"device": device, "command": c.json()}),
+        Drive::Read(c) | Drive::Look(c) => json!({"device": device, "command": c.json()}),
         Drive::Do(c, action, detail) => {
             (ctx.audit)(action, Some(id), detail.as_deref());
             json!({"device": device, "command": c.json()})
@@ -515,6 +556,77 @@ async fn drive(ctx: Arc<Ctx>, id: &str, sc: Scope, d: Drive) -> Reply {
             })
         }
     }
+}
+
+/// `PUT /v1/sessions/{id}/read {"seq"}`: the device has read up to that
+/// record seq (D53); a mark only goes forward.
+async fn mark_read(ctx: Arc<Ctx>, id: &str, body: &[u8]) -> Reply {
+    let o = match object(body) {
+        Ok(o) => o,
+        Err(e) => return Reply::Json(e),
+    };
+    let Some(seq) = o.get("seq").and_then(Value::as_i64).filter(|n| *n >= 0) else {
+        return Reply::Json(bad("seq is a non-negative integer: a message's record seq"));
+    };
+    let (f, sid) = (ctx.mark_read.clone(), id.to_string());
+    match blocking(move || f(&sid, seq)).await.flatten() {
+        Some(kept) => Reply::Json(Response::ok(json!({"read_seq": kept}))),
+        None => Reply::Json(Response::error(
+            500,
+            "internal",
+            "the machine couldn't keep it",
+        )),
+    }
+}
+
+/// `GET /v1/sessions/{id}/diff?scope=turn|session` (D52): read from the
+/// store and the snapshots, held or closed, after checking the grant
+/// again.
+async fn diff(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
+    let Some(scope) = super::changes::Scope::parse(req.param("scope")) else {
+        return Reply::Json(bad("scope is turn or session"));
+    };
+    let Some(grants) = (ctx.recheck)() else {
+        return not_found();
+    };
+    match scope_of(&grants, id) {
+        Some(Scope::Control) => {}
+        Some(Scope::Watch) => return forbidden(),
+        None => return not_found(),
+    }
+    let held_dir = ctx
+        .owners
+        .held(id)
+        .and_then(|h| h.info["directory"].as_str().map(str::to_string));
+    let (c, sid) = (ctx.clone(), id.to_string());
+    let got = blocking(move || -> Option<anyhow::Result<Value>> {
+        let db = sessions(&c)?;
+        let stored = db.get(&sid).ok().flatten();
+        let dir = held_dir.or_else(|| stored.as_ref().map(|i| i.directory.clone()))?;
+        let entries = db.entries(&sid).unwrap_or_default();
+        let root = crate::config::project_root(std::path::Path::new(&dir));
+        let Some(snaps) = crate::snapshot::Snapshots::new(&root, &c.snapshots) else {
+            return Some(Ok(
+                json!({"scope": "turn", "files": [], "diff": "", "truncated": false}),
+            ));
+        };
+        Some(super::changes::answer(&entries, scope, &snaps, &root))
+    })
+    .await
+    .flatten();
+    match got {
+        Some(Ok(v)) => Reply::Json(Response::ok(v)),
+        Some(Err(_)) => Reply::Json(Response::error(
+            500,
+            "internal",
+            "the machine couldn't read the session's snapshots",
+        )),
+        None => not_found(),
+    }
+}
+
+fn scope_of(grants: &[Grant], id: &str) -> Option<Scope> {
+    scope(grants, id)
 }
 
 /// An upload id as the gateway makes them: `att_` and 32 hex digits.
@@ -670,10 +782,14 @@ fn stored_info(i: &crate::store::Info) -> Value {
 async fn list(ctx: Arc<Ctx>) -> Response {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let f = ctx.read_marks.clone();
+    let marks = blocking(move || f()).await.unwrap_or_default();
     for (id, h) in ctx.owners.all_held() {
         if let Some(sc) = scope(&ctx.grants, &id) {
             seen.insert(id.clone());
-            out.push(item(&id, &h.info, h.busy, &h.kind, sc));
+            let mut v = item(&id, &h.info, h.busy, &h.kind, sc);
+            v["last_seq"] = h.info["history_seq"].as_i64().filter(|n| *n > 0).into();
+            out.push(v);
         }
     }
     let c = ctx.clone();
@@ -699,13 +815,19 @@ async fn list(ctx: Arc<Ctx>) -> Response {
             .iter()
             .filter_map(|i| {
                 let sc = scope(&c.grants, &i.id)?;
-                Some(item(&i.id, &stored_info(i), false, "closed", sc))
+                let mut v = item(&i.id, &stored_info(i), false, "closed", sc);
+                v["last_seq"] = db.last_seq(&i.id).ok().filter(|n| *n > 0).into();
+                Some(v)
             })
             .collect::<Vec<_>>()
     })
     .await
     .unwrap_or_default();
     out.extend(closed);
+    for v in &mut out {
+        let id = v["id"].as_str().unwrap_or("").to_string();
+        v["read_seq"] = marks.get(&id).map_or(Value::Null, |n| json!(n));
+    }
     Response::ok(Value::Array(out))
 }
 
@@ -748,6 +870,7 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope, req: &Request) -> Reply {
         v["effort"] = info["effort"].clone();
         v["epoch"] = snap["epoch"].clone();
         v["events_seq"] = snap["events_seq"].clone();
+        v["last_seq"] = Some(upto).filter(|n| *n > 0).into();
         v["turn"] = snap["turn"].clone();
         v["messages"] = json!(messages);
         v["seqs"] = json!(seqs);
@@ -757,19 +880,22 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope, req: &Request) -> Reply {
     let found = blocking(move || {
         let db = sessions(&c)?;
         let info = db.get(&sid).ok().flatten()?;
+        let last = db.last_seq(&sid).unwrap_or(0);
         Some((
             info.clone(),
             super::light::stored(&db, &sid, i64::MAX, meta),
+            last,
         ))
     })
     .await
     .flatten();
-    let Some((info, (messages, seqs))) = found else {
+    let Some((info, (messages, seqs), last)) = found else {
         return not_found();
     };
     let mut v = item(id, &stored_info(&info), false, "closed", sc);
     v["epoch"] = json!(CLOSED_EPOCH);
     v["events_seq"] = json!(0);
+    v["last_seq"] = Some(last).filter(|n| *n > 0).into();
     v["turn"] = Value::Null;
     v["messages"] = json!(messages);
     v["seqs"] = json!(seqs);
@@ -925,6 +1051,9 @@ mod tests {
         tmp: &tempfile::TempDir,
     ) -> Arc<Ctx> {
         Arc::new(Ctx {
+            snapshots: tmp.path().join("snapshot"),
+            mark_read: Arc::new(|_, s| Some(s)),
+            read_marks: Arc::new(Default::default),
             uploads: Arc::new(
                 Uploads::open(&tmp.path().join(uploads::DIR), Default::default()).unwrap(),
             ),

@@ -220,6 +220,10 @@ async fn the_machine_and_the_granted_sessions() {
             "control",
             "session_reply",
             "attachments",
+            "undo",
+            "diff",
+            "jobs",
+            "read_state",
             "media_meta"
         ])
     );

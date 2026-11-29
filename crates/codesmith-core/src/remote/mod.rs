@@ -31,6 +31,7 @@
 //! the token from the gateway's registration (0600, `O_NOFOLLOW`). The
 //! remote files are guarded from the agent ([`crate::permission`]).
 
+pub mod changes;
 pub mod diff;
 pub mod settings;
 pub mod tap;
@@ -64,6 +65,8 @@ pub mod store;
 #[cfg(feature = "remote")]
 pub mod uploads;
 
+#[cfg(all(test, unix, feature = "remote"))]
+mod control2_tests;
 #[cfg(all(test, unix, feature = "remote"))]
 mod control_tests;
 #[cfg(all(test, feature = "remote"))]
