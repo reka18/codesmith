@@ -201,7 +201,24 @@ it come alive when you open it again.
   that can't see images is told so. The terminal shows it as
   `[Photo <name>, <width>×<height>]` under the phone's text, an editor
   over ACP as an image in the prompt, and `codesmith serve`'s clients in
-  the stored message.
+  the stored message. A message can be photos alone, with no text: nothing
+  is written in for it.
+- **Load a session light.** The app can open a session with its images
+  described (type, size, name) instead of carried, and fetch each one
+  when it shows it: photos, images pasted at the terminal, and tools'
+  images alike.
+- **Undo and redo the latest turn,** as `/undo` and `/redo` do, while the
+  session is idle. The terminal says the phone did it. An editor's session
+  (ACP) is undone in the editor, not from a phone.
+- **See what the session changed:** the latest turn's changes or the
+  whole session's, as a diff from its snapshots, even for a session that
+  isn't open. Secret files such as `.env` are named but never shown.
+- **See the session's running commands,** read a background command's
+  output, stop one, or move the running turn's commands to the background.
+
+Each phone's read state (which sessions it has read up to where) is kept
+in `remote.db`, so it survives reinstalling the app; a phone that may only
+watch keeps one too.
 
 Everything a phone does goes in the machine's audit log (in `remote.db`),
 never what it said.

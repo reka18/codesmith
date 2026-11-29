@@ -628,6 +628,84 @@ proposed to the app team, not yet confirmed.
   leak where it was taken, or slip something that isn't an image past
   the machine.
 
+<a id="d52"></a>
+### D52. A phone undoes, sees changes and handles running commands (2026-11-29)
+
+With control, a device may undo and redo the latest turn (`POST
+/v1/sessions/{id}/undo`, `/redo`), through the process holding the
+session, only while it's idle; the terminal says so and the phones get
+`reset history`. An editor's (ACP) session is 409 `unsupported`, since
+its history is the editor's. `GET /v1/sessions/{id}/diff?scope=turn|session`
+is read by the gateway from the store and the snapshots (closed sessions
+too), withholds secret-guarded files and is cut at 1 MiB. The session's
+commands (`jobs`, a background one's `output` 64 KiB at a time, `cancel`,
+`background`) are answered by the owner's hub from the session's own
+jobs. A `watch` grant gets 403 on all of them. Nothing is queued: a
+message during a turn is still 409 `busy`. Protocol:
+[`docs/remote-protocol.md`](docs/remote-protocol.md#undo-and-redo).
+Requirement C1. The details are proposed to the app team, not yet
+confirmed.
+
+- **Why:** these are what you reach for after a turn: take it back, see
+  what it did, stop what it left running. One path for undo keeps the
+  terminal and the phone agreeing on the history.
+
+<a id="d53"></a>
+### D53. Each device's read state is kept on the machine (2026-11-29)
+
+`PUT /v1/sessions/{id}/read {"seq"}` keeps, in `remote.db`, the newest
+stored record seq a device has read in a session; it only goes forward,
+any grant may set it, it isn't audited, each device keeps its 5,000
+newest, and a revoke deletes them. `GET /v1/sessions` and snapshots give
+`last_seq` and the list `read_seq`, so the app shows what's new. The
+details are proposed to the app team, not yet confirmed.
+
+- **Why:** read state that lives on the phone is lost with the app and
+  differs between a person's devices' reinstalls; the machine already
+  knows each device.
+
+<a id="d61"></a>
+### D61. Photos without text, light loading, and answers before the body (2026-11-29)
+
+Changes three of [D51](#d51)'s choices, after the app team's review.
+
+- **Photos without text.** A message with at least one photo may leave
+  `text` out, or send it empty or blank. Nothing is made up for it:
+  `user_message.text` is `""`, the stored message has the photos and no
+  text part, a snapshot's message has `"text": ""`, and the terminal shows
+  `📱 From <device>` with the photo lines under it. The session's title
+  waits for a prompt with text. A provider that refused a message
+  without text would get the least it needs when the request is built,
+  never in the history; Anthropic, OpenAI Chat and Responses, Gemini,
+  Bedrock and Claude Code all take images alone, so none is added. No
+  photos and no text is still 400.
+- **Light loading.** `GET /v1/sessions/{id}` and `GET
+  /v1/sessions/{id}/messages` take `?media=meta`: each media item (a
+  message's own, a tool result's, a hosted tool's) is then `{type, name,
+  bytes, width, height, ref}`, as much as is known, without its data.
+  `ref` is `<seq>/<part>[/<n>]`, where the stored history has it.
+  `GET /v1/sessions/{id}/media/{ref}` answers its bytes with its type
+  (`nosniff`; a stored type that isn't a plain `type/subtype` goes as
+  `application/octet-stream`). Any grant reads it; no grant, a ref to
+  nothing or to a part that isn't media is 404. It reads the records
+  without the blob store's bytes and then the one blob; over 20 MiB is
+  413; four are sent at once and more wait; one that takes over 120
+  seconds to send is reset. `GET /v1/machine` lists `media_meta`.
+- **An answer before the body.** A request refused from its head (413,
+  429, 400) is answered, the machine's side finished, and once the device
+  has acknowledged the answer its request stream is stopped with
+  `STOP_SENDING` code 0. The body is never read and discarded, and the
+  answer is never reset. This is what the gateway already did by dropping
+  the stream; it's now explicit, tested and documented.
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#light-loading).
+
+- **Why:** a photo often says it all, and making up text for it would show
+  words nobody wrote. A phone opening a session full of screenshots
+  shouldn't download every one before it can draw the first message. And
+  a client that keeps writing a body the machine won't read needs to know
+  the answer is whole when its write fails.
+
 ## Planned
 
 <a id="d40"></a>

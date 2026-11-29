@@ -215,7 +215,17 @@ async fn the_machine_and_the_granted_sessions() {
     assert_eq!(m.body["name"], "test-mac");
     assert_eq!(
         m.body["features"],
-        json!(["watch", "control", "session_reply", "attachments"])
+        json!([
+            "watch",
+            "control",
+            "session_reply",
+            "attachments",
+            "undo",
+            "diff",
+            "jobs",
+            "read_state",
+            "media_meta"
+        ])
     );
     let l = get(&c, "/v1/sessions").await;
     let items = l.body.as_array().unwrap();

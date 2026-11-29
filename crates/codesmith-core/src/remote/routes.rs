@@ -33,9 +33,20 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 /// What a device may use, as this machine supports it (S16): watching,
-/// control, sending messages, and photos with them; no `terminal` or
-/// `push` yet.
-pub const FEATURES: &[&str] = &["watch", "control", "session_reply", "attachments"];
+/// control, sending messages, photos with them, undo, changes, commands,
+/// read state, and light loading (`?media=meta` and the media route, D61);
+/// no `terminal` or `push` yet.
+pub const FEATURES: &[&str] = &[
+    "watch",
+    "control",
+    "session_reply",
+    "attachments",
+    "undo",
+    "diff",
+    "jobs",
+    "read_state",
+    "media_meta",
+];
 
 /// The most photos one message may carry.
 pub const MAX_PHOTOS: usize = 3;
@@ -78,7 +89,18 @@ pub struct Ctx {
     pub grace: std::time::Duration,
     /// The photos devices uploaded and haven't sent yet.
     pub uploads: Arc<Uploads>,
+    /// Where the snapshot repositories are (`<data>/snapshot`).
+    pub snapshots: PathBuf,
+    /// Mark the device's read state of a session (D53): the mark kept.
+    pub mark_read: MarkRead,
+    /// The device's read marks, by session.
+    pub read_marks: ReadMarks,
 }
+
+/// Keeps a device's read mark of a session: the mark kept.
+pub type MarkRead = Arc<dyn Fn(&str, i64) -> Option<i64> + Send + Sync>;
+/// A device's read marks, by session.
+pub type ReadMarks = Arc<dyn Fn() -> std::collections::HashMap<String, i64> + Send + Sync>;
 
 /// Whether a request is a photo's upload, whose body may be up to
 /// [`super::http::MAX_UPLOAD`] (every other's is at most 64 KiB).
@@ -91,6 +113,8 @@ pub enum Reply {
     Json(Response),
     /// An event stream: frames until it ends.
     Stream(mpsc::Receiver<Item>),
+    /// One media item's bytes (`GET /v1/sessions/{id}/media/{ref}`).
+    Media(super::light::Sending),
 }
 
 fn not_found() -> Reply {
@@ -123,37 +147,6 @@ fn granted(grants: &[Grant]) -> Granted {
 fn sessions(ctx: &Ctx) -> Option<crate::store::Store> {
     let p = ctx.sessions_db.as_ref().filter(|p| p.exists())?;
     crate::store::Store::open(p).ok()
-}
-
-/// A stored session's messages up to record `upto`, as serve shows them,
-/// with their record seqs; a user's message also has `text`, the prompt as
-/// typed (see [`super::rebuild::message_json`]).
-fn stored_messages(
-    db: &crate::store::Store,
-    id: &str,
-    upto: i64,
-) -> (Vec<Value>, Vec<Option<i64>>) {
-    let entries: Vec<_> = db
-        .entries(id)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| e.seq <= upto)
-        .collect();
-    let typed: std::collections::HashMap<i64, &str> = entries
-        .iter()
-        .filter_map(|e| match &e.record {
-            crate::store::Record::Typed { seq, text } => Some((*seq, text.as_str())),
-            _ => None,
-        })
-        .collect();
-    crate::store::history_with_seqs(&entries)
-        .into_iter()
-        .filter(|(_, m)| !crate::runner::is_engine(m))
-        .map(|(s, m)| {
-            let t = s.and_then(|s| typed.get(&s).copied());
-            (super::rebuild::message_json(&m, t), s)
-        })
-        .unzip()
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
@@ -189,12 +182,30 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
             };
             let id = id.to_string();
             match (get, rest) {
-                (true, []) => show(ctx, &id, sc).await,
+                (true, []) => show(ctx, &id, sc, req).await,
                 (true, ["messages"]) => messages(ctx, &id, req).await,
+                (true, ["media", r @ ..]) => media(ctx, &id, r).await,
                 (true, ["events"]) => events(ctx, &id, req).await,
                 (true, ["config"]) => drive(ctx, &id, sc, Drive::Read(Command::GetConfig)).await,
                 (true, ["commands"]) => drive(ctx, &id, sc, Drive::Read(Command::Commands)).await,
+                // The device's own read state: any grant (D53).
+                (false, ["read"]) if req.method == "PUT" => mark_read(ctx, &id, &req.body).await,
                 // A watch grant never may (C8).
+                (_, ["diff" | "jobs", ..]) if sc == Scope::Watch => forbidden(),
+                (true, ["diff"]) => diff(ctx, &id, req).await,
+                (true, ["jobs"]) => drive(ctx, &id, sc, Drive::Look(Command::Jobs)).await,
+                (true, ["jobs", jid, "output"]) => {
+                    let offset = match req.param("offset").map(str::parse::<u64>) {
+                        None => 0,
+                        Some(Ok(n)) => n,
+                        Some(Err(_)) => return Reply::Json(bad("offset is a non-negative number")),
+                    };
+                    let c = Command::JobOutput {
+                        id: jid.to_string(),
+                        offset,
+                    };
+                    drive(ctx, &id, sc, Drive::Look(c)).await
+                }
                 (false, _) if sc == Scope::Watch => forbidden(),
                 (false, ["attachments"]) if req.method == "POST" => {
                     upload(ctx, &id, req, ticket).await
@@ -226,6 +237,8 @@ fn forbidden() -> Reply {
 enum Drive {
     /// A read any grant may make (the config, the commands).
     Read(Command),
+    /// A read only a control grant may make, not audited (the jobs).
+    Look(Command),
     /// A command only a control grant may give, with its audit action and
     /// detail.
     Do(Command, &'static str, Option<String>),
@@ -294,9 +307,17 @@ fn control_request(method: &str, rest: &[&str], body: &[u8]) -> Result<Option<Dr
                     ))
                 }
             };
+            // Photos may go without text (D61): it's then "", never
+            // anything made up.
             let text = match o.get("text") {
                 Some(Value::String(t)) if !t.trim().is_empty() => t.clone(),
-                _ => return Err(bad("\"text\" is required, and not blank")),
+                None | Some(Value::Null) if !photos.is_empty() => String::new(),
+                Some(Value::String(_)) if !photos.is_empty() => String::new(),
+                _ => {
+                    return Err(bad(
+                        "\"text\" is required, and not blank, unless photos are attached",
+                    ))
+                }
             };
             let client_id = match o.get("client_id") {
                 None | Some(Value::Null) => None,
@@ -320,6 +341,12 @@ fn control_request(method: &str, rest: &[&str], body: &[u8]) -> Result<Option<Dr
             }
         }
         ("POST", ["abort"]) => Drive::Do(Command::Abort, "abort", None),
+        ("POST", ["undo"]) => Drive::Do(Command::Undo(true), "undo", None),
+        ("POST", ["redo"]) => Drive::Do(Command::Undo(false), "redo", None),
+        ("POST", ["background"]) => Drive::Do(Command::Background, "backgrounded", None),
+        ("POST", ["jobs", jid, "cancel"]) => {
+            Drive::Do(Command::CancelJob(jid.to_string()), "job_cancelled", None)
+        }
         ("POST", ["permissions", pid]) => {
             let o = o()?;
             let message = match o.get("message") {
@@ -465,7 +492,7 @@ async fn drive(ctx: Arc<Ctx>, id: &str, sc: Scope, d: Drive) -> Reply {
             };
             json!({"device": device, "command": c.json()})
         }
-        Drive::Read(c) => json!({"device": device, "command": c.json()}),
+        Drive::Read(c) | Drive::Look(c) => json!({"device": device, "command": c.json()}),
         Drive::Do(c, action, detail) => {
             (ctx.audit)(action, Some(id), detail.as_deref());
             json!({"device": device, "command": c.json()})
@@ -529,6 +556,77 @@ async fn drive(ctx: Arc<Ctx>, id: &str, sc: Scope, d: Drive) -> Reply {
             })
         }
     }
+}
+
+/// `PUT /v1/sessions/{id}/read {"seq"}`: the device has read up to that
+/// record seq (D53); a mark only goes forward.
+async fn mark_read(ctx: Arc<Ctx>, id: &str, body: &[u8]) -> Reply {
+    let o = match object(body) {
+        Ok(o) => o,
+        Err(e) => return Reply::Json(e),
+    };
+    let Some(seq) = o.get("seq").and_then(Value::as_i64).filter(|n| *n >= 0) else {
+        return Reply::Json(bad("seq is a non-negative integer: a message's record seq"));
+    };
+    let (f, sid) = (ctx.mark_read.clone(), id.to_string());
+    match blocking(move || f(&sid, seq)).await.flatten() {
+        Some(kept) => Reply::Json(Response::ok(json!({"read_seq": kept}))),
+        None => Reply::Json(Response::error(
+            500,
+            "internal",
+            "the machine couldn't keep it",
+        )),
+    }
+}
+
+/// `GET /v1/sessions/{id}/diff?scope=turn|session` (D52): read from the
+/// store and the snapshots, held or closed, after checking the grant
+/// again.
+async fn diff(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
+    let Some(scope) = super::changes::Scope::parse(req.param("scope")) else {
+        return Reply::Json(bad("scope is turn or session"));
+    };
+    let Some(grants) = (ctx.recheck)() else {
+        return not_found();
+    };
+    match scope_of(&grants, id) {
+        Some(Scope::Control) => {}
+        Some(Scope::Watch) => return forbidden(),
+        None => return not_found(),
+    }
+    let held_dir = ctx
+        .owners
+        .held(id)
+        .and_then(|h| h.info["directory"].as_str().map(str::to_string));
+    let (c, sid) = (ctx.clone(), id.to_string());
+    let got = blocking(move || -> Option<anyhow::Result<Value>> {
+        let db = sessions(&c)?;
+        let stored = db.get(&sid).ok().flatten();
+        let dir = held_dir.or_else(|| stored.as_ref().map(|i| i.directory.clone()))?;
+        let entries = db.entries(&sid).unwrap_or_default();
+        let root = crate::config::project_root(std::path::Path::new(&dir));
+        let Some(snaps) = crate::snapshot::Snapshots::new(&root, &c.snapshots) else {
+            return Some(Ok(
+                json!({"scope": "turn", "files": [], "diff": "", "truncated": false}),
+            ));
+        };
+        Some(super::changes::answer(&entries, scope, &snaps, &root))
+    })
+    .await
+    .flatten();
+    match got {
+        Some(Ok(v)) => Reply::Json(Response::ok(v)),
+        Some(Err(_)) => Reply::Json(Response::error(
+            500,
+            "internal",
+            "the machine couldn't read the session's snapshots",
+        )),
+        None => not_found(),
+    }
+}
+
+fn scope_of(grants: &[Grant], id: &str) -> Option<Scope> {
+    scope(grants, id)
 }
 
 /// An upload id as the gateway makes them: `att_` and 32 hex digits.
@@ -684,10 +782,14 @@ fn stored_info(i: &crate::store::Info) -> Value {
 async fn list(ctx: Arc<Ctx>) -> Response {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let f = ctx.read_marks.clone();
+    let marks = blocking(move || f()).await.unwrap_or_default();
     for (id, h) in ctx.owners.all_held() {
         if let Some(sc) = scope(&ctx.grants, &id) {
             seen.insert(id.clone());
-            out.push(item(&id, &h.info, h.busy, &h.kind, sc));
+            let mut v = item(&id, &h.info, h.busy, &h.kind, sc);
+            v["last_seq"] = h.info["history_seq"].as_i64().filter(|n| *n > 0).into();
+            out.push(v);
         }
     }
     let c = ctx.clone();
@@ -713,20 +815,30 @@ async fn list(ctx: Arc<Ctx>) -> Response {
             .iter()
             .filter_map(|i| {
                 let sc = scope(&c.grants, &i.id)?;
-                Some(item(&i.id, &stored_info(i), false, "closed", sc))
+                let mut v = item(&i.id, &stored_info(i), false, "closed", sc);
+                v["last_seq"] = db.last_seq(&i.id).ok().filter(|n| *n > 0).into();
+                Some(v)
             })
             .collect::<Vec<_>>()
     })
     .await
     .unwrap_or_default();
     out.extend(closed);
+    for v in &mut out {
+        let id = v["id"].as_str().unwrap_or("").to_string();
+        v["read_seq"] = marks.get(&id).map_or(Value::Null, |n| json!(n));
+    }
     Response::ok(Value::Array(out))
 }
 
 /// `GET /v1/sessions/{id}`: a snapshot (S12, S18, S20, S23). Its messages
 /// are the store's up to the history the owner's cursor covers; the
 /// running turn's events all come after `events_seq`.
-async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope) -> Reply {
+async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope, req: &Request) -> Reply {
+    let meta = match super::light::wants_meta(req) {
+        Ok(m) => m,
+        Err(e) => return Reply::Json(e),
+    };
     if let Some(h) = ctx.owners.held(id) {
         let snap = match ctx.owners.snapshot(id).await {
             Ok(s) => s,
@@ -741,7 +853,9 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope) -> Reply {
         let upto = snap["history_seq"].as_i64().unwrap_or(0);
         let (c, sid) = (ctx.clone(), id.to_string());
         let (messages, seqs) = blocking(move || {
-            sessions(&c).map_or((vec![], vec![]), |db| stored_messages(&db, &sid, upto))
+            sessions(&c).map_or((vec![], vec![]), |db| {
+                super::light::stored(&db, &sid, upto, meta)
+            })
         })
         .await
         .unwrap_or_default();
@@ -756,6 +870,7 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope) -> Reply {
         v["effort"] = info["effort"].clone();
         v["epoch"] = snap["epoch"].clone();
         v["events_seq"] = snap["events_seq"].clone();
+        v["last_seq"] = Some(upto).filter(|n| *n > 0).into();
         v["turn"] = snap["turn"].clone();
         v["messages"] = json!(messages);
         v["seqs"] = json!(seqs);
@@ -765,16 +880,22 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope) -> Reply {
     let found = blocking(move || {
         let db = sessions(&c)?;
         let info = db.get(&sid).ok().flatten()?;
-        Some((info.clone(), stored_messages(&db, &sid, i64::MAX)))
+        let last = db.last_seq(&sid).unwrap_or(0);
+        Some((
+            info.clone(),
+            super::light::stored(&db, &sid, i64::MAX, meta),
+            last,
+        ))
     })
     .await
     .flatten();
-    let Some((info, (messages, seqs))) = found else {
+    let Some((info, (messages, seqs), last)) = found else {
         return not_found();
     };
     let mut v = item(id, &stored_info(&info), false, "closed", sc);
     v["epoch"] = json!(CLOSED_EPOCH);
     v["events_seq"] = json!(0);
+    v["last_seq"] = Some(last).filter(|n| *n > 0).into();
     v["turn"] = Value::Null;
     v["messages"] = json!(messages);
     v["seqs"] = json!(seqs);
@@ -797,6 +918,10 @@ async fn messages(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
                 .ok_or(()),
         }
     };
+    let meta = match super::light::wants_meta(req) {
+        Ok(m) => m,
+        Err(e) => return Reply::Json(e),
+    };
     let (Ok(limit), Ok(before)) = (num("limit"), num("before")) else {
         return Reply::Json(Response::error(
             400,
@@ -816,7 +941,7 @@ async fn messages(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
         if !held && db.get(&sid).ok().flatten().is_none() {
             return None;
         }
-        let (m, s) = stored_messages(&db, &sid, upto);
+        let (m, s) = super::light::stored(&db, &sid, upto, meta);
         let keep: Vec<usize> = (0..m.len())
             .filter(|i| before.is_none_or(|b| s[*i].is_some_and(|x| x < b)))
             .collect();
@@ -839,6 +964,48 @@ async fn messages(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
             json!({"messages": [], "seqs": [], "more": false}),
         )),
         None => not_found(),
+    }
+}
+
+/// `GET /v1/sessions/{id}/media/{seq}/{part}[/{n}]`: one media item of
+/// the session's stored history, as its bytes (D61). Any grant may read
+/// it; a reference to nothing, or to a part that isn't media, is 404.
+async fn media(ctx: Arc<Ctx>, id: &str, r: &[&str]) -> Reply {
+    use super::light::Fetched;
+    if super::light::parse_ref(r).is_none() {
+        return not_found();
+    }
+    // A place to hold the bytes in, before they're read.
+    let Some(place) = super::light::place().await else {
+        return Reply::Json(Response::error(
+            503,
+            "unavailable",
+            "the gateway is stopping",
+        ));
+    };
+    let (c, sid) = (ctx.clone(), id.to_string());
+    let r: Vec<String> = r.iter().map(|s| s.to_string()).collect();
+    let got = blocking(move || {
+        let db = sessions(&c)?;
+        let r: Vec<&str> = r.iter().map(String::as_str).collect();
+        Some(super::light::fetch(&db, &sid, &r))
+    })
+    .await
+    .flatten();
+    match got {
+        Some(Fetched::Found(t, bytes)) => {
+            Reply::Media(super::light::Sending::new(t, bytes, place))
+        }
+        Some(Fetched::TooLarge) => Reply::Json(Response::error(
+            413,
+            "too_large",
+            "this item is over the most the machine sends",
+        )),
+        _ => Reply::Json(Response::error(
+            404,
+            "not_found",
+            "no such media: the reference names nothing in this session's history, or a part that isn't media",
+        )),
     }
 }
 
@@ -884,6 +1051,9 @@ mod tests {
         tmp: &tempfile::TempDir,
     ) -> Arc<Ctx> {
         Arc::new(Ctx {
+            snapshots: tmp.path().join("snapshot"),
+            mark_read: Arc::new(|_, s| Some(s)),
+            read_marks: Arc::new(Default::default),
             uploads: Arc::new(
                 Uploads::open(&tmp.path().join(uploads::DIR), Default::default()).unwrap(),
             ),
@@ -919,7 +1089,7 @@ mod tests {
     async fn status(r: Reply) -> (u16, Value) {
         match r {
             Reply::Json(r) => (r.status, r.body),
-            Reply::Stream(_) => panic!("a stream"),
+            Reply::Stream(_) | Reply::Media(_) => panic!("not JSON"),
         }
     }
 

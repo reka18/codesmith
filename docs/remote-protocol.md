@@ -64,7 +64,28 @@ then both sides finish the stream. The connection is the authentication:
 - a request must arrive within 10 seconds of the stream opening (30 on
   `codesmith/remote/1`, and 120 for a photo's upload).
 
-Responses are `application/json` with a `Content-Length`.
+Responses are `application/json` with a `Content-Length`, except an event
+stream ([Events](#events)) and a media item's bytes ([Light
+loading](#light-loading)).
+
+**An answer before the body.** The machine can refuse a request from its
+head alone, before reading its body: 413 `too_large` from its
+`Content-Length`, 429 `too_many_uploads` from the device's quota, 400 for
+a bad head. It doesn't read the rest of the body, nor read and discard
+it. It sends the whole answer, finishes its side of the stream, waits
+until the device has acknowledged the answer, and then stops the request
+stream: QUIC `STOP_SENDING` with application error code 0. It never
+resets the answer's side. So:
+
+- a client that writes the body while it reads gets the whole answer, then
+  its write fails with "stopped, code 0";
+- a client that writes the whole body before reading may find its write
+  blocked (the machine gives no more flow-control credit for a body it
+  won't read) until the `STOP_SENDING` comes, then failing with code 0.
+  The answer is already there to read.
+
+Either way, when writing the body fails because the stream was stopped,
+read the answer and act on its status: it's complete, never cut short.
 
 ## Errors
 
@@ -81,10 +102,12 @@ Every error body is:
 | `forbidden_scope` | 403 | A control route on a session the device may only watch. |
 | `pairing_refused` | 403 | The terminal refused the pairing, or didn't answer in time. |
 | `code_expired` | 410 | The pairing code is wrong, already used, or expired. |
-| `too_large` | 413 | The request is too large, or a photo is over its size or dimensions. |
+| `too_large` | 413 | The request is too large, or a photo is over its size or dimensions, or a media item is over the most the machine sends (20 MiB). |
 | `unsupported_type` | 415 | A photo that isn't a JPEG or PNG, or that doesn't decode as one. |
 | `rate_limited` | 429 | Too many bad claims from this device key. |
 | `too_many_uploads` | 429 | The device has as many photos waiting, or uploading, as it may. |
+| `no_snapshots` | 409 | An undo or redo in a project whose file snapshots are off. |
+| `unsupported` | 409 | The process holding the session can't do this (an editor's session can't be undone from a device). |
 | `busy` | 409 | A turn is running in the session (or still stopping). |
 | `closed` | 409 | No process holds the session, so nothing can run it. Open it on the machine first. |
 | `unavailable` | 503 | The process holding the session couldn't take the request: nothing was done. On a control route this is definite (see [Control](#control)). |
@@ -218,6 +241,7 @@ answers 404 `not_found` on every route, and the lists leave it out.
 | `GET /v1/events` | The events of every session the device has grants for. |
 | `GET /v1/sessions/{id}/config` | Its agent, model and effort, and the choices. |
 | `GET /v1/sessions/{id}/commands` | The slash commands a device may run in it. |
+| `GET /v1/sessions/{id}/media/{ref}` | One image or file of its history, as its bytes ([Light loading](#light-loading)). |
 
 The routes that drive a session are in [Control](#control). A device that
 may only watch the session gets 403 `forbidden_scope` on every one of them.
@@ -226,7 +250,7 @@ may only watch the session gets 403 `forbidden_scope` on every one of them.
 
 ```json
 {"id": "<node id>", "name": "Rays-Mac-mini", "version": "0.8.0", "protocol": 1,
- "features": ["watch", "control", "session_reply", "attachments"]}
+ "features": ["watch", "control", "session_reply", "attachments", "undo", "diff", "jobs", "read_state", "media_meta"]}
 ```
 
 `features` lists what this machine supports; a client hides what isn't
@@ -238,6 +262,11 @@ listed:
 | `control` | Aborting, answering permission requests and questions, and changing the agent, model and effort ([Control](#control)). |
 | `session_reply` | Sending messages and slash commands. |
 | `attachments` | Sending photos with a message ([Sending photos](#sending-photos)). |
+| `undo` | Undoing and redoing the latest turn ([Undo and redo](#undo-and-redo)). |
+| `diff` | The changes a session's turns made ([Changes](#changes)). |
+| `jobs` | The session's running commands and their output ([Running commands](#running-commands)). |
+| `read_state` | What the device has read, kept on the machine ([Read state](#read-state)). |
+| `media_meta` | `?media=meta` on the snapshot and messages routes, and the media route ([Light loading](#light-loading)). |
 
 Later ones include `terminal` and `push`.
 
@@ -258,7 +287,11 @@ sessions it holds with the gateway itself.
 ```
 
 `owner` is `tui`, `serve`, `acp` or `closed`. `busy` is a JSON boolean:
-whether a turn is running. With a grant for every session (`*`), the list
+whether a turn is running. `last_seq` is the seq of the newest record in
+the session's stored history (`null` with none: it rises with each
+message, each turn's start and end, an undo) and `read_seq` the newest one
+this device marked read (`null` before it marked any): see
+[Read state](#read-state). With a grant for every session (`*`), the list
 has the held sessions and the 200 most recently changed closed ones.
 
 `GET /v1/sessions/{id}` adds:
@@ -268,9 +301,10 @@ has the held sessions and the 200 most recently changed closed ones.
 | `epoch` | Random per process holding the session; `closed` for a closed one. |
 | `events_seq` | The last event seq whose effect is in this snapshot. 0 before any event. |
 | `turn` | `null` while idle; `{id, start_seq}` while a turn runs. |
-| `messages` | The stored history, in serve's record format: a role, then parts with a type and data (text as a string or `{text}`; `tool_call {id, name, input}`; `tool_result {id, name, content, is_error}`). A user's message with text also has `text`: the prompt exactly as typed, as its `user_message` had it. Show that rather than its text parts. Messages stored before CodeSmith kept the typed prompt have their stored text there instead. A prompt and tool results never share a message: a step's tool results come in a user message of their own, with no `text`. |
+| `messages` | The stored history, in serve's record format: a role, then parts with a type and data (text as a string or `{text}`; `tool_call {id, name, input}`; `tool_result {id, name, content, is_error}`). A user's message with text or media also has `text`: the prompt exactly as typed, as its `user_message` had it, and `""` for photos sent without text. Show that rather than its text parts. Messages stored before CodeSmith kept the typed prompt have their stored text there instead. A prompt and tool results never share a message: a step's tool results come in a user message of their own, with no `text`. |
 | `seqs` | Each message's record seq (`null` for a summary checkpoint). |
 | `effort` | The reasoning effort, when one was set. |
+| `last_seq` | As in the list: the newest stored record's seq, `null` with none. |
 
 While a turn runs, `messages` has the finished turns only, and
 `events_seq` is the seq just before the turn's `turn_start`: the running
@@ -286,6 +320,59 @@ only with `partial` there.
 `limit` messages (50 by default, at most 500) whose record seq is below
 `before`, oldest first: `{"messages": [...], "seqs": [...], "more": true}`.
 `more` says whether older ones remain.
+
+### Light loading
+
+A snapshot carries every image of the history as base64: photos from a
+phone, images pasted at the terminal, a tool's images (`read` on a
+screenshot, say). With `?media=meta` on `GET /v1/sessions/{id}` or `GET
+/v1/sessions/{id}/messages` (with the other parameters, in any order),
+each of them comes without its data instead, and the app fetches the ones
+it shows. Without `media` nothing changes; any other value is 400
+`bad_request`.
+
+A media part's `data`, and each item of a `tool_result`'s `media` (and a
+hosted tool's `result.media`), is then:
+
+```json
+{"type": "image/jpeg", "name": "IMG_0042.jpg", "bytes": 1803344,
+ "width": 4032, "height": 3024, "ref": "41/1"}
+```
+
+| Field | |
+|---|---|
+| `type` | Its media type, as stored: `image/png`, `image/jpeg`, `application/pdf`, … Always there. |
+| `name` | Its file name, when it has one. |
+| `bytes` | Its size, when the machine has its bytes. |
+| `width`, `height` | An image's size in pixels, read from its header, when the header shows it. |
+| `ref` | Where the history has it, to fetch it with. |
+| `url` | Instead of `ref`, for media the provider fetches from a URL itself. The machine never fetches it. |
+
+`ref` is `<seq>/<part>`: the message's record seq (as `seqs` has it) and
+the part's index in `parts`. An item of a tool's result is
+`<seq>/<part>/<n>`, its index in that part's `media`. A message's record
+seq never changes, so a `ref` is good for as long as the message is in
+the history: an undo that hides the message makes it 404. A message whose
+seq is `null` (a summary checkpoint) has no `ref`s. An image whose stored
+bytes are gone is the note a full snapshot has in its place (`[media
+unavailable: …]`), there too.
+
+```
+GET /v1/sessions/{id}/media/{ref}
+```
+
+answers 200 with the item's bytes: `content-type` its type (a stored type
+that isn't a plain `type/subtype` is sent as `application/octet-stream`),
+`content-length`, `x-content-type-options: nosniff` and `cache-control:
+private`. Any grant on the session is enough to fetch. A session the
+device has no grant for is 404, as everywhere. So is a `ref` that names no message
+in this session's history, a part past the message's, a part that isn't
+media (text, a tool call, a tool's result without `/<n>`), an item past
+the result's, media fetched from a URL, and anything but plain decimal
+numbers (`01` and `+1` aren't `1`). An item over 20 MiB is 413
+`too_large`. The machine sends four items at once at most; more wait their
+turn. One that takes longer than 120 seconds to send has its stream
+reset, so a cut body is never taken for a whole one.
 
 ## Events
 
@@ -461,6 +548,13 @@ content: the prompt sent, the reply given, the abort, the change.
 | `POST /v1/sessions/{id}/permissions/{pid}` | Answer a permission request. |
 | `POST /v1/sessions/{id}/questions/{qid}` | Answer a question. |
 | `PUT /v1/sessions/{id}/config` | Change the agent, model or effort. |
+| `POST /v1/sessions/{id}/undo` | Undo the latest turn: its file changes and its messages. |
+| `POST /v1/sessions/{id}/redo` | Redo the latest undo. |
+| `GET /v1/sessions/{id}/diff` | The changes the latest turn, or every turn, made. |
+| `GET /v1/sessions/{id}/jobs` | The session's running commands. |
+| `GET /v1/sessions/{id}/jobs/{jid}/output` | A command's output, a page at a time. |
+| `POST /v1/sessions/{id}/jobs/{jid}/cancel` | Stop one. |
+| `POST /v1/sessions/{id}/background` | Move the running turn's commands to the background. |
 
 ### Sending a message
 
@@ -471,7 +565,7 @@ POST /v1/sessions/{id}/messages
 
 | Field | |
 |---|---|
-| `text` | Required, not blank, at most 64 KiB (the body limit). |
+| `text` | Required, not blank, at most 64 KiB (the body limit), unless `attachments` has a photo: then it may be left out, empty or blank, and goes as `""`. |
 | `client_id` | Optional, 1 to 64 of `A-Z a-z 0-9 - _ .`: echoed in the turn's `user_message`, so the app can match its own prompt. |
 | `attachments` | Optional: up to 3 photos uploaded first, as `[{"id": "att_…"}]` ([Sending photos](#sending-photos)). |
 
@@ -480,7 +574,7 @@ The answer comes at once, before the model is asked anything:
 | Status | |
 |---|---|
 | 202 | `{"turn": "trn_9c0e5f7a1b2c3d4e_7"}`: the turn started. Its events follow on the session's stream, starting with `turn_start` (`origin: {"kind": "device", "name": "<the device's name>"}`) and `user_message` (the text exactly as sent). |
-| 400 `bad_request` | No text, a blank one, a bad `client_id`, or `attachments` that aren't a list of up to 3 different ids, or sent with a command that takes no images. |
+| 400 `bad_request` | No text and no photos, a blank text without photos, a `text` that isn't a string, a bad `client_id`, or `attachments` that aren't a list of up to 3 different ids, or sent with a command that takes no images. |
 | 404 `not_found` | An attachment id that isn't this device's upload in this session (or it expired, or was sent already). |
 | 409 `busy` | A turn is running, or the last one is still stopping, or a photo is going with another message right now. Nothing is queued: send it again when `session_status {busy: false}` comes. |
 | 409 `closed` | No process holds the session. |
@@ -539,8 +633,10 @@ and `\` are removed and it's cut to 128 characters; without one it's
 | 429 `too_many_uploads` | The device already has 10 photos waiting (or 50 MiB of them), or 3 uploading at once, or the machine has 256 MiB waiting from all devices. Send or delete some first. |
 
 A 413 or 429 can come before the body has been sent: the machine doesn't
-read a body it won't keep. A client reads the answer even when writing
-the body fails.
+read a body it won't keep. It answers, then stops the request stream
+with `STOP_SENDING` code 0, never resetting the answer: see [An answer
+before the body](#requests). A client reads the answer when writing the
+body fails.
 
 **What the machine keeps.** It decodes the whole image before it answers,
 and keeps a cleaned copy: its EXIF (with any location), XMP, comments and
@@ -566,8 +662,21 @@ POST /v1/sessions/{id}/messages
 {"text": "what's wrong with this screen?", "attachments": [{"id": "att_…"}]}
 ```
 
-`text` is still required. The photos go after the text, in the order
-given. A slash command takes them when its prompt does (a custom command,
+The photos go after the text, in the order given. `text` may be left out
+when there are photos:
+
+```
+POST /v1/sessions/{id}/messages
+{"attachments": [{"id": "att_…"}]}
+```
+
+Nothing is made up for it: the `user_message` has `"text": ""`, the
+stored message has the photos and no text part, the snapshot's message
+has `"text": ""`, and the terminal shows `📱 From <device name>` with the
+photos under it. The session's title waits for a message with text. A
+provider that refuses a message without text would get the least it needs
+when the request is made, never in the history; none of CodeSmith's do
+today. A slash command is text, so it still needs its `/name`. A slash command takes them when its prompt does (a custom command,
 an MCP prompt); `/compact` and the native commands take none, so a
 message naming one with photos is 400. Each id must be this device's, in
 this session, and not expired or sent (404 otherwise).
@@ -587,7 +696,8 @@ The turn's `user_message` lists them, without their data:
 
 The stored history, in a snapshot, has the images as the model was sent
 them (`media` parts with their base64), as it has for images pasted at
-the terminal.
+the terminal. With `?media=meta` it has each one's description and `ref`
+instead ([Light loading](#light-loading)).
 
 ### Aborting
 
@@ -696,8 +806,129 @@ are 409 `busy`, so the next message to run, after `session_status
 {busy: false}`, runs with the new selection.) A second change while one
 is pending replaces it, applied on top of the pending values.
 
+### Undo and redo
+
+```
+POST /v1/sessions/{id}/undo
+POST /v1/sessions/{id}/redo
+```
+
+As `/undo` and `/redo` at the terminal: an undo restores the files the
+session's latest visible turn changed (from its file snapshots) and hides
+its messages; a redo puts back the latest undo, if nothing came since.
+The session must be idle.
+
+| Status | |
+|---|---|
+| 200 | `{"done": true, "files": ["src/a.rs"]}`: the paths restored. `{"done": false, "files": []}`: nothing to undo or redo. |
+| 409 `busy` | A turn is running. |
+| 409 `no_snapshots` | The project keeps no file snapshots (`"snapshots": false`). |
+| 409 `unsupported` | An editor (ACP) holds the session: its history is the editor's, so undo there. |
+
+A `done` undo or redo sends `reset {"reason": "history"}` as a numbered
+event: reload the session. The terminal says `📱 <device> undid the latest
+turn`. It's in the audit log as `undo` or `redo`.
+
+### Changes
+
+```
+GET /v1/sessions/{id}/diff?scope=turn
+```
+
+What the session's turns changed in its files, from their snapshots:
+`scope=turn` (the default) is the latest visible turn, from its start to
+its end; `scope=session` is every visible turn, from the first one's
+start to the last one's end. Undone turns don't count. Changes made
+outside a turn (by you, at the machine) after the last one ended aren't
+in it. It's read from the session store and the snapshots, so it works
+for a closed session too.
+
+```json
+{"scope": "turn", "files": [{"path": "src/a.rs", "status": "modified"}],
+ "diff": "diff --git a/src/a.rs b/src/a.rs\n…", "truncated": false}
+```
+
+`status` is `added`, `modified` or `deleted`. `diff` is one unified diff
+of all the files, at most 1 MiB; a longer one is cut at a line and has
+`"truncated": true`. A file the secret-file guards cover (`.env`, keys)
+is listed, with `"withheld": true`, and never in `diff`. With no turn
+that changed anything, `files` is empty and `diff` is `""`. 400
+`bad_request` for another `scope`.
+
+### Running commands
+
+The commands the agent runs in a session: the running turn's own
+(`"background": false`), and the ones it left running in the
+background. These are answered by the process holding the session, from
+what it runs; a closed session has none (409 `closed`).
+
+```
+GET /v1/sessions/{id}/jobs
+```
+
+```json
+[{"id": "job_1", "command": "npm test", "background": true, "running": true, "pid": 4242}]
+```
+
+A background command that ended stays listed, `"running": false` with
+`exit` (its exit code, or `null` when it was stopped or killed), until the
+session's next turn takes its result.
+
+```
+GET /v1/sessions/{id}/jobs/{jid}/output?offset=0
+```
+
+```json
+{"output": "…", "offset": 0, "next": 65536, "more": true, "running": true}
+```
+
+Up to 64 KiB of the command's output from byte `offset` (cut back to a
+whole UTF-8 character), read from the file it writes to. `next` is the
+offset to ask for next; `more` says the file has more past it now. Only a
+background command has output to read: a foreground one is 404, its
+output comes as `tool_output` events. 404 for an id that isn't this
+session's.
+
+```
+POST /v1/sessions/{id}/jobs/{jid}/cancel
+```
+
+`{"cancelled": true}` when it was running and is being stopped, `false`
+when it had ended. It's audited as `job_cancelled`.
+
+```
+POST /v1/sessions/{id}/background
+```
+
+The running turn's foreground commands move to the background, as the
+terminal's background key does: `{"backgrounded": [{"id": "…", "command": "…"}]}`
+(empty when none ran). The model is told, and goes on. Audited as
+`backgrounded`.
+
+### Read state
+
+What a device has read is kept on the machine, so it's the same after the
+app is reinstalled or the phone reconnects, and each device has its own.
+
+```
+PUT /v1/sessions/{id}/read
+{"seq": 41}
+```
+
+`seq` is a `last_seq` the device was given, in the list or a snapshot,
+for the history it showed: everything stored up to it is read. It only
+goes forward: a lower `seq` than the one kept changes nothing. 200 `{"read_seq": 41}`,
+the one kept. 400 for a `seq` that isn't a non-negative integer. A
+`watch` grant may set it too (it's the device's, not the session's), and
+it isn't in the audit log.
+
+`GET /v1/sessions` gives each session's `read_seq` beside its `last_seq`:
+something happened since the device last read it when `last_seq` is
+above `read_seq` (or `read_seq` is `null`). Revoking the device deletes its read state.
+
 ### Never offered
 
+Nothing is queued: a message sent while a turn runs is 409 `busy`.
 These stay at the machine: shell commands outside a turn, forking,
 deleting or archiving a session, its environment, and editing saved
 permission rules. There are no routes for them.

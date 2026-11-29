@@ -6,11 +6,16 @@ use codesmith_ai::{Message, Part, Reasoning, Role};
 use serde_json::Value;
 
 /// A message as a snapshot gives it: serve's record format, and for a
-/// user's message with text also `text`, the prompt as typed (`typed`, when
-/// it was kept), else its stored text. Tool results have none.
+/// user's message with text or media also `text`, the prompt as typed
+/// (`typed`, when it was kept), else its stored text: `""` for photos sent
+/// without any. Tool results have none.
 pub fn message_json(m: &Message, typed: Option<&str>) -> Value {
     let mut v = serde_json::to_value(m).unwrap_or_default();
-    let has_text = m.parts.iter().any(|p| matches!(p, Part::Text(_)));
+    // A rebuilt turn's photos-only prompt has no parts at all.
+    let has_text = m.parts.is_empty()
+        || m.parts
+            .iter()
+            .any(|p| matches!(p, Part::Text(_) | Part::Media(_)));
     if m.role == Role::User && (typed.is_some() || has_text) {
         v["text"] = typed
             .map_or_else(|| crate::store::stored_text(m), str::to_string)
@@ -55,7 +60,15 @@ impl Rebuild {
         }
         let s = |k: &str| ev[k].as_str().unwrap_or("").to_string();
         match ev["type"].as_str().unwrap_or("") {
-            "user_message" => self.messages.push(Message::user(s("text"))),
+            // Photos sent without text: a message with no parts, never
+            // an empty text one.
+            "user_message" => self.messages.push(match s("text") {
+                t if t.is_empty() => Message {
+                    role: Role::User,
+                    parts: vec![],
+                },
+                t => Message::user(t),
+            }),
             "text" => {
                 let m = self.assistant();
                 match m.parts.last_mut() {
@@ -94,6 +107,7 @@ impl Rebuild {
                 match self.messages.last_mut() {
                     Some(m)
                         if m.role == Role::User
+                            && !m.parts.is_empty()
                             && m.parts.iter().all(|p| matches!(p, Part::ToolResult { .. })) =>
                     {
                         m.parts.push(part)
@@ -113,6 +127,37 @@ impl Rebuild {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // Photos sent without text rebuild as a prompt with no parts, shown
+    // with an empty `text`: never an invented or empty text part, and a
+    // tool's result never joins it.
+    #[test]
+    fn a_photos_only_prompt_has_no_text_part() {
+        let mut r = Rebuild::default();
+        for ev in [
+            json!({"type": "turn_start"}),
+            json!({"type": "user_message", "text": "", "attachments": [{"id": "att_x"}]}),
+            json!({"type": "tool_end", "id": "c1", "name": "shell", "output": "a", "error": false}),
+        ] {
+            r.apply(&ev);
+        }
+        let v = messages_json(r.messages());
+        assert_eq!(v[0]["parts"], json!([]));
+        assert_eq!(v[0]["text"], "");
+        assert_eq!(v[1]["parts"][0]["type"], "tool_result");
+        assert!(v[1].get("text").is_none(), "tool results have no text");
+        // A stored photo-only message: its media, and an empty text.
+        let m = Message {
+            role: Role::User,
+            parts: vec![Part::Media(codesmith_ai::Media::base64(
+                "image/png",
+                "AA==",
+            ))],
+        };
+        let v = message_json(&m, None);
+        assert_eq!(v["text"], "");
+        assert_eq!(v["parts"].as_array().unwrap().len(), 1);
+    }
 
     #[test]
     fn a_turn_in_serves_message_format() {
