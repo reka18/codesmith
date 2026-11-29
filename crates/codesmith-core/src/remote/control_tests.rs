@@ -57,7 +57,7 @@ struct Owner {
     turns: Mutex<Option<mpsc::UnboundedSender<(String, String, Device)>>>,
     config: Mutex<Value>,
     /// Hold the next command until this says go.
-    gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
 impl Owner {
@@ -100,9 +100,17 @@ impl Controller for Owner {
         deadline: std::time::Instant,
     ) -> Controlled {
         if let Some(gate) = self.gate.lock().unwrap().take() {
-            // Held up, as a busy UI loop would be, then acting as owners
-            // do: refused if it's past the deadline by then.
-            let _ = gate.recv();
+            // Held up, as a busy UI loop would be (without blocking a
+            // runtime thread), then checked as owners check it: refused
+            // when it's past the deadline by then.
+            return Box::pin(async move {
+                let _ = gate.await;
+                if std::time::Instant::now() >= deadline {
+                    Err(Refusal::late())
+                } else {
+                    Err(Refusal::new(500, "internal", "a gated test command"))
+                }
+            });
         }
         if std::time::Instant::now() >= deadline {
             return Box::pin(async { Err(Refusal::late()) });
@@ -813,7 +821,7 @@ async fn a_command_taken_after_its_deadline_never_runs() {
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
     let (owner, mut turns) = Owner::new(&[&tap]);
-    let (go, gate) = std::sync::mpsc::channel();
+    let (go, gate) = tokio::sync::oneshot::channel();
     *owner.gate.lock().unwrap() = Some(gate);
     w.hub.set_controller(owner.clone());
     let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
@@ -849,7 +857,7 @@ async fn an_owner_that_goes_quiet_leaves_the_outcome_unknown() {
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
     let (owner, _turns) = Owner::new(&[&tap]);
-    let (go, gate) = std::sync::mpsc::channel();
+    let (go, gate) = tokio::sync::oneshot::channel();
     *owner.gate.lock().unwrap() = Some(gate);
     w.hub.set_controller(owner.clone());
     let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
@@ -859,7 +867,7 @@ async fn an_owner_that_goes_quiet_leaves_the_outcome_unknown() {
         .as_str()
         .unwrap()
         .contains("client_id"));
-    go.send(()).unwrap();
+    let _ = go.send(());
     w.stop().await;
 }
 
