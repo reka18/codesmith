@@ -287,6 +287,8 @@ all groups. The input field's ember is unchanged. Design:
 
 Planned: in-app text selection with copy, clicking to expand, hover
 highlights and wheel scrolling, with `tui.mouse: false` to turn it off.
+Every key stays. Design, proposed and awaiting approval:
+[`docs/design/mouse.md`](docs/design/mouse.md).
 
 - **Why:** you should be able to click things and still select text.
   Drawing the selection inside CodeSmith fixes the problem that ruled the
