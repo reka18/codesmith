@@ -383,6 +383,7 @@ pub async fn run(ctx: &ToolContext, input: &Value, check: &Check) -> Result<Valu
                     &ctx.cwd,
                     &crate::worktree::Create {
                         name: Some(name.clone()),
+                        sandbox: crate::worktree::StartSandbox::from_config(&ctx.config),
                         ..Default::default()
                     },
                 )
