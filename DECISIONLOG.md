@@ -746,11 +746,25 @@ When answers to a phone are compressed, one compression unit holds one
 event, or what one event would carry (one call's output), never a whole
 stream or an answer that mixes sources. So an event stream is compressed
 event by event, and the snapshot, `/messages`, the session list and the
-diff aren't compressed at all for now.
+diff aren't compressed at all for now. Listed in `features` as
+`compression`.
 
-Nothing is built yet. The wire format is proposed in
-[`docs/design/remote-low-data.md`](docs/design/remote-low-data.md#compression)
-and waits for the app team's review. Requirements L19 and L20.
+As built, with the app team's agreement on each choice:
+
+- **An event stream is frames,** not SSE, when the device asks for
+  `application/x-codesmith-events-1`: a flags byte, a 3-byte length and
+  the event's JSON as one zstd frame of its own. Nothing carries from one
+  event to the next.
+- **A fixed 8 KiB dictionary** of the protocol's own keys and shapes,
+  trained on made-up events, is in the repository with its hash in the
+  protocol. Without it an event under about 1 KiB doesn't compress. A
+  new dictionary is a new media type.
+- **`Accept-Encoding`** (zstd or gzip) is honoured only on the tool
+  output and jobs output routes.
+
+Design: [`docs/design/remote-low-data.md`](docs/design/remote-low-data.md#compression).
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#compression).
+Requirements L19–L23.
 
 - **Why:** one compressed stream mixes what a session shows with text
   someone else may have written (a web page, a file in a repository), and

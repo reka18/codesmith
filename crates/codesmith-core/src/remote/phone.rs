@@ -91,8 +91,18 @@ impl Raw {
 
 /// `GET path`, its body kept as bytes (a media item's, say).
 pub async fn fetch(conn: &Connection, path: &str) -> anyhow::Result<Raw> {
+    fetch_with(conn, path, &[]).await
+}
+
+/// [`fetch`] with request headers (an `Accept-Encoding`, say): the body
+/// as it was sent, coded or not.
+pub async fn fetch_with(
+    conn: &Connection,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> anyhow::Result<Raw> {
     let (mut send, mut recv) = conn.open_bi().await?;
-    send.write_all(&http::request_bytes("GET", path, &[], b""))
+    send.write_all(&http::request_bytes("GET", path, headers, b""))
         .await?;
     send.finish()?;
     let bytes = recv.read_to_end(64 << 20).await?;
@@ -157,6 +167,14 @@ pub struct Events {
     recv: iroh::endpoint::RecvStream,
     _send: iroh::endpoint::SendStream,
     buf: Vec<u8>,
+    /// For a framed stream (D64): what reads its frames.
+    frames: Option<super::frames::Decoder>,
+    /// Why a framed stream was given up, when a frame was refused.
+    pub refused: Option<super::frames::FrameError>,
+    /// The response's `content-type`.
+    pub content_type: String,
+    /// The bytes of the stream's body read so far.
+    pub received: usize,
     /// The response's status.
     pub status: u16,
     /// The body of a response that isn't a stream.
@@ -169,10 +187,33 @@ pub async fn events(
     path: &str,
     last_event_id: Option<&str>,
 ) -> anyhow::Result<Events> {
+    events_with(conn, path, last_event_id, &[]).await
+}
+
+/// [`events`], asking for a framed stream (D64): what comes back is
+/// frames when the machine has them, SSE when it doesn't, and read the
+/// same either way.
+pub async fn frames(
+    conn: &Connection,
+    path: &str,
+    last_event_id: Option<&str>,
+) -> anyhow::Result<Events> {
+    let accept = [("accept", super::frames::MEDIA_TYPE)];
+    events_with(conn, path, last_event_id, &accept).await
+}
+
+/// [`events`] with more request headers.
+pub async fn events_with(
+    conn: &Connection,
+    path: &str,
+    last_event_id: Option<&str>,
+    more: &[(&str, &str)],
+) -> anyhow::Result<Events> {
     let (mut send, mut recv) = conn.open_bi().await?;
-    let headers: Vec<(&str, &str)> = last_event_id
+    let mut headers: Vec<(&str, &str)> = last_event_id
         .map(|id| vec![("last-event-id", id)])
         .unwrap_or_default();
+    headers.extend_from_slice(more);
     send.write_all(&http::request_bytes("GET", path, &headers, b""))
         .await?;
     let mut buf = Vec::new();
@@ -193,7 +234,14 @@ pub async fn events(
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     let rest = buf[head_end..].to_vec();
-    if !head.contains("text/event-stream") {
+    let content_type = head
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.trim().to_string())
+        .unwrap_or_default();
+    let framed = content_type == super::frames::MEDIA_TYPE;
+    if !framed && content_type != "text/event-stream" {
         let mut all = rest;
         let mut chunk = [0u8; 4096];
         while let Ok(Some(n)) = recv.read(&mut chunk).await {
@@ -204,6 +252,10 @@ pub async fn events(
             recv,
             _send: send,
             buf: vec![],
+            frames: None,
+            refused: None,
+            content_type,
+            received: 0,
             status,
             body,
         });
@@ -211,7 +263,14 @@ pub async fn events(
     Ok(Events {
         recv,
         _send: send,
+        received: rest.len(),
         buf: rest,
+        frames: match framed {
+            true => Some(super::frames::Decoder::new()?),
+            false => None,
+        },
+        refused: None,
+        content_type,
         status,
         body: serde_json::Value::Null,
     })
@@ -220,6 +279,9 @@ pub async fn events(
 impl Events {
     /// The next event or comment; `None` when the stream ended.
     pub async fn next(&mut self) -> Option<Sse> {
+        if self.frames.is_some() {
+            return self.next_frame().await;
+        }
         loop {
             if let Some(i) = self.buf.windows(2).position(|w| w == b"\n\n") {
                 let block = String::from_utf8_lossy(&self.buf[..i]).to_string();
@@ -241,7 +303,50 @@ impl Events {
             }
             let mut chunk = vec![0u8; 64 * 1024];
             match self.recv.read(&mut chunk).await {
-                Ok(Some(n)) => self.buf.extend_from_slice(&chunk[..n]),
+                Ok(Some(n)) => {
+                    self.received += n;
+                    self.buf.extend_from_slice(&chunk[..n]);
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// [`Events::next`] for a framed stream: a ping is the comment an SSE
+    /// stream has, an event's id is its own `<epoch>:<seq>` unless the
+    /// frame says it has none. A frame a client refuses ends the stream,
+    /// with [`Events::refused`] saying why.
+    async fn next_frame(&mut self) -> Option<Sse> {
+        use super::frames::Frame;
+        loop {
+            match self.frames.as_mut()?.read(&self.buf) {
+                Err(e) => {
+                    self.refused = Some(e);
+                    return None;
+                }
+                Ok(Some((frame, used))) => {
+                    self.buf.drain(..used);
+                    return Some(match frame {
+                        Frame::Ping => Sse::Comment("ping".into()),
+                        Frame::Event { id, json } => {
+                            let data: serde_json::Value =
+                                serde_json::from_slice(&json).unwrap_or_default();
+                            let at = match (data["epoch"].as_str(), data["seq"].as_u64()) {
+                                (Some(e), Some(s)) if id => Some(format!("{e}:{s}")),
+                                _ => None,
+                            };
+                            Sse::Event { id: at, data }
+                        }
+                    });
+                }
+                Ok(None) => {}
+            }
+            let mut chunk = vec![0u8; 64 * 1024];
+            match self.recv.read(&mut chunk).await {
+                Ok(Some(n)) => {
+                    self.received += n;
+                    self.buf.extend_from_slice(&chunk[..n]);
+                }
                 _ => return None,
             }
         }
