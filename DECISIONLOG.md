@@ -229,6 +229,29 @@ Design: [`docs/design/relay-asks.md`](docs/design/relay-asks.md).
   its terminal. The channel is generic, so any orchestrator can serve it,
   not just tailbus.
 
+<a id="d48"></a>
+### D48. A session's temp folder goes when nothing uses it (2026-11-28)
+
+The sandbox's per-session temp folders live in one root,
+`codesmith-sandbox-<uid>/<session>`. A folder is held, with a shared lock,
+by whatever may still run a command with it:
+- the session's jobs, until the session is gone and its last command
+  (background jobs included) has exited;
+- the shell daemon, for each command it runs, until it exits.
+
+It's removed when the last holder lets go. Folders nobody holds (left by a
+crash) are swept at each process's first sandboxed command. Nothing outside
+the root is removed, and symlinks are never followed.
+
+Design: [`docs/design/sandbox.md`](docs/design/sandbox.md#session-temp-folders).
+Follows [D15](#d15).
+
+- **Why:** temp folders shouldn't pile up, but one must never vanish under
+  a command that is still running, whichever process (TUI, `serve`, ACP)
+  holds its session. A background job outlives its turn, not its session.
+- **The lock files are protected on macOS only:** on Linux, protecting them
+  would split `/tmp` into one Landlock rule per entry for every command.
+
 ## Providers and models
 
 <a id="d18"></a>

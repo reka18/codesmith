@@ -363,6 +363,11 @@ struct Shared {
     support: Mutex<Option<crate::sandbox::Support>>,
     /// The once-per-session notice that the sandbox is off was given.
     sandbox_noticed: std::sync::atomic::AtomicBool,
+    /// The sessions' temp folders these commands use, by session id: held
+    /// from the first sandboxed command until the last handle and the last
+    /// command (background jobs included) are gone, then removed unless
+    /// another process holds them (see [`crate::sandbox::tmp`]).
+    tmp_holds: Mutex<HashMap<String, crate::sandbox::tmp::Hold>>,
     /// The server's shell daemon, when commands run there.
     #[cfg(unix)]
     daemon: Mutex<Option<DaemonCtx>>,
@@ -763,6 +768,28 @@ impl Jobs {
     /// `None` is the settings in force.
     pub fn set_sandbox(&self, settings: Option<crate::sandbox::Settings>) {
         *self.shared.sandbox.lock().unwrap() = settings;
+    }
+
+    /// Hold `session_id`'s temp folder for as long as these jobs (and
+    /// their commands) last, so no sweep or other session's end removes
+    /// it (see [`crate::sandbox::tmp`]). The first hold in a process
+    /// sweeps the folders nobody holds.
+    pub fn hold_tmp(&self, session_id: &str) -> std::io::Result<()> {
+        let mut holds = self.shared.tmp_holds.lock().unwrap();
+        if holds.contains_key(session_id) {
+            return Ok(());
+        }
+        crate::sandbox::tmp::sweep_once();
+        let hold = crate::sandbox::tmp::hold_in(&crate::sandbox::tmp::root(), session_id)?;
+        holds.insert(session_id.to_string(), hold);
+        Ok(())
+    }
+
+    /// The temp folders these jobs hold.
+    #[doc(hidden)]
+    pub fn held_tmp(&self) -> Vec<PathBuf> {
+        let holds = self.shared.tmp_holds.lock().unwrap();
+        holds.values().map(|h| h.dir()).collect()
     }
 
     /// The `sandbox` settings the session's commands run with.
@@ -2151,6 +2178,9 @@ fn sandbox_policy(
     let env = jobs.environment();
     let settings = jobs.sandbox_settings();
     let project = ctx.boundary();
+    // Before the folder is made: see `crate::sandbox::tmp`.
+    jobs.hold_tmp(&ctx.session_id)
+        .map_err(|e| format!("Unable to prepare the sandbox: {e}"))?;
     crate::sandbox::policy(&crate::sandbox::Inputs {
         project: project.as_deref(),
         session_id: &ctx.session_id,

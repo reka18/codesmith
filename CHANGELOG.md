@@ -7,6 +7,12 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **Session temp folders are removed.** A session's `TMPDIR`
+  (`codesmith-sandbox-<uid>/<session>` in the system temp folder) goes once
+  the session has ended and its last command, background jobs included,
+  has exited, unless another CodeSmith process still has the session open.
+  Folders a crash left behind are removed at the next process's first
+  command. ([D48](DECISIONLOG.md#d48))
 - **Shell commands run in an operating-system sandbox.** Every command the
   agent runs with `shell`, background jobs and everything they start
   included, runs under Seatbelt on macOS (`sandbox-exec`, with a profile

@@ -650,22 +650,29 @@ fn sudo_is_recognised_by_name() {
 
 #[test]
 fn the_session_temp_folder_is_private_and_stable() {
+    // Held, as a session holds it, so no sweep removes it meanwhile.
+    let hold = tmp::hold_in(&tmp::root(), "ses/../x y").unwrap();
     let a = session_tmp("ses/../x y").unwrap();
     let b = session_tmp("ses/../x y").unwrap();
     assert_eq!(a, b);
+    // In the root of the session folders, named after the session.
     assert!(a
+        .parent()
+        .unwrap()
         .file_name()
         .unwrap()
         .to_str()
         .unwrap()
         .starts_with("codesmith-sandbox-"));
+    assert_eq!(a.file_name().unwrap(), "ses____x_y");
     assert!(!a.display().to_string().contains(".."));
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(
         std::fs::metadata(&a).unwrap().permissions().mode() & 0o077,
         0
     );
-    let _ = std::fs::remove_dir_all(&a);
+    drop(hold);
+    assert!(!a.exists(), "letting go left it");
 }
 
 #[test]
@@ -1227,5 +1234,151 @@ async fn many_sandboxed_commands_at_once() {
     for i in 0..24 {
         assert!(!out.join(format!("f{i}")).exists());
         assert!(env.root().join(format!("in{i}")).exists());
+    }
+}
+
+// ---------- the session temp folders ----------
+
+/// A session id no other test uses.
+fn own_session(tag: &str) -> String {
+    format!("{tag}-{}-{}", std::process::id(), crate::tool::unique_id())
+}
+
+/// Wait (up to a deadline) for `cond`.
+async fn until(what: &str, mut cond: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !cond() {
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// The `TMPDIR` a sandboxed command saw, from its output.
+fn seen_tmpdir(o: &str) -> PathBuf {
+    let line = o
+        .lines()
+        .find(|l| l.starts_with("TMPDIR="))
+        .unwrap_or_else(|| panic!("no TMPDIR in {o}"));
+    PathBuf::from(line["TMPDIR=".len()..].trim_end_matches('/'))
+}
+
+/// Regression: a session's temp folder used to stay after the session
+/// ended. Now it goes when the session's jobs do.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sessions_temp_folder_goes_when_its_session_ends() {
+    let (env, _) = allow_all();
+    let mut ctx = env.ctx();
+    ctx.session_id = own_session("ends");
+    let Some(o) = sandboxed(&ctx, r#"printf x > "$TMPDIR/f"; echo "TMPDIR=$TMPDIR""#).await else {
+        return;
+    };
+    let tmp = seen_tmpdir(&o);
+    assert!(tmp.join("f").is_file(), "{o}");
+    drop(ctx);
+    until("the folder is removed", || !tmp.exists()).await;
+}
+
+/// A background job keeps the folder after the turn that started it, and a
+/// sweep (another process starting) leaves it; once the session is gone and
+/// the job has stopped, the folder goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_job_keeps_the_folder_until_it_ends() {
+    let (env, _) = allow_all();
+    let mut ctx = env.ctx();
+    ctx.session_id = own_session("bg");
+    let Some(o) = sandboxed(&ctx, r#"echo "TMPDIR=$TMPDIR""#).await else {
+        return;
+    };
+    let tmp = seen_tmpdir(&o);
+    run(
+        &ctx,
+        &json!({"command": r#"printf x > "$TMPDIR/bg"; while [ ! -e "$TMPDIR/stop" ]; do sleep 0.05; done; printf y > "$TMPDIR/after""#, "background": true}),
+    )
+    .await
+    .unwrap();
+    until("the job starts", || tmp.join("bg").exists()).await;
+    let jobs = ctx.jobs.clone().unwrap();
+    assert!(jobs.running() > 0);
+    assert!(
+        !tmp::sweep_in(&tmp::root()).contains(&tmp),
+        "a sweep removed a live session's folder"
+    );
+    assert!(tmp.join("bg").exists());
+    // The job ends on its own; the session still holds the folder.
+    std::fs::write(tmp.join("stop"), "").unwrap();
+    until("the job ends", || jobs.running() == 0).await;
+    assert!(tmp.join("after").exists());
+    tmp::sweep_in(&tmp::root());
+    assert!(tmp.is_dir(), "removed while the session was open");
+    // A second job still running when the session goes: it is stopped,
+    // then the folder goes.
+    std::fs::remove_file(tmp.join("stop")).unwrap();
+    run(
+        &ctx,
+        &json!({"command": r#"printf x > "$TMPDIR/bg2"; while [ ! -e "$TMPDIR/stop" ]; do sleep 0.05; done"#, "background": true}),
+    )
+    .await
+    .unwrap();
+    until("the second job starts", || tmp.join("bg2").exists()).await;
+    drop(jobs);
+    drop(ctx);
+    until("the folder is removed", || !tmp.exists()).await;
+}
+
+/// Two sessions at once each get their own folder; one ending leaves the
+/// other's, and the same session held twice (a second front end) keeps
+/// its folder until both let go.
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_sessions_keep_their_own_folders() {
+    let (env, _) = allow_all();
+    let (mut a, mut b) = (env.ctx(), env.ctx());
+    a.session_id = own_session("a");
+    b.session_id = own_session("b");
+    let mut a2 = env.ctx();
+    a2.session_id = a.session_id.clone();
+    let cmd = r#"printf x > "$TMPDIR/f"; echo "TMPDIR=$TMPDIR""#;
+    let (oa, ob, oa2) = tokio::join!(sandboxed(&a, cmd), sandboxed(&b, cmd), sandboxed(&a2, cmd));
+    let (Some(oa), Some(ob), Some(oa2)) = (oa, ob, oa2) else {
+        return;
+    };
+    let (ta, tb) = (seen_tmpdir(&oa), seen_tmpdir(&ob));
+    assert_ne!(ta, tb);
+    assert_eq!(ta, seen_tmpdir(&oa2));
+    drop(b);
+    until("b's folder is removed", || !tb.exists()).await;
+    drop(a);
+    assert!(
+        ta.join("f").exists(),
+        "removed while another handle held it"
+    );
+    drop(a2);
+    until("a's folder is removed", || !ta.exists()).await;
+}
+
+/// A sandboxed command can't reach the folders' bookkeeping: it can't
+/// remove its lock file or make anything in the root (another session's
+/// folder, say); on macOS it can't even read the lock files.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_cannot_touch_the_lock_files_or_the_root() {
+    let (env, _) = allow_all();
+    let mut ctx = env.ctx();
+    ctx.session_id = own_session("locks");
+    let name = tmp::folder_name(&ctx.session_id);
+    let cmd = format!(
+        r#"echo "TMPDIR=$TMPDIR"; r="$TMPDIR/.."; rm -f "$r/.locks/{name}.lock"; mkdir "$r/other-session"; echo x > "$r/.locks/planted.lock"; ls "$r/.locks" && echo LISTED; echo done"#
+    );
+    let Some(o) = sandboxed(&ctx, &cmd).await else {
+        return;
+    };
+    let tmp = seen_tmpdir(&o);
+    let root = tmp.parent().unwrap().to_path_buf();
+    assert!(
+        root.join(".locks").join(format!("{name}.lock")).is_file(),
+        "{o}"
+    );
+    assert!(!root.join("other-session").exists(), "{o}");
+    assert!(!root.join(".locks/planted.lock").exists(), "{o}");
+    if cfg!(target_os = "macos") {
+        assert!(!o.contains("LISTED"), "{o}");
     }
 }
