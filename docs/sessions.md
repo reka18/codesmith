@@ -42,7 +42,7 @@ respects `.gitignore`.
 - `codesmith session diff [ID]` shows the file changes since the latest turn
   began. `--from N` shows what the turn of prompt `N` changed (the numbers
   `codesmith session messages` lists), and `--to M` extends it through the
-  turn of a later prompt `M`, as OpenCode's session diff does: the first
+  turn of a later prompt `M`: the first
   turn's start snapshot against the last end snapshot recorded in the range,
   so edits you made between those turns are in it too. A turn stopped before
   its end snapshot falls back to an earlier one. A number that is not a
@@ -77,7 +77,7 @@ shared with it.
 ## Archiving
 
 An archived session keeps its history but stays out of session lists, the
-UI's `/sessions` picker and `-c`, as in OpenCode.
+UI's `/sessions` picker and `-c`.
 
 ```sh
 codesmith session archive ID
@@ -99,8 +99,8 @@ with your next message. See [the UI](interactive-ui.md#shell-commands).
 ## Background commands
 
 A shell command started with `background: true` (or one that outlives its
-timeout) keeps running after the model answers, and the turn ends there, as
-in OpenCode. When the command finishes, its output is reported to the model
+timeout) keeps running after the model answers, and the turn ends there.
+When the command finishes, its output is reported to the model
 once:
 
 - **An idle session wakes up.** In the [UI](interactive-ui.md#background-commands),
@@ -116,7 +116,7 @@ once:
   command that never exits (a dev server) keeps them waiting until they are
   interrupted.
 
-A session's commands last as long as the session, as in OpenCode: they keep
+A session's commands last as long as the session: they keep
 running when a later turn is interrupted, cancelled or aborted, when you
 switch agent, mode, model or variant, and across undo and redo (they are not
 file changes), and are reported when they finish. In the UI they keep
@@ -147,7 +147,7 @@ commands in their own process, which they end with.
 ```sh
 codesmith session list [--all] [--json]
 codesmith session export ID > session.json
-codesmith session export ID --sanitize       # the shape, no content (OpenCode's --sanitize)
+codesmith session export ID --sanitize       # the shape, no content
 codesmith session import session.json        # or: ... | codesmith session import -
 codesmith session delete ID                  # and its subagent sessions
 ```
@@ -221,7 +221,7 @@ request. See [`codesmith stats`](cli.md#codesmith-stats).
 `codesmith -w` (or `codesmith run -w "..."`) starts the session in a new git
 worktree, so the agent works on a separate checkout while yours stays as it
 is. `-w=NAME` (or `--worktree=NAME`) names it, otherwise it gets a name
-like `swift-otter`. As in OpenCode, the name needs the `=`: in
+like `swift-otter`. The name needs the `=`: in
 `codesmith run -w "fix it"`, `fix it` is the message.
 
 - New worktrees go inside the repository, at `<repo>/.worktrees/<name>`,

@@ -1,6 +1,6 @@
 # Language servers and formatters
 
-Both are **off by default**, as in OpenCode. Turn them on globally, or for
+Both are **off by default**. Turn them on globally, or for
 one repository in its [per-repo file](configuration.md#per-repo-config). Nothing is ever downloaded: CodeSmith uses only the tools you have
 installed.
 
@@ -15,7 +15,7 @@ With `"formatter": true`, files the agent writes or edits are formatted
 afterwards. When a formatter changes the file, the tool result tells the
 model to read it again.
 
-CodeSmith has OpenCode's 26 built-in formatters. Each turns on only when the
+CodeSmith has 26 built-in formatters. Each turns on only when the
 project uses it, and the first one that applies to a file wins:
 
 - when the program is installed: `gofmt`, `mix`, `zig`, `ktlint`,
@@ -77,7 +77,7 @@ about files of its own types), and as a `didChange` with the new text for a
 file it has open. Ignored files (`node_modules`, `.gitignore`d paths,
 `watcher.ignore`) are left out.
 
-The built-in servers follow OpenCode's list. Their ids (the keys you use in
+The built-in servers' ids (the keys you use in
 config) are:
 
 `deno`, `typescript`, `vue`, `eslint`, `oxlint`, `biome`, `gopls`, `ruby-lsp`,
