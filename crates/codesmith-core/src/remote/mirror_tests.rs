@@ -431,7 +431,16 @@ fn a_disconnected_mirror_keeps_its_events_and_says_hold_on_connect() {
 /// given out once each, in the order they are sent.
 #[test]
 fn snapshots_and_resumes_stay_consistent_under_concurrent_appends() {
-    let (m, seen) = mirror(instant());
+    // A ring that holds every event here. With the default 2,000, a reader
+    // held up between its snapshot and its resume can rightly get a gap: a
+    // snapshot in a running turn resumes from the turn's start, and a turn
+    // of more than 2,000 events loses its start to the ring when it ends
+    // (`a_turn_bigger_than_the_ring_cannot_be_resumed_once_it_ends`).
+    let (m, seen) = mirror(Limits {
+        ring_events: 1 << 20,
+        ring_bytes: 1 << 30,
+        ..instant()
+    });
     m.turn_start(&Origin::terminal(), Some("x"));
     std::thread::scope(|s| {
         for t in 0..6 {
@@ -471,4 +480,27 @@ fn snapshots_and_resumes_stay_consistent_under_concurrent_appends() {
     let ev = events(&seen);
     let seqs: Vec<u64> = ev.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
     assert_eq!(seqs, (1..=ev.len() as u64).collect::<Vec<_>>());
+}
+
+/// A snapshot taken in a running turn resumes from the turn's start. Once a
+/// turn of more events than the ring holds ends, that start is gone, and the
+/// resume is told so (the phone fetches a new snapshot).
+#[test]
+fn a_turn_bigger_than_the_ring_cannot_be_resumed_once_it_ends() {
+    let (m, _) = mirror(Limits {
+        ring_events: 20,
+        ..instant()
+    });
+    m.turn_start(&Origin::terminal(), Some("x"));
+    for i in 0..30 {
+        m.push(json!({"type": "notice", "message": format!("{i}")}));
+    }
+    let snap = m.snapshot();
+    // While the turn runs, all of it is kept.
+    assert_eq!(m.subscribe(Some(("e1", snap.events_seq))).reset, None);
+    m.done(None, json!({}), 0, None);
+    assert_eq!(
+        m.subscribe(Some(("e1", snap.events_seq))).reset,
+        Some(super::reason::GAP)
+    );
 }

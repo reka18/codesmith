@@ -358,6 +358,10 @@ says `"merged_from": <first seq>`. A resume from inside a merged event gets
 the rest of it, from the next seq, so a replayed event never begins at or
 before the cursor.
 
+A snapshot taken while a turn runs resumes from that turn's start. If the
+turn ends with more events than the finished turns' limit, its start is no
+longer kept, and resuming from that snapshot gives a `gap`.
+
 When it can't resume, the stream sends one `reset` and ends:
 
 ```
