@@ -113,6 +113,10 @@ pub struct Options {
     /// is unknown (504).
     pub control_deadline: Duration,
     pub control_grace: Duration,
+    /// Where photos wait for their message: `remote-uploads` beside the
+    /// database when `None`.
+    pub uploads: Option<PathBuf>,
+    pub upload_limits: super::uploads::Limits,
 }
 
 /// Overrides of [`Options`] for tests, in milliseconds.
@@ -150,6 +154,8 @@ impl Options {
             uid: fs::euid(),
             control_deadline: super::tap::CONTROL_DEADLINE,
             control_grace: Duration::from_secs(20),
+            uploads: None,
+            upload_limits: Default::default(),
         }
     }
 }
@@ -302,6 +308,8 @@ struct State {
     owners: Arc<super::owners::Owners>,
     /// What the owners were last told devices have control of.
     control_grants: Option<(bool, Vec<String>)>,
+    /// Photos devices uploaded and haven't sent yet.
+    uploads: Arc<super::uploads::Uploads>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -330,6 +338,17 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
         super::key::load_or_create(&opts.key).map_err(|e| io::Error::other(format!("{e:#}")))?;
     let node_id = super::key::node_id(&key);
     let store = Store::open(&opts.db).map_err(|e| io::Error::other(format!("{e:#}")))?;
+    // Photos waiting for a message: what an earlier gateway kept goes.
+    let uploads_dir = opts.uploads.clone().unwrap_or_else(|| {
+        opts.db
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(super::uploads::DIR)
+    });
+    let uploads = Arc::new(super::uploads::Uploads::open(
+        &uploads_dir,
+        opts.upload_limits.clone(),
+    )?);
     let endpoint = bind(&opts, key).await?;
     let socket = opts.dir.join(super::SOCKET);
     let _ = std::fs::remove_file(&socket);
@@ -365,7 +384,21 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
         busy_at: Instant::now(),
         owners: Default::default(),
         control_grants: None,
+        uploads: uploads.clone(),
     }));
+    {
+        // A session no process holds any more takes its photos with it.
+        let u = Arc::downgrade(&uploads);
+        state
+            .lock()
+            .unwrap()
+            .owners
+            .on_release(Box::new(move |session: &str| {
+                if let Some(u) = u.upgrade() {
+                    u.drop_session(session);
+                }
+            }));
+    }
     {
         let mut st = state.lock().unwrap();
         let _ = st.store.audit(None, "gateway_started", None, None);
@@ -391,6 +424,8 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
                 if last_grants.elapsed() >= Duration::from_secs(1) {
                     last_grants = Instant::now();
                     control_grants(&mut state.lock().unwrap());
+                    let u = uploads.clone();
+                    tokio::task::spawn_blocking(move || u.sweep());
                 }
                 if let Some(dir) = &opts.config_dir {
                     if last_settings.elapsed() >= Duration::from_secs(2) {
@@ -439,6 +474,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
         let _ = st.store.audit(None, "gateway_stopped", None, None);
     }
     let _ = tokio::time::timeout(Duration::from_secs(2), endpoint.close()).await;
+    uploads.drop_all();
     drop(lock);
     Ok(())
 }
@@ -671,6 +707,7 @@ fn revoke(state: &Shared, query: &str) -> Result<(), String> {
     let d = st.store.find(query).map_err(|e| e.to_string())?;
     st.store.revoke(&d.id).map_err(|e| e.to_string())?;
     let _ = st.store.audit(Some(&d.id), "revoked", None, None);
+    st.uploads.drop_device(&d.id);
     for c in st.conns.remove(&d.id).unwrap_or_default() {
         c.close(close::UNPAIRED.into(), b"revoked");
     }
@@ -1259,19 +1296,11 @@ async fn remote_conn(state: &Shared, conn: Connection) {
     while let Ok((mut send, mut recv)) = conn.accept_bi().await {
         let (state, device) = (state.clone(), device.clone());
         tokio::spawn(async move {
-            let reply =
-                match tokio::time::timeout(Duration::from_secs(30), http::read_request(&mut recv))
-                    .await
-                {
-                    Err(_) => Reply::Json(Response::error(
-                        400,
-                        "bad_request",
-                        "the request took too long",
-                    )),
-                    Ok(Err(http::ReadError::Closed)) => return,
-                    Ok(Err(e)) => Reply::Json(e.into()),
-                    Ok(Ok(req)) => route(&state, &device, req).await,
-                };
+            let reply = match read(&state, &device, &mut recv).await {
+                Err(None) => return,
+                Err(Some(r)) => Reply::Json(r),
+                Ok((req, ticket)) => route(&state, &device, req, ticket).await,
+            };
             match reply {
                 Reply::Json(resp) => {
                     let _ = http::write_response(&mut send, &resp).await;
@@ -1296,8 +1325,65 @@ async fn remote_conn(state: &Shared, conn: Connection) {
     }
 }
 
+/// How long a request may take to arrive, and a photo's upload.
+const REQUEST_TIME: Duration = Duration::from_secs(30);
+const UPLOAD_TIME: Duration = Duration::from_secs(120);
+
+/// Read a device's request: its head, then its body, at most 64 KiB, or
+/// for a photo's upload 5 MiB, refused (413) from its `Content-Length`
+/// before it's read, and only with room for it in the device's quota
+/// (429). `Err(None)`: the stream ended with no request.
+async fn read(
+    state: &Shared,
+    device: &str,
+    recv: &mut iroh::endpoint::RecvStream,
+) -> Result<(HttpRequest, Option<super::uploads::Ticket>), Option<Response>> {
+    let started = Instant::now();
+    let slow = || {
+        Some(Response::error(
+            400,
+            "bad_request",
+            "the request took too long",
+        ))
+    };
+    let head = match tokio::time::timeout(REQUEST_TIME, http::read_head(recv)).await {
+        Err(_) => return Err(slow()),
+        Ok(Err(http::ReadError::Closed)) => return Err(None),
+        Ok(Err(e)) => return Err(Some(e.into())),
+        Ok(Ok(h)) => h,
+    };
+    let upload = super::routes::is_upload(&head.request.method, &head.request.path);
+    let (max, time, ticket) = if upload {
+        if head.length > http::MAX_UPLOAD {
+            return Err(Some(http::ReadError::TooLarge.into()));
+        }
+        let u = state.lock().unwrap().uploads.clone();
+        match u.begin(device, head.length) {
+            Ok(t) => (http::MAX_UPLOAD, UPLOAD_TIME, Some(t)),
+            Err(super::uploads::Refusal::Full(m)) => {
+                return Err(Some(Response::error(429, "too_many_uploads", &m)))
+            }
+            Err(_) => return Err(Some(Response::error(500, "internal", "no room"))),
+        }
+    } else {
+        (http::MAX_BODY, REQUEST_TIME, None)
+    };
+    let left = time.saturating_sub(started.elapsed());
+    match tokio::time::timeout(left, http::read_body(recv, head, max)).await {
+        Err(_) => Err(slow()),
+        Ok(Err(http::ReadError::Closed)) => Err(None),
+        Ok(Err(e)) => Err(Some(e.into())),
+        Ok(Ok(req)) => Ok((req, ticket)),
+    }
+}
+
 /// A paired device's request: see [`super::routes`].
-async fn route(state: &Shared, device: &str, req: HttpRequest) -> Reply {
+async fn route(
+    state: &Shared,
+    device: &str,
+    req: HttpRequest,
+    ticket: Option<super::uploads::Ticket>,
+) -> Reply {
     if req.header("origin").is_some() {
         return Reply::Json(Response::error(
             400,
@@ -1354,9 +1440,10 @@ async fn route(state: &Shared, device: &str, req: HttpRequest) -> Reply {
             audit,
             deadline: st.opts.control_deadline,
             grace: st.opts.control_grace,
+            uploads: st.uploads.clone(),
         })
     };
-    super::routes::route(ctx, &req).await
+    super::routes::route_with(ctx, &req, ticket).await
 }
 
 /// Write an event stream: its frames as they come, and `: ping` while

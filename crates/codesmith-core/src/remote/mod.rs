@@ -16,6 +16,8 @@
 //! - [`gateway`]: the gateway process and its endpoint.
 //! - [`control`]: the gateway's local socket, which `codesmith remote …`
 //!   and `/mobile` use.
+//! - [`photo`] and [`uploads`]: photos a device uploads for a message,
+//!   checked, cleaned and kept until it's sent.
 //!
 //! Without the `remote` cargo feature only [`settings`] and the paths are
 //! built, so the secret-file guards and the config warnings still apply to
@@ -50,16 +52,22 @@ pub mod mirror;
 pub mod owners;
 #[cfg(feature = "remote")]
 pub mod phone;
+#[cfg(feature = "remote")]
+pub mod photo;
 pub mod rebuild;
 #[cfg(feature = "remote")]
 pub mod routes;
 #[cfg(feature = "remote")]
 pub mod store;
+#[cfg(feature = "remote")]
+pub mod uploads;
 
 #[cfg(all(test, unix, feature = "remote"))]
 mod control_tests;
 #[cfg(all(test, feature = "remote"))]
 mod fixture_tests;
+#[cfg(all(test, unix, feature = "remote"))]
+mod photo_tests;
 #[cfg(all(test, feature = "remote"))]
 mod remote_tests;
 #[cfg(all(test, unix, feature = "remote"))]
@@ -101,6 +109,9 @@ pub const START_LOCK: &str = "start.lock";
 pub const KEY_FILE: &str = "remote-key";
 /// The database's file name, in the data folder.
 pub const DB_FILE: &str = "remote.db";
+
+/// The folder photos wait in for their message, in the data folder.
+pub const UPLOADS_DIR: &str = "remote-uploads";
 
 /// The machine key: `<data>/remote-key`.
 pub fn key_path() -> PathBuf {

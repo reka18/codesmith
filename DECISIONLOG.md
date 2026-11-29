@@ -551,6 +551,33 @@ exist. Changes requirement G6, which waited for "the relay URLs".
   same LAN or tailnet it connects directly. Waiting for every region would
   hold the feature back for nothing that matters to safety.
 
+<a id="d51"></a>
+### D51. Photos from a phone (2026-11-29)
+
+A device with control uploads a photo with `POST
+/v1/sessions/{id}/attachments` (the raw JPEG or PNG, at most 5 MiB; the
+only route over the 64 KiB body limit) and names its id in a message's
+`attachments`, at most 3. The type comes from the bytes: anything else,
+HEIC included, is 415, and never video. The gateway decodes the whole
+image after checking its header (at most 50 megapixels and 16,384
+pixels a side), drops EXIF, XMP, comments and text chunks and anything
+after the image's end, and applies the EXIF orientation. It keeps the
+copy under the data folder (`remote-uploads`, 0700, files 0600, an index
+in memory only), bound to that device and session, until a message's
+turn starts with it, an hour passes, the device is revoked, no process
+holds the session, or the gateway stops; each device may have 10 (50
+MiB) waiting and 3 arriving, the machine 256 MiB. The owner fits it to
+`media.image` as a pasted image. `user_message.attachments` carries
+metadata only, and `GET /v1/machine` lists `attachments`. Protocol:
+[`docs/remote-protocol.md`](docs/remote-protocol.md#sending-photos).
+The ownership, expiry, detection, metadata and feature name are
+proposed to the app team, not yet confirmed.
+
+- **Why:** a photo of a screen or a whiteboard is often the quickest way
+  to say what's wrong, and a phone shouldn't be able to fill the disk,
+  leak where it was taken, or slip something that isn't an image past
+  the machine.
+
 ## Planned
 
 <a id="d40"></a>

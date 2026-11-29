@@ -751,3 +751,122 @@ async fn a_phone_drives_the_terminal_app() {
     drop(ui);
     let _ = run(&e, &["remote", "stop"]).await;
 }
+
+/// D51 end to end: a phone uploads a photo to a session the terminal app
+/// holds and sends it with a message; the terminal shows it under the
+/// phone's text, the stream's `user_message` lists it without its data,
+/// and the scripted model gets the image after the text.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phones_photo_reaches_the_model() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let e = Env::new();
+    let m = Model::start(Script::new().titled("Photo").then(
+        "look",
+        M::tools().and(M::f(|b| b.to_string().contains("look at the photo"))),
+        Reply::text("A single dot."),
+    ))
+    .await;
+    e.config(
+        &m.url,
+        json!({"remote": {"enabled": true, "relay": "none"}}),
+    );
+    let phone = phone::Phone::new().await.unwrap();
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &[],
+    );
+    let (l, at) = p.link(0).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let c = phone
+        .connect(&l.node_id, &addrs(&l), codesmith::core::remote::REMOTE_ALPN)
+        .await
+        .unwrap();
+    let ui = Pairing::app(&e, &[]);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let sid = loop {
+        let list = phone_get(&c, "/v1/sessions").await;
+        if let Some(s) = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["owner"] == "tui")
+        {
+            break s["id"].as_str().unwrap().to_string();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not held: {list}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let snap = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+    let cursor = format!(
+        "{}:{}",
+        snap["epoch"].as_str().unwrap(),
+        snap["events_seq"].as_u64().unwrap()
+    );
+    let mut ev = tokio::time::timeout(
+        WAIT,
+        phone::events(&c, &format!("/v1/sessions/{sid}/events"), Some(&cursor)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let png = codesmith::core::media::unbase64(PIXEL).unwrap();
+    let up = tokio::time::timeout(
+        WAIT,
+        phone::request(
+            &c,
+            "POST",
+            &format!("/v1/sessions/{sid}/attachments?name=dot.png"),
+            &[],
+            &png,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(up.status, 200, "{}", up.body);
+    let b = serde_json::to_vec(
+        &json!({"text": "look at the photo", "attachments": [{"id": up.body["id"]}]}),
+    )
+    .unwrap();
+    let r = tokio::time::timeout(
+        WAIT,
+        phone::request(&c, "POST", &format!("/v1/sessions/{sid}/messages"), &[], &b),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(r.status, 202, "{}", r.body);
+    let said = loop {
+        let (_, v) = tokio::time::timeout(WAIT, ev.event())
+            .await
+            .unwrap()
+            .expect("the stream is open");
+        if v["type"] == "user_message" {
+            break v;
+        }
+    };
+    assert_eq!(said["attachments"][0]["name"], "dot.png");
+    assert!(said["attachments"][0].get("data").is_none());
+    // Words are drawn apart: look for the photo's name, then the answer.
+    let at = ui.until(0, "dot.png,").await;
+    ui.until(at, "single").await;
+    let asked = m.by("look");
+    assert_eq!(asked.len(), 1);
+    let sent = asked[0].to_string();
+    assert!(
+        sent.contains(&format!("data:image/png;base64,{PIXEL}")),
+        "the model got the photo: {sent}"
+    );
+    drop(ui);
+    let _ = run(&e, &["remote", "stop"]).await;
+}
