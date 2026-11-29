@@ -332,7 +332,7 @@ agreed with the app team. The main decisions:
 - **Opt in:** nothing touches the network until you opt in.
 - **Transport:** iroh, so the machine opens no listening port.
 - **Relays:** Skeptic Dog's only, never a third party's, and `/mobile`
-  doesn't ship until they exist.
+  doesn't ship until they exist (one region is enough: [D50](#d50)).
 - **Pairing:** a QR code, then your `y` at a real terminal, comparing a
   12-digit check code.
 - **What a phone may do:** answer prompts once or for the session, switch
@@ -419,6 +419,17 @@ owners which sessions devices control. Requirement C7.
 
 - **Why:** a phone in a pocket can't answer in 30 seconds, but a prompt
   nobody answers mustn't hold a turn for ever by default.
+
+<a id="d50"></a>
+### D50. `/mobile` can ship with one relay region (2026-11-29)
+
+A release may include `/mobile` with `relay-us` as the only Skeptic Dog
+relay. More regions, `relay-eu` first, join the default list when they
+exist. Changes requirement G6, which waited for "the relay URLs".
+
+- **Why:** a phone far from the US relay is slower, not broken, and on the
+  same LAN or tailnet it connects directly. Waiting for every region would
+  hold the feature back for nothing that matters to safety.
 
 ## Planned
 
