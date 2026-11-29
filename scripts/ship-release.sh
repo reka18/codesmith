@@ -21,8 +21,9 @@
 #   5. Points the Homebrew tap's formula at the published release, as a
 #      signed commit.
 #   6. Adds the release's .deb packages to the apt repository
-#      (scripts/update-apt.sh; gpg asks for the apt key's passphrase), as a
-#      signed commit.
+#      (scripts/update-apt.sh), whose packages and index are assets of the
+#      `stable` release on reka18/apt. The apt key's passphrase is checked
+#      in step 1, before anything is public.
 #
 # The BUILT-SHA256SUMS hash defaults to the one of dist/<version>/ on this
 # Mac, which is where release.sh built it. Building elsewhere, pass the hash
@@ -75,8 +76,25 @@ say "keychain: unlocked"
 # The apt step needs these at the end; find out now, before publishing.
 cargo deb --version >/dev/null 2>&1 || die "cargo-deb not found (cargo install --locked cargo-deb)"
 command -v gpg >/dev/null 2>&1 || die "gpg not found (brew install gnupg)"
-
 command -v gh >/dev/null 2>&1 || die "gh is not installed (brew install gh)"
+
+# Over HTTPS with gh's token, not SSH: an SSH session has no key agent,
+# while gh's token is in the keychain unlocked above.
+gitgh() { git -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"; }
+# gpg asks for its passphrases on this terminal (over SSH there is no GUI).
+if [ -t 0 ]; then GPG_TTY=$(tty); export GPG_TTY; fi
+
+# publish.sh --check signs a test message, so a wrong apt passphrase stops
+# the release here, before it's public (gpg-agent then remembers it).
+aptdir=$(mktemp -d)
+work=""
+trap 'rm -rf "$aptdir" ${work:+"$work"}' EXIT
+trap 'exit 1' INT TERM
+gitgh clone --quiet "https://github.com/$aptrepo.git" "$aptdir" || die "cannot clone $aptrepo"
+"$aptdir/scripts/publish.sh" --check \
+    || die "the apt key check failed ($aptrepo's scripts/publish.sh --check; export GPG_TTY=\$(tty) first)"
+say "apt key: ok"
+
 draft=$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft 2>/dev/null) || {
     gh auth status >&2 2>&1 || true
     die "gh cannot see release $tag on $repo. Drafts are visible only to accounts with write access: sign in or switch to one (gh auth switch --user <account>), or create the draft first (RELEASING.md)"
@@ -110,8 +128,7 @@ $ids" ;;
     fi
 
     assets=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name')
-    work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
+    work=$(mktemp -d)   # removed on exit, with the apt clone
     # sign-macos.sh rewrites the macOS lines of SHA256SUMS; while the draft's
     # copy is still the built one, the binaries are unsigned.
     gh release download "$tag" --repo "$repo" --pattern SHA256SUMS --dir "$work" \
@@ -178,12 +195,6 @@ name=$(git config user.name) || die "git user.name is not set in $root"
 email=$(git config user.email) || die "git user.email is not set in $root"
 key=$(git config user.signingkey || true)
 
-# Over HTTPS with gh's token, not SSH: an SSH session has no key agent,
-# while gh's token is in the keychain unlocked above.
-gitgh() { git -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"; }
-# gpg asks for its passphrase on this terminal (over SSH there is no GUI).
-if [ -t 0 ]; then GPG_TTY=$(tty); export GPG_TTY; fi
-
 tapdir=$(mktemp -d)
 gitgh clone --quiet "https://github.com/$tap.git" "$tapdir" || die "cannot clone $tap"
 scripts/update-homebrew.sh "$version" > "$tapdir/Formula/codesmith.rb.new" \
@@ -203,20 +214,9 @@ rm -rf "$tapdir"
 # ------------------------------------------------------------- apt
 
 step "apt repository $aptrepo"
-aptdir=$(mktemp -d)
-gitgh clone --quiet "https://github.com/$aptrepo.git" "$aptdir" || die "cannot clone $aptrepo"
-"$aptdir/scripts/publish.sh" --check || die "the apt key check failed ($aptrepo's scripts/publish.sh --check)"
+# With the clone made in the pre-flight. publish.sh uploads the packages and
+# the signed index to the repository's release; nothing is committed.
 CODESMITH_REPO=$repo scripts/update-apt.sh "$tag" "$aptdir" || die "update-apt.sh failed"
-git -C "$aptdir" add -A
-if git -C "$aptdir" diff --cached --quiet; then
-    say "the apt repository already has $version"
-else
-    set -- -c "user.name=$name" -c "user.email=$email" -c commit.gpgsign=true
-    [ -z "$key" ] || set -- "$@" -c "user.signingkey=$key"
-    git -C "$aptdir" "$@" commit -q -m "codesmith $version"
-    gitgh -C "$aptdir" push -q origin HEAD
-    say "apt repository updated to $version"
-fi
 rm -rf "$aptdir"
 
 step "done"

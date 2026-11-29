@@ -1595,7 +1595,8 @@ done
     #[test]
     fn packages_the_released_linux_binaries_and_publishes_them() {
         let Some(w) = world(true) else { return };
-        let (ok, out) = run(&w, &[]);
+        // A SOURCE_DATE_EPOCH of the caller's own is overridden by the tag's.
+        let (ok, out) = run(&w, &[("SOURCE_DATE_EPOCH", "1")]);
         assert!(ok, "{out}");
         let p = published(&w);
         assert_eq!(p.len(), 1, "{}", w.log());
@@ -1624,10 +1625,8 @@ done
         assert!(!log.contains("apple-darwin"), "{log}");
         assert!(!log.lines().any(|l| l.starts_with("cargo build")), "{log}");
         // The packages' dates are the tag's, so a second run makes the same.
-        assert!(
-            log.contains(&format!("env SOURCE_DATE_EPOCH={TAG_TIME} ")),
-            "{log}"
-        );
+        let dated = format!("env SOURCE_DATE_EPOCH={TAG_TIME} ");
+        assert_eq!(log.matches(&dated).count(), 2, "{log}");
         // The packages hold exactly the released binaries.
         for (arch, t) in [
             ("amd64", "x86_64-unknown-linux-musl"),
@@ -1897,17 +1896,50 @@ done
 }
 
 // ---------------------------------------------------------------------------
-// ship-release.sh pre-flight
+// ship-release.sh and the apt repository
 
-/// `scripts/ship-release.sh` checks for cargo-deb and gpg, which its last
-/// step needs, before it talks to GitHub at all, so a release is never
-/// published that then can't reach the apt repository.
-mod ship_release_preflight {
+/// `scripts/ship-release.sh` checks for cargo-deb and gpg and runs the apt
+/// repository's `publish.sh --check` (which signs a test message) before it
+/// talks to GitHub about the release, so a release is never published that
+/// then can't reach the apt repository. Its apt step only runs
+/// update-apt.sh: publish.sh uploads to the apt repository's release, and
+/// nothing is committed or pushed there.
+mod ship_release_apt {
     use super::*;
 
-    /// A committed checkout with ship-release.sh, and a PATH of only the
-    /// stand-ins and git, so a missing tool really is missing.
-    fn world() -> Option<(World, PathBuf)> {
+    /// `git`: a clone makes a stand-in checkout (the apt one with a
+    /// publish.sh that logs, and fails `--check` when `STUB_APT_CHECK_FAILS`
+    /// is set); a command inside such a checkout is logged and succeeds
+    /// (so `diff --quiet` says nothing changed); anything else is the real
+    /// git.
+    const GIT: &str = r#"#!/bin/sh
+for a in "$@"; do
+    if [ "$a" = clone ]; then
+        echo "git clone $*" >> "$STUB_LOG"
+        for d in "$@"; do dir=$d; done
+        /bin/mkdir -p "$dir/scripts" "$dir/Formula"
+        : > "$dir/.stub-clone"
+        /bin/cat > "$dir/scripts/publish.sh" <<'PUB'
+#!/bin/sh
+echo "publish $*" >> "$STUB_LOG"
+[ "$1" = --check ] && [ -n "${STUB_APT_CHECK_FAILS:-}" ] && exit 1
+exit 0
+PUB
+        /bin/chmod 755 "$dir/scripts/publish.sh"
+        exit 0
+    fi
+done
+if [ "$1" = -C ] && [ -e "$2/.stub-clone" ]; then
+    echo "git-in-clone $*" >> "$STUB_LOG"
+    exit 0
+fi
+exec "$STUB_REAL_GIT" "$@"
+"#;
+
+    /// A committed checkout with ship-release.sh and logging stand-ins for
+    /// update-homebrew.sh and update-apt.sh, and a PATH of only the
+    /// stand-ins, so a missing tool really is missing.
+    fn world() -> Option<(World, PathBuf, &'static str)> {
         let git = [
             "/usr/bin/git",
             "/opt/homebrew/bin/git",
@@ -1919,15 +1951,30 @@ mod ship_release_preflight {
             return None;
         }
         let w = World::new("ship-release.sh");
-        for (args, ok) in [
-            (&["init", "-q"][..], true),
-            (&["add", "-A"][..], true),
-            (&["commit", "-qm", "x"][..], true),
+        use std::os::unix::fs::PermissionsExt;
+        for (name, body) in [
+            (
+                "update-homebrew.sh",
+                "#!/bin/sh\necho \"update-homebrew $*\" >> \"$STUB_LOG\"\n",
+            ),
+            (
+                "update-apt.sh",
+                "#!/bin/sh\necho \"update-apt $*\" >> \"$STUB_LOG\"\n",
+            ),
         ] {
-            let st = Command::new(git)
+            let f = w.repo().join("scripts").join(name);
+            fs::write(&f, body).unwrap();
+            fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.name", "t"][..],
+            &["config", "user.email", "t@example.com"][..],
+            &["add", "-A"][..],
+            &["-c", "commit.gpgsign=false", "commit", "-qm", "x"][..],
+        ] {
+            let ok = Command::new(git)
                 .current_dir(w.repo())
-                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-                .args(["-c", "commit.gpgsign=false"])
                 .args(args)
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -1935,30 +1982,39 @@ mod ship_release_preflight {
                 .unwrap()
                 .status
                 .success();
-            assert_eq!(st, ok, "git {args:?}");
+            assert!(ok, "git {args:?}");
         }
         let only = w.path("only");
         fs::create_dir_all(&only).unwrap();
-        std::os::unix::fs::symlink(git, only.join("git")).unwrap();
-        for name in ["gh", "security", "cargo", "gpg"] {
-            let body = match name {
-                "gh" => GH.to_string(),
-                "security" => "#!/bin/sh\necho \"security $*\" >> \"$STUB_LOG\"\n".to_string(),
-                "cargo" => "#!/bin/sh\necho \"cargo $*\" >> \"$STUB_LOG\"\n[ \"$*\" = \"deb --version\" ] && [ -z \"${STUB_NO_DEB:-}\" ]\n".to_string(),
-                _ => "#!/bin/sh\necho \"gpg $*\" >> \"$STUB_LOG\"\n".to_string(),
-            };
+        for (name, body) in [
+            ("git", GIT.to_string()),
+            ("gh", GH.to_string()),
+            (
+                "security",
+                "#!/bin/sh\necho \"security $*\" >> \"$STUB_LOG\"\n".to_string(),
+            ),
+            (
+                "cargo",
+                "#!/bin/sh\necho \"cargo $*\" >> \"$STUB_LOG\"\n[ \"$*\" = \"deb --version\" ] && [ -z \"${STUB_NO_DEB:-}\" ]\n"
+                    .to_string(),
+            ),
+            ("gpg", "#!/bin/sh\necho \"gpg $*\" >> \"$STUB_LOG\"\n".to_string()),
+            ("mktemp", "#!/bin/sh\nexec /usr/bin/mktemp \"$@\"\n".to_string()),
+            ("mv", "#!/bin/sh\nexec /bin/mv \"$@\"\n".to_string()),
+            ("rm", "#!/bin/sh\nexec /bin/rm \"$@\"\n".to_string()),
+        ] {
             let f = only.join(name);
             fs::write(&f, body).unwrap();
-            use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        Some((w, only))
+        Some((w, only, git))
     }
 
-    fn ship(w: &World, only: &Path, env: &[(&str, &str)]) -> (bool, String) {
+    fn ship(w: &World, only: &Path, git: &str, env: &[(&str, &str)]) -> (bool, String) {
         let mut cmd = w.command("ship-release.sh", &[TAG]);
         cmd.current_dir(w.repo())
             .env("PATH", only)
+            .env("STUB_REAL_GIT", git)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .envs(env.iter().copied());
@@ -1969,34 +2025,144 @@ mod ship_release_preflight {
         )
     }
 
+    /// The line number of the first log line starting with `prefix`.
+    fn first(log: &str, prefix: &str) -> Option<usize> {
+        log.lines().position(|l| l.starts_with(prefix))
+    }
+
+    /// Nothing went to GitHub's release, the tap or the apt repository.
+    fn nothing_touched(w: &World) {
+        let log = w.log();
+        assert!(!log.contains("gh release"), "{log}");
+        assert!(!log.contains("update-homebrew"), "{log}");
+        assert!(!log.contains("update-apt"), "{log}");
+    }
+
     #[test]
-    fn stops_without_cargo_deb_before_talking_to_github() {
-        let Some((w, only)) = world() else { return };
-        let (ok, err) = ship(&w, &only, &[("STUB_NO_DEB", "1")]);
+    fn stops_without_cargo_deb_before_anything_else() {
+        let Some((w, only, git)) = world() else {
+            return;
+        };
+        let (ok, err) = ship(&w, &only, git, &[("STUB_NO_DEB", "1")]);
         assert!(!ok && err.contains("cargo-deb not found"), "{err}");
-        assert!(!w.log().contains("gh "), "{}", w.log());
+        assert!(!w.log().contains("git clone"), "{}", w.log());
+        nothing_touched(&w);
     }
 
     #[test]
-    fn stops_without_gpg_before_talking_to_github() {
-        let Some((w, only)) = world() else { return };
+    fn stops_without_gpg_before_anything_else() {
+        let Some((w, only, git)) = world() else {
+            return;
+        };
         fs::remove_file(only.join("gpg")).unwrap();
-        let (ok, err) = ship(&w, &only, &[]);
+        let (ok, err) = ship(&w, &only, git, &[]);
         assert!(!ok && err.contains("gpg not found"), "{err}");
-        assert!(!w.log().contains("gh "), "{}", w.log());
+        assert!(!w.log().contains("git clone"), "{}", w.log());
+        nothing_touched(&w);
+    }
+
+    /// A wrong apt passphrase (publish.sh --check can't sign) stops the
+    /// release before gh is asked about it, so nothing is published.
+    #[test]
+    fn a_failed_apt_key_check_stops_before_the_release() {
+        let Some((w, only, git)) = world() else {
+            return;
+        };
+        for draft in ["true", "false"] {
+            fs::write(w.path("log"), "").unwrap();
+            let (ok, err) = ship(
+                &w,
+                &only,
+                git,
+                &[("STUB_APT_CHECK_FAILS", "1"), ("STUB_DRAFT", draft)],
+            );
+            assert!(!ok && err.contains("the apt key check failed"), "{err}");
+            let log = w.log();
+            assert!(log.contains("git clone"), "{log}");
+            assert!(log.contains("https://github.com/reka18/apt.git"), "{log}");
+            assert!(log.contains("publish --check"), "{log}");
+            nothing_touched(&w);
+        }
     }
 
     #[test]
-    fn with_both_it_goes_on_to_the_release() {
-        let Some((w, only)) = world() else { return };
-        // It then stops at the signing identity (none here), still before
-        // publishing anything.
-        let (ok, err) = ship(&w, &only, &[]);
+    fn checks_the_apt_key_before_it_asks_github_about_the_release() {
+        let Some((w, only, git)) = world() else {
+            return;
+        };
+        // A draft: it then stops at the signing identity (none here),
+        // still before publishing anything.
+        let (ok, err) = ship(&w, &only, git, &[]);
         assert!(!ok, "{err}");
         let log = w.log();
-        assert!(log.contains("cargo deb --version"), "{log}");
-        assert!(log.contains("gh release view v2.0.0"), "{log}");
+        let check = first(&log, "publish --check").expect(&log);
+        let view = first(&log, "gh release view").expect(&log);
+        assert!(first(&log, "cargo deb --version").unwrap() < check, "{log}");
+        assert!(check < view, "{log}");
         assert!(!log.contains("release edit"), "{log}");
         assert!(w.uploads().is_empty(), "{log}");
+        assert!(!log.contains("update-apt"), "{log}");
+    }
+
+    /// For a published release it goes on to the tap and then runs
+    /// update-apt.sh with the clone made in the pre-flight, and never
+    /// commits or pushes in the apt checkout.
+    #[test]
+    fn the_apt_step_only_runs_update_apt_with_the_preflight_clone() {
+        let Some((w, only, git)) = world() else {
+            return;
+        };
+        let (ok, err) = ship(&w, &only, git, &[("STUB_DRAFT", "false")]);
+        assert!(ok, "{err}");
+        let log = w.log();
+        let clones: Vec<&str> = log
+            .lines()
+            .filter(|l| l.starts_with("git clone") && l.contains("reka18/apt.git"))
+            .collect();
+        assert_eq!(clones.len(), 1, "{log}");
+        let aptdir = clones[0].split_whitespace().last().unwrap();
+        let apt: Vec<&str> = log
+            .lines()
+            .filter(|l| l.starts_with("update-apt "))
+            .collect();
+        assert_eq!(
+            apt,
+            [format!("update-apt v2.0.0 {aptdir}").as_str()],
+            "{log}"
+        );
+        assert!(first(&log, "publish --check").unwrap() < first(&log, "gh release view").unwrap());
+        // Nothing is committed or pushed anywhere: the tap's formula was
+        // unchanged, and the apt repository isn't a git push any more.
+        for l in log.lines().filter(|l| l.starts_with("git-in-clone")) {
+            assert!(
+                !l.contains("commit") && !l.contains("push") && !l.contains(" add "),
+                "{l}"
+            );
+            assert!(!l.contains(aptdir), "{l}");
+        }
+        assert!(
+            log.lines().filter(|l| l.starts_with("publish ")).count() == 1,
+            "{log}"
+        );
+        assert!(err.contains("sudo apt update && sudo apt upgrade"), "{err}");
+        // The pre-flight clone is removed at the end.
+        assert!(!Path::new(aptdir).exists(), "{aptdir}");
+    }
+
+    /// The apt clone is removed however the run ends, here when the apt key
+    /// check fails.
+    #[test]
+    fn the_apt_clone_is_removed_when_a_run_stops_early() {
+        let Some((w, only, git)) = world() else {
+            return;
+        };
+        let (_, err) = ship(&w, &only, git, &[("STUB_APT_CHECK_FAILS", "1")]);
+        let log = w.log();
+        let clone = log
+            .lines()
+            .find(|l| l.starts_with("git clone") && l.contains("reka18/apt.git"))
+            .expect(&err);
+        let aptdir = clone.split_whitespace().last().unwrap();
+        assert!(!Path::new(aptdir).exists(), "{aptdir}");
     }
 }

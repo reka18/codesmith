@@ -4,8 +4,9 @@
 #
 #   scripts/update-apt.sh vX.Y.Z APT_CHECKOUT
 #
-# APT_CHECKOUT is a clone of reka18/apt. ship-release.sh clones it, runs
-# this, then commits and pushes the result.
+# APT_CHECKOUT is a clone of reka18/apt. ship-release.sh clones it and runs
+# this; the checkout's scripts/publish.sh uploads the packages and the
+# signed index to that repository's `stable` release. Nothing is committed.
 #
 # The packages hold the released Linux binaries, nothing rebuilt: this
 # downloads the published release's SHA256SUMS, its minisign signature and
@@ -15,7 +16,8 @@
 # binary with the tag's own crates/codesmith/Cargo.toml
 # ([package.metadata.deb]) and files, this checks that each package holds
 # exactly the released binary, and the apt checkout's scripts/publish.sh
-# adds them and signs the index (gpg asks for the apt key's passphrase).
+# adds them and signs the index (gpg asks for the apt key's passphrase, if
+# gpg-agent doesn't have it from ship-release.sh's pre-flight).
 #
 # The packages' file dates are the tag's commit time (SOURCE_DATE_EPOCH), so
 # running this again for the same release makes the same packages, which
@@ -97,7 +99,7 @@ if ! grep -q '^\[package\.metadata\.deb\]' "$manifest" 2>/dev/null; then
     die "$tag's crates/codesmith/Cargo.toml has no [package.metadata.deb]: that release predates apt packaging"
 fi
 # Same packages on every run for this tag (see the top).
-SOURCE_DATE_EPOCH=$(git -C "$root" log -1 --format=%ct "$tag")
+SOURCE_DATE_EPOCH=$(git -C "$root" log -1 --format=%ct "$tag") || die "cannot read $tag's commit time"
 export SOURCE_DATE_EPOCH
 # cargo-deb looks for the binaries in the tag's own target folder, not in
 # one set for this Mac.

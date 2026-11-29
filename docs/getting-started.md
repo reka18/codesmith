@@ -33,13 +33,14 @@ brew install reka18/tap/codesmith
 **apt** (Debian and Ubuntu, amd64 and arm64). reka18's
 [apt repository](https://github.com/reka18/apt) has a `codesmith` package
 holding the same static binary as the release tarball, installed as
-`/usr/bin/codesmith`. Set the repository up once; `signed-by` makes apt
+`/usr/bin/codesmith`. The repository's files are the assets of its
+`stable` release, which keeps the ten newest versions. Set the repository up once; `signed-by` makes apt
 trust its key for this repository only:
 
 ```sh
 sudo install -d -m 755 /etc/apt/keyrings
-sudo curl -fsSL https://reka18.github.io/apt/reka18-apt.asc -o /etc/apt/keyrings/reka18-apt.asc
-echo "deb [signed-by=/etc/apt/keyrings/reka18-apt.asc] https://reka18.github.io/apt stable main" \
+sudo curl -fsSL https://raw.githubusercontent.com/reka18/apt/main/reka18-apt.asc -o /etc/apt/keyrings/reka18-apt.asc
+echo "deb [signed-by=/etc/apt/keyrings/reka18-apt.asc] https://github.com/reka18/apt/releases/download/stable ./" \
   | sudo tee /etc/apt/sources.list.d/reka18.list
 sudo apt update && sudo apt install codesmith
 ```

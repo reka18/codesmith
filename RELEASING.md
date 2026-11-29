@@ -185,15 +185,18 @@ after a failure; each step already done is skipped. It:
 4. asks before publishing (`CODESMITH_YES=1` skips the question);
 5. renders the formula from the published `SHA256SUMS` and pushes it to the
    tap as a commit signed like this repository's;
-6. clones `reka18/apt`, checks the apt key with its `scripts/publish.sh
-   --check`, and runs `scripts/update-apt.sh` ("apt repository", below),
-   which builds the `.deb` packages and has `publish.sh` sign the index (gpg
-   asks for the apt key's passphrase); then pushes that as a signed commit,
-   or says the repository already has the version.
+6. runs `scripts/update-apt.sh` ("apt repository", below) with the clone
+   of `reka18/apt` made in step 2, which builds the `.deb` packages; the
+   apt repository's `scripts/publish.sh` then uploads them and the signed
+   index to that repository's `stable` release. Nothing is committed or
+   pushed there.
 
-Before anything else it also checks that `cargo deb --version` and `gpg`
-work, so a release is never published that the last step then can't put in
-the apt repository. On the signing Mac, once:
+In step 2 it also checks that `cargo deb --version` and `gpg` work, clones
+`reka18/apt` and runs its `scripts/publish.sh --check`, which signs a test
+message, all before it asks GitHub about the release. A missing tool or a
+wrong apt passphrase stops the release before anything is public. gpg-agent
+then remembers the passphrase, for ten minutes by default, so after a long
+notarization gpg asks again in step 6. On the signing Mac, once:
 
 ```sh
 brew install gnupg
@@ -501,16 +504,18 @@ new versions.
 ## apt repository
 
 Debian and Ubuntu packages live in reka18's apt repository,
-[reka18/apt](https://github.com/reka18/apt), served by GitHub Pages at
-`https://reka18.github.io/apt`, with tailbus and tailhop. Its README says
-how the index is built and signed, and its decision log why.
-`ship-release.sh` updates it; on its own:
+[reka18/apt](https://github.com/reka18/apt), with tailbus and tailhop. It
+is a flat apt repository: the packages and the signed index are the assets
+of its `stable` release
+(`https://github.com/reka18/apt/releases/download/stable`), which keeps the
+ten newest versions of each package. Git holds only its `publish.sh`, the
+public key and the docs. Its README says how the index is built and signed,
+and its decision log why. `ship-release.sh` updates it; on its own:
 
 ```sh
 git clone https://github.com/reka18/apt.git ../apt
-../apt/scripts/publish.sh --check            # gpg and the apt key
-scripts/update-apt.sh v0.2.0 ../apt           # build, check, add, sign the index
-cd ../apt && git add -A && git commit -S -m "codesmith 0.2.0" && git push
+../apt/scripts/publish.sh --check        # gpg, the apt key and its passphrase
+scripts/update-apt.sh v0.2.0 ../apt       # build, check, upload, sign the index
 ```
 
 `scripts/update-apt.sh vX.Y.Z APT_CHECKOUT` packages only the released
@@ -530,14 +535,15 @@ Linux binaries; nothing is rebuilt. It:
 4. refuses unless each package is `codesmith_<version>-1_<arch>.deb` and
    holds exactly the released binary;
 5. runs the apt checkout's `scripts/publish.sh` on the two packages, which
-   adds them to the pool and signs the index.
+   uploads them to the `stable` release with a newly signed index (one
+   publish at a time: it waits for another project's to finish).
 
 The packages' file dates are the tag's commit time (`SOURCE_DATE_EPOCH`),
 so running it again for a release already in the repository makes the same
 packages (with the same cargo-deb), and `publish.sh` leaves the index alone.
-`publish.sh` refuses to replace a published package with different bytes. A release from before
-`[package.metadata.deb]` (0.8.0 and earlier) is refused. Nothing in it
-commits or pushes.
+`publish.sh` refuses to replace a published package with different bytes.
+A release from before `[package.metadata.deb]` (0.8.0 and earlier) is
+refused. Nothing is committed or pushed.
 
 ## crates.io
 
