@@ -18,6 +18,10 @@ repository can't.
 - Every command the agent runs with the `shell` tool, in the foreground or
   the background, and every process it starts.
 - Commands run in the shell daemon of `codesmith serve` the same way.
+- A command template's `` !`cmd` `` (see
+  [Skills and commands](skills-and-commands.md)): it runs with the policy a
+  `shell` command in that session would get. See
+  [Command templates](#command-templates) below.
 
 Not sandboxed:
 
@@ -146,6 +150,24 @@ isn't run again: its notification shows the error.
 
 A command that reads a protected path fails the same way, and the output
 says the sandbox protects that path.
+
+## Command templates
+
+A slash command's `` !`cmd` `` runs when you run the command, before its
+prompt is sent. It's checked by the same permission rules as a `shell`
+command first (nothing in the template runs unless every command is
+allowed), then runs in the sandbox with the policy a `shell` command in
+that session would get: the same write folders, protected paths, network
+and `TMPDIR`, and your `sandbox` settings. A machine that can't sandbox
+refuses it, as it refuses the agent's commands, and so does `sudo`.
+
+When the sandbox refuses a template command a write or a read, it isn't run
+again and you aren't asked: its output, which goes into the prompt, keeps
+the error and gets a line saying what the sandbox refused. The model can run
+the command with the `shell` tool, which offers the folder. To let a
+template's commands write somewhere outside the project from the start,
+allow the folder with an `external_directory` rule (see
+[Permissions](permissions.md)) or add it to `sandbox.write`.
 
 ## The session's temp folder
 

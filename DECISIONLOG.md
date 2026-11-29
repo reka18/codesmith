@@ -229,6 +229,26 @@ Design: [`docs/design/relay-asks.md`](docs/design/relay-asks.md).
   its terminal. The channel is generic, so any orchestrator can serve it,
   not just tailbus.
 
+<a id="d47"></a>
+### D47. Command templates' commands run in the sandbox, without a rerun (2026-11-28)
+
+A slash command's `` !`cmd` `` runs as the `shell` tool's commands do:
+- the same permission checks first, all before any runs;
+- the same sandbox policy, `TMPDIR` and settings, and the same refusals
+  (`sudo`, a machine that can't sandbox).
+
+When the sandbox refuses one something, it isn't run again and nobody is
+asked: its output keeps the error and a line saying what was refused.
+
+Design: [`docs/design/sandbox.md`](docs/design/sandbox.md#command-templates).
+Follows [D15](#d15).
+
+- **Why:** a command file can come from the repository, so its commands
+  must get no more than the model's. No rerun, because expanding a
+  template isn't a tool call: the output is already part of the prompt, a
+  rerun repeats what ran before the refusal, and a headless run has nobody
+  to ask. The model can run it with `shell`, which offers the folder.
+
 <a id="d48"></a>
 ### D48. A session's temp folder goes when nothing uses it (2026-11-28)
 

@@ -153,7 +153,9 @@ Each of these commands is checked against your
 tool's commands are: a command template may come from the repository, so
 it gets no more than a shell command the model asked for. A deny refuses
 it, an ask asks, and if any is refused, none of the template's commands
-run.
+run. Each then runs in the [sandbox](sandbox.md#command-templates), as a
+`shell` command would: it can't write outside the project and the folders
+you allowed, or read the protected files.
 
 `agent` and `model` switch the session to that agent or model for the
 command. The `agent` must be one of yours (built in, or in your global or

@@ -7,6 +7,13 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **Command templates' `` !`cmd` `` run in the sandbox.** A slash command's
+  shell commands now run with the policy a `shell` command in that session
+  would get: the same write folders, protected paths, network and `TMPDIR`,
+  after the same permission checks. `sudo` and a machine that can't
+  sandbox refuse them too. A refused write or read isn't run again: the
+  output says what the sandbox refused. See
+  [docs/sandbox.md](docs/sandbox.md#command-templates). ([D47](DECISIONLOG.md#d47))
 - **Session temp folders are removed.** A session's `TMPDIR`
   (`codesmith-sandbox-<uid>/<session>` in the system temp folder) goes once
   the session has ended and its last command, background jobs included,
