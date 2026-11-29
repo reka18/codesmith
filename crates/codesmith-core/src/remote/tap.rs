@@ -65,6 +65,63 @@ pub enum Command {
     Config(crate::selection::Change),
     /// The slash commands a device may run ([`crate::command::listed`]).
     Commands,
+    /// Undo the latest turn, as `/undo` (`true`), or redo the latest undo
+    /// (`false`): `{"done", "files"}`, refused `busy` while a turn runs,
+    /// `no_snapshots` without snapshots, `unsupported` where the owner
+    /// can't.
+    Undo(bool),
+    /// The session's commands (the hub answers these itself, from the
+    /// session's [`crate::tool::shell::Jobs`]).
+    Jobs,
+    /// Up to [`JOB_PAGE`] bytes of background command `id`'s output from
+    /// `offset`.
+    JobOutput { id: String, offset: u64 },
+    /// Stop command `id`.
+    CancelJob(String),
+    /// Move the running turn's commands to the background.
+    Background,
+}
+
+/// The most of a command's output one `jobs/{jid}/output` page has.
+pub const JOB_PAGE: usize = 64 * 1024;
+
+impl Command {
+    /// Whether the hub answers it itself, from the session's jobs, with
+    /// no owner involved.
+    pub fn is_jobs(&self) -> bool {
+        matches!(
+            self,
+            Command::Jobs | Command::JobOutput { .. } | Command::CancelJob(_) | Command::Background
+        )
+    }
+}
+
+/// Refusals the undo and redo routes give.
+impl Refusal {
+    /// 409 `no_snapshots`.
+    pub fn no_snapshots() -> Refusal {
+        Refusal::new(
+            409,
+            "no_snapshots",
+            "this project keeps no file snapshots, so there's nothing to undo",
+        )
+    }
+    /// 409 `unsupported`.
+    pub fn unsupported(message: impl Into<String>) -> Refusal {
+        Refusal::new(409, "unsupported", message)
+    }
+}
+
+/// The answer to an undo or redo: whether one was done, and the files it
+/// restored.
+pub fn undone(changes: Option<Vec<crate::snapshot::Change>>) -> Value {
+    match changes {
+        Some(ch) => {
+            let files: Vec<String> = ch.into_iter().map(|c| c.path).collect();
+            json!({"done": true, "files": files})
+        }
+        None => json!({"done": false, "files": []}),
+    }
 }
 
 /// A photo a device sent with a message, as the gateway read it back: a
@@ -280,6 +337,8 @@ struct HubInner {
     grants: Mutex<ControlGrants>,
     /// `remote.prompt_timeout` (C7); `None` waits for ever.
     prompt_timeout: Mutex<Option<Duration>>,
+    /// Each session's commands, as its owner last gave them.
+    jobs: Mutex<HashMap<String, crate::tool::shell::Jobs>>,
     #[cfg(all(unix, feature = "remote"))]
     link: link::Link,
 }
@@ -341,6 +400,7 @@ impl Hub {
     pub fn tap(&self, s: &Session) -> Tap {
         let info = info_of(s);
         let t = self.tap_for(&s.id, info.clone(), s.stored_seq());
+        self.set_jobs(&s.id, s.jobs());
         t.config(&info.agent, &info.model, info.effort.as_deref());
         t.title(info.title);
         // A session rebuilt after a stopped turn (an abort, a cancel, an
@@ -378,6 +438,14 @@ impl Hub {
             hub: Arc::downgrade(h),
             calls: Mutex::new(Vec::new()),
         })))
+    }
+
+    /// Session `id`'s commands, for devices to list, read, stop and move
+    /// to the background ([`Command::is_jobs`]); [`Hub::tap`] sets them.
+    pub fn set_jobs(&self, id: &str, jobs: crate::tool::shell::Jobs) {
+        if let Some(h) = &self.0 {
+            h.jobs.lock().unwrap().insert(id.to_string(), jobs);
+        }
     }
 
     /// Run devices' [`Command`]s on this process's sessions with `c`.
@@ -445,6 +513,9 @@ impl Hub {
                 "no process holds this session; open it on the machine first",
             ));
         }
+        if command.is_jobs() {
+            return h.jobs_command(session, &command);
+        }
         let c = h.controller.lock().unwrap().clone();
         match c {
             Some(c) => {
@@ -502,9 +573,22 @@ impl HubInner {
             controller: Mutex::new(None),
             grants: Mutex::new(ControlGrants::default()),
             prompt_timeout: Mutex::new(Some(super::settings::PROMPT_TIMEOUT)),
+            jobs: Mutex::new(HashMap::new()),
             #[cfg(all(unix, feature = "remote"))]
             link: link::Link::new(kind),
         }
+    }
+
+    /// A device's command on `session`'s jobs, answered here.
+    fn jobs_command(&self, session: &str, command: &Command) -> Result<Value, Refusal> {
+        let jobs = self
+            .jobs
+            .lock()
+            .unwrap()
+            .get(session)
+            .cloned()
+            .unwrap_or_default();
+        jobs_answer(&jobs, command)
     }
 
     fn mirror(&self, id: &str) -> Option<Arc<Mirror>> {
@@ -579,6 +663,13 @@ impl Command {
                 json!({"kind": "config", "agent": c.agent, "model": c.model, "effort": c.effort})
             }
             Command::Commands => json!({"kind": "commands"}),
+            Command::Undo(undo) => json!({"kind": if *undo { "undo" } else { "redo" }}),
+            Command::Jobs => json!({"kind": "jobs"}),
+            Command::JobOutput { id, offset } => {
+                json!({"kind": "job_output", "id": id, "offset": offset})
+            }
+            Command::CancelJob(id) => json!({"kind": "cancel_job", "id": id}),
+            Command::Background => json!({"kind": "background"}),
         }
     }
 
@@ -605,6 +696,15 @@ impl Command {
                 effort: s("effort"),
             }),
             "commands" => Command::Commands,
+            "undo" => Command::Undo(true),
+            "redo" => Command::Undo(false),
+            "jobs" => Command::Jobs,
+            "job_output" => Command::JobOutput {
+                id: s("id")?,
+                offset: v["offset"].as_u64()?,
+            },
+            "cancel_job" => Command::CancelJob(s("id")?),
+            "background" => Command::Background,
             _ => return None,
         })
     }
@@ -639,6 +739,112 @@ impl Answer {
             _ => None,
         }
     }
+}
+
+/// A command's exit code, when it exited of itself.
+fn exit_of(e: &crate::tool::shell::Ending) -> Option<i32> {
+    match e {
+        crate::tool::shell::Ending::Exited(c) => Some(*c),
+        _ => None,
+    }
+}
+
+/// The answer to a device's [`Command::is_jobs`] command on `jobs`.
+pub fn jobs_answer(jobs: &crate::tool::shell::Jobs, command: &Command) -> Result<Value, Refusal> {
+    let no_job = || Refusal::not_found("no such background command in this session");
+    match command {
+        Command::Jobs => {
+            let mut out: Vec<Value> = jobs
+                .foreground()
+                .iter()
+                .map(|r| {
+                    json!({"id": r.id, "command": r.command, "pid": r.pid,
+                                "background": false, "running": true})
+                })
+                .collect();
+            let mut bg = jobs.running_jobs();
+            bg.extend(jobs.finished());
+            for j in bg {
+                let mut v = json!({"id": j.id, "command": j.command, "pid": j.pid,
+                                   "background": true, "running": j.ending.is_none()});
+                if let Some(e) = &j.ending {
+                    v["exit"] = json!(exit_of(e));
+                }
+                out.push(v);
+            }
+            Ok(Value::Array(out))
+        }
+        Command::JobOutput { id, offset } => {
+            let j = jobs.job(id).ok_or_else(no_job)?;
+            let (output, next, more) = read_page(&j.file, *offset).map_err(|_| no_job())?;
+            Ok(
+                json!({"output": output, "offset": offset, "next": next, "more": more,
+                      "running": j.ending.is_none()}),
+            )
+        }
+        Command::CancelJob(id) => {
+            if jobs.job(id).is_none() && !jobs.foreground().iter().any(|r| &r.id == id) {
+                return Err(no_job());
+            }
+            Ok(json!({"cancelled": jobs.cancel(id)}))
+        }
+        Command::Background => {
+            let moved: Vec<Value> = jobs
+                .background_all()
+                .iter()
+                .map(|r| json!({"id": r.id, "command": r.command}))
+                .collect();
+            Ok(json!({"backgrounded": moved}))
+        }
+        _ => Err(Refusal::bad("not a jobs command")),
+    }
+}
+
+/// Up to [`JOB_PAGE`] bytes of `file` from `offset`, cut back to a whole
+/// UTF-8 character (invalid bytes shown as U+FFFD): the text, the offset
+/// after it, and whether the file has more.
+fn read_page(file: &std::path::Path, offset: u64) -> std::io::Result<(String, u64, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(file)?;
+    let len = f.metadata()?.len();
+    if !f.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a file"));
+    }
+    let at = offset.min(len);
+    f.seek(SeekFrom::Start(at))?;
+    let mut buf = Vec::new();
+    f.by_ref().take(JOB_PAGE as u64).read_to_end(&mut buf)?;
+    if buf.len() == JOB_PAGE {
+        // A character the page splits starts the next page instead.
+        buf.truncate(whole_chars(&buf));
+    }
+    let end = buf.len();
+    let next = at + end as u64;
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    Ok((text, next, next < len))
+}
+
+/// The length of `b` without a UTF-8 character cut off at its end.
+fn whole_chars(b: &[u8]) -> usize {
+    for back in 1..=3.min(b.len()) {
+        let i = b.len() - back;
+        let lead = b[i];
+        if lead & 0xc0 == 0x80 {
+            continue;
+        }
+        let width = match lead {
+            0xf0..=0xf7 => 4,
+            0xe0..=0xef => 3,
+            0xc0..=0xdf => 2,
+            _ => 1,
+        };
+        return if i + width > b.len() { i } else { b.len() };
+    }
+    b.len()
 }
 
 /// A session's title, agent, model and directory, as a list shows them.
@@ -1477,6 +1683,9 @@ mod link {
         let Some(cmd) = Command::from_json(&v["command"]) else {
             return send(Err(Refusal::bad("an unknown command")), 200);
         };
+        if cmd.is_jobs() {
+            return send(h.jobs_command(session, &cmd), 200);
+        }
         let Some(c) = h.controller.lock().unwrap().clone() else {
             return send(
                 Err(Refusal::new(
@@ -1630,6 +1839,37 @@ mod tests {
         .map(|(t, c)| (t.to_string(), (*c).clone()))
         .collect();
         assert_eq!(prompt_events(&r.events), want, "{:#?}", r.events);
+    }
+
+    // A command's output, a page at a time: whole characters only, the
+    // offset after each page, past the end nothing; never through a
+    // symlink.
+    #[test]
+    fn job_output_pages_keep_characters_whole() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("out");
+        let mut text = "a".repeat(JOB_PAGE - 1);
+        text.push('é');
+        text.push_str("tail");
+        std::fs::write(&f, &text).unwrap();
+        let (one, next, more) = read_page(&f, 0).unwrap();
+        assert_eq!(one.len(), JOB_PAGE - 1, "é starts the next page");
+        assert!(more);
+        let (two, end, more) = read_page(&f, next).unwrap();
+        assert_eq!(two, "étail");
+        assert_eq!((end, more), (text.len() as u64, false));
+        assert_eq!(
+            read_page(&f, 1 << 40).unwrap(),
+            (String::new(), text.len() as u64, false)
+        );
+        let link = t.path().join("link");
+        std::os::unix::fs::symlink(&f, &link).unwrap();
+        assert!(read_page(&link, 0).is_err());
+        for n in 0..8usize {
+            let b: Vec<u8> = "€".repeat(4).into_bytes();
+            let w = whole_chars(&b[..b.len() - n % 3]);
+            assert!(std::str::from_utf8(&b[..w]).is_ok(), "{n}");
+        }
     }
 
     #[test]
