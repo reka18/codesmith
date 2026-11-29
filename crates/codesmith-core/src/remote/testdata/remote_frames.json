@@ -146,6 +146,16 @@
       "error": "corrupt",
       "frame": "010000027b7d",
       "name": "a payload that isn't a zstd frame"
+    },
+    {
+      "error": "corrupt",
+      "frame": "0100000b28b52ffd00001100007b7d",
+      "name": "a zstd frame whose header gives no content size"
+    },
+    {
+      "error": "too_large",
+      "frame": "0100003928b52ffda317ab0c0c010010004c000008610100fcff3910020200106102001061020010610200106102001061020010610200106109000061",
+      "name": "a small zstd frame that says it decodes to 1 MiB and a byte"
     }
   ]
 }

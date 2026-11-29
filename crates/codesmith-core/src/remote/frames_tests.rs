@@ -1022,11 +1022,27 @@ fn write_the_frames_fixture() {
         })
         .collect();
     frames.push(json!({"name": "a ping", "ping": true, "frame": to_hex(&PING)}));
+    let framed = |payload: &[u8]| {
+        let mut f = vec![COMPRESSED];
+        f.extend_from_slice(&(payload.len() as u32).to_be_bytes()[1..]);
+        f.extend_from_slice(payload);
+        to_hex(&f)
+    };
+    let mut unsized_ = Compressor::new(LEVEL).unwrap();
+    unsized_
+        .set_parameter(CParameter::ContentSizeFlag(false))
+        .unwrap();
+    let no_size = framed(&unsized_.compress(b"{}").unwrap());
+    let dict = EncoderDictionary::copy(DICTIONARY, LEVEL);
+    let mut z = Compressor::with_prepared_dictionary(&dict).unwrap();
+    let bomb = framed(&z.compress(&vec![b'a'; MAX_EVENT + 1]).unwrap());
     let refused = json!([
         {"name": "reserved flag bits", "frame": "0400000178", "error": "flags"},
         {"name": "flags on an empty frame", "frame": "01000000", "error": "flags"},
         {"name": "a length over 1 MiB", "frame": "00100001", "error": "too_large"},
         {"name": "a payload that isn't a zstd frame", "frame": "010000027b7d", "error": "corrupt"},
+        {"name": "a zstd frame whose header gives no content size", "frame": no_size, "error": "corrupt"},
+        {"name": "a small zstd frame that says it decodes to 1 MiB and a byte", "frame": bomb, "error": "too_large"},
     ]);
     let v = json!({
         "about": "CodeSmith's framed event stream (docs/remote-protocol.md, Compression). Each of frames is one event: flags, a 3-byte big-endian length, the payload. Decoding frame with the dictionary must give exactly event, as bytes. An encoder needn't produce these exact bytes: only decoding is pinned. Each of refused is a frame a client must refuse.",
@@ -1096,6 +1112,7 @@ fn the_fixtures_frames_decode_to_their_events() {
         plain >= 1 && no_id >= 2,
         "one sent as it is, and some without ids"
     );
+    assert!(f["refused"].as_array().unwrap().len() >= 6);
     let ours: Vec<(bool, String)> = fixture_events()
         .into_iter()
         .map(|(_, id, ev)| (id, ev))
