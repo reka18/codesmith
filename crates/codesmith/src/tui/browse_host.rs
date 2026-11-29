@@ -92,9 +92,11 @@ pub fn answer(req: Request, db: Option<&Store>) -> Response {
             Response::Worktrees(root, list)
         }
         Request::Create { root, name } => {
-            let cfg = worktree_config(&root);
+            let config = config::load(&root).map(|l| l.config).unwrap_or_default();
+            let cfg = config.worktree.clone();
             let opts = codesmith_core::worktree::Create {
                 name,
+                sandbox: codesmith_core::worktree::StartSandbox::from_config(&config),
                 ..Default::default()
             };
             let made = codesmith_core::worktree::create(&cfg, &root, &opts)
