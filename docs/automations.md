@@ -1,10 +1,10 @@
 # Automations
 
 Automations run a prompt, or a Code Mode program, later or on a schedule,
-with nobody at the keyboard, as in OpenCode. Ask the agent ("check the build
+with nobody at the keyboard. Ask the agent ("check the build
 every 10 minutes", "remind me at 17:00 to ...") and it uses its `automation`
-tool, type `/automation every morning at 9 check CI` (OpenCode's command:
-it hands the request to the model with how to use the tool, so it asks
+tool, type `/automation every morning at 9 check CI` (the command
+hands the request to the model with how to use the tool, so it asks
 just as the tool does and can do nothing the tool can't), or use the CLI:
 
 ```sh
@@ -36,7 +36,7 @@ Each automation has exactly one trigger:
 
 `--expires T` (the tool's `expires`) stops an automation at `T`: an
 instant, a wall-clock time in the trigger's zone, or `"in 8 hours"`, as
-`--at` takes. As in OpenCode:
+`--at` takes. With an expiry:
 
 - A slot at or before the expiry runs; the last one before it marks the
   automation `done`. Creating one whose first run comes after its expiry
@@ -95,7 +95,7 @@ create it again from another session.
 
 ### The tools a program calls
 
-As in OpenCode, the tools a program calls are read from it when it is
+The tools a program calls are read from it when it is
 created: every `tools.<server>.<tool>(...)` call (`tools["odd-name"].x()`
 too). `automation add` lists them, and refuses the program when:
 
@@ -113,7 +113,7 @@ Its runs are offered only those tools, and each run checks them again
 before the program runs: a tool that is gone, or that a rule added since
 denies or asks about, fails the run as a strike, without running it. A
 program stored before its tools were recorded has them read at each run;
-one whose calls can't be read is paused. Unlike OpenCode, a local variable
+one whose calls can't be read is paused. A local variable
 named `tools` is not told apart from the global: anything but a static
 call on it is refused too.
 
@@ -194,7 +194,7 @@ until that turn ends.
   it at once.
 - **A handoff that can't be written** (a database error) keeps the
   program's result and is retried a minute later; a prompt's is retried
-  five minutes later, as in OpenCode, not on every tick. The retry is the
+  five minutes later, not on every tick. The retry is the
   same run, so it isn't counted again, and one handed off a minute or more
   after its slot is logged as `late`. After three failures in a row the
   run fails and the automation pauses.
@@ -281,14 +281,14 @@ one. See [permissions](permissions.md#unattended-runs).
 
 `--event server:event` runs once for each event an MCP server pushes, for
 servers that offer MCP Events (the draft `io.modelcontextprotocol/events`
-extension, as in OpenCode):
+extension):
 
 - The server must be connected and advertise the event for push delivery,
   and `--event-args` must match the event's input schema.
 - Each run's prompt carries the event (`{id, timestamp, data}`) quoted as
   untrusted data. A program gets it as `input.event`.
 - The watch saves the server's cursor after every message. For an event,
-  the cursor moves when its run's prompt is handed off, as in OpenCode.
+  the cursor moves when its run's prompt is handed off.
   Delivery is at least once: if the handoff is refused, or the process
   stops before it, the event is replayed when the watch next opens. An
   event that already ran, or whose run is still being handed off, is
@@ -305,4 +305,4 @@ extension, as in OpenCode):
   gone), a handoff that can't be written, a failed Code Mode program, or a
   `watch_mcp_event` rule that denies the server. The event whose run could
   not start is run again when you resume the watch. A prompt whose turn fails (the model returned an
-  error, say) is logged as `failed` and the watch goes on, as in OpenCode.
+  error, say) is logged as `failed` and the watch goes on.

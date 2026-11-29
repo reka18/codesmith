@@ -45,7 +45,7 @@ change](configuration.md#when-instructions-change).
 ### Mentioning a skill
 
 `@id` in a prompt (at its start or after a space) loads skill `id` with
-that prompt, as OpenCode's skill mentions do: the skill's content goes to the
+that prompt: the skill's content goes to the
 model in the prompt's message, before your text, once however often you
 mention it. A word that is also a file or folder in the working directory is
 a [file mention](interactive-ui.md#autocomplete-and--mentions) instead. A
@@ -72,7 +72,7 @@ catalog that cannot be reached adds no skills, and the others still load.
 
 ### Built-in skills
 
-CodeSmith ships two skills, as OpenCode does: `codesmith`, an index of this
+CodeSmith ships two skills: `codesmith`, an index of this
 guide for questions about CodeSmith itself, and `report`, which drafts a
 GitHub issue with the run's diagnostics (version, OS, terminal, shell) and
 files it with `gh` once you confirm. They are off by default, so they add
@@ -168,7 +168,7 @@ whose mode is `subagent`: the child uses the command's agent (else the
 session's) and model (else that agent's, else the session's), titled with
 the command's `description`, and its report joins the session's history
 without switching the session's agent or model. `subagent: false` keeps a
-subagent-mode agent's command in the session. Unlike OpenCode, the command
+subagent-mode agent's command in the session. The command
 waits for the child to finish.
 
 Built-in commands:

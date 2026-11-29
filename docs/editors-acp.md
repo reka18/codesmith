@@ -2,7 +2,8 @@
 
 `codesmith acp` speaks the [Agent Client Protocol](https://agentclientprotocol.com)
 (v1) on stdin and stdout, so editors that support ACP agents, such as Zed,
-can run CodeSmith sessions. The wire format follows OpenCode's ACP agent.
+can run CodeSmith sessions. Its extensions use the `opencode/` names
+(below), so editors written for them work unchanged.
 
 ## Zed
 
@@ -27,7 +28,7 @@ the terminal (see [configuration](configuration.md)).
   not alter them. Edits made before CodeSmith recorded them replay their
   output only.
 - **Compaction.** A compaction (`/compact`, or automatic near the context
-  limit) streams as OpenCode's does to editors that advertise
+  limit) streams to editors that advertise
   `session.compaction`: a `compaction_update` with status `in_progress`,
   the summary as `compaction_summary_chunk`s, then `completed` with the
   whole summary (`failed`, or `cancelled` when the turn is cancelled).
@@ -78,8 +79,7 @@ the terminal (see [configuration](configuration.md)).
 ## Subagents
 
 Subagents run inside the turn that starts them, and their tool calls,
-text and reasoning stream as they happen, marked as theirs, as in
-OpenCode:
+text and reasoning stream as they happen, marked as theirs:
 
 - Editors that advertise `_meta["opencode/child-session-updates"]: true`
   in their client capabilities (the agent advertises it too) get a
@@ -96,16 +96,15 @@ OpenCode:
   `session/request_permission`, pointing at its call (prefixed id, titled
   and marked as above).
 
-Subagents that keep running after the turn (OpenCode's background
-subagents) are not ported.
+A subagent never keeps running after its turn: there are no background
+subagents.
 
 ## Background commands
 
 A shell command started with `background: true` keeps running after the
 model answers, and the prompt ends with `end_turn` while it runs (see
 [background commands](sessions.md#background-commands)). When it finishes
-and the session is idle, the agent wakes the session by itself, as
-OpenCode's does:
+and the session is idle, the agent wakes the session by itself:
 
 - The model's reaction streams as ordinary `session/update` notifications
   for the session (`agent_message_chunk` under a new `messageId`,
@@ -116,14 +115,14 @@ OpenCode's does:
 - A prompt sent while the session waits takes over: its turn reports the
   command (once), and the session is not woken for it again.
 - A prompt sent while a woken turn runs waits for that turn to end, then
-  runs as usual. OpenCode steers such a prompt into the running turn; here
-  it starts the next one. A second prompt meanwhile is refused as busy.
+  runs as usual: it starts the next turn, never joining the running one. A
+  second prompt meanwhile is refused as busy.
 - `session/cancel` stops a woken turn like any other: its open permission
   request is withdrawn, its call in flight fails, the session reloads, and a
   prompt waiting behind it is answered with `cancelled`. A cancel while the
   session is idle leaves the wait alone.
 - The commands survive a cancelled turn and mode, model and effort
-  switches, as in OpenCode: the rebuilt session waits for them and is woken
+  switches: the rebuilt session waits for them and is woken
   when they finish. Reopening an open session (`session/load` or
   `session/resume`) hands them to the new one. A forked session starts
   without any; the original keeps its own.
@@ -146,8 +145,8 @@ and embedded resources:
   An image that can't be fitted refuses the prompt.
 - Local files linked (a `resource_link` or an image given only by a
   `file://` URI, or a Zed link with a `path`) are attached when the turn
-  starts, as `@` mentions are on the terminal and as OpenCode attaches
-  them: each goes through `read`'s permission checks (and
+  starts, as `@` mentions are on the terminal: each goes through `read`'s
+  permission checks (and
   `external_directory` outside the project, asked through the editor),
   then joins the message as the Read tool's output, or as an attachment
   for images, PDFs and videos. A file that can't be attached (missing, or
@@ -155,7 +154,7 @@ and embedded resources:
   as the resource links they came as.
 - Other links are referenced in the message (`[name](uri)`).
 - Images a tool returns appear in its `tool_call_update` content, and PDFs and
-  videos as embedded binary resources (OpenCode sends images only). A loaded
+  videos as embedded binary resources. A loaded
   session replays the prompt's images too.
 
 Permission requests go to the editor, which shows the same allow once,

@@ -16,13 +16,13 @@ the stock one.
 
 ## Hooks
 
-The hooks follow OpenCode's plugin API:
+A plugin can implement these hooks:
 
 | Hook | What it can do |
 |---|---|
 | `config` | Edit the merged config: add or change agents, commands, providers, MCP servers, formatters, permissions. Receives the plugin's options. |
 | `tools` | Add tools. They are permission-checked by name, like any other tool. |
-| `commands` | Add commands that run as code (OpenCode's callback commands): `/name args` calls the command's `execute` with the session id, folders, arguments and attachments. It returns a prompt to send (`Ok(Some(text))`), nothing (`Ok(None)`), or an error message. A config command of the same name replaces it. |
+| `commands` | Add commands that run as code: `/name args` calls the command's `execute` with the session id, folders, arguments and attachments. It returns a prompt to send (`Ok(Some(text))`), nothing (`Ok(None)`), or an error message. A config command of the same name replaces it. |
 | `tool_before` | Change a tool call's input, send it to another tool (set `call.name`), or refuse it with a message the model sees. |
 | `tool_after` | Change what the model sees from a tool call. |
 | `shell_before` | Change a shell command, its folder or its environment. The permission checks run on the result. |
@@ -60,10 +60,6 @@ output `tool_after` sees is the response as JSON, with a UTF-8 body as
 neither a `fetch` nor an OpenAPI call can be renamed). A veto
 refuses that call, and the program's promise rejects with its message.
 
-The hooks follow OpenCode's names where it has them: `context` is its session
-`context` hook, `http_*` its `http.request`/`http.response`, `ws_*` its
-`experimental.ws.*`, `session_idle` its `experimental.idle`.
-
 ### Trust
 
 Plugins are trusted: they are Rust compiled into your build, with the same
@@ -78,8 +74,8 @@ must parse as one of five JSON shapes or it counts as no verdict.
 
 ## The plugin host
 
-`codesmith::plugin::host()` is the process's host (OpenCode's plugin context:
-`ctx.session`, `ctx.permission`, `ctx.storage`), over the session store. Its
+`codesmith::plugin::host()` is the process's host (sessions, permissions and
+storage), over the session store. Its
 calls fail with a `HostError` (`NotFound` for an unknown session):
 
 | Call | What it does |
@@ -97,7 +93,7 @@ Tests and embedders with their own store install a host with
 
 ## Browser attachments
 
-`plugin::browser` is the permission side of OpenCode's browser plugin:
+`plugin::browser` is the permission side of a browser plugin:
 `Browsers::global().attach(session_id, connection_id)` attaches a browser
 to a session and returns a handle that grants the session the browser
 rules (`browser *` and the `browser` skill) until it is dropped, replaced
@@ -113,8 +109,7 @@ through `browser::Options`.
 ## The goal plugin
 
 Every build has three built-in plugins: `goal`, `plan` and `codesmith`
-(OpenCode's goal and plan plugins and its `opencode` tools; the
-[`codesmith` tool](tools.md#codesmith) is described with the tools). `/goal
+(the [`codesmith` tool](tools.md#codesmith) is described with the tools). `/goal
 <objective>` keeps the session working until the objective is met: when the
 session would go idle, a reviewer (a side request with the session's
 context) answers with a verdict, and the session continues with the

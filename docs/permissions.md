@@ -84,8 +84,7 @@ tabs and newlines removed and `.`/`..` segments resolved. So
 Write URL rules in that form (`https://internal.corp/*`, not
 `https://Internal.Corp/*`). Deny rules and policies are also checked
 against the URL as written and with its `%XX` escapes decoded, so
-`/%73ecret` does not get past a deny for `/secret*`. OpenCode matches the
-URL as written.
+`/%73ecret` does not get past a deny for `/secret*`.
 
 A URL whose host contains `*` or `?` is refused (rules would read them as
 wildcards), and "always" on a URL request saves rules for its origin only:
@@ -134,7 +133,7 @@ agent then adds its own rules on top:
 | Agent | Adds |
 |---|---|
 | `build` | `question` allowed. |
-| `plan` | `question` allowed, `edit` denied (no `write`, `edit`, `patch`, or redirect writes) except in the Plan directory (`~/.local/share/codesmith/plan`), and `external_directory` allowed, as in OpenCode: it reads, searches and lists folders outside the project without a prompt, but still writes only plan files. A configured `external_directory` rule (deny or ask) still wins, and a configured deny still covers the Plan directory. |
+| `plan` | `question` allowed, `edit` denied (no `write`, `edit`, `patch`, or redirect writes) except in the Plan directory (`~/.local/share/codesmith/plan`), and `external_directory` allowed: it reads, searches and lists folders outside the project without a prompt, but still writes only plan files. A configured `external_directory` rule (deny or ask) still wins, and a configured deny still covers the Plan directory. |
 | `general` | `question` and `subagent` denied. |
 | `explore` | Everything denied, then `read`, `grep`, `glob`, `webfetch`, `websearch` allowed (`.env` asks), files outside the project allowed, and a list of read-only shell commands (`git diff/show/log/status/...`, `ls`, `cat`, `grep`, `rg`, `find`, ...) allowed, with options that run programs or write files (`find -exec`, `git --output`, `rg --pre`, `sort -o`, and others) denied. |
 | `review` | Everything denied, then `read` (`.env` denied), `grep`, `glob` and read-only git commands allowed, and files outside the project denied. |
@@ -377,7 +376,7 @@ inside the project that points outside it counts as outside.
 
 A project at `/` or at your home folder (a dotfiles repository, say) is too
 broad to count: the working directory is the project's boundary instead, so
-`~/.ssh` is still outside it. OpenCode does the same for `/`. A session
+`~/.ssh` is still outside it. A session
 started in `/` or in your home folder itself has no boundary at all: every
 path outside CodeSmith's scratch folder needs `external_directory` approval.
 
@@ -424,7 +423,7 @@ asked again either (see [saved approvals](#saved-approvals)):
   words make up a subcommand for common tools (`git`, `npm run`,
   `docker compose`, `cargo`, `kubectl`, and others).
 - For `external_directory`, it saves the enclosing repository (`<repo>/*`,
-  the nearest folder above the path with `.git` or `.hg`), as OpenCode does,
+  the nearest folder above the path with `.git` or `.hg`),
   else the folder itself (`<dir>/*`). If that is `/`, your home folder or
   above it, only that file is saved: approving `~/.zshrc` doesn't approve
   all of `$HOME`, even when your home folder is a repository.
@@ -433,8 +432,8 @@ asked again either (see [saved approvals](#saved-approvals)):
 
 ### Saved approvals
 
-"Always" answers are kept in the session database (OpenCode keeps them per
-project too), keyed by the project root's real path, with symlinks
+"Always" answers are kept in the session database, per
+project, keyed by the project root's real path, with symlinks
 resolved: a symlink to the folder shares its approvals. Only the folder
 decides, never anything read from the repository, since a fork or a
 crafted repository can copy its commits, remotes and `.git` file. So a
@@ -498,8 +497,7 @@ A session can carry rules of its own, set by a client of the
 other child session starts with its parent's, and a fork copies them.
 Like a built-in agent's rules they **only restrict**: a session `deny` or
 `ask` applies, but a session `allow` never loosens a configured, built-in
-or policy rule. (OpenCode lets a session's rules override the config's;
-CodeSmith keeps the configured denies in force.)
+or policy rule: the configured denies stay in force.
 
 A [plugin](plugins.md) can answer a permission request in place of the
 user, but it is consulted only for requests that the rules would ask about,
@@ -507,7 +505,7 @@ never for ones they deny.
 
 ### Browser attachments
 
-A browser attached to a session (OpenCode's browser plugin) grants that
+A browser attached to a session (through a browser plugin) grants that
 session `browser *` and the `browser` skill, as allows, for as long as the
 attachment lasts: there is one per session, attaching again replaces it,
 and its rules are revoked when its holder lets it go, when it has been
@@ -557,7 +555,7 @@ driver in through its `Driver` trait. Without one, nothing opens.
 
 ## Policies
 
-`policies` are deny-only statements over the rules, as in OpenCode. A
+`policies` are deny-only statements over the rules. A
 `tool.use` statement names a permission as `action:resource`:
 
 ```jsonc
