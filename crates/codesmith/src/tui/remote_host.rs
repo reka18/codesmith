@@ -134,11 +134,13 @@ impl Runner {
                 let out = self.device_undo(&r.device, undo);
                 let _ = r.reply.send(out);
             }
-            // The hub answers these from the session's jobs.
+            // The hub answers these itself: from the session's jobs, and
+            // from its events.
             Command::Jobs
             | Command::JobOutput { .. }
             | Command::CancelJob(_)
-            | Command::Background => {
+            | Command::Background
+            | Command::ToolOutput { .. } => {
                 let _ = r
                     .reply
                     .send(Err(Refusal::bad("not a command for the terminal app")));

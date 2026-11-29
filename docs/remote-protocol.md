@@ -250,7 +250,8 @@ may only watch the session gets 403 `forbidden_scope` on every one of them.
 
 ```json
 {"id": "<node id>", "name": "Rays-Mac-mini", "version": "0.8.0", "protocol": 1,
- "features": ["watch", "control", "session_reply", "attachments", "undo", "diff", "jobs", "read_state", "media_meta"]}
+ "features": ["watch", "control", "session_reply", "attachments", "undo", "diff", "jobs", "read_state",
+              "media_meta", "detail_low", "tool_output", "snapshot_limit"]}
 ```
 
 `features` lists what this machine supports; a client hides what isn't
@@ -267,6 +268,9 @@ listed:
 | `jobs` | The session's running commands and their output ([Running commands](#running-commands)). |
 | `read_state` | What the device has read, kept on the machine ([Read state](#read-state)). |
 | `media_meta` | `?media=meta` on the snapshot and messages routes, and the media route ([Light loading](#light-loading)). |
+| `detail_low` | `?detail=low` on the event streams, the snapshot and the messages route ([Low detail](#low-detail)). |
+| `tool_output` | A tool call's whole output, in pages ([A tool's output](#a-tools-output)). |
+| `snapshot_limit` | `?limit=N` on the snapshot ([Sessions](#sessions)). |
 
 Later ones include `terminal` and `push`.
 
@@ -320,6 +324,19 @@ only with `partial` there.
 `limit` messages (50 by default, at most 500) whose record seq is below
 `before`, oldest first: `{"messages": [...], "seqs": [...], "more": true}`.
 `more` says whether older ones remain.
+
+**A recent snapshot.** `GET /v1/sessions/{id}?limit=N` carries only the
+newest N stored messages, N from 0 to 500, and adds `more`: whether older
+ones were left out. `seqs` matches `messages` as always, so the older ones
+come from `/messages?before=<the first seq>`. `limit=0` gives the
+session's state with no messages: its cursor, `turn`, `busy`, `last_seq`
+and selection. Everything else in the snapshot is the same whatever the
+limit, the cursor above all: a running turn still comes from the stream.
+Without `limit` the snapshot has every message and no `more`. Anything
+but a plain number from 0 to 500 is 400 `bad_request`.
+
+`limit`, `media=meta` ([Light loading](#light-loading)) and `detail=low`
+([Low detail](#low-detail)) combine, in any order.
 
 ### Light loading
 
@@ -412,9 +429,10 @@ Every event has an envelope:
 | `turn_start` | `origin: {kind, name}`: `kind` is `terminal` (a prompt on this machine: the TUI, an editor or a `serve` client), `device`, `bus` (another session, `name` saying which) or `resumed` (the machine resumed the session itself when a background command finished). |
 | `user_message` | `text`, the prompt exactly as it was typed in the terminal or posted, never with a skill's or command's content joined in, and `attachments`: a device's photos as `{id, type, bytes, name, width, height}`, never their data (a prompt typed on the machine has `[]`). A device's message also has the `client_id` it was sent with, if any. |
 | `text`, `reasoning` | `delta`. |
+| `reasoning_start`, `child_reasoning_start` | Only in a [low detail](#low-detail) stream, in place of a block's reasoning. |
 | `tool_start` | `id`, `name`, `input`. |
 | `tool_output` | `id`, `delta`: a running command's output so far. |
-| `tool_end` | `id`, `name`, `output`, `error` (a boolean). |
+| `tool_end` | `id`, `name`, `output`, `error` (a boolean). In a [low detail](#low-detail) stream a long `output` is cut, with `truncated` and `full_bytes`. |
 | `permission` | `id`, `action`, `resources`, `title`, `save`, `origin` (who started the turn asking, as `turn_start` has it), and for an edit, write or patch `diff`. See [Answering prompts](#answering-prompts). |
 | `question` | `id`, `prompts`, `origin`. |
 | `prompt_resolved` | `id` (the permission's or question's), `kind`, `reply`, `by: {kind, name}`: `terminal`, `device` (with its name) or `timeout`. |
@@ -505,6 +523,132 @@ requests and questions. And a stored user message's parts can be longer
 than the turn's `user_message`, when the prompt brought in a skill, a
 command's template or a mentioned file's text; its `text` is the same as
 the `user_message`'s.
+
+## Low detail
+
+For a phone on a poor or metered connection. `?detail=low` asks for less:
+on `GET /v1/sessions/{id}/events` and `GET /v1/events`, on the snapshot
+and on `/messages`. Without `detail` nothing changes; any other value is
+400 `bad_request`. Each request says for itself, so one device can follow
+one session in low detail and load another in full.
+
+### The stream
+
+A low stream is the full stream with events left out, cut or merged.
+**Nothing is renumbered:** every event keeps the epoch, seq, ts and SSE id
+it has in the full stream. So a low stream has holes in seq, and they
+mean nothing. The cursor is still the last id received, and a client
+still applies what's above it.
+
+- **Left out:** `tool_output`, `tool_progress`, `reasoning` and
+  `child_reasoning`.
+- **Thinking.** The first `reasoning` event of a block comes as
+
+  ```json
+  {"v": 1, "epoch": "9c0e5f7a1b2c3d4e", "seq": 44, "session": "ses_1a2b",
+   "turn": "trn_9c0e5f7a1b2c3d4e_7", "ts": 1764300000100, "type": "reasoning_start"}
+  ```
+
+  with that event's seq and no `delta`. A subagent's is
+  `child_reasoning_start`, with `child`. There's no end event: the block
+  ends at that agent's next `text` (`child_text`), its next `tool_start`,
+  or `done`. A stream that starts inside a block (a resume) sends the
+  marker again, so take a second one for a block that's already marked as
+  nothing new.
+- **Text.** `text` and `child_text` deltas of one block are held for up
+  to half a second and sent as one event, with the last one's seq and ts
+  and `"merged_from": <the first one's seq>`: the shape a replay's merged
+  events have ([Resuming](#resuming)). Any other event of the session
+  sends the held text first, so order is kept. One delta alone comes as it
+  is, without `merged_from`.
+- **A tool's result.** A `tool_end` whose `output` is over 40 lines or 4
+  KiB has it cut to its first 20 lines and its last 20, each side at most
+  2 KiB and ending at a whole character, with one line between:
+
+  ```
+  [… 18234 bytes not sent]
+  ```
+
+  The event then has `"truncated": true` and `"full_bytes"`, the whole
+  output's size in bytes. Fetch the rest with
+  [the output route](#a-tools-output). A cut that wouldn't be shorter than
+  the output isn't made: a result with neither field is whole. (`truncated`
+  without `full_bytes` is the 1 MiB cut every stream has.)
+- **Everything else is as in the full stream:** `turn_start`,
+  `user_message`, `tool_start` with its whole `input`, `permission` with
+  its `diff`, `question`, `prompt_resolved`, `done`, `session_status`,
+  `config` and the rest. Nothing a person decides on is ever trimmed.
+
+**Resuming** is the same: `Last-Event-ID`, the replay (trimmed as the
+live stream is), `reset`. A cursor from a low stream is good in a full
+one and the other way round. Going from low to full, what low left out
+before the cursor isn't sent again: reload the snapshot to have it.
+
+**Rebuilding a turn.** A low client that reconnects mid-turn ends with
+what a low client that stayed shows. That isn't the full transcript: the
+reasoning and the cut output aren't in it. They're in the snapshot once
+the turn ends, and a call's output is at the output route at any time.
+
+### The snapshot and messages
+
+With `?detail=low`, in `messages` (and a running turn's `partial`):
+
+- a `tool_result` whose `content` is over the same limits is cut the same
+  way, and its `data` has `"truncated": true` and `"full_bytes"`;
+- a `reasoning` part's `data` is `{"bytes": N}`, its text's size, without
+  the text or the provider's state.
+
+Everything else is as it is in full: text, a `tool_call`'s `input`,
+media (or its description, with `media=meta`).
+
+One message in full: `/messages?before=<its seq + 1>&limit=1`, without
+`detail`.
+
+### A tool's output
+
+```
+GET /v1/sessions/{id}/tools/{call_id}/output?offset=0
+```
+
+```json
+{"output": "…", "offset": 0, "next": 65536, "more": true, "running": false, "error": false}
+```
+
+Up to 64 KiB of the call's output from byte `offset`, in pages like
+[a background command's](#running-commands). `call_id` is the call's `id`
+as `tool_start` and `tool_result` have it, percent-encoded where it has
+characters a path can't hold. Any grant on the session may read it.
+
+| Field | |
+|---|---|
+| `output` | The page, ending at a whole UTF-8 character. |
+| `offset` | Where it starts. An `offset` inside a character starts at the next one; one past the end gives an empty page at the end. |
+| `next` | The offset to ask for next. |
+| `more` | Whether there's more past `next` now. |
+| `running` | Whether the call is still running. |
+| `error` | A finished call's error flag, as `tool_end` has it; `null` while it runs. |
+
+- **A finished call** gives its result's text: what a full `tool_end` has
+  in `output`, which is what the model was given. It's read from the
+  session's stored history, so it's there for a closed session too. (A
+  tool that caps its own output is capped here as well; a background
+  command's whole output is at the jobs route.)
+- **A running call** gives what it has streamed so far, the `tool_output`
+  deltas together, with `"running": true`. Ask again from `next` for
+  more. Its result can differ from what streamed, so offsets don't carry
+  over: when `running` turns false, read again from 0. In a turn so large
+  that the machine no longer has the start of what streamed
+  ([Resuming](#resuming)), the page's `offset` is where its text really
+  starts, above the one asked for.
+- **A subagent's call:** add `?child=<its session>`, as the event's
+  `child` named it. The child must be a session under this one; any other
+  is 404.
+
+404 `not_found` for a call that isn't in the session's history or its
+running turn (an undone turn's calls aren't), and for a `call_id` that
+isn't valid. 400 for an `offset` that isn't a non-negative number. When
+two calls of a session have the same id, the running turn's is the one
+given, else the newest.
 
 ## Control
 

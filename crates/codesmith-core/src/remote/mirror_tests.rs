@@ -504,3 +504,100 @@ fn a_turn_bigger_than_the_ring_cannot_be_resumed_once_it_ends() {
         Some(super::reason::GAP)
     );
 }
+
+/// D63: what a call of the running turn has put out, for the tool output
+/// route. Streamed deltas while it runs (merged or not), its result once
+/// it ends, each call and each subagent's apart, nothing outside a turn.
+#[test]
+fn a_running_turns_calls_give_their_output() {
+    let (m, _seen) = mirror(Limits::default());
+    assert_eq!(m.call_output("c1", None), None, "no turn");
+    m.turn_start(&Origin::terminal(), Some("go"));
+    assert_eq!(m.call_output("c1", None), None, "no such call");
+    m.push(json!({"type": "tool_start", "id": "c1", "name": "shell", "input": {}}));
+    let running = |text: &str| {
+        Some(CallOutput {
+            running: true,
+            error: None,
+            text: text.into(),
+            gone: 0,
+        })
+    };
+    assert_eq!(m.call_output("c1", None), running(""));
+    m.push(json!({"type": "tool_output", "id": "c1", "delta": "a"}));
+    // Held to merge: still counted.
+    assert_eq!(m.call_output("c1", None), running("a"));
+    m.push(json!({"type": "tool_output", "id": "c1", "delta": "é"}));
+    m.push(json!({"type": "tool_output", "id": "c2", "delta": "other"}));
+    m.push(json!({"type": "tool_output", "id": "c1", "delta": "b", "session": "ses_sub"}));
+    m.push(json!({"type": "tool_output", "id": "c1", "delta": "🦀"}));
+    assert_eq!(m.call_output("c1", None), running("aé🦀"));
+    assert_eq!(
+        m.call_output("c2", None),
+        running("other"),
+        "output with no start seen"
+    );
+    assert_eq!(m.call_output("c1", Some("ses_sub")), running("b"));
+    assert_eq!(m.call_output("c1", Some("ses_x")), None);
+    assert_eq!(m.call_output("c", None), None, "an id is matched whole");
+    // Its result replaces what streamed.
+    m.push(
+        json!({"type": "tool_end", "id": "c1", "name": "shell", "output": "exit 1", "error": true}),
+    );
+    assert_eq!(
+        m.call_output("c1", None),
+        Some(CallOutput {
+            running: false,
+            error: Some(true),
+            text: "exit 1".into(),
+            gone: 0
+        })
+    );
+    assert_eq!(
+        m.call_output("c1", Some("ses_sub")),
+        running("b"),
+        "the subagent's still runs"
+    );
+    // The turn ends: the store has its results, the mirror answers none.
+    m.done(None, json!({}), 4, None);
+    assert_eq!(m.call_output("c1", None), None);
+    assert_eq!(m.call_output("c2", None), None);
+}
+
+/// A result cut to fit an event isn't the whole output: the route reads
+/// the stored one instead. And a turn over its cap keeps the end of what
+/// a call streamed, counting what went.
+#[test]
+fn a_cut_result_and_a_dropped_start_are_told_apart() {
+    let (m, _seen) = mirror(Limits {
+        event_bytes: 2048,
+        turn_bytes: 16 * 1024,
+        ..instant()
+    });
+    m.turn_start(&Origin::terminal(), None);
+    m.push(json!({"type": "tool_start", "id": "big", "name": "read", "input": {}}));
+    m.push(json!({"type": "tool_end", "id": "big", "name": "read", "output": "x".repeat(5000), "error": false}));
+    assert_eq!(m.call_output("big", None), None, "cut at the event limit");
+    m.push(json!({"type": "tool_start", "id": "c1", "name": "shell", "input": {}}));
+    let mut all = String::new();
+    for i in 0..2000 {
+        let d = format!("line {i:04} é\n");
+        all.push_str(&d);
+        m.push(json!({"type": "tool_output", "id": "c1", "delta": d}));
+        if i % 500 == 0 {
+            m.push(json!({"type": "tool_output", "id": "c2", "delta": "x"}));
+        }
+    }
+    let o = m.call_output("c1", None).unwrap();
+    assert!(o.running && o.gone > 0, "{}", o.gone);
+    assert_eq!(o.gone + o.text.len(), all.len(), "nothing uncounted");
+    assert_eq!(o.text, &all[o.gone..]);
+    // Its start is gone with its tool_start, and it's still found.
+    let other = m.call_output("c2", None).unwrap();
+    assert_eq!(other.gone + other.text.len(), 4);
+    m.push(
+        json!({"type": "tool_end", "id": "c1", "name": "shell", "output": "done", "error": false}),
+    );
+    let o = m.call_output("c1", None).unwrap();
+    assert_eq!((o.running, o.gone, o.text.as_str()), (false, 0, "done"));
+}
