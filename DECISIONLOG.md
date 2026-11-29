@@ -287,8 +287,21 @@ all groups. The input field's ember is unchanged. Design:
 
 Planned: in-app text selection with copy, clicking to expand, hover
 highlights and wheel scrolling, with `tui.mouse: false` to turn it off.
-Every key stays. Design, proposed and awaiting approval:
+Every key stays. Design, awaiting approval before code:
 [`docs/design/mouse.md`](docs/design/mouse.md).
+
+- **The details** (all Ray, 2026-11-29):
+  - the mouse and hover are on by default; `tui.hover: false` turns off
+    just hover;
+  - copying is what's shown, and only on a key (Ctrl+C while a selection
+    shows), never on release;
+  - `http(s)` URLs and existing file paths are clickable: never anything
+    that would run a program, opened locally, copied over SSH;
+  - middle-click does nothing;
+  - every permission option is clickable, under the 300 ms prompt guard,
+    which applies always, phone or not;
+  - `tui.mouse.toggle` is on Ctrl+X Shift+M (Ctrl+X m is the model
+    picker).
 
 - **Why:** you should be able to click things and still select text.
   Drawing the selection inside CodeSmith fixes the problem that ruled the
