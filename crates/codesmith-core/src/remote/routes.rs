@@ -46,6 +46,9 @@ pub const LIST_CLOSED: usize = 200;
 pub const PAGE: usize = 50;
 pub const MAX_PAGE: usize = 500;
 
+/// Records a device action (no content): `(action, session, detail)`.
+pub type Audit = Arc<dyn Fn(&str, Option<&str>, Option<&str>) + Send + Sync>;
+
 /// What a route needs to know.
 pub struct Ctx {
     pub node_id: String,
@@ -63,7 +66,7 @@ pub struct Ctx {
     /// revoked or gone.
     pub recheck: Arc<dyn Fn() -> Option<Vec<Grant>> + Send + Sync>,
     /// Record a device action (no content): `(action, session, detail)`.
-    pub audit: Arc<dyn Fn(&str, Option<&str>, Option<&str>) + Send + Sync>,
+    pub audit: Audit,
 }
 
 pub enum Reply {

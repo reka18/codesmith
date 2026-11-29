@@ -233,7 +233,7 @@ pub enum Invoked {
     Command {
         name: String,
         args: String,
-        command: Command,
+        command: Box<Command>,
     },
     Compact,
 }
@@ -247,7 +247,7 @@ pub fn invoked(text: &str, known: &BTreeMap<String, Command>) -> Option<Invoked>
         Some(c) => Some(Invoked::Command {
             name,
             args,
-            command: c.clone(),
+            command: Box::new(c.clone()),
         }),
         None if name == "compact" => Some(Invoked::Compact),
         None => None,

@@ -754,14 +754,13 @@ async fn racing_answers_have_one_winner() {
             "/v1/sessions/ses_a/permissions/{}",
             p["id"].as_str().unwrap()
         );
-        let (r1, r2, term) = tokio::join!(
+        let (r1, r2, ()) = tokio::join!(
             post(&c, &path, json!({"reply": "once"})),
             post(&c2, &path, json!({"reply": "reject"})),
             async {
                 let _ = shown.send(Reply::Session);
             }
         );
-        let _ = term;
         let reply = asking.join().unwrap();
         let wins = [&r1, &r2].iter().filter(|r| r.status == 200).count();
         for r in [&r1, &r2] {

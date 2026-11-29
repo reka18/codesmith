@@ -359,6 +359,63 @@ Requirements S17–S26.
 
 - **Why:** a phone that loses its connection mid-turn must not lose the turn.
 
+<a id="d41"></a>
+### D41. A phone drives a session through the process holding it (2026-11-29)
+
+A paired phone with control sends messages, aborts, answers prompts and
+changes the selection; each request goes from the gateway to the TUI,
+`codesmith serve` or ACP holding the session, which runs it as its own
+user would. A device's turn has origin `device` and its name. No queue: a
+message while a turn runs is 409 `busy`. A session no process holds is 409
+`closed`; the machine never opens one for a device. The grant is read again
+just before a request reaches the owner, and every action is audited
+without content. Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#control);
+requirements C1, C8, C9, C10; PR #57.
+
+- **Why:** the session's rules, sandbox and UI live in its owner; running
+  there keeps one path for every turn, wherever its prompt came from.
+
+<a id="d42"></a>
+### D42. The first answer to a prompt wins, wherever it comes from (2026-11-29)
+
+A permission request or question shows on the terminal and every phone
+with control. The owner's hub keeps each open prompt's race; the first
+answer settles it, every side gets `prompt_resolved` with the same id, and
+a later answer is 404. The terminal's dialog closes when a phone wins
+(ACP withdraws the editor's request), and keys are ignored for 300 ms
+after a dialog appears or closes. Phones answer once, session or reject;
+"always" stays at the terminal. Edit requests carry a unified diff of at
+most 256 KiB that never reads a secret-guarded file. Requirements C2, C5,
+C6, S9, S10.
+
+- **Why:** a key meant for one prompt must never answer another, and
+  approving from a phone must show what's being approved.
+
+<a id="d43"></a>
+### D43. Device selection changes wait for the turn; their logic is in core (2026-11-29)
+
+A phone's change of agent, model or effort applies at once when the
+session is idle and at the end of the running turn otherwise (`pending`
+shows it meanwhile). ACP's selection logic and the lookup of which slash
+commands a client may run (custom, MCP, native, `/compact`; never the
+TUI's own) moved into core (`selection`, `command::invoked`), and every
+owner uses them. Requirements C3, C4.
+
+- **Why:** changing the model under a running turn would split it across
+  two; one implementation keeps the three owners from drifting.
+
+<a id="d44"></a>
+### D44. `remote.prompt_timeout` (2026-11-29)
+
+In a session some device has control of, a prompt waits for an answer
+from anywhere for `remote.prompt_timeout` (default 30 minutes, `0` for
+ever), then is refused with `by: timeout`. In `codesmith serve` it replaces
+the 30-second refusal of prompts no client sees. The gateway tells the
+owners which sessions devices control. Requirement C7.
+
+- **Why:** a phone in a pocket can't answer in 30 seconds, but a prompt
+  nobody answers mustn't hold a turn for ever by default.
+
 ## Planned
 
 <a id="d40"></a>

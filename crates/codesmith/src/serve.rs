@@ -524,7 +524,7 @@ impl Server {
     }
 
     /// Use `h` as the hub (tests: one connected to a test gateway).
-    #[cfg(test)]
+    #[cfg(all(test, unix, feature = "remote"))]
     fn use_hub(&self, h: Hub) {
         h.set_controller(Arc::new(Control(self.me.clone())));
         let _ = self.hub.set(h);
