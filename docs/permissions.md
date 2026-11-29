@@ -487,7 +487,8 @@ Consequences:
 - **A repository's commands still ask.** A command file from the repository
   is only a prompt: any `` !`cmd` `` it expands is checked against your
   rules as the `shell` tool's commands are, and nothing in it runs unless
-  every command is allowed.
+  every command is allowed. What runs is [sandboxed](sandbox.md) like the
+  `shell` tool's commands.
 
 ### Session rules
 

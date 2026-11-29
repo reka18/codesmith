@@ -363,6 +363,11 @@ struct Shared {
     support: Mutex<Option<crate::sandbox::Support>>,
     /// The once-per-session notice that the sandbox is off was given.
     sandbox_noticed: std::sync::atomic::AtomicBool,
+    /// The sessions' temp folders these commands use, by session id: held
+    /// from the first sandboxed command until the last handle and the last
+    /// command (background jobs included) are gone, then removed unless
+    /// another process holds them (see [`crate::sandbox::tmp`]).
+    tmp_holds: Mutex<HashMap<String, crate::sandbox::tmp::Hold>>,
     /// The server's shell daemon, when commands run there.
     #[cfg(unix)]
     daemon: Mutex<Option<DaemonCtx>>,
@@ -763,6 +768,28 @@ impl Jobs {
     /// `None` is the settings in force.
     pub fn set_sandbox(&self, settings: Option<crate::sandbox::Settings>) {
         *self.shared.sandbox.lock().unwrap() = settings;
+    }
+
+    /// Hold `session_id`'s temp folder for as long as these jobs (and
+    /// their commands) last, so no sweep or other session's end removes
+    /// it (see [`crate::sandbox::tmp`]). The first hold in a process
+    /// sweeps the folders nobody holds.
+    pub fn hold_tmp(&self, session_id: &str) -> std::io::Result<()> {
+        let mut holds = self.shared.tmp_holds.lock().unwrap();
+        if holds.contains_key(session_id) {
+            return Ok(());
+        }
+        crate::sandbox::tmp::sweep_once();
+        let hold = crate::sandbox::tmp::hold_in(&crate::sandbox::tmp::root(), session_id)?;
+        holds.insert(session_id.to_string(), hold);
+        Ok(())
+    }
+
+    /// The temp folders these jobs hold.
+    #[doc(hidden)]
+    pub fn held_tmp(&self) -> Vec<PathBuf> {
+        let holds = self.shared.tmp_holds.lock().unwrap();
+        holds.values().map(|h| h.dir()).collect()
     }
 
     /// The `sandbox` settings the session's commands run with.
@@ -2151,6 +2178,9 @@ fn sandbox_policy(
     let env = jobs.environment();
     let settings = jobs.sandbox_settings();
     let project = ctx.boundary();
+    // Before the folder is made: see `crate::sandbox::tmp`.
+    jobs.hold_tmp(&ctx.session_id)
+        .map_err(|e| format!("Unable to prepare the sandbox: {e}"))?;
     crate::sandbox::policy(&crate::sandbox::Inputs {
         project: project.as_deref(),
         session_id: &ctx.session_id,
@@ -2160,6 +2190,124 @@ fn sandbox_policy(
         env: env.as_ref(),
     })
     .map_err(|e| format!("Unable to prepare the sandbox: {e}"))
+}
+
+/// A command template's `` !`cmd` `` (see [`crate::command`]), checked and
+/// ready to run: under the session's sandbox policy, as the `shell` tool's
+/// commands run, or without it where the settings say so.
+pub struct Template {
+    /// The policy it runs with; `None` when the session's commands run
+    /// unsandboxed (`"enabled": false`, or `"unsupported": "run"`).
+    policy: Option<crate::sandbox::Policy>,
+    /// The session's jobs, which hold its temp folder while it runs.
+    _jobs: Option<Jobs>,
+}
+
+impl Template {
+    /// Run without any check or sandbox: for tests of the template rules
+    /// only.
+    #[doc(hidden)]
+    pub fn unchecked() -> Self {
+        Template {
+            policy: None,
+            _jobs: None,
+        }
+    }
+
+    /// The policy it runs with, if sandboxed.
+    pub fn policy(&self) -> Option<&crate::sandbox::Policy> {
+        self.policy.as_ref()
+    }
+}
+
+/// Check a command template's `` !`cmd` `` as the `shell` tool checks its
+/// commands ([`authorize`]: permission for what it runs, the folders it
+/// reaches, what it writes and the secrets it reads), then settle how it
+/// runs: refused where the session's commands are refused (a machine that
+/// can't sandbox, `sudo` inside the sandbox), else with the policy the
+/// `shell` tool would give it, folders approved for it included. `ctx`
+/// should carry the session's jobs: they hold its temp folder and carry
+/// its `sandbox` settings.
+pub fn prepare_template(ctx: &Ctx<'_>, command: &str, dir: &Path) -> Result<Template, String> {
+    let grants = authorize_grants(ctx, command, dir)?;
+    let jobs = ctx.jobs.clone().unwrap_or_default();
+    let sandboxed = match jobs.sandbox_decision() {
+        crate::sandbox::Decision::Enforce => true,
+        crate::sandbox::Decision::Unsandboxed { .. } => false,
+        crate::sandbox::Decision::Refuse { message } => return Err(message),
+    };
+    if sandboxed && grants.sudo {
+        return Err(format!("Not run: {}", crate::sandbox::SUDO_NOTE));
+    }
+    let policy = if sandboxed {
+        Some(sandbox_policy(ctx, &jobs, &grants.write)?)
+    } else {
+        None
+    };
+    Ok(Template {
+        policy,
+        _jobs: Some(jobs),
+    })
+}
+
+/// The process that runs template command `command` with `shell` in
+/// `cwd`: with no input, without CodeSmith's credentials or the server
+/// token, and, when `t` has a policy, under the sandbox with the session's
+/// own `TMPDIR`.
+pub fn template_command(
+    shell: &str,
+    command: &str,
+    cwd: &Path,
+    t: &Template,
+) -> Result<tokio::process::Command, String> {
+    let mut args: Vec<String> = shell_args(shell).iter().map(|a| a.to_string()).collect();
+    args.push(command.to_string());
+    let (prog, args) = launch(t.policy.as_ref(), &program(shell), args)?;
+    #[cfg(target_os = "linux")]
+    let prepared = t
+        .policy
+        .as_ref()
+        .map(crate::sandbox::linux::Prepared::new)
+        .transpose()
+        .map_err(|e| format!("Unable to prepare the sandbox: {e}"))?;
+    let mut cmd = crate::child_env::scrubbed_tokio(prog);
+    cmd.args(&args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .env_remove(crate::SERVER_TOKEN_VAR)
+        .kill_on_drop(true);
+    if let Some(p) = &t.policy {
+        for (k, v) in temp_env(p) {
+            cmd.env(k, v);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(prepared) = prepared {
+        // SAFETY: `apply` only makes system calls (see `Prepared`).
+        unsafe {
+            cmd.pre_exec(move || prepared.apply());
+        }
+    }
+    Ok(cmd)
+}
+
+/// What to add to a template command's output when it shows the sandbox
+/// refused it something (whether or not the command failed). A template command isn't run again with more
+/// access (its output is already part of a prompt, and nobody may be
+/// there to ask): the note says what was refused, and the `shell` tool
+/// offers the folder if the model runs it again there.
+pub fn template_refusal(t: &Template, output: &str, cwd: &Path) -> Option<String> {
+    let policy = t.policy.as_ref()?;
+    match crate::sandbox::refused_write(output, cwd, policy)? {
+        crate::sandbox::Refusal::Protected(p) => Some(format!(
+            "(The sandbox protects {}: commands can't read or write it.)",
+            p.display()
+        )),
+        crate::sandbox::Refusal::Write { path, .. } => Some(format!(
+            "(The sandbox refused a write to {}, outside the folders commands may write. A command template's commands aren't run again with more access; run it with the shell tool to be asked about the folder.)",
+            path.display()
+        )),
+    }
 }
 
 /// Ask to write to `folder` (where the sandbox refused `path`) and run

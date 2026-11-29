@@ -931,6 +931,12 @@ fn create_pipe(shared: &Arc<Shared>, spec: PipeSpec) -> Response {
         Ok(p) => p,
         Err(e) => return Response::error(format!("cannot create a pipe: {e}")),
     };
+    // A sandboxed command's session temp folder stays while it runs, even
+    // after the server that started it has gone (see `crate::sandbox::tmp`).
+    let hold = spec
+        .env
+        .get("TMPDIR")
+        .and_then(|t| crate::sandbox::tmp::hold_tmpdir(t));
     let child = {
         use std::os::unix::process::CommandExt;
         let err = match write.try_clone() {
@@ -1009,7 +1015,10 @@ fn create_pipe(shared: &Arc<Shared>, spec: PipeSpec) -> Response {
     drop(st);
     let info = p.info();
     let grace = shared.opts.kill_grace;
-    std::thread::spawn(move || supervise(p, child, read, file, grace));
+    std::thread::spawn(move || {
+        supervise(p, child, read, file, grace);
+        drop(hold);
+    });
     Response::Created { process: info }
 }
 

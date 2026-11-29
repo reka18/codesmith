@@ -3399,9 +3399,14 @@ impl Session {
             None => {
                 let text = crate::command::expand(&c.template, args);
                 // A command file may come from the repository: what it runs
-                // asks permission as the `shell` tool would.
-                let ctx = self.attach_ctx();
-                let allow = |cmd: &str| crate::tool::shell::authorize(&ctx, cmd, &self.cwd);
+                // asks permission as the `shell` tool would, and runs in the
+                // same sandbox, with the session's own temp folder (held by
+                // its jobs).
+                let ctx = Ctx {
+                    jobs: Some(self.jobs.clone()),
+                    ..self.attach_ctx()
+                };
+                let allow = |cmd: &str| crate::tool::shell::prepare_template(&ctx, cmd, &self.cwd);
                 crate::command::interpolate_shell(&text, &self.shell, &self.cwd, &allow).await
             }
         }

@@ -1775,6 +1775,50 @@ async fn a_daemon_command_is_sandboxed() {
     let _ = jobs.take_finished();
 }
 
+/// A command the daemon runs holds its session's temp folder (its
+/// `TMPDIR`) until it exits, even when the session that started it is gone
+/// (a server handing its commands over to the next one): a sweep leaves
+/// it, and once the command exits the folder goes.
+#[test]
+fn a_daemon_command_holds_its_session_temp_folder_until_it_exits() {
+    use codesmith_core::sandbox::{self, tmp};
+    let d = real();
+    let id = format!("daemon-hold-{}", std::process::id());
+    let session = tmp::hold_in(&tmp::root(), &id).unwrap();
+    let dir = sandbox::session_tmp(&id).unwrap();
+    let out = d.root.join("hold.out");
+    let mut req = pipe(
+        &d.root,
+        &out,
+        "/bin/sh",
+        &[
+            "-c",
+            r#"while [ ! -e "$TMPDIR/stop" ]; do /bin/sleep 0.02; done"#,
+        ],
+    );
+    if let Request::CreatePipe { env, .. } = &mut req {
+        env.insert("TMPDIR".into(), format!("{}/", dir.display()));
+    }
+    let p = created(d.client.request(&req, true).unwrap());
+    // The session goes; its command runs on in the daemon.
+    drop(session);
+    assert!(dir.is_dir(), "removed while the daemon's command ran");
+    assert!(!tmp::sweep_in(&tmp::root()).contains(&dir));
+    assert!(dir.is_dir());
+    std::fs::write(dir.join("stop"), "").unwrap();
+    d.client.wait(p.id, &WaitHandle::default()).unwrap();
+    poll(|| !dir.exists());
+    // A TMPDIR outside the session folders is never held or removed.
+    let other = tempfile::tempdir().unwrap();
+    let mut req = pipe(&d.root, &out, "/bin/sh", &["-c", "exit 0"]);
+    if let Request::CreatePipe { env, .. } = &mut req {
+        env.insert("TMPDIR".into(), other.path().display().to_string());
+    }
+    let p = created(d.client.request(&req, true).unwrap());
+    d.client.wait(p.id, &WaitHandle::default()).unwrap();
+    assert!(other.path().is_dir());
+}
+
 /// A daemon that doesn't register the sandbox feature (one from before
 /// it) would run a command without the sandbox on Linux, where the daemon
 /// applies it: the command runs here, sandboxed, instead. On macOS the

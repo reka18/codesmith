@@ -28,7 +28,7 @@
 //! but its `agent` only when that agent is in your config (agents are never
 //! read from a repository). Otherwise it runs on the session's agent, with
 //! a one-line notice (see [`settle`]). Any `` !`cmd` `` it expands still
-//! asks permission like any shell command.
+//! asks permission like any shell command, and runs in the same sandbox.
 //!
 //! Deliberate difference: a subagent command's child runs to completion
 //! before the command returns (OpenCode runs it in the background), and
@@ -403,18 +403,21 @@ pub fn expand(template: &str, args: &str) -> String {
         .to_string()
 }
 
-/// What [`interpolate_shell`] asks before it runs a command: `Ok` to run
-/// it, or why not.
-pub type Allow<'a> = &'a (dyn Fn(&str) -> Result<(), String> + Sync);
+/// What [`interpolate_shell`] asks before it runs a command: how to run
+/// it (see [`crate::tool::shell::prepare_template`]), or why not.
+pub type Allow<'a> = &'a (dyn Fn(&str) -> Result<crate::tool::shell::Template, String> + Sync);
 
 /// Replace each `` !`cmd` `` in `text` with what `cmd` prints (stdout and
 /// stderr together), run with `shell` in `cwd` with no input, two at a
 /// time, as OpenCode's command templates do. Runs after argument
 /// expansion, so arguments can supply commands, as in OpenCode. Every
-/// command is put to `allow` first (a session asks permission as for the
-/// `shell` tool, since a command file may come from the repository), and
-/// nothing runs unless all are allowed. A command that cannot start fails
-/// the whole template.
+/// command is put to `allow` first (a session checks it as the `shell`
+/// tool checks its commands, since a command file may come from the
+/// repository), and nothing runs unless all are allowed. Each runs as
+/// `allow` settled: in a session, under the same sandbox as the `shell`
+/// tool's commands, with the session's own `TMPDIR`. A write or read the
+/// sandbox refuses is noted after that command's output; the command
+/// isn't run again. A command that cannot start fails the whole template.
 pub async fn interpolate_shell(
     text: &str,
     shell: &str,
@@ -426,27 +429,33 @@ pub async fn interpolate_shell(
     if sources.is_empty() {
         return Ok(text.to_string());
     }
+    let mut prepared = Vec::with_capacity(sources.len());
     for s in &sources {
-        allow(s).map_err(|e| anyhow::anyhow!("not running {s:?} from the command: {e}"))?;
+        let t = allow(s).map_err(|e| anyhow::anyhow!("not running {s:?} from the command: {e}"))?;
+        prepared.push(t);
     }
-    let run = |source: String| async move {
-        let out = crate::child_env::scrubbed_tokio(shell)
-            .args(crate::tool::shell::shell_args(shell))
-            .arg(&source)
-            .current_dir(cwd)
-            .stdin(std::process::Stdio::null())
-            .env_remove(crate::SERVER_TOKEN_VAR)
+    let run = |(source, t): (String, crate::tool::shell::Template)| async move {
+        let out = crate::tool::shell::template_command(shell, &source, cwd, &t)
+            .map_err(|e| anyhow::anyhow!("Shell interpolation failed for {source:?}: {e}"))?
             .output()
             .await
             .map_err(|e| anyhow::anyhow!("Shell interpolation failed for {source:?}: {e}"))?;
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
+        // Whether or not it failed: a template line's last command decides
+        // its status, and a refusal before it would go unnoticed.
+        if let Some(note) = crate::tool::shell::template_refusal(&t, &text, cwd) {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&note);
+        }
         anyhow::Ok(text)
     };
     let mut outputs = Vec::with_capacity(sources.len());
-    let mut pending = sources.into_iter();
+    let mut pending = sources.into_iter().zip(prepared);
     loop {
-        let batch: Vec<String> = pending.by_ref().take(2).collect();
+        let batch: Vec<_> = pending.by_ref().take(2).collect();
         if batch.is_empty() {
             break;
         }

@@ -18,6 +18,10 @@ repository can't.
 - Every command the agent runs with the `shell` tool, in the foreground or
   the background, and every process it starts.
 - Commands run in the shell daemon of `codesmith serve` the same way.
+- A command template's `` !`cmd` `` (see
+  [Skills and commands](skills-and-commands.md)): it runs with the policy a
+  `shell` command in that session would get. See
+  [Command templates](#command-templates) below.
 
 Not sandboxed:
 
@@ -38,7 +42,8 @@ Only to:
 - for a linked git worktree, its git folders in the main checkout, so
   `git commit` works there;
 - the session's own temp folder, which `TMPDIR` points to
-  (`codesmith-sandbox-<uid>-<session>` in the system temp folder);
+  (`codesmith-sandbox-<uid>/<session>` in the system temp folder; see
+  [The session's temp folder](#the-sessions-temp-folder));
 - CodeSmith's scratch folder and the session's tool-output folder;
 - the package caches outside the project: Cargo's registry and git
   checkouts (and its lock files), npm's cache, pip's, Go's module and build
@@ -81,7 +86,8 @@ protected list, which is never read or written:
 - CodeSmith's own keys and runtime files: `auth.json`, `mcp-auth.json`, the
   global config files and per-repo files (which can hold provider keys), the
   remote-access key and database, and the shell daemon's and the local bus's
-  runtime folders (which hold their tokens);
+  runtime folders (which hold their tokens); on macOS, also the session temp
+  folders' lock files (`codesmith-sandbox-<uid>/.locks`);
 - anything a `read` deny rule names by an absolute path.
 
 The list comes from the secret-file guards (see
@@ -144,6 +150,45 @@ isn't run again: its notification shows the error.
 
 A command that reads a protected path fails the same way, and the output
 says the sandbox protects that path.
+
+## Command templates
+
+A slash command's `` !`cmd` `` runs when you run the command, before its
+prompt is sent. It's checked by the same permission rules as a `shell`
+command first (nothing in the template runs unless every command is
+allowed), then runs in the sandbox with the policy a `shell` command in
+that session would get: the same write folders, protected paths, network
+and `TMPDIR`, and your `sandbox` settings. A machine that can't sandbox
+refuses it, as it refuses the agent's commands, and so does `sudo`.
+
+When the sandbox refuses a template command a write or a read, it isn't run
+again and you aren't asked: its output, which goes into the prompt, keeps
+the error and gets a line saying what the sandbox refused. The model can run
+the command with the `shell` tool, which offers the folder. To let a
+template's commands write somewhere outside the project from the start,
+allow the folder with an `external_directory` rule (see
+[Permissions](permissions.md)) or add it to `sandbox.write`.
+
+## The session's temp folder
+
+Each session's commands get their own temp folder, which `TMPDIR` points
+to: `codesmith-sandbox-<uid>/<session>` in the system temp folder.
+`codesmith debug sandbox` shows it. Commands can't write the folder above
+it, so they can't reach another session's.
+
+CodeSmith removes the folder once nothing can use it any more: when the
+session has ended and the last of its commands, background jobs included,
+has exited. A background job that outlives the turn keeps the folder until
+it ends, and ending a session stops its jobs. A session open in more than
+one place at once (the TUI, `codesmith serve`, an editor over ACP, a resumed
+session) keeps its folder until the last of them closes it, and a command
+the shell daemon runs keeps it until it exits. A program a command
+detached from its process group on purpose isn't tracked: its temp folder
+can go when the session's other commands are done.
+
+A folder left behind by a crash is removed at the first command of the
+next CodeSmith process. Nothing outside `codesmith-sandbox-<uid>` is ever
+removed, and symlinks are never followed.
 
 ## Settings
 
