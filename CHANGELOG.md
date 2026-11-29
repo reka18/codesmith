@@ -7,6 +7,23 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **A worktree's start command runs in the sandbox.** `worktree.start`
+  (an `npm install`, say, which runs the packages' own scripts) now gets
+  what a shell command in the new worktree would: it may write the
+  worktree, the package caches, `sandbox.write` and folders an
+  `external_directory` rule allows, not the main checkout. A refused write
+  fails it with a message saying what to allow; it isn't run again outside
+  the sandbox. A machine that can't sandbox refuses it before the worktree
+  is made, unless `"unsupported": "run"`. See
+  [docs/sandbox.md](docs/sandbox.md#worktree-start-commands). ([D55](DECISIONLOG.md#d55))
+- **Code Mode's helper runs in the sandbox.** Code Mode programs already
+  had no way to files, processes, the network, environment variables or
+  native modules but tool calls; tests now hold that in place. Where shell
+  commands are sandboxed, the helper process is too, allowed to write
+  nowhere and connect nowhere, in case a bug in the JavaScript engine ever
+  let a program out. See [docs/sandbox.md](docs/sandbox.md#code-mode).
+  ([D54](DECISIONLOG.md#d54))
+
 - **Install with apt on Debian and Ubuntu.** CodeSmith is in reka18's
   signed apt repository as a `codesmith` package for amd64 and arm64,
   holding the same static binary as the release tarball. See the README's

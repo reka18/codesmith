@@ -5,7 +5,9 @@ Status: **steps 1 and 2 of the [Order](#order) built** (unreleased, for
 `no_new_privs` on Linux; the failure-to-prompt rerun; the settings;
 `codesmith debug sandbox`; the `sudo` refusal; command templates'
 `` !`cmd` `` in the sandbox ([below](#command-templates)); removing the
-session temp folders ([below](#session-temp-folders)). Not built yet: the proxy and
+session temp folders ([below](#session-temp-folders)); Code Mode's helper
+in the sandbox ([below](#code-mode)); a worktree's `start` command in the
+sandbox ([below](#worktree-start-commands)). Not built yet: the proxy and
 `allowlist`, Landlock's TCP rules, the network-namespace fallback, and
 sandboxing language servers, formatters and MCP servers. What's built is
 documented in [docs/sandbox.md](../sandbox.md). Ray asked for it on
@@ -28,6 +30,14 @@ the reasons):
   ([D47](../../DECISIONLOG.md#d47));
 - a session's temp folder is removed once nothing uses it, and folders
   left by a crash are swept ([D48](../../DECISIONLOG.md#d48)).
+- Code Mode programs have no direct way out of the interpreter; the
+  helper also runs under a stricter policy of its own where commands are
+  sandboxed, and isn't refused where they can't be
+  ([D54](../../DECISIONLOG.md#d54));
+- a worktree's `start` command runs with the policy a `shell` command in
+  the new worktree would get, a refusal fails it without a rerun, and an
+  unsupported machine refuses it before the worktree is made
+  ([D55](../../DECISIONLOG.md#d55)).
 
 ## Why
 
@@ -51,7 +61,9 @@ at the kernel instead of succeeding.
 
 - **Sandboxed:** every command the agent runs through `shell`, including
   background jobs, and the processes they start; and a command template's
-  `` !`cmd` `` ([below](#command-templates)).
+  `` !`cmd` `` ([below](#command-templates)); a worktree's `start` command
+  ([below](#worktree-start-commands)); and Code Mode's helper process, with
+  a policy of its own ([below](#code-mode)).
 - **Not sandboxed:**
   - your own terminals (the TUI's, `serve`'s and the phone's remote
     terminal, which are yours, not the agent's);
@@ -130,6 +142,83 @@ repository, so its commands get what the `shell` tool's get, no more:
   refusal and can run the command with the `shell` tool, which offers the
   folder. To give a template's commands a folder up front, allow it with an
   `external_directory` rule or `sandbox.write`.
+
+### Code Mode
+
+Code Mode runs model-written JavaScript in a child copy of the binary
+(Boa, with CPU, memory and time limits). What a program can reach directly,
+without a tool call, was checked against the interpreter and is held by
+`codemode/escape_tests.rs`, each attempt in the helper and on a thread:
+
+- **Files, processes, network, environment, native modules: none.** Boa
+  has no host APIs. The globals are ECMAScript's plus Code Mode's own, all
+  on a list the tests check, so a new global (from Boa or from Code Mode)
+  fails until it's reviewed. No `require`, `process`, `Deno`, `Bun`,
+  `WebAssembly`, sockets or timers.
+- **`import()`** goes to Code Mode's own loader, which makes `url`, `util`,
+  `buffer` and `crypto` from those globals and loads nothing else. Boa's
+  `SimpleModuleLoader`, which reads JSON files from disk, is never
+  installed; with it swapped in, the file tests fail (a program reads a
+  file through `import(path, {with: {type: "json"}})`).
+- **The only way out is `__call`**, which the session runs as a tool call
+  (`fetch` as the `webfetch` permission), with its permission checks; a
+  `shell` call runs in this sandbox.
+- **The helper starts with an empty environment**, so API keys in
+  CodeSmith's environment never reach it.
+
+There was no gap, so nothing in the interpreter changed. But Boa is a large
+engine with `unsafe` code; a bug in it could let a program run native code
+in the helper, which then had all of your access. So the helper now runs in
+the sandbox too, wherever the session's commands are sandboxed, with a
+stricter policy than a command's, since it needs nothing from the system:
+no writes, network `none` (local Unix sockets only, as for commands), reads
+everywhere but the protected paths (a `read` deny rule's included).
+`codemode/sandbox_tests.rs` stands for such native code with a helper that
+tries to write a file, read a protected one, connect to a local listener
+and start a shell that writes a file: without the sandbox each works, with
+it each fails.
+
+- **`"enabled": false` or a machine that can't sandbox:** the helper runs as
+  before, unsandboxed, and the engine is the only boundary. Code Mode isn't
+  refused there as commands are: it had no direct gap, and its programs'
+  commands go through `shell`, which is refused.
+- **`"network": "allowlist"`** refuses commands, but not the helper: its
+  policy has no network anyway.
+- **Without a helper** (a library user who doesn't register one), programs
+  run on a thread, which can't be sandboxed apart from its process.
+
+### Worktree start commands
+
+`worktree.start` is your config, but it runs in a fresh checkout: `npm
+install` runs the packages' scripts, `pip install -e .` the project's
+`setup.py`. It ran unsandboxed, so a repository's scripts could write
+anywhere you can. Now it runs with the policy a `shell` command in the new
+worktree's session would get:
+
+- writes to the worktree and its git folders, the package caches,
+  `sandbox.write`, folders an `external_directory` allow rule in your config
+  names, and a temp folder of its own (`worktree-start-<random>` in the
+  sandbox's root, removed when it ends); not the main checkout;
+- reads everywhere but the protected paths; the network per
+  `sandbox.network`; the same `sandbox` settings, from the loaded config.
+
+Saved "always" approvals aren't included: there's no session yet, and they
+belong to one's project.
+
+- **A refusal fails the command.** The message names the path and the
+  folder, and says to add it to `sandbox.write` or allow it with an
+  `external_directory` rule; for a protected path it says so, and for
+  `network: "none"` it says the network was off. It isn't run again outside
+  the sandbox and nobody is asked: making a worktree isn't a tool call
+  (`codesmith worktree create` and `--worktree` have no session to ask
+  through), and a rerun repeats what ran before the refusal. The worktree
+  stays, as for any failed start command.
+- **A machine that can't sandbox** (without `"unsupported": "run"`) and
+  `"network": "allowlist"` refuse it before anything is made, so no
+  half-made worktree is left. Without a start command nothing is refused.
+- **`"enabled": false`** runs it unsandboxed, as before.
+- Its stdout still goes to the terminal; its stderr is passed on as it comes
+  and the last 64 KiB kept, to read what the sandbox refused.
 
 ### Session temp folders
 
@@ -307,6 +396,22 @@ Things that should keep working, with tests:
   approved folder, follows `network: "none"`, `enabled: false` and an
   unsupported machine's refusal, refuses `sudo`, and a deny still refuses
   it first.
+- **Code Mode:** each capability tried from a program (files, `import()`
+  of files and native modules, processes, sockets, environment, indirect
+  routes through `eval` and `Function`), in the helper and on a thread;
+  the list of globals; a bounded property over random module names; the
+  helper's empty environment; native code in a rogue helper confined by
+  the sandbox (and not without it); programs, limits and many helpers at
+  once under it.
+- **Worktree start commands:** a repository's script can't write outside
+  the worktree or into the main checkout, and isn't run again; stand-ins
+  for `npm install`, `cargo fetch`, `pip install -e .` and `git commit`
+  work; caches writable unless `caches: false`; an unsupported machine and
+  `allowlist` refuse before anything is made; `enabled: false` and
+  `unsupported: "run"` run it unsandboxed; `network: "none"` is followed;
+  rules and `sandbox.write` add folders and a deny wins; its own
+  `TMPDIR`, removed after; unicode and spaces; a refusal after a flood of
+  output; every settings combination; many at once.
 - **Session temp folders:** a held folder survives a sweep, in this
   process and while another process holds it; letting go removes it, and
   a crash leaves it to the next sweep; a background job keeps it until it

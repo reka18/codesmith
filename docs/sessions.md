@@ -258,7 +258,10 @@ like `swift-otter`. As in OpenCode, the name needs the `=`: in
   folder, or a glob such as `~/.local/share/codesmith/worktree/**`, to its
   `path`.
 - `worktree.start` runs a setup command in each new worktree, with
-  `$CODESMITH_WORKTREE_BASE` and `$CODESMITH_WORKTREE_PATH` set.
+  `$CODESMITH_WORKTREE_BASE` and `$CODESMITH_WORKTREE_PATH` set. It runs in
+  the [sandbox](sandbox.md#worktree-start-commands), as a shell command in
+  the new worktree would: it may write the worktree and the package caches,
+  not the main checkout or anywhere else you haven't allowed.
 
 ```jsonc
 { "worktree": { "directory": "/Users/x/worktrees", "start": "npm ci" } }
