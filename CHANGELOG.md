@@ -5,134 +5,116 @@ All notable changes to CodeSmith are listed here. Versions follow
 `([D15](DECISIONLOG.md#d15))` goes to the decision behind it, in
 [`DECISIONLOG.md`](DECISIONLOG.md).
 
-## Unreleased
+## 1.0.0 — YYYY-MM-DD
 
-- **Install with apt on Debian and Ubuntu.** CodeSmith is in reka18's
-  signed apt repository as a `codesmith` package for amd64 and arm64,
-  holding the same static binary as the release tarball. See the README's
-  Install section for the one-time setup, then `sudo apt install codesmith`
-  and `sudo apt upgrade`. ([D49](DECISIONLOG.md#d49))
-- **Command templates' `` !`cmd` `` run in the sandbox.** A slash command's
-  shell commands now run with the policy a `shell` command in that session
-  would get: the same write folders, protected paths, network and `TMPDIR`,
-  after the same permission checks. `sudo` and a machine that can't
-  sandbox refuse them too. A refused write or read isn't run again: the
-  output says what the sandbox refused. See
-  [docs/sandbox.md](docs/sandbox.md#command-templates). ([D47](DECISIONLOG.md#d47))
-- **Session temp folders are removed.** A session's `TMPDIR`
-  (`codesmith-sandbox-<uid>/<session>` in the system temp folder) goes once
-  the session has ended and its last command, background jobs included,
-  has exited, unless another CodeSmith process still has the session open.
-  Folders a crash left behind are removed at the next process's first
-  command. ([D48](DECISIONLOG.md#d48))
+**Upgrading from 0.8.0:** the agent's shell commands now run in an
+operating-system sandbox, on by default. They can write only to the
+project, the session's temp folder, the package caches and folders you
+approve, and can't read the protected secret files. A write the sandbox
+refuses offers you that folder. On a machine that can't sandbox (Linux
+before 5.13, WSL1, a container that hides Landlock) the agent's commands
+are refused until you set `"sandbox": {"unsupported": "run"}`, and
+`sudo` is refused while the sandbox is on. `codesmith debug sandbox` shows what a command here
+would get, and `"sandbox": {"enabled": false}` turns it off. No config
+file needs changing. ([D15](DECISIONLOG.md#d15))
+
+### Breaking changes
+
 - **Shell commands run in an operating-system sandbox.** Every command the
-  agent runs with `shell`, background jobs and everything they start
-  included, runs under Seatbelt on macOS (`sandbox-exec`, with a profile
-  made for each command) and under Landlock, a seccomp filter and
+  agent runs with `shell`, background jobs and what they start included,
+  runs under Seatbelt on macOS and under Landlock, seccomp and
   `no_new_privs` on Linux. It may write only to the project (nested
-  worktrees included), the session's own temp folder (`TMPDIR`),
-  CodeSmith's scratch and tool-output folders, the package caches (Cargo,
-  npm, pip, Go), `sandbox.write` and folders you approved; it reads
-  everywhere except the protected secret files (`~/.ssh` keys, `~/.aws`,
-  GPG's private keys, the keychains, CodeSmith's own keys and more). A
-  script that computes a path, an unknown program, `git -C` with a folder
-  known only at run time, a planted symlink or hard link, or moving the
-  project folder can't write outside it, whatever the permission rules say.
-  `ssh`, `git` over SSH and `git commit -S` keep working through their
-  agents. The command analysis stays: it still decides what to ask about.
-  See [docs/sandbox.md](docs/sandbox.md). ([D15](DECISIONLOG.md#d15))
-- **A refused write offers its folder.** When the sandbox refuses a write
-  outside the allowed folders, CodeSmith reads the error, asks to allow
-  writing to that folder, and on approval runs the command again with that
-  one folder added. "Always" saves it as any `external_directory` approval
-  is saved. A headless run with nobody to ask reports the error. ([D15](DECISIONLOG.md#d15))
-- **`sandbox` settings, from your own config only.** `enabled` (on by
-  default; `false` turns it off), `network` (`all`, the default, or `none`
-  for Unix sockets only; `allowlist` is refused until its proxy is built),
-  `write` (extra folders), `caches` (`false` drops the package caches) and
-  `unsupported`. A repository can't set them. CodeSmith says once per
-  session when commands run without the sandbox. ([D15](DECISIONLOG.md#d15))
-- **A machine that can't sandbox refuses the agent's commands**, in the
+  worktrees included), the session's `TMPDIR`, CodeSmith's scratch and
+  tool-output folders, the Cargo, npm, pip and Go caches, `sandbox.write`
+  and folders you approved, and it reads everything but the protected
+  secret files (`~/.ssh` keys, `~/.aws`, GPG's private keys, the keychains,
+  CodeSmith's own keys and more). A computed path, an unknown program,
+  `git -C` with a run-time folder, a planted link or a moved project folder
+  can't write outside it, whatever the rules say. `ssh`, `git` over SSH and
+  `git commit -S` work through their agents. The command analysis still
+  decides what to ask about. See [docs/sandbox.md](docs/sandbox.md). ([D15](DECISIONLOG.md#d15))
+- **A machine that can't sandbox refuses the agent's commands,** in the
   terminal and headless alike, and says why, unless
   `"sandbox": {"unsupported": "run"}` is set. Linux needs Landlock (5.13 or
   later) and seccomp. ([D15](DECISIONLOG.md#d15))
+- **`sudo` is refused while the sandbox is on**, since it can't gain
+  privileges inside it, with a pointer to the planned password prompt
+  ([design](docs/design/askpass.md)). ([D16](DECISIONLOG.md#d16))
+- **Command templates' `` !`cmd` `` run in the sandbox**, with the policy,
+  permission checks and refusals a `shell` command in that session gets. A
+  refused write isn't run again: the output says what was refused. See
+  [docs/sandbox.md](docs/sandbox.md#command-templates). ([D47](DECISIONLOG.md#d47))
+
+### Highlights
+
+- **A refused write offers its folder.** CodeSmith reads the sandbox's
+  error, asks to allow writing to that folder, and on approval runs the
+  command again with it added; "always" saves it like any
+  `external_directory` approval. A headless run reports the error. ([D15](DECISIONLOG.md#d15))
+- **`sandbox` settings, from your own config only:** `enabled`, `network`
+  (`all`, the default, or `none` for Unix sockets only; `allowlist` is
+  refused until its proxy exists), `write`, `caches` and `unsupported`. A
+  repository can't set them, and CodeSmith says once per session when
+  commands run without the sandbox. ([D15](DECISIONLOG.md#d15))
 - **`codesmith debug sandbox`** prints whether this machine can sandbox
   commands and the policy a command in this folder would get; `--profile`
   adds the macOS profile. ([D15](DECISIONLOG.md#d15))
-- **`sudo` is refused with a pointer to the planned password prompt**
-  (`docs/design/askpass.md`): it can't gain privileges inside the sandbox. ([D16](DECISIONLOG.md#d16))
-- The shell daemon of `codesmith serve` applies the sandbox to the commands
-  it runs; on Linux, a daemon from before this version is passed over and
-  the command runs in the server instead.
-- **Remote access from a phone, part one: pairing** (in development, not
-  for release until Skeptic Dog's relays are ready). `/mobile`, or
-  `codesmith remote pair`, shows a QR code for CodeSmith Mobile to scan,
-  then asks you at the terminal, showing a 12-digit check code to compare
-  with the phone's. Only `y` allows; `w` gives watching only, and `a`
-  every session after you type `all`. The answer is read from the terminal
-  itself, never from piped input. `codesmith remote devices`, `revoke`,
-  `start`, `stop`, `id` and `status` manage devices and the gateway
-  (`codesmith __remoted`), which connects over iroh through Skeptic Dog's
-  relays (or one of your own, or none) and opens no listening port.
-  Nothing touches the network until you opt in. Settings are read only
-  from your global config. The agent's reads and writes of the remote
-  files, and its `codesmith remote` commands, always ask. A paired phone
-  the machine can't check, because it couldn't read its pairings, is told
-  to try again, never that it isn't paired. Following and
-  driving sessions from the phone come next. See
-  [remote access](docs/remote.md) and the [protocol](docs/remote-protocol.md). ([D30](DECISIONLOG.md#d30))
-- **Remote access, part two: watching** (in development, like part one).
-  A paired phone sees the sessions it has a grant for and follows them
-  live: prompts as typed in the terminal, the model's answer as it streams,
-  tool calls and their output, permission requests and questions with
-  their answers, and each turn's end. The TUI, `codesmith serve` and ACP
-  register the sessions they hold with the gateway over its private
-  socket; a session held nowhere shows as closed, from the store. A phone
-  that reconnects mid-turn resumes with nothing missing or twice: each
-  session's events are numbered and kept (the running turn whole up to
-  8 MiB), deltas are merged to ten a second, and no event is over 1 MiB.
-  The protocol adds `GET /v1/machine`, `/v1/sessions`, a session's snapshot
-  and messages, and the event streams. The app team's `remote_events.json`
-  fixture runs in the tests. A subagent's events, its prompts and their
-  answers included, name it in `child`. A reloaded transcript shows each
-  prompt as typed (`text` on a user message), not with the skill, command
-  template or file it brought in. ([D31](DECISIONLOG.md#d31))
-- **Remote access, part three: control** (in development, like parts one
-  and two). A phone paired with control of a session can drive it: send a
-  message or a slash command (`POST /v1/sessions/{id}/messages`, 202 with
-  the turn's id at once, 409 while a turn runs), stop the turn, answer
-  permission requests and questions, and switch the agent, model and
-  effort, which applies when the running turn ends. The turn runs in the
-  TUI, `codesmith serve` or the editor holding the session, under the same
-  rules and sandbox, and the terminal shows it as `📱 From <phone>`. A
-  prompt shows on the terminal and every phone at once and the first
-  answer wins; the terminal's dialog closes when the phone answers, and
-  keys are ignored for 300 ms after a dialog appears or closes. A phone
-  answers once, for the session or no, never "always". An edit's request
-  carries its diff (at most 256 KiB, never read from a secret file), and
-  every prompt says who started its turn. `remote.prompt_timeout` (default
-  30 minutes) is how long a prompt in a session a phone controls waits,
-  replacing serve's 30-second refusal there; the model is then told
-  `Nobody answered within 30 minutes.` A phone's request the session's
-  process takes after a 10-second deadline is refused unrun, so a 503
-  means nothing was done; 504 `outcome_unknown` covers a process that
-  went quiet after taking it. A watch-only phone gets 403
-  on every control route; the grant is checked again on each request, and
-  every action is audited without its content. Phones are never offered
-  shell commands outside a turn, fork, delete, archive, the environment or
-  saved permission rules. ACP's selection and slash-command logic moved
-  into core, so all three owners take the same values. ([D41](DECISIONLOG.md#d41),
+- **Install with apt on Debian and Ubuntu.** CodeSmith is in reka18's
+  signed apt repository as a `codesmith` package for amd64 and arm64,
+  holding the same static binary as the release tarball, from this release
+  on. See the README's Install section, then `sudo apt install codesmith`
+  and `sudo apt upgrade`. ([D49](DECISIONLOG.md#d49))
+
+### Other changes
+
+- **Session temp folders are removed** once the session has ended and its
+  last command, background jobs included, has exited, unless another
+  CodeSmith process still has it open. Folders a crash left behind go at
+  the next process's first command. ([D48](DECISIONLOG.md#d48))
+- The shell daemon of `codesmith serve` sandboxes the commands it runs; on
+  Linux, a daemon from before this version is passed over and the command
+  runs in the server instead. ([D15](DECISIONLOG.md#d15))
+- [`DECISIONLOG.md`](DECISIONLOG.md) records each design decision and why,
+  and changelog entries link to it
+  ([#55](https://github.com/reka18/codesmith/pull/55)). New designs, not
+  built yet: [mouse support](docs/design/mouse.md) ([D22](DECISIONLOG.md#d22))
+  and [importing session context](docs/design/context-import.md) ([D40](DECISIONLOG.md#d40)).
+
+### In development: remote access from a phone
+
+Built in, but [in development](docs/remote.md): nothing touches the network
+until you opt in.
+
+- **Pairing.** `/mobile`, or `codesmith remote pair`, shows a QR code for
+  CodeSmith Mobile to scan, then asks at the terminal itself (never piped
+  input), showing a 12-digit check code to compare with the phone's: `y`
+  gives control, `w` watching only, `a` every session after you type `all`.
+  `codesmith remote devices`, `revoke`, `start`, `stop`, `id` and `status`
+  manage devices and the gateway, which connects over iroh through Skeptic
+  Dog's relay (`relay-us` for now), one of your own, or none, and opens no
+  listening port. Settings come only from your global config, and the
+  agent's access to the remote files and commands always asks. A phone the
+  machine can't check is told to try again, never that it isn't paired.
+  ([D30](DECISIONLOG.md#d30), [D50](DECISIONLOG.md#d50))
+- **Watching.** A paired phone follows the sessions it has a grant for
+  live: prompts, the streaming answer, tool calls and output, permission
+  requests and questions with their answers, and each turn's end, from the
+  TUI, `codesmith serve` and ACP. One that reconnects mid-turn resumes with
+  nothing missing or twice, and a stopped turn is in the session's snapshot
+  as soon as the session is rebuilt. ([D31](DECISIONLOG.md#d31))
+- **Control.** A phone with control sends messages and slash commands,
+  stops the turn, answers permission requests and questions (once or for
+  the session, never "always"; the first answer from anywhere wins), and
+  switches agent, model and effort, which apply when the running turn
+  ends. The turn runs in the process holding the session, under its rules
+  and sandbox, shown as `📱 From <phone>`. Edit requests carry their diff,
+  keys are ignored for 300 ms after a dialog appears or closes, and every
+  action is audited without its content. `remote.prompt_timeout` (default
+  30 minutes) is how long a prompt a phone may answer waits. ([D41](DECISIONLOG.md#d41),
   [D42](DECISIONLOG.md#d42), [D43](DECISIONLOG.md#d43), [D44](DECISIONLOG.md#d44))
-- **Fixed: a stopped turn missing from a phone's snapshot.** After an
-  abort, a cancel or an interrupt, `GET /v1/sessions/{id}` left the
-  stopped turn out of `messages` until another turn ended, though the
-  store had it, so a phone opening the session then lost it (since part
-  two). The snapshot now covers it as soon as the session is rebuilt, in
-  the TUI, `codesmith serve` and ACP. And an editor's or phone's cancel
-  of an ACP turn that a declined prompt ended first now says `done`
-  `cancelled` (or `aborted`) instead of a clean end.
-- The `remote` cargo feature (on by default) builds it in;
-  `--no-default-features` leaves it out.
+- The protocol is public: [docs/remote-protocol.md](docs/remote-protocol.md)
+  and its JSON Schema. The `remote` cargo feature (on by default) builds it
+  in; `--no-default-features` leaves it out. ([D30](DECISIONLOG.md#d30))
 
 ## 0.8.0 — 2026-11-27
 

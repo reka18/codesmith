@@ -51,4 +51,4 @@ New here? Start with [Getting started](getting-started.md).
 ## For maintainers
 
 - [Releasing](../RELEASING.md).
-- [Provider parity with OpenCode](../crates/codesmith-ai/PARITY.md).
+- [Provider tests](../crates/codesmith-ai/PARITY.md).

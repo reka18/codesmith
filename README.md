@@ -9,9 +9,10 @@ machine to.
 
 - **Fully local.** No hosted services, no accounts, no telemetry. Sessions,
   keys and logs stay on your machine.
-- **Careful by default.** Every shell command is checked, secret files
-  ask, your keys are kept from the commands it runs, and a repository's
-  own config is never read. See [Safety](#safety).
+- **Careful by default.** Every shell command is checked and runs in an
+  operating-system sandbox, secret files ask, your keys are kept from the
+  commands it runs, and a repository's own config is never read. See
+  [Safety](#safety).
 - **Any model.** Use Anthropic, OpenAI, Gemini or another hosted provider,
   or a model on your own hardware through Ollama, LM Studio, llama.cpp,
   vLLM, oMLX or any OpenAI-compatible server. Reasoning effort, thinking
@@ -124,6 +125,9 @@ git diff | codesmith run "review this change"
 - **[Permissions](docs/permissions.md)**: last-match-wins rules. Every
   command in a shell line is checked separately, including wrappers,
   substitutions and redirects. Paths outside the project ask.
+- **[Sandbox](docs/sandbox.md)**: the agent's shell commands run under
+  Seatbelt on macOS and Landlock and seccomp on Linux, writing only to the
+  project and the folders you allow.
 - **[Agents and subagents](docs/agents-and-subagents.md)**: `build`, a
   read-only `plan`, `explore` and `general` subagents, and your own agents.
 - **[Skills and commands](docs/skills-and-commands.md)**: `SKILL.md`
@@ -143,6 +147,8 @@ git diff | codesmith run "review this change"
   built-in lists for common languages, off until you turn them on.
 - **[Editors (ACP)](docs/editors-acp.md)** and a
   **[local HTTP server](docs/local-server.md)** that requires a token.
+- **[Remote access](docs/remote.md)** (in development): pair a phone to
+  watch and drive a session, over a public [protocol](docs/remote-protocol.md).
 - **[Plugins](docs/plugins.md)**: native Rust plugins compiled into your own
   build. Built in: `/goal`, which keeps a session working until a reviewer
   finds the objective met, Plan mode for the `plan` agent, and the
@@ -166,6 +172,14 @@ enforced in the core and covered by tests, including attack-style ones.
   `awk`. Redirects are checked as writes. A line the scanner can't read
   runs only as far as your rules allow commands in general.
   [More](docs/permissions.md#shell-commands)
+- **Shell commands run in a sandbox.** Beneath the command check, the
+  operating system holds every command the agent runs, and everything it starts, to the
+  project, the session's temp folder, the package caches and folders you
+  approved, and keeps it from reading the protected secret files. A path a
+  script computes, or a program CodeSmith doesn't know, still can't write
+  elsewhere. A refused write offers you its folder. A machine that can't
+  sandbox refuses the agent's commands unless you opt out.
+  [More](docs/sandbox.md)
 - **Secret files ask, whatever else allows.** Reading `.env` files,
   `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, cloud and registry logins,
   keychain dumps and CodeSmith's own saved keys asks every time. A blanket
@@ -205,15 +219,19 @@ enforced in the core and covered by tests, including attack-style ones.
   `SHA256SUMS` before replacing anything, and `install.sh` does too when
   minisign is installed. The macOS binary is signed and notarized. [More](docs/cli.md#codesmith-upgrade)
 
-**What it isn't:** a sandbox. CodeSmith runs as you, with your access to
-files and the network. Its checks are a careful policy layer, not an OS
-jail; a program you let it run can do whatever you can. The shell check
-is best effort for paths a command computes at run time.
+**What the sandbox doesn't cover.** It holds the agent's shell commands
+only. CodeSmith itself, your own `!commands` and terminals, MCP servers,
+language servers and formatters run as you, with your access. Sandboxed
+commands still read everything but the protected secret files, and reach
+the network unless you set `"network": "none"`. You can turn the sandbox
+off in your own config, and CodeSmith then says so once per session.
+[More](docs/sandbox.md#limits)
 
 > **What a repository still brings.** Its `AGENTS.md`, skills and commands
-> reach the model as text, and a command's `` !`cmd` `` asks permission like
-> any shell command. Read them in a repository you don't trust, or run with
-> `CODESMITH_DISABLE_PROJECT_CONFIG=1` to leave them out. [More](docs/configuration.md#files-and-precedence)
+> reach the model as text, and a command's `` !`cmd` `` asks permission and
+> runs in the sandbox like any shell command. Read them in a repository you
+> don't trust, or run with `CODESMITH_DISABLE_PROJECT_CONFIG=1` to leave them
+> out. [More](docs/configuration.md#files-and-precedence)
 
 ## Why it's built this way
 

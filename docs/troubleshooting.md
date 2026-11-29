@@ -10,6 +10,7 @@
 | `codesmith debug agents` | Which tools does each agent have, and which rules apply, in order? |
 | `codesmith debug prompt [--agent ID]` | What system prompt (with instructions and skills) does an agent get here? |
 | `codesmith debug plugins` | Which plugins are compiled in, and are any turned off? |
+| `codesmith debug sandbox` | Can this machine sandbox shell commands, and what may a command here write and read? |
 | `codesmith auth list` | Where does each provider's key come from? |
 | `codesmith mcp list` | Do MCP servers connect, and what tools do they offer? |
 
@@ -83,6 +84,12 @@ yourself.
 **Access outside the project keeps asking.** `external_directory` asks by
 default. Answer **a** to allow that folder (or its repository) for the
 project from then on, or add an `allow` rule for it. See [paths outside the project](permissions.md#paths-outside-the-project).
+
+**A shell command fails writing a file, or is refused as unsandboxable.**
+The agent's commands run in a [sandbox](sandbox.md) that writes only to the
+project and the folders you allow; a refused write offers its folder. On a
+machine that can't sandbox, `codesmith debug sandbox` says why. See
+[the sandbox's troubleshooting](sandbox.md#troubleshooting).
 
 **Compaction never happens.** It needs the model's `limit.context`. See
 [compaction](configuration.md#compaction).

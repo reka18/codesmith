@@ -4,8 +4,7 @@
 
 Prebuilt binaries for macOS (Apple Silicon and Intel) and Linux (x86_64 and
 arm64) are attached to each
-[GitHub Release](https://github.com/reka18/codesmith/releases). None have been
-published yet, so for now build from source as described below. Releases are
+[GitHub Release](https://github.com/reka18/codesmith/releases). Releases are
 published only after the macOS binaries are signed with a Developer ID and
 notarized by Apple. The Linux binaries are statically linked (musl) and run
 on any distribution.
@@ -20,7 +19,7 @@ your platform, checks it against the release's `SHA256SUMS` (and, if
 curl -fsSL https://raw.githubusercontent.com/reka18/codesmith/main/install.sh | sh
 ```
 
-Set `CODESMITH_VERSION=0.1.0` to pick a version, `CODESMITH_INSTALL_DIR`
+Set `CODESMITH_VERSION=1.0.0` to pick a version, `CODESMITH_INSTALL_DIR`
 to install somewhere else, and `CODESMITH_BASE_URL` to download the release
 files from a mirror. You can [read the script](../install.sh) first.
 
@@ -33,7 +32,7 @@ brew install reka18/tap/codesmith
 **apt** (Debian and Ubuntu, amd64 and arm64). reka18's
 [apt repository](https://github.com/reka18/apt) has a `codesmith` package
 holding the same static binary as the release tarball, installed as
-`/usr/bin/codesmith`. The repository's files are the assets of its
+`/usr/bin/codesmith`, from 1.0.0 on. The repository's files are the assets of its
 `stable` release, which keeps the ten newest versions. Set the repository up once; `signed-by` makes apt
 trust its key for this repository only:
 
