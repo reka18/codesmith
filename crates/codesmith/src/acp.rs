@@ -1440,12 +1440,13 @@ impl remote::Controller for AcpControl {
         session: &str,
         device: &remote::Device,
         command: remote::Command,
+        deadline: std::time::Instant,
     ) -> remote::Controlled {
         let a = self.0.upgrade();
         let (session, device) = (session.to_string(), device.clone());
         Box::pin(async move {
             match a {
-                Some(a) => a.device_control(session, device, command).await,
+                Some(a) => a.device_control(session, device, command, deadline).await,
                 None => Err(remote::Refusal::new(
                     503,
                     "unavailable",
@@ -1467,8 +1468,10 @@ impl Agent {
         sid: String,
         device: remote::Device,
         command: remote::Command,
+        deadline: std::time::Instant,
     ) -> Result<Value, remote::Refusal> {
         use remote::{Command, Refusal};
+        let late = || std::time::Instant::now() >= deadline;
         let slot = self.slot(&sid).await.map_err(|_| {
             Refusal::new(
                 409,
@@ -1481,6 +1484,9 @@ impl Agent {
         match command {
             Command::Message { text, client_id } => {
                 let mut g = slot.session.lock().await;
+                if late() {
+                    return Err(Refusal::late());
+                }
                 if slot.running.lock().unwrap().is_some()
                     || slot.queued.lock().unwrap().is_some()
                     || slot.stopping.load(Ordering::SeqCst) > 0
@@ -1516,6 +1522,7 @@ impl Agent {
                 drop(g);
                 Ok(json!({ "turn": turn }))
             }
+            Command::Abort if late() => Err(Refusal::late()),
             Command::Abort => {
                 let running = slot.task.lock().unwrap().is_some();
                 if running {
@@ -1530,6 +1537,7 @@ impl Agent {
                 Ok(json!({ "aborted": running }))
             }
             Command::GetConfig => Ok(self.device_config(&slot)),
+            Command::Config(_) if late() => Err(Refusal::late()),
             Command::Config(change) => {
                 let (model, mode) = slot.shown.lock().unwrap().clone();
                 let model = slot.model.lock().unwrap().clone().unwrap_or(model);

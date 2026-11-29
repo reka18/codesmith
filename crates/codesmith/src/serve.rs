@@ -735,8 +735,10 @@ impl Server {
         id: String,
         device: remote::Device,
         command: remote::Command,
+        deadline: std::time::Instant,
     ) -> Result<Value, remote::Refusal> {
         use remote::{Command, Refusal};
+        let late = || std::time::Instant::now() >= deadline;
         let closed = || {
             Refusal::new(
                 409,
@@ -754,6 +756,9 @@ impl Server {
         match command {
             Command::Message { text, client_id } => {
                 let mut g = live.lock().await;
+                if late() {
+                    return Err(Refusal::late());
+                }
                 let s = g.session.take().ok_or_else(Refusal::busy)?;
                 let turn = start_turn(
                     &self,
@@ -769,12 +774,16 @@ impl Server {
                 );
                 Ok(json!({ "turn": turn }))
             }
+            Command::Abort if late() => Err(Refusal::late()),
             Command::Abort => abort_session(&self, &id, true)
                 .await
                 .map_err(|e| Refusal::new(e.0.as_u16(), "internal", e.1)),
             Command::GetConfig => Ok(self.config_json(&*live.lock().await)),
             Command::Config(change) => {
                 let mut g = live.lock().await;
+                if late() {
+                    return Err(Refusal::late());
+                }
                 let (agent, model) = g.pending.clone().unwrap_or_else(|| self.selected(&g));
                 let next =
                     codesmith_core::selection::apply(&self.loaded.config, &change, &agent, &model)
@@ -799,12 +808,13 @@ impl remote::Controller for Control {
         session: &str,
         device: &remote::Device,
         command: remote::Command,
+        deadline: std::time::Instant,
     ) -> remote::Controlled {
         let st = self.0.upgrade();
         let (session, device) = (session.to_string(), device.clone());
         Box::pin(async move {
             match st {
-                Some(st) => st.device_control(session, device, command).await,
+                Some(st) => st.device_control(session, device, command, deadline).await,
                 None => Err(remote::Refusal::new(
                     503,
                     "unavailable",

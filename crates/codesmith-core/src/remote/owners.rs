@@ -67,6 +67,18 @@ pub fn reset_frame(session: &str, reason: &str) -> Arc<String> {
     )
 }
 
+/// How a control request to an owner ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Controlled {
+    /// The owner's `controlled` line.
+    Answered(Value),
+    /// It never reached an owner: nothing was done.
+    NotDone(String),
+    /// It reached the owner, which may have acted on it before going
+    /// quiet or away.
+    Unknown(String),
+}
+
 /// The epoch a session no process holds has (S3).
 pub const CLOSED_EPOCH: &str = "closed";
 
@@ -192,20 +204,32 @@ impl Owners {
     }
 
     /// Send a device's control request (`body`: `device`, and `command`
-    /// or `id` and `answer`) to the owner holding `session`, and wait for
-    /// its `controlled` answer.
-    pub async fn control(&self, session: &str, body: Value) -> Result<Value, String> {
+    /// or `id` and `answer`) to the owner holding `session`, with a
+    /// deadline `deadline` from now, and wait for its `controlled` answer
+    /// up to `grace` past the deadline. The owner never acts on a request
+    /// it takes after the deadline, so [`Controlled::NotDone`] is
+    /// definite; only an owner that took it in time and then neither
+    /// answered nor went away within the grace leaves it
+    /// [`Controlled::Unknown`].
+    pub async fn control(
+        &self,
+        session: &str,
+        body: Value,
+        deadline: Duration,
+        grace: Duration,
+    ) -> Controlled {
         let (tx, rx) = oneshot::channel();
         {
             let mut g = self.inner.lock().unwrap();
             let Some(h) = g.held.get(session).cloned() else {
-                return Err("not held".into());
+                return Controlled::NotDone("no process holds it now".into());
             };
             let req = self.id();
             let mut msg = body;
             msg["op"] = json!("control");
             msg["req"] = json!(req);
             msg["session"] = json!(session);
+            msg["deadline_ms"] = json!(super::mirror::now_ms() + deadline.as_millis() as i64);
             g.waiting.insert(req, (h.owner, Waiting::Control(tx)));
             let sent = g
                 .owners
@@ -213,12 +237,15 @@ impl Owners {
                 .is_some_and(|o| o.tx.send(line(msg)).is_ok());
             if !sent {
                 g.waiting.remove(&req);
-                return Err("the owner went".into());
+                return Controlled::NotDone("the process holding it went".into());
             }
         }
-        match tokio::time::timeout(Duration::from_secs(10), rx).await {
-            Ok(Ok(v)) => Ok(v),
-            _ => Err("the owner didn't answer".into()),
+        match tokio::time::timeout(deadline + grace, rx).await {
+            Ok(Ok(v)) => Controlled::Answered(v),
+            // Its connection ended with the request on it: it may have
+            // acted before it went.
+            Ok(Err(_)) => Controlled::Unknown("the process holding it went".into()),
+            Err(_) => Controlled::Unknown("the process holding it didn't answer".into()),
         }
     }
 

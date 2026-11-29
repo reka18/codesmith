@@ -96,6 +96,15 @@ impl Refusal {
     pub fn not_found(message: impl Into<String>) -> Refusal {
         Refusal::new(404, "not_found", message)
     }
+    /// 503 `unavailable`: the command came after its deadline, and
+    /// nothing was done.
+    pub fn late() -> Refusal {
+        Refusal::new(
+            503,
+            "unavailable",
+            "the process holding this session didn't take the request in time; nothing was done",
+        )
+    }
 }
 
 /// What a [`Controller`] answers.
@@ -104,9 +113,25 @@ pub type Controlled = Pin<Box<dyn Future<Output = Result<Value, Refusal>> + Send
 /// The owning process's side of control: the TUI, `codesmith serve` and
 /// ACP each run a device's [`Command`]s on the session they hold, as
 /// their own UI or client would.
+///
+/// `deadline` makes a refusal definite: a command picked up at or after
+/// it must not be acted on, only refused with [`Refusal::late`]. The
+/// gateway waits past it for the answer, so the phone's 503 then means
+/// nothing happened.
 pub trait Controller: Send + Sync {
-    fn control(&self, session: &str, device: &Device, command: Command) -> Controlled;
+    fn control(
+        &self,
+        session: &str,
+        device: &Device,
+        command: Command,
+        deadline: std::time::Instant,
+    ) -> Controlled;
 }
+
+/// How long a device's command may take to reach the process holding the
+/// session and be acted on, from when the gateway sends it; one that
+/// arrives later is refused, never run.
+pub const CONTROL_DEADLINE: Duration = Duration::from_secs(10);
 
 /// A device's answer to an open prompt.
 #[derive(Debug, Clone, PartialEq)]
@@ -281,8 +306,21 @@ impl Hub {
         answer: Answer,
         by: &Device,
     ) -> Result<(), Refusal> {
+        self.answer_before(session, id, answer, by, None)
+    }
+
+    /// [`Hub::answer`], refused (503, and the prompt stays open) once
+    /// `deadline` has passed.
+    pub fn answer_before(
+        &self,
+        session: &str,
+        id: &str,
+        answer: Answer,
+        by: &Device,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<(), Refusal> {
         match &self.0 {
-            Some(h) => h.answer(session, id, answer, by),
+            Some(h) => h.answer(session, id, answer, by, deadline),
             None => Err(Refusal::not_found("that prompt isn't open in this session")),
         }
     }
@@ -308,7 +346,15 @@ impl Hub {
         }
         let c = h.controller.lock().unwrap().clone();
         match c {
-            Some(c) => c.control(session, device, command).await,
+            Some(c) => {
+                c.control(
+                    session,
+                    device,
+                    command,
+                    std::time::Instant::now() + CONTROL_DEADLINE,
+                )
+                .await
+            }
             None => Err(Refusal::new(
                 503,
                 "unavailable",
@@ -369,9 +415,21 @@ impl HubInner {
         g.all || g.sessions.contains(session)
     }
 
-    fn answer(&self, session: &str, id: &str, answer: Answer, by: &Device) -> Result<(), Refusal> {
+    fn answer(
+        &self,
+        session: &str,
+        id: &str,
+        answer: Answer,
+        by: &Device,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<(), Refusal> {
         let gone = || Refusal::not_found("that prompt isn't open in this session");
         let prompts = self.prompts.lock().unwrap();
+        // Checked under the lock the answer is settled under: an answer
+        // refused as late can never win afterwards.
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return Err(Refusal::late());
+        }
         let won = match (prompts.get(id), answer) {
             (Some(Open::Permission { session: s, race }), Answer::Permission(r))
                 if s == session =>
@@ -855,11 +913,8 @@ impl SlotAsker {
             }
         }
         tap.push(of_child(ev, &child));
-        time_out(
-            &race,
-            tap.prompt_timeout(),
-            Reply::Reject(Some("Nobody answered in time.".into())),
-        );
+        let timeout = tap.prompt_timeout();
+        time_out(&race, timeout, Reply::Reject(timeout.map(timeout_reason)));
         let mine = self.inner.ask_racing(req, by, &race);
         let (r, who) = resolve(&race, mine, Reply::Reject(None));
         drop(open);
@@ -921,6 +976,50 @@ impl Questioner for SlotQuestioner {
     fn ask_form(&self, form: &crate::form::Info) -> Option<Option<crate::form::Answer>> {
         self.inner.ask_form(form)
     }
+}
+
+/// A control line's deadline (`deadline_ms`, ms since the Unix epoch,
+/// on this machine's clock), as an [`std::time::Instant`]; the default
+/// deadline from now when it has none.
+#[cfg_attr(not(all(unix, feature = "remote")), allow(dead_code))]
+fn deadline_of(v: &Value) -> std::time::Instant {
+    let now = std::time::Instant::now();
+    match v["deadline_ms"].as_i64() {
+        Some(at) => {
+            let left = at - super::mirror::now_ms();
+            now + Duration::from_millis(left.max(0) as u64)
+        }
+        None => now + CONTROL_DEADLINE,
+    }
+}
+
+/// `d` for people: `30 minutes`, `1 hour 30 minutes`, `90 seconds` is
+/// `1 minute 30 seconds`, under a second in milliseconds.
+pub fn human_duration(d: Duration) -> String {
+    let unit = |n: u64, one: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {one}s")
+        }
+    };
+    if d < Duration::from_secs(1) {
+        return unit(d.as_millis() as u64, "millisecond");
+    }
+    let s = d.as_secs();
+    let (days, h, m, sec) = (s / 86_400, s / 3600 % 24, s / 60 % 60, s % 60);
+    let parts: Vec<String> = [(days, "day"), (h, "hour"), (m, "minute"), (sec, "second")]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, u)| unit(*n, u))
+        .collect();
+    parts.join(" ")
+}
+
+/// What the model is told when nobody answered a permission request in
+/// `d` (`remote.prompt_timeout`, C7): `Nobody answered within 30 minutes.`
+pub fn timeout_reason(d: Duration) -> String {
+    format!("Nobody answered within {}.", human_duration(d))
 }
 
 /// The hub's connection to the gateway.
@@ -1222,6 +1321,10 @@ mod link {
         let send = |r: Result<Value, Refusal>, status: u16| {
             let _ = tx.send(controlled(&req, r, status));
         };
+        let deadline = super::deadline_of(v);
+        if Instant::now() >= deadline {
+            return send(Err(Refusal::late()), 200);
+        }
         if h.mirror(session).is_none() {
             return send(
                 Err(Refusal::new(
@@ -1234,7 +1337,13 @@ mod link {
         }
         if let Some(a) = v.get("answer").filter(|a| !a.is_null()) {
             let r = match Answer::from_json(a) {
-                Some(a) => h.answer(session, v["id"].as_str().unwrap_or(""), a, &device),
+                Some(a) => h.answer(
+                    session,
+                    v["id"].as_str().unwrap_or(""),
+                    a,
+                    &device,
+                    Some(deadline),
+                ),
                 None => Err(Refusal::bad("a bad answer")),
             };
             return send(r.map(|()| json!({"ok": true})), 200);
@@ -1259,7 +1368,7 @@ mod link {
         };
         let (tx, session) = (tx.clone(), session.to_string());
         tokio::spawn(async move {
-            let r = c.control(&session, &device, cmd).await;
+            let r = c.control(&session, &device, cmd, deadline).await;
             let _ = tx.send(controlled(&req, r, status));
         });
     }

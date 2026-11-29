@@ -369,7 +369,10 @@ user would. A device's turn has origin `device` and its name. No queue: a
 message while a turn runs is 409 `busy`. A session no process holds is 409
 `closed`; the machine never opens one for a device. The grant is read again
 just before a request reaches the owner, and every action is audited
-without content. Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#control);
+without content. A request has a 10-second deadline at the owner, which
+never acts on one it takes later, so a 503 means nothing was done; only an
+owner that took it in time and then went quiet gives 504
+`outcome_unknown`. Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#control);
 requirements C1, C8, C9, C10; PR #57.
 
 - **Why:** the session's rules, sandbox and UI live in its owner; running
@@ -409,7 +412,8 @@ owner uses them. Requirements C3, C4.
 
 In a session some device has control of, a prompt waits for an answer
 from anywhere for `remote.prompt_timeout` (default 30 minutes, `0` for
-ever), then is refused with `by: timeout`. In `codesmith serve` it replaces
+ever), then is refused with `by: timeout`; the model is told `Nobody
+answered within 30 minutes.`, with the configured time in words. In `codesmith serve` it replaces
 the 30-second refusal of prompts no client sees. The gateway tells the
 owners which sessions devices control. Requirement C7.
 

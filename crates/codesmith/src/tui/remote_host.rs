@@ -17,6 +17,8 @@ pub struct Request {
     pub session: String,
     pub device: Device,
     pub command: Command,
+    /// Taken at or after this, it's refused, never run.
+    pub deadline: std::time::Instant,
     pub reply: oneshot::Sender<Result<Value, Refusal>>,
 }
 
@@ -24,7 +26,13 @@ pub struct Request {
 pub struct Remote(pub UnboundedSender<Ev>);
 
 impl Controller for Remote {
-    fn control(&self, session: &str, device: &Device, command: Command) -> Controlled {
+    fn control(
+        &self,
+        session: &str,
+        device: &Device,
+        command: Command,
+        deadline: std::time::Instant,
+    ) -> Controlled {
         let (reply, rx) = oneshot::channel();
         let sent = self
             .0
@@ -32,6 +40,7 @@ impl Controller for Remote {
                 session: session.to_string(),
                 device: device.clone(),
                 command,
+                deadline,
                 reply,
             })))
             .is_ok();
@@ -73,6 +82,12 @@ fn closed() -> Refusal {
 impl Runner {
     /// The shown tab's session runs a device's command.
     pub(super) async fn remote_command(&mut self, r: Request) {
+        // The loop was busy past the deadline: the gateway may have told
+        // the phone it failed, so it must not happen now.
+        if std::time::Instant::now() >= r.deadline {
+            let _ = r.reply.send(Err(Refusal::late()));
+            return;
+        }
         if self.session_id != r.session {
             let _ = r.reply.send(Err(closed()));
             return;

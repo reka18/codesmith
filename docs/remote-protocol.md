@@ -84,7 +84,8 @@ Every error body is:
 | `rate_limited` | 429 | Too many bad claims from this device key. |
 | `busy` | 409 | A turn is running in the session (or still stopping). |
 | `closed` | 409 | No process holds the session, so nothing can run it. Open it on the machine first. |
-| `unavailable` | 503 | The process holding the session didn't answer in time. |
+| `unavailable` | 503 | The process holding the session couldn't take the request: nothing was done. On a control route this is definite (see [Control](#control)). |
+| `outcome_unknown` | 504 | A control request reached the process holding the session, which may have acted on it, but its answer didn't come. |
 | `internal` | 500 | The machine couldn't save the pairing. |
 
 `message` is for people; clients act on `code`. New codes may be added: a
@@ -330,7 +331,7 @@ Every event has an envelope:
 | `retry` | `attempt`, `error`, `wait_ms`. |
 | `todos`, `media`, `step_end`, `compacted`, `child_start`, `child_end`, `child_text`, `child_reasoning`, `tool_progress` | As `codesmith serve` sends them. |
 | `config` | `agent`, `model`, `effort`: the selection changed. |
-| `queued` | `count`, `next`: prompts waiting for the running turn. |
+| `queued` | `count`, `next`: prompts waiting for the running turn. Reserved: nothing queues prompts yet (a device's message while a turn runs is 409 `busy`), so no machine sends it today. |
 | `done` | `error`: `null` when the turn ended cleanly, else why (`aborted`, `interrupted`, `cancelled`, or the failure). |
 | `session_status` | `busy: false`: the session really is idle now. It can come a little after `done`, for example after an abort. |
 | `reset` | `reason`. See [Resuming](#resuming). |
@@ -425,8 +426,24 @@ while its request is on the way is refused, and the grant is checked again
 just before the request reaches the session.
 
 A session no process holds (`owner: "closed"`) can't be driven: these
-routes answer 409 `closed`. When the process holding the session doesn't
-answer within 10 seconds, the answer is 503 `unavailable`.
+routes answer 409 `closed`.
+
+**503 means nothing was done.** Each request has a 10-second deadline
+from when the machine hands it to the process holding the session. That
+process acts on it only if it takes it before the deadline; one it takes
+later (its UI was busy, say) is refused unrun. A prompt answer is checked
+against the deadline under the same lock the first answer is chosen
+under, so an answer refused as late can never win afterwards. The machine
+waits past the deadline for the answer, so a 503 `unavailable` is
+definite: no turn started, no answer counted, nothing changed. Offer the
+text or the buttons again.
+
+**504 `outcome_unknown`** is the one case that can't be told: the process
+took the request in time, then neither answered within 20 more seconds
+nor stayed connected. It may have acted. For a message, look for the
+turn's `user_message` with your `client_id` (send one for this); for an
+answer, for the prompt's `prompt_resolved`; for a config change, `GET
+/v1/sessions/{id}/config`.
 
 Everything a device does here is in the machine's audit log, without its
 content: the prompt sent, the reply given, the abort, the change.
@@ -545,8 +562,12 @@ true}` when this answer won.
 **How long a prompt waits.** In a session a device has control of, a
 prompt waits for an answer from anywhere for `remote.prompt_timeout`
 (default 30 minutes; `0` waits for ever), then is refused, with
-`prompt_resolved` `by: {"kind": "timeout"}`. That replaces `codesmith
-serve`'s 30-second refusal of prompts no client can see.
+`prompt_resolved` `by: {"kind": "timeout"}`. A permission request is
+rejected with the reason the model is given, `Nobody answered within 30
+minutes.` (the configured time in words: `1 hour 30 minutes`, `90
+seconds` as `1 minute 30 seconds`), and `reply` is `reject`. A question
+is dismissed (`reply` null), as when its dialog is closed. That replaces
+`codesmith serve`'s 30-second refusal of prompts no client can see.
 
 ### Changing the agent, model and effort
 
@@ -575,10 +596,14 @@ Give any of the three. `model` is a `provider/model` from the list (a
 the model chosen. 400 `bad_request` names an agent, model or effort that
 isn't there. The answer is the same as the GET's.
 
-A change takes effect at the end of the running turn, or at once when
-the session is idle. Until then the GET's `pending` has the values
-waiting, and a `config` event comes when they take effect. A message sent
-in between runs with the new selection.
+A change made while the session is idle takes effect at once. One made
+while a turn runs is pending until that turn ends: the GET's `pending`
+has it meanwhile, and the running turn keeps the selection it started
+with. When the turn ends, the change takes effect, a `config` event
+comes, and `pending` is null again. (Messages sent while the turn runs
+are 409 `busy`, so the next message to run, after `session_status
+{busy: false}`, runs with the new selection.) A second change while one
+is pending replaces it, applied on top of the pending values.
 
 ### Never offered
 

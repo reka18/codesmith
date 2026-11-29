@@ -61,6 +61,7 @@
                 "busy",
                 "closed",
                 "unavailable",
+                "outcome_unknown",
                 "internal"
               ]
             },
@@ -963,7 +964,7 @@
               ]
             },
             "reply": {
-              "description": "once, session, always or reject for a permission (always only from the terminal); the answers (or null, dismissed) for a question."
+              "description": "once, session, always or reject for a permission (always only from the terminal); the answers (or null, dismissed) for a question. On a timeout: reject for a permission (the model is told \"Nobody answered within <time>.\"), null for a question."
             },
             "by": {
               "description": "Who answered: kind terminal, device (name is the device's) or timeout (remote.prompt_timeout ran out).",
@@ -1039,7 +1040,8 @@
                 "null"
               ]
             }
-          }
+          },
+          "description": "Reserved: nothing queues prompts yet, so no machine sends it today."
         },
         "done": {
           "type": "object",

@@ -94,7 +94,11 @@ All notable changes to CodeSmith are listed here. Versions follow
   carries its diff (at most 256 KiB, never read from a secret file), and
   every prompt says who started its turn. `remote.prompt_timeout` (default
   30 minutes) is how long a prompt in a session a phone controls waits,
-  replacing serve's 30-second refusal there. A watch-only phone gets 403
+  replacing serve's 30-second refusal there; the model is then told
+  `Nobody answered within 30 minutes.` A phone's request the session's
+  process takes after a 10-second deadline is refused unrun, so a 503
+  means nothing was done; 504 `outcome_unknown` covers a process that
+  went quiet after taking it. A watch-only phone gets 403
   on every control route; the grant is checked again on each request, and
   every action is audited without its content. Phones are never offered
   shell commands outside a turn, fork, delete, archive, the environment or

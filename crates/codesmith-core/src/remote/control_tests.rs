@@ -56,6 +56,8 @@ struct Owner {
     busy: Mutex<HashSet<String>>,
     turns: Mutex<Option<mpsc::UnboundedSender<(String, String, Device)>>>,
     config: Mutex<Value>,
+    /// Hold the next command until this says go.
+    gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl Owner {
@@ -90,7 +92,21 @@ impl Owner {
 }
 
 impl Controller for Owner {
-    fn control(&self, session: &str, device: &Device, command: Command) -> Controlled {
+    fn control(
+        &self,
+        session: &str,
+        device: &Device,
+        command: Command,
+        deadline: std::time::Instant,
+    ) -> Controlled {
+        if let Some(gate) = self.gate.lock().unwrap().take() {
+            // Held up, as a busy UI loop would be, then acting as owners
+            // do: refused if it's past the deadline by then.
+            let _ = gate.recv();
+        }
+        if std::time::Instant::now() >= deadline {
+            return Box::pin(async { Err(Refusal::late()) });
+        }
         let tap = self.taps.lock().unwrap().get(session).cloned();
         let r = match (command, tap) {
             (_, None) => Err(Refusal::new(409, "closed", "not here")),
@@ -688,7 +704,11 @@ async fn a_prompt_nobody_answers_times_out() {
     let asking = ask_in_background(&a, edit("a.rs"));
     let _shown = terminal.recv().await.unwrap();
     let r = asking.join().unwrap();
-    assert!(matches!(r, Reply::Reject(Some(_))), "{r:?}");
+    assert_eq!(
+        r,
+        Reply::Reject(Some("Nobody answered within 300 milliseconds.".into())),
+        "C7: the model hears how long"
+    );
     let done = until(&mut e, "prompt_resolved").await;
     assert_eq!(done["by"]["kind"], "timeout");
     assert_eq!(done["reply"], "reject");
@@ -777,6 +797,187 @@ async fn racing_answers_have_one_winner() {
             k => panic!("{k}"),
         }
         assert_eq!(done["id"], p["id"]);
+    }
+    w.stop().await;
+}
+
+/// A 503 is definite: a command its owner takes after the deadline
+/// (its loop was busy) is refused, and nothing runs, even though the
+/// gateway is still waiting for the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_taken_after_its_deadline_never_runs() {
+    let w = W::start_with(instant(), |o| {
+        o.control_deadline = Duration::from_millis(300);
+    })
+    .await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (owner, mut turns) = Owner::new(&[&tap]);
+    let (go, gate) = std::sync::mpsc::channel();
+    *owner.gate.lock().unwrap() = Some(gate);
+    w.hub.set_controller(owner.clone());
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let sending = {
+        let c = c.clone();
+        tokio::spawn(async move {
+            post(&c, "/v1/sessions/ses_a/messages", json!({"text": "late"})).await
+        })
+    };
+    // Past the deadline, then the owner's loop gets to it.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    go.send(()).unwrap();
+    let r = sending.await.unwrap();
+    assert_eq!(code(&r), (503, Some("unavailable")), "{:?}", r.body);
+    assert!(turns.try_recv().is_err(), "nothing ran");
+    assert!(!tap.mirror().unwrap().turn_running());
+    // And the next one, in time, goes.
+    let r = post(&c, "/v1/sessions/ses_a/messages", json!({"text": "now"})).await;
+    assert_eq!(r.status, 202);
+    w.stop().await;
+}
+
+/// The one case the gateway can't know: an owner that took the command
+/// in time but didn't answer within the grace. That's 504
+/// `outcome_unknown`, never 503.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_that_goes_quiet_leaves_the_outcome_unknown() {
+    let w = W::start_with(instant(), |o| {
+        o.control_deadline = Duration::from_millis(200);
+        o.control_grace = Duration::from_millis(200);
+    })
+    .await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (owner, _turns) = Owner::new(&[&tap]);
+    let (go, gate) = std::sync::mpsc::channel();
+    *owner.gate.lock().unwrap() = Some(gate);
+    w.hub.set_controller(owner.clone());
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let r = post(&c, "/v1/sessions/ses_a/messages", json!({"text": "x"})).await;
+    assert_eq!(code(&r), (504, Some("outcome_unknown")), "{:?}", r.body);
+    assert!(r.body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("client_id"));
+    go.send(()).unwrap();
+    w.stop().await;
+}
+
+/// An answer that comes after its deadline is refused under the same
+/// lock the race is settled under, so it can never win afterwards: the
+/// prompt stays open, and the terminal's answer settles it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_can_never_win() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let mut e = subscribe(&c, "ses_a").await;
+    let (a, mut terminal) = asker(&tap);
+    tap.turn_start(&Origin::terminal(), Some("x"));
+    let asking = ask_in_background(&a, edit("a.rs"));
+    let shown = terminal.recv().await.unwrap();
+    let p = until(&mut e, "permission").await;
+    let id = p["id"].as_str().unwrap();
+    let phone = Device {
+        id: "d".into(),
+        name: "Phone".into(),
+    };
+    let past = std::time::Instant::now();
+    let r = w.hub.answer_before(
+        "ses_a",
+        id,
+        super::tap::Answer::Permission(Reply::Once),
+        &phone,
+        Some(past),
+    );
+    assert_eq!(r.unwrap_err().status, 503);
+    shown.send(Reply::Reject(None)).unwrap();
+    assert_eq!(asking.join().unwrap(), Reply::Reject(None));
+    assert_eq!(
+        until(&mut e, "prompt_resolved").await["by"]["kind"],
+        "terminal"
+    );
+    w.stop().await;
+}
+
+/// C7: the model is told how long nobody answered, in words.
+#[test]
+fn the_timeout_reason_says_how_long() {
+    use super::tap::{human_duration, timeout_reason};
+    assert_eq!(
+        timeout_reason(Duration::from_secs(1800)),
+        "Nobody answered within 30 minutes."
+    );
+    for (d, want) in [
+        (Duration::from_secs(1), "1 second"),
+        (Duration::from_secs(90), "1 minute 30 seconds"),
+        (Duration::from_secs(3600), "1 hour"),
+        (Duration::from_secs(7260), "2 hours 1 minute"),
+        (Duration::from_secs(86_400 * 2), "2 days"),
+        (Duration::from_millis(300), "300 milliseconds"),
+        (Duration::from_millis(1500), "1 second"),
+    ] {
+        assert_eq!(human_duration(d), want);
+    }
+}
+
+/// Stress the deadline's edge: a phone's answer due right about now
+/// races the terminal's. Whatever happens, a refused answer (503) never
+/// won, and an accepted one always did.
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_at_the_deadline_are_won_or_refused_never_both() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (a, mut terminal) = asker(&tap);
+    tap.turn_start(&Origin::terminal(), Some("x"));
+    let m = tap.mirror().unwrap();
+    for round in 0..40u64 {
+        let asking = ask_in_background(&a, edit("a.rs"));
+        let shown = terminal.recv().await.unwrap();
+        let id = m
+            .subscribe(Some((w.hub.epoch(), 0)))
+            .events
+            .iter()
+            .rev()
+            .find(|e| e["type"] == "permission")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let deadline = std::time::Instant::now() + Duration::from_micros(round * 50);
+        let hub = w.hub.clone();
+        let phone = std::thread::spawn(move || {
+            hub.answer_before(
+                "ses_a",
+                &id,
+                super::tap::Answer::Permission(Reply::Once),
+                &Device {
+                    id: "d".into(),
+                    name: "Phone".into(),
+                },
+                Some(deadline),
+            )
+        });
+        let _ = shown.send(Reply::Reject(None));
+        let ok = phone.join().unwrap();
+        let reply = asking.join().unwrap();
+        let by = m
+            .subscribe(Some((w.hub.epoch(), 0)))
+            .events
+            .iter()
+            .rev()
+            .find(|e| e["type"] == "prompt_resolved")
+            .unwrap()["by"]["kind"]
+            .clone();
+        match ok {
+            Ok(()) => assert_eq!((by, reply), (json!("device"), Reply::Once), "{round}"),
+            Err(e) => {
+                assert!(matches!(e.status, 503 | 404), "{round}: {e:?}");
+                assert_eq!(by, "terminal", "{round}");
+            }
+        }
     }
     w.stop().await;
 }

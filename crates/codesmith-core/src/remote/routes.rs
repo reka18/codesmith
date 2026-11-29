@@ -67,6 +67,10 @@ pub struct Ctx {
     pub recheck: Arc<dyn Fn() -> Option<Vec<Grant>> + Send + Sync>,
     /// Record a device action (no content): `(action, session, detail)`.
     pub audit: Audit,
+    /// A control request's deadline at its owner, and how long past it
+    /// the gateway waits for the answer.
+    pub deadline: std::time::Duration,
+    pub grace: std::time::Duration,
 }
 
 pub enum Reply {
@@ -373,13 +377,21 @@ async fn drive(ctx: Arc<Ctx>, id: &str, sc: Scope, d: Drive) -> Reply {
             json!({"device": device, "id": pid, "answer": a.json()})
         }
     };
-    match ctx.owners.control(id, body).await {
-        Err(e) => Reply::Json(Response::error(
+    use super::owners::Controlled;
+    match ctx.owners.control(id, body, ctx.deadline, ctx.grace).await {
+        Controlled::NotDone(e) => Reply::Json(Response::error(
             503,
             "unavailable",
-            &format!("the session's owner didn't answer: {e}"),
+            &format!("{e}; nothing was done"),
         )),
-        Ok(line) => {
+        Controlled::Unknown(e) => Reply::Json(Response::error(
+            504,
+            "outcome_unknown",
+            &format!(
+                "{e}; it may have been done: a message shows as its user_message (match client_id), an answer as prompt_resolved"
+            ),
+        )),
+        Controlled::Answered(line) => {
             let status = line["status"].as_u64().unwrap_or(500) as u16;
             Reply::Json(match line.get("error").filter(|e| e.is_object()) {
                 Some(e) => Response::error(
@@ -622,6 +634,8 @@ mod tests {
             device_name: "Phone".into(),
             recheck: Arc::new(move || now.clone()),
             audit: Arc::new(move |a, _, _| audited.lock().unwrap().push(a.to_string())),
+            deadline: super::super::tap::CONTROL_DEADLINE,
+            grace: std::time::Duration::from_secs(20),
         })
     }
 

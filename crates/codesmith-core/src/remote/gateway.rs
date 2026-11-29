@@ -107,6 +107,12 @@ pub struct Options {
     /// The uid a control connection's peer must have (this user's;
     /// another only in tests).
     pub uid: u32,
+    /// A device's control request must be taken by the session's owner
+    /// within this, or it's refused unrun (503); the gateway waits
+    /// `control_grace` longer for the answer before saying the outcome
+    /// is unknown (504).
+    pub control_deadline: Duration,
+    pub control_grace: Duration,
 }
 
 /// Overrides of [`Options`] for tests, in milliseconds.
@@ -142,6 +148,8 @@ impl Options {
             sessions_db: Some(crate::store::default_path()),
             ping: Duration::from_secs(15),
             uid: fs::euid(),
+            control_deadline: super::tap::CONTROL_DEADLINE,
+            control_grace: Duration::from_secs(20),
         }
     }
 }
@@ -1344,6 +1352,8 @@ async fn route(state: &Shared, device: &str, req: HttpRequest) -> Reply {
             device_name: d.name,
             recheck,
             audit,
+            deadline: st.opts.control_deadline,
+            grace: st.opts.control_grace,
         })
     };
     super::routes::route(ctx, &req).await
