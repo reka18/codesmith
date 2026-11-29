@@ -7,6 +7,11 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **Install with apt on Debian and Ubuntu.** CodeSmith is in reka18's
+  signed apt repository as a `codesmith` package for amd64 and arm64,
+  holding the same static binary as the release tarball. See the README's
+  Install section for the one-time setup, then `sudo apt install codesmith`
+  and `sudo apt upgrade`. ([D49](DECISIONLOG.md#d49))
 - **Shell commands run in an operating-system sandbox.** Every command the
   agent runs with `shell`, background jobs and everything they start
   included, runs under Seatbelt on macOS (`sandbox-exec`, with a profile

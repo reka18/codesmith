@@ -30,6 +30,23 @@ files from a mirror. You can [read the script](../install.sh) first.
 brew install reka18/tap/codesmith
 ```
 
+**apt** (Debian and Ubuntu, amd64 and arm64). reka18's
+[apt repository](https://github.com/reka18/apt) has a `codesmith` package
+holding the same static binary as the release tarball, installed as
+`/usr/bin/codesmith`. Set the repository up once; `signed-by` makes apt
+trust its key for this repository only:
+
+```sh
+sudo install -d -m 755 /etc/apt/keyrings
+sudo curl -fsSL https://reka18.github.io/apt/reka18-apt.asc -o /etc/apt/keyrings/reka18-apt.asc
+echo "deb [signed-by=/etc/apt/keyrings/reka18-apt.asc] https://reka18.github.io/apt stable main" \
+  | sudo tee /etc/apt/sources.list.d/reka18.list
+sudo apt update && sudo apt install codesmith
+```
+
+The repository's README has the key's fingerprint, to check the download
+with `gpg --show-keys /etc/apt/keyrings/reka18-apt.asc`.
+
 **Manually.** Download `codesmith-<version>-<target>.tar.gz`,
 `SHA256SUMS` and `SHA256SUMS.minisig` from the release. Check the signature
 with `minisign -V -P <key> -m SHA256SUMS`, using the key in
@@ -48,9 +65,9 @@ cargo install --locked --path crates/codesmith
 
 **Upgrading.** `codesmith upgrade` upgrades a copy from the install script
 or a tarball, after checking the signature of `SHA256SUMS` with the release
-key built into it and the new tarball against `SHA256SUMS`. Homebrew
-and cargo copies are left to `brew upgrade` and `cargo install`. CodeSmith
-never checks for updates on its own unless you
+key built into it and the new tarball against `SHA256SUMS`. Homebrew, apt
+and cargo copies are left to `brew upgrade`, `sudo apt upgrade` and
+`cargo install`. CodeSmith never checks for updates on its own unless you
 [opt in](cli.md#update-checks). See [`codesmith upgrade`](cli.md#codesmith-upgrade).
 
 Maintainers: see [RELEASING.md](../RELEASING.md).

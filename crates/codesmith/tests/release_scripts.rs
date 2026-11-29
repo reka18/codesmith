@@ -1,8 +1,9 @@
 #![cfg(unix)]
 //! The release signing scripts, run against stand-ins: `scripts/sign-release.sh`
 //! (minisign, on Skeptic-Mac), `scripts/sign-macos.sh` (Developer ID and
-//! notarization, on skeptic-macmini) and the preflight of
-//! `scripts/release.sh --draft-upload`.
+//! notarization, on skeptic-macmini), the preflight of
+//! `scripts/release.sh --draft-upload` and of `scripts/ship-release.sh`, and
+//! `scripts/update-apt.sh` (the apt repository's packages).
 //!
 //! Each test copies the script into a temp "checkout" and runs it with a
 //! `PATH` of stand-in `gh`, `minisign`, `codesign` and `xcrun` ahead of the
@@ -63,7 +64,7 @@ case "$1" in
         printf 'untrusted comment: stub\n%s\ntrusted comment: stub\nstub\n' "${STUB_SIG_LINE:-RUstub}" > "$out" ;;
     -V)
         [ -n "${STUB_VERIFY_FAILS:-}" ] && exit 1
-        echo "${STUB_COMMENT:-codesmith 2.0.0 SHA256SUMS timestamp:1}" ;;
+        echo "${STUB_COMMENT-codesmith 2.0.0 SHA256SUMS timestamp:1}" ;;
 esac
 "#;
 
@@ -1410,5 +1411,591 @@ printf '%s\n' aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-mus
             w.log().lines().any(|l| l.starts_with("cargo build")),
             "{err}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// update-apt.sh
+
+/// `scripts/update-apt.sh`: packages only a published release's signed
+/// Linux binaries, and hands them to the apt repository's `publish.sh`.
+mod update_apt {
+    use super::*;
+
+    /// A stand-in `cargo deb` that packs the binary it finds into a real
+    /// .deb (an ar archive), so the script's own check of what the package
+    /// holds runs for real. Like cargo-deb, it reads the binary from
+    /// `$CARGO_TARGET_DIR`, else the workspace's `target/`. `STUB_DEB_SWAP`
+    /// packs other bytes, `STUB_DEB_VERSION` names another version and
+    /// `STUB_DEB_FAIL` fails.
+    const CARGO: &str = r#"#!/bin/sh
+echo "cargo $*" >> "$STUB_LOG"
+[ "$1" = deb ] || exit 1
+[ "$2" = --version ] && { echo "cargo-deb 9.9.9"; exit 0; }
+echo "env SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-} CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-}" >> "$STUB_LOG"
+[ -n "${STUB_DEB_FAIL:-}" ] && exit 1
+shift
+manifest="" target="" out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --manifest-path) manifest=$2; shift ;;
+        --target) target=$2; shift ;;
+        -o) out=$2; shift ;;
+    esac
+    shift
+done
+case "$target" in x86_64-*) arch=amd64 ;; aarch64-*) arch=arm64 ;; *) exit 1 ;; esac
+dir=${CARGO_TARGET_DIR:-$(dirname "$manifest")/../../target}
+s=$(mktemp -d)
+mkdir -p "$s/data/usr/bin"
+if [ -n "${STUB_DEB_SWAP:-}" ]; then echo swapped > "$s/data/usr/bin/codesmith"
+else cp "$dir/$target/release/codesmith" "$s/data/usr/bin/codesmith" || exit 1; fi
+v=${STUB_DEB_VERSION:-2.0.0-1}
+printf 'Package: codesmith\nVersion: %s\nArchitecture: %s\n' "$v" "$arch" > "$s/control"
+cd "$s"
+tar -cJf data.tar.xz -C data ./usr
+tar -cJf control.tar.xz ./control
+echo 2.0 > debian-binary
+# A common-format ar archive, as dpkg writes it (macOS's ar adds a symbol
+# table and BSD names).
+deb="$out/codesmith_${v}_${arch}.deb"
+printf '!<arch>\n' > "$deb"
+for m in debian-binary control.tar.xz data.tar.xz; do
+    size=$(wc -c < "$m" | tr -d ' ')
+    printf '%-16s%-12s%-6s%-6s%-8s%-10s`\n' "$m" 0 0 0 100644 "$size" >> "$deb"
+    cat "$m" >> "$deb"
+    [ $((size % 2)) -eq 0 ] || printf '\n' >> "$deb"
+done
+"#;
+
+    /// The apt checkout's `publish.sh`: logs, and copies the packages into
+    /// the checkout.
+    const PUBLISH: &str = "#!/bin/sh\necho \"publish $*\" >> \"$STUB_LOG\"\nfor d in \"$@\"; do cp \"$d\" \"$(dirname \"$0\")/..\"/; done\n";
+
+    /// The tag's commit time, which the packages' dates must be.
+    const TAG_TIME: &str = "1767323045";
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_COMMITTER_DATE", format!("{TAG_TIME} +0000"))
+            .env("GIT_AUTHOR_DATE", format!("{TAG_TIME} +0000"))
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    /// `ar` and xz-compressed tar, which the script's package check uses.
+    fn have_deb_tools() -> bool {
+        if !have_system_tools() || !Path::new("/usr/bin/ar").exists() {
+            return false;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        Command::new("/usr/bin/tar")
+            .arg("-cJf")
+            .arg(dir.path().join("probe.tar.xz"))
+            .arg("-C")
+            .arg(dir.path())
+            .arg(".")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    /// The real release key (`release_key.pub`'s first key line).
+    fn release_key() -> String {
+        fs::read_to_string(repo_root().join("crates/codesmith/src/release_key.pub"))
+            .unwrap()
+            .lines()
+            .find(|l| l.starts_with("RW"))
+            .unwrap()
+            .to_string()
+    }
+
+    /// A published release with a signature, a checkout tagged at it (with
+    /// `[package.metadata.deb]` in crates/codesmith/Cargo.toml or not), and
+    /// an apt checkout whose publish.sh logs.
+    fn world(metadata: bool) -> Option<World> {
+        if !have_deb_tools() {
+            return None;
+        }
+        let w = World::new("update-apt.sh");
+        w.stub("cargo", CARGO);
+        fs::write(
+            w.draft().join("SHA256SUMS.minisig"),
+            "untrusted comment: x\nRUsig\n",
+        )
+        .unwrap();
+        let manifest = if metadata {
+            "[package]\nname = \"codesmith\"\nversion = \"2.0.0\"\n\n[package.metadata.deb]\nsection = \"devel\"\n"
+        } else {
+            "[package]\nname = \"codesmith\"\nversion = \"2.0.0\"\n"
+        };
+        fs::write(w.repo().join("crates/codesmith/Cargo.toml"), manifest).unwrap();
+        git(&w.repo(), &["init", "-q"]);
+        git(&w.repo(), &["add", "-A"]);
+        git(&w.repo(), &["commit", "-qm", "Release 2.0.0"]);
+        git(&w.repo(), &["tag", TAG]);
+        let apt = w.path("apt/scripts");
+        fs::create_dir_all(&apt).unwrap();
+        fs::write(apt.join("publish.sh"), PUBLISH).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(apt.join("publish.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        Some(w)
+    }
+
+    fn run_tag(w: &World, tag: &str, env_over: &[(&str, &str)]) -> (bool, String) {
+        let apt = w.path("apt");
+        let mut env = vec![("STUB_DRAFT", "false")];
+        // Later entries win: a test's own settings override the defaults.
+        env.extend_from_slice(env_over);
+        w.run("update-apt.sh", &[tag, apt.to_str().unwrap()], &env)
+    }
+
+    fn run(w: &World, env_over: &[(&str, &str)]) -> (bool, String) {
+        run_tag(w, TAG, env_over)
+    }
+
+    fn published(w: &World) -> Vec<String> {
+        w.log()
+            .lines()
+            .filter(|l| l.starts_with("publish "))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// What `usr/bin/codesmith` in a package holds.
+    fn binary_in(deb: &Path) -> String {
+        let out = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("ar -p \"$1\" data.tar.xz | tar -xJOf - ./usr/bin/codesmith")
+            .arg("sh")
+            .arg(deb)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{deb:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// A refusal: it failed, said why, and published nothing.
+    fn refused(w: &World, (ok, out): (bool, String), why: &str) {
+        assert!(!ok, "{out}");
+        assert!(out.contains(why), "wanted {why:?}: {out}");
+        assert!(published(w).is_empty(), "{}", w.log());
+    }
+
+    #[test]
+    fn packages_the_released_linux_binaries_and_publishes_them() {
+        let Some(w) = world(true) else { return };
+        let (ok, out) = run(&w, &[]);
+        assert!(ok, "{out}");
+        let p = published(&w);
+        assert_eq!(p.len(), 1, "{}", w.log());
+        assert!(p[0].contains("codesmith_2.0.0-1_amd64.deb"), "{p:?}");
+        assert!(p[0].contains("codesmith_2.0.0-1_arm64.deb"), "{p:?}");
+        // Checked against the pinned key, from the published release.
+        let log = w.log();
+        assert!(
+            log.contains(&format!("minisign -V -Q -P {}", release_key())),
+            "{log}"
+        );
+        assert!(
+            log.contains("gh release view v2.0.0 --repo reka18/codesmith"),
+            "{log}"
+        );
+        // Packaged from the released files only, never built, and only Linux.
+        let debs: Vec<&str> = log
+            .lines()
+            .filter(|l| l.starts_with("cargo deb --manifest"))
+            .collect();
+        assert_eq!(debs.len(), 2, "{log}");
+        for l in &debs {
+            assert!(l.contains("--no-build --no-strip --offline -Z xz"), "{l}");
+            assert!(l.contains("linux-musl"), "{l}");
+        }
+        assert!(!log.contains("apple-darwin"), "{log}");
+        assert!(!log.lines().any(|l| l.starts_with("cargo build")), "{log}");
+        // The packages' dates are the tag's, so a second run makes the same.
+        assert!(
+            log.contains(&format!("env SOURCE_DATE_EPOCH={TAG_TIME} ")),
+            "{log}"
+        );
+        // The packages hold exactly the released binaries.
+        for (arch, t) in [
+            ("amd64", "x86_64-unknown-linux-musl"),
+            ("arm64", "aarch64-unknown-linux-musl"),
+        ] {
+            let deb = w.path(&format!("apt/codesmith_2.0.0-1_{arch}.deb"));
+            assert_eq!(binary_in(&deb), format!("binary {t}\n"));
+        }
+        // Its work folder is gone.
+        let left: Vec<_> = fs::read_dir(w.dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("tmp."))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// Fixed: with `CARGO_TARGET_DIR` set on the Mac (as release.sh allows),
+    /// cargo-deb would package whatever binary was in that folder, not the
+    /// released one. The script points it at the tag's own target folder.
+    #[test]
+    fn a_target_dir_set_on_this_mac_is_not_what_gets_packaged() {
+        let Some(w) = world(true) else { return };
+        let decoy = w.path("decoy");
+        for t in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+            let d = decoy.join(t).join("release");
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("codesmith"), "a local build\n").unwrap();
+        }
+        let (ok, out) = run(&w, &[("CARGO_TARGET_DIR", decoy.to_str().unwrap())]);
+        assert!(ok, "{out}");
+        let deb = w.path("apt/codesmith_2.0.0-1_amd64.deb");
+        assert_eq!(binary_in(&deb), "binary x86_64-unknown-linux-musl\n");
+        assert!(!w
+            .log()
+            .contains(&format!("CARGO_TARGET_DIR={}", decoy.display())));
+    }
+
+    #[test]
+    fn refuses_a_bad_signature() {
+        let Some(w) = world(true) else { return };
+        let r = run(&w, &[("STUB_VERIFY_FAILS", "1")]);
+        refused(&w, r, "doesn't verify");
+        assert!(!w.log().contains("cargo deb --manifest"), "{}", w.log());
+    }
+
+    #[test]
+    fn refuses_a_signature_that_does_not_name_this_version() {
+        for comment in [
+            "codesmith 1.9.0 SHA256SUMS timestamp:1",
+            "codesmith 2.0.00 SHA256SUMS timestamp:1",
+            "codesmith 2.0.0-rc.1 SHA256SUMS timestamp:1",
+            "codesmith 2.0.0 BUILT-SHA256SUMS timestamp:1",
+            "codesmith 2.0.0SHA256SUMS timestamp:1",
+            " codesmith 2.0.0 SHA256SUMS timestamp:1",
+            "tailbus 2.0.0 SHA256SUMS timestamp:1",
+            "CodeSmith 2.0.0 release checksums",
+            "codesmith 2.0.0 SHA256SUMS",
+            "",
+        ] {
+            let Some(w) = world(true) else { return };
+            let r = run(&w, &[("STUB_COMMENT", comment)]);
+            refused(&w, r, "unexpected trusted comment");
+        }
+    }
+
+    #[test]
+    fn refuses_while_no_key_is_pinned() {
+        let Some(w) = world(true) else { return };
+        fs::write(
+            w.repo().join("crates/codesmith/src/release_key.pub"),
+            "# no key yet\nPLACEHOLDER\n",
+        )
+        .unwrap();
+        let r = run(&w, &[]);
+        refused(&w, r, "no key in crates/codesmith/src/release_key.pub");
+        assert!(!w.log().contains("gh "), "{}", w.log());
+    }
+
+    #[test]
+    fn refuses_a_tarball_that_does_not_match_the_sums() {
+        for t in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+            let Some(w) = world(true) else { return };
+            w.retar(t, &[("codesmith", "evil binary\n")], &[]);
+            let r = run(&w, &[]);
+            refused(&w, r, "doesn't match SHA256SUMS");
+        }
+    }
+
+    #[test]
+    fn refuses_sums_without_a_line_for_a_linux_tarball() {
+        let Some(w) = world(true) else { return };
+        let sums = fs::read_to_string(w.draft().join("SHA256SUMS")).unwrap();
+        let kept: String = sums
+            .lines()
+            .filter(|l| !l.contains("aarch64-unknown-linux-musl"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        fs::write(w.draft().join("SHA256SUMS"), kept).unwrap();
+        let r = run(&w, &[]);
+        refused(
+            &w,
+            r,
+            "SHA256SUMS has no line for codesmith-2.0.0-aarch64-unknown-linux-musl.tar.gz",
+        );
+    }
+
+    #[test]
+    fn refuses_a_release_missing_a_linux_tarball_or_the_signature() {
+        let Some(w) = world(true) else { return };
+        fs::remove_file(
+            w.draft()
+                .join("codesmith-2.0.0-x86_64-unknown-linux-musl.tar.gz"),
+        )
+        .unwrap();
+        let r = run(&w, &[]);
+        refused(
+            &w,
+            r,
+            "has no codesmith-2.0.0-x86_64-unknown-linux-musl.tar.gz",
+        );
+
+        let Some(w) = world(true) else { return };
+        fs::remove_file(w.draft().join("SHA256SUMS.minisig")).unwrap();
+        let r = run(&w, &[]);
+        refused(&w, r, "has no SHA256SUMS or SHA256SUMS.minisig");
+    }
+
+    /// A signed tarball whose binary is missing, misplaced or a symlink
+    /// (to a file on this Mac) is refused, not packaged empty or followed.
+    #[test]
+    fn refuses_a_tarball_without_a_plain_binary() {
+        let t = "x86_64-unknown-linux-musl";
+        let cases: [&[(&str, &str)]; 3] = [
+            &[("LICENSE", "MIT\n")],
+            &[("bin/codesmith", "binary\n")],
+            &[("codesmith", "->/etc/hosts")],
+        ];
+        for members in cases {
+            let Some(w) = world(true) else { return };
+            w.retar(t, members, &[]);
+            w.resum();
+            let r = run(&w, &[]);
+            refused(
+                &w,
+                r,
+                "has no codesmith-2.0.0-x86_64-unknown-linux-musl/codesmith",
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_a_package_that_does_not_hold_the_released_binary() {
+        let Some(w) = world(true) else { return };
+        let r = run(&w, &[("STUB_DEB_SWAP", "1")]);
+        refused(&w, r, "doesn't hold the released binary");
+    }
+
+    #[test]
+    fn refuses_a_package_for_another_version_or_a_failed_cargo_deb() {
+        let Some(w) = world(true) else { return };
+        let r = run(&w, &[("STUB_DEB_VERSION", "1.9.0-1")]);
+        refused(&w, r, "not codesmith_2.0.0-1_amd64.deb");
+
+        let Some(w) = world(true) else { return };
+        let r = run(&w, &[("STUB_DEB_FAIL", "1")]);
+        refused(&w, r, "cargo deb failed for x86_64-unknown-linux-musl");
+    }
+
+    #[test]
+    fn refuses_a_draft_or_a_release_gh_cannot_see() {
+        let Some(w) = world(true) else { return };
+        let r = run(&w, &[("STUB_DRAFT", "true")]);
+        refused(&w, r, "still a draft");
+        assert!(!w.log().contains("release download"), "{}", w.log());
+
+        let Some(w) = world(true) else { return };
+        let r = run(&w, &[("STUB_NO_RELEASE", "1")]);
+        refused(&w, r, "gh cannot see release v2.0.0");
+    }
+
+    #[test]
+    fn refuses_a_release_from_before_apt_packaging() {
+        let Some(w) = world(false) else { return };
+        let r = run(&w, &[]);
+        refused(&w, r, "predates apt packaging");
+        assert!(!w.log().contains("cargo deb --manifest"), "{}", w.log());
+    }
+
+    #[test]
+    fn refuses_a_tag_this_checkout_does_not_have() {
+        let Some(w) = world(true) else { return };
+        let r = run_tag(
+            &w,
+            "v2.0.1",
+            &[("STUB_COMMENT", "codesmith 2.0.1 SHA256SUMS timestamp:1")],
+        );
+        refused(&w, r, "no tag v2.0.1 here");
+        assert!(!w.log().contains("gh "), "{}", w.log());
+    }
+
+    #[test]
+    fn refuses_an_apt_folder_without_publish_sh() {
+        let Some(w) = world(true) else { return };
+        fs::create_dir_all(w.path("empty")).unwrap();
+        let empty = w.path("empty");
+        let missing = w.path("missing");
+        for (dir, why) in [
+            (
+                empty.to_str().unwrap(),
+                "is not a checkout of the apt repository",
+            ),
+            (missing.to_str().unwrap(), "no such directory"),
+        ] {
+            let r = w.run("update-apt.sh", &[TAG, dir], &[("STUB_DRAFT", "false")]);
+            refused(&w, r, why);
+        }
+        let r = w.run("update-apt.sh", &[TAG], &[]);
+        refused(&w, r, "usage:");
+    }
+
+    /// Bounded property: a tag is `v` then a version of letters, digits and
+    /// `.+-` only. Anything else (shell or glob characters, a path, spaces,
+    /// unicode) is refused before any tool runs.
+    #[test]
+    fn refuses_any_tag_that_is_not_a_plain_version() {
+        let Some(w) = world(true) else { return };
+        let mut bad: Vec<String> = [
+            "2.0.0",
+            "v2.0",
+            "v",
+            "",
+            "-v2.0.0",
+            "V2.0.0",
+            "va.b.c",
+            "v2.0.0/../x",
+            "v2.0.0 ",
+            " v2.0.0",
+            "v2.0.0\n",
+            "v2.0.0$(id)",
+            "v2.0.0`id`",
+            "v2.0.0;id",
+            "v2.0.0é",
+            "v２.0.0",
+            "v2.0.0\u{0}",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        for c in (0x20u8..0x7f).map(char::from) {
+            if !(c.is_ascii_alphanumeric() || ".+-".contains(c)) {
+                bad.push(format!("v2.0.0{c}"));
+                bad.push(format!("v2{c}0.0"));
+            }
+        }
+        for tag in &bad {
+            if tag.contains('\0') {
+                continue; // an argument can't hold NUL
+            }
+            fs::write(w.path("log"), "").unwrap();
+            let r = run_tag(&w, tag, &[]);
+            assert!(!r.0, "{tag:?} was accepted: {}", r.1);
+            assert!(w.log().is_empty(), "{tag:?} ran tools: {}", w.log());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ship-release.sh pre-flight
+
+/// `scripts/ship-release.sh` checks for cargo-deb and gpg, which its last
+/// step needs, before it talks to GitHub at all, so a release is never
+/// published that then can't reach the apt repository.
+mod ship_release_preflight {
+    use super::*;
+
+    /// A committed checkout with ship-release.sh, and a PATH of only the
+    /// stand-ins and git, so a missing tool really is missing.
+    fn world() -> Option<(World, PathBuf)> {
+        let git = [
+            "/usr/bin/git",
+            "/opt/homebrew/bin/git",
+            "/usr/local/bin/git",
+        ]
+        .into_iter()
+        .find(|p| Path::new(p).exists())?;
+        if !have_system_tools() {
+            return None;
+        }
+        let w = World::new("ship-release.sh");
+        for (args, ok) in [
+            (&["init", "-q"][..], true),
+            (&["add", "-A"][..], true),
+            (&["commit", "-qm", "x"][..], true),
+        ] {
+            let st = Command::new(git)
+                .current_dir(w.repo())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert_eq!(st, ok, "git {args:?}");
+        }
+        let only = w.path("only");
+        fs::create_dir_all(&only).unwrap();
+        std::os::unix::fs::symlink(git, only.join("git")).unwrap();
+        for name in ["gh", "security", "cargo", "gpg"] {
+            let body = match name {
+                "gh" => GH.to_string(),
+                "security" => "#!/bin/sh\necho \"security $*\" >> \"$STUB_LOG\"\n".to_string(),
+                "cargo" => "#!/bin/sh\necho \"cargo $*\" >> \"$STUB_LOG\"\n[ \"$*\" = \"deb --version\" ] && [ -z \"${STUB_NO_DEB:-}\" ]\n".to_string(),
+                _ => "#!/bin/sh\necho \"gpg $*\" >> \"$STUB_LOG\"\n".to_string(),
+            };
+            let f = only.join(name);
+            fs::write(&f, body).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        Some((w, only))
+    }
+
+    fn ship(w: &World, only: &Path, env: &[(&str, &str)]) -> (bool, String) {
+        let mut cmd = w.command("ship-release.sh", &[TAG]);
+        cmd.current_dir(w.repo())
+            .env("PATH", only)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .envs(env.iter().copied());
+        let out = cmd.output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    #[test]
+    fn stops_without_cargo_deb_before_talking_to_github() {
+        let Some((w, only)) = world() else { return };
+        let (ok, err) = ship(&w, &only, &[("STUB_NO_DEB", "1")]);
+        assert!(!ok && err.contains("cargo-deb not found"), "{err}");
+        assert!(!w.log().contains("gh "), "{}", w.log());
+    }
+
+    #[test]
+    fn stops_without_gpg_before_talking_to_github() {
+        let Some((w, only)) = world() else { return };
+        fs::remove_file(only.join("gpg")).unwrap();
+        let (ok, err) = ship(&w, &only, &[]);
+        assert!(!ok && err.contains("gpg not found"), "{err}");
+        assert!(!w.log().contains("gh "), "{}", w.log());
+    }
+
+    #[test]
+    fn with_both_it_goes_on_to_the_release() {
+        let Some((w, only)) = world() else { return };
+        // It then stops at the signing identity (none here), still before
+        // publishing anything.
+        let (ok, err) = ship(&w, &only, &[]);
+        assert!(!ok, "{err}");
+        let log = w.log();
+        assert!(log.contains("cargo deb --version"), "{log}");
+        assert!(log.contains("gh release view v2.0.0"), "{log}");
+        assert!(!log.contains("release edit"), "{log}");
+        assert!(w.uploads().is_empty(), "{log}");
     }
 }

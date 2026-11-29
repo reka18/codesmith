@@ -2,9 +2,11 @@
 
 GitHub Actions runs CI; releases are built and signed on our own machines,
 and GitHub hosts the code and the release page. `install.sh` and Homebrew
-download the tarballs from that page, and all signing happens on the owner's
-own two Macs (see "Two Macs"). The CI workflow gets no secrets and no write
-access.
+download the tarballs from that page, and Debian and Ubuntu machines install
+the same Linux binaries as `.deb` packages from reka18's apt repository
+([reka18/apt](https://github.com/reka18/apt), signed with its own OpenPGP
+key). All signing happens on the owner's own two Macs (see "Two Macs"). The
+CI workflow gets no secrets and no write access.
 
 ## CI
 
@@ -182,7 +184,24 @@ after a failure; each step already done is skipped. It:
    password), unless the draft already has `SHA256SUMS.minisig`;
 4. asks before publishing (`CODESMITH_YES=1` skips the question);
 5. renders the formula from the published `SHA256SUMS` and pushes it to the
-   tap as a commit signed like this repository's.
+   tap as a commit signed like this repository's;
+6. clones `reka18/apt`, checks the apt key with its `scripts/publish.sh
+   --check`, and runs `scripts/update-apt.sh` ("apt repository", below),
+   which builds the `.deb` packages and has `publish.sh` sign the index (gpg
+   asks for the apt key's passphrase); then pushes that as a signed commit,
+   or says the repository already has the version.
+
+Before anything else it also checks that `cargo deb --version` and `gpg`
+work, so a release is never published that the last step then can't put in
+the apt repository. On the signing Mac, once:
+
+```sh
+brew install gnupg
+cargo install --locked cargo-deb
+```
+
+and the apt key's secret half in gpg's keyring (the apt repository's README
+says which key).
 
 The sections below describe each script on its own, and the two-Mac setup.
 
@@ -443,6 +462,10 @@ in step 8, after both signing steps.
    codesmith-notary` should list both submissions as Accepted. From an older
    install, `codesmith upgrade 0.2.0` should succeed.
 10. **Update the Homebrew tap** (below).
+11. **Update the apt repository** (below), and check it on a Debian or
+    Ubuntu machine with the repository set up (README, "Install"):
+    `sudo apt update && sudo apt install codesmith`, then
+    `codesmith --version`.
 
 ## Homebrew tap
 
@@ -474,6 +497,47 @@ brew audit --strict reka18/tap/codesmith   # optional
 
 Users then run `brew install reka18/tap/codesmith`, and `brew upgrade` picks up
 new versions.
+
+## apt repository
+
+Debian and Ubuntu packages live in reka18's apt repository,
+[reka18/apt](https://github.com/reka18/apt), served by GitHub Pages at
+`https://reka18.github.io/apt`, with tailbus and tailhop. Its README says
+how the index is built and signed, and its decision log why.
+`ship-release.sh` updates it; on its own:
+
+```sh
+git clone https://github.com/reka18/apt.git ../apt
+../apt/scripts/publish.sh --check            # gpg and the apt key
+scripts/update-apt.sh v0.2.0 ../apt           # build, check, add, sign the index
+cd ../apt && git add -A && git commit -S -m "codesmith 0.2.0" && git push
+```
+
+`scripts/update-apt.sh vX.Y.Z APT_CHECKOUT` packages only the released
+Linux binaries; nothing is rebuilt. It:
+
+1. refuses unless the release is published (not a draft) and this checkout
+   has its tag;
+2. downloads the release's `SHA256SUMS`, `SHA256SUMS.minisig` and the two
+   `linux-musl` tarballs, and refuses unless the signature verifies with a
+   key in `crates/codesmith/src/release_key.pub`, its trusted comment names
+   this version, and each tarball matches `SHA256SUMS`;
+3. extracts each binary into a `git archive` of the tag and runs
+   `cargo deb --no-build --no-strip --offline` there, with the tag's own
+   `crates/codesmith/Cargo.toml` (`[package.metadata.deb]`: the binary in
+   `/usr/bin`, the README, LICENSE and CHANGELOG in
+   `/usr/share/doc/codesmith`, no dependencies);
+4. refuses unless each package is `codesmith_<version>-1_<arch>.deb` and
+   holds exactly the released binary;
+5. runs the apt checkout's `scripts/publish.sh` on the two packages, which
+   adds them to the pool and signs the index.
+
+The packages' file dates are the tag's commit time (`SOURCE_DATE_EPOCH`),
+so running it again for a release already in the repository makes the same
+packages (with the same cargo-deb), and `publish.sh` leaves the index alone.
+`publish.sh` refuses to replace a published package with different bytes. A release from before
+`[package.metadata.deb]` (0.8.0 and earlier) is refused. Nothing in it
+commits or pushes.
 
 ## crates.io
 

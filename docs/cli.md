@@ -414,7 +414,7 @@ How it upgrades depends on where this copy lives:
 | Homebrew (a `Cellar/codesmith` path) | Changes nothing; tells you to run `brew upgrade reka18/tap/codesmith`. |
 | `cargo install` (`~/.cargo/bin`) | Changes nothing; prints the `cargo install` command. |
 | A source checkout (`target/...`) | Changes nothing. |
-| A system folder (`/usr/bin`, `/usr/lib`, the Nix or Guix store, Snap, Flatpak, MacPorts' `/opt/local`) | Changes nothing; update it with the package manager that owns it. |
+| A system folder (`/usr/bin`, `/usr/lib`, the Nix or Guix store, Snap, Flatpak, MacPorts' `/opt/local`) | Changes nothing; update it with the package manager that owns it (`sudo apt upgrade` for the apt package). |
 
 A copy found in Homebrew's, cargo's or a system package manager's folders is
 never replaced, whatever `--method` says. If the method can't be detected at
