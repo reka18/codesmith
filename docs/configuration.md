@@ -2091,6 +2091,8 @@ theme):
     "leader": { "timeout": 1500 },
     "cursor": { "style": "line", "blinking": false },
     "animations": true,
+    "mouse": true,
+    "hover": true,
     "session": { "thinking": "show", "markdown": "rendered", "verbosity": "medium", "grouping": "auto" },
     "diffs": { "source": "working", "view": "auto", "tree": true, "single": false, "fullscreen": false }
   }
@@ -2109,6 +2111,8 @@ theme):
 | `session.markdown` | `rendered` | Reasoning as rendered Markdown, or `source` for its highlighted Markdown text. |
 | `session.verbosity` | `low` | How much tool activity the transcript shows: `low` draws each run of tool calls as one [tool group](interactive-ui.md#tool-groups) line, `medium` shows calls on their own rows with reads and searches grouped, `high` also opens those groups. See [verbosity](interactive-ui.md#verbosity). |
 | `animations` | `true` | `false` keeps every [tool group glyph](interactive-ui.md#glyphs) on its first frame, for less motion. The input box's busy ember is not affected. |
+| `mouse` | `true` | Mouse reporting: the wheel scrolls what is under the pointer. Shift-drag (Option-drag in iTerm2) still selects natively; `false` never turns reporting on, so the terminal keeps the mouse. `/mouse` turns it off or on for one run. See [the mouse](interactive-ui.md#the-mouse). |
+| `hover` | `true` | With `mouse` on, also report every move of the pointer (`?1003`). `false` asks only for presses, drags and the wheel, which helps over slow SSH links. |
 | `prompt.paste` | `compact` | `full` pastes long text in whole rather than as a `[Pasted ~N lines]` chip. |
 | `session.tps` | `true` | Show a turn's throughput (output tokens a second) in its footer. |
 | `session.new_location` | `launch` | Where `/new` starts a session after the [open menu](interactive-ui.md#projects-worktrees-and-other-folders) moved the UI to another folder: `launch`, the folder CodeSmith was started in, or `inherit`, the folder it is in now. |
@@ -2120,9 +2124,10 @@ theme):
 | `diffs.single` | `false` | Show one file at a time. |
 | `diffs.fullscreen` | `false` | Open the viewer full screen rather than docked beside the session. |
 
-OpenCode's `terminal.copy` (copy on a mouse selection) has no
-counterpart: CodeSmith never captures the mouse, so selecting and copying
-with it is the terminal's own (see [keys](interactive-ui.md#editing-the-prompt)).
+Copying on a mouse selection (`terminal.copy`) has no counterpart yet:
+selecting and copying with the mouse is the terminal's own, with
+Shift-drag while CodeSmith has the mouse (see
+[the mouse](interactive-ui.md#the-mouse)).
 
 ### Session tabs: `tui.tabs`
 
@@ -2166,7 +2171,7 @@ session's.
 OpenCode's first TUI format (its `tui.json`) works here too and is read as
 the current one: `"theme": "name"`, `leader_timeout`, and keybind names
 like `session_list`. A name set both ways takes the command id's value.
-Settings OpenCode has for features CodeSmith lacks (`mouse`, `scroll`,
+Settings OpenCode has for features CodeSmith lacks (`scroll`,
 `attention.sound_pack`, `mini`, …) are ignored. A value that does not fit,
 an unknown command or key, and two configured bindings that clash are
 reported when the UI opens; the default is used instead.

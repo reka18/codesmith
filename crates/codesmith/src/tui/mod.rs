@@ -46,6 +46,9 @@ mod markdown;
 mod mcp_view;
 mod mention;
 mod models;
+mod mouse;
+#[cfg(test)]
+mod mouse_tests;
 mod navigation;
 mod outside;
 mod panel;
@@ -101,9 +104,7 @@ use codesmith_core::snapshot::Snapshots;
 use codesmith_core::store::{self, Store};
 use codesmith_core::tool::shell::Jobs;
 use codesmith_core::{agent, command};
-use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
-};
+use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::crossterm::execute;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -754,6 +755,7 @@ impl Runner {
             "login" => self.open_login(),
             "clear" => self.app.set_entries(Vec::new()),
             "editor" => self.edit = true,
+            "mouse" => self.mouse_command(args)?,
             "diff" => {
                 let dir = self
                     .session
@@ -1574,6 +1576,10 @@ impl Runner {
             "model.cycle_recent_reverse" => self.try_run(|r| r.cycle_model(false, -1)),
             "model.cycle_favorite" => self.try_run(|r| r.cycle_model(true, 1)),
             "model.cycle_favorite_reverse" => self.try_run(|r| r.cycle_model(true, -1)),
+            "tui.mouse.toggle" => {
+                let on = !term::MODES.mouse();
+                self.set_mouse(on);
+            }
             "terminal.title.toggle" => {
                 let on = self.outside.toggle_title();
                 self.app.notice(if on {
@@ -1896,7 +1902,7 @@ impl Runner {
     ) {
         pause_input(true);
         let made = tokio::task::spawn_blocking(|| {
-            let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+            term::write(&term::MODES.leave());
             ratatui::restore();
             crate::claude_token::create_on_terminal()
         })
@@ -1905,9 +1911,9 @@ impl Runner {
         let _ = ratatui::crossterm::terminal::enable_raw_mode();
         let _ = execute!(
             std::io::stdout(),
-            ratatui::crossterm::terminal::EnterAlternateScreen,
-            EnableBracketedPaste
+            ratatui::crossterm::terminal::EnterAlternateScreen
         );
+        term::write(&term::MODES.enter());
         if let Some(c) = cursor_style(cursor) {
             let _ = execute!(std::io::stdout(), c);
         }
@@ -1947,7 +1953,7 @@ impl Runner {
         let cwd = self.cwd.clone();
         let shown = args.join(" ");
         let ran = tokio::task::spawn_blocking(move || {
-            let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+            term::write(&term::MODES.leave());
             ratatui::restore();
             let exe = std::env::current_exe()?;
             eprintln!("\n$ codesmith {}\n", args.join(" "));
@@ -1965,9 +1971,9 @@ impl Runner {
         let _ = ratatui::crossterm::terminal::enable_raw_mode();
         let _ = execute!(
             std::io::stdout(),
-            ratatui::crossterm::terminal::EnterAlternateScreen,
-            EnableBracketedPaste
+            ratatui::crossterm::terminal::EnterAlternateScreen
         );
+        term::write(&term::MODES.enter());
         if let Some(c) = cursor_style(cursor) {
             let _ = execute!(std::io::stdout(), c);
         }
@@ -1991,6 +1997,48 @@ impl Runner {
             Ok(a) => self.handoff = Some(a),
             Err(e) => self.app.notice(e),
         }
+    }
+
+    /// `/mouse [on|off]`: turn mouse reporting off or on (with no
+    /// argument, the other way) until CodeSmith exits.
+    fn mouse_command(&mut self, args: &str) -> Result<()> {
+        let on = match args.trim().to_ascii_lowercase().as_str() {
+            "" => !term::MODES.mouse(),
+            "on" => true,
+            "off" => false,
+            other => anyhow::bail!("/mouse takes on or off, not {other}"),
+        };
+        self.set_mouse(on);
+        Ok(())
+    }
+
+    /// Turn the mouse on or off now, for the rest of this run (a relaunch
+    /// in another folder included), and say so.
+    fn set_mouse(&mut self, on: bool) {
+        MOUSE_CHOSEN.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::SeqCst);
+        term::write(&term::MODES.set_mouse(on));
+        self.app.toast(toast::Toast::new(
+            toast::Variant::Info,
+            if on {
+                "Mouse on: the wheel scrolls. Shift-drag selects natively; /mouse turns it off."
+            } else {
+                "Mouse off: the terminal selects and scrolls on its own. /mouse turns it back on."
+            },
+        ));
+    }
+
+    /// The first time the UI starts with the mouse on, say how to select
+    /// natively and how to turn it off (once: remembered in
+    /// `tui-state.json`).
+    fn mouse_note(&mut self) {
+        let state = theme::state_file();
+        if !term::MODES.mouse() || mouse::note_shown(&state) {
+            return;
+        }
+        let mut t = toast::Toast::new(toast::Variant::Info, mouse::FIRST_TOAST);
+        t.duration = Duration::from_secs(10);
+        self.app.toast(t);
+        mouse::remember_note(&state);
     }
 
     /// Show the sign-in picker asking for a pasted Claude Code token.
@@ -2021,7 +2069,7 @@ impl Runner {
                 Some(&editor),
                 &cwd,
                 &mut || {
-                    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+                    term::write(&term::MODES.leave());
                     ratatui::restore();
                 },
                 &mut || {},
@@ -2032,9 +2080,9 @@ impl Runner {
         let _ = ratatui::crossterm::terminal::enable_raw_mode();
         let _ = execute!(
             std::io::stdout(),
-            ratatui::crossterm::terminal::EnterAlternateScreen,
-            EnableBracketedPaste
+            ratatui::crossterm::terminal::EnterAlternateScreen
         );
+        term::write(&term::MODES.enter());
         if let Some(c) = cursor_style(cursor) {
             let _ = execute!(std::io::stdout(), c);
         }
@@ -2240,6 +2288,11 @@ impl Runner {
                 }
             }
             Ev::Paste(s) => self.app.on_paste(&s),
+            Ev::Wheel { col, row, up } => {
+                if let Some(Action::Preview(Pick::Theme, id)) = self.app.wheel(col, row, up) {
+                    self.set_theme(&id, false);
+                }
+            }
             Ev::Resize => {}
             Ev::Focus(f) => {
                 self.outside.focus = if f {
@@ -2540,6 +2593,19 @@ fn spawn_hangup(tx: UnboundedSender<Ev>) {
     drop(tx);
 }
 
+/// `/mouse` this run: 0 not used, 1 off, 2 on. Kept across a relaunch in
+/// another folder, which loads the settings again.
+static MOUSE_CHOSEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether the mouse is on: as `/mouse` left it this run, else `tui.mouse`.
+fn mouse_wanted(configured: bool) -> bool {
+    match MOUSE_CHOSEN.load(std::sync::atomic::Ordering::SeqCst) {
+        1 => false,
+        2 => true,
+        _ => configured,
+    }
+}
+
 /// The input thread stops reading while this is set (an external editor
 /// has the terminal), and says so in [`INPUT_IDLE`].
 static INPUT_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2594,6 +2660,12 @@ fn spawn_input(tx: UnboundedSender<Ev>) {
         let ev = match event::read() {
             Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => Ev::Key(k),
             Ok(Event::Paste(s)) => Ev::Paste(s),
+            // Only the wheel does something yet; presses, drags and moves
+            // are dropped here, so a moving pointer costs no frames.
+            Ok(Event::Mouse(m)) => match wheel(&m) {
+                Some(w) => w,
+                None => continue,
+            },
             Ok(Event::Resize(..)) => Ev::Resize,
             Ok(Event::FocusGained) => Ev::Focus(true),
             Ok(Event::FocusLost) => Ev::Focus(false),
@@ -2606,6 +2678,22 @@ fn spawn_input(tx: UnboundedSender<Ev>) {
             let _ = tx.send(ev);
         }
     });
+}
+
+/// The event a wheel notch is: up or down (with any modifier held, as
+/// terminals send Shift+wheel too); `None` for everything else.
+fn wheel(m: &ratatui::crossterm::event::MouseEvent) -> Option<Ev> {
+    use ratatui::crossterm::event::MouseEventKind as K;
+    let up = match m.kind {
+        K::ScrollUp => true,
+        K::ScrollDown => false,
+        _ => return None,
+    };
+    Some(Ev::Wheel {
+        col: m.column,
+        row: m.row,
+        up,
+    })
 }
 
 /// The cursor shape `tui.cursor` asks for.
@@ -2627,7 +2715,7 @@ fn cursor_style(c: settings::Cursor) -> Option<ratatui::crossterm::cursor::SetCu
 #[cfg(unix)]
 fn suspend(terminal: &mut ratatui::DefaultTerminal, cursor: settings::Cursor) {
     use ratatui::crossterm::terminal::{enable_raw_mode, EnterAlternateScreen};
-    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+    term::write(&term::MODES.leave());
     ratatui::restore();
     // SAFETY: raising a signal at ourselves; the default action stops the
     // process until it is continued.
@@ -2635,11 +2723,8 @@ fn suspend(terminal: &mut ratatui::DefaultTerminal, cursor: settings::Cursor) {
         libc::raise(libc::SIGTSTP);
     }
     let _ = enable_raw_mode();
-    let _ = execute!(
-        std::io::stdout(),
-        EnterAlternateScreen,
-        EnableBracketedPaste
-    );
+    let _ = execute!(std::io::stdout(), EnterAlternateScreen);
+    term::write(&term::MODES.enter());
     if let Some(c) = cursor_style(cursor) {
         let _ = execute!(std::io::stdout(), c);
     }
@@ -2867,12 +2952,17 @@ async fn run_in(
         }
     }
 
+    // Before ratatui's own hook, so a panic leaves the alternate screen
+    // and then turns the mouse off.
+    term::install_panic_hook();
+    term::MODES.configure(mouse_wanted(tui.mouse), tui.hover);
     let mut terminal = ratatui::init();
     let _ = execute!(
         std::io::stdout(),
-        EnableBracketedPaste,
         ratatui::crossterm::event::EnableFocusChange
     );
+    term::write(&term::MODES.enter());
+    r.mouse_note();
     if let Some(c) = cursor_style(tui.cursor) {
         let _ = execute!(std::io::stdout(), c);
     }
@@ -2896,6 +2986,13 @@ async fn run_in(
     spawn_input(tx);
     if let Some(warn) = crate::claude_token::expiry_warning() {
         r.app.notice(warn);
+    }
+    // The end-to-end tests' crash, to see the panic hook turn the modes
+    // off (debug builds only).
+    #[cfg(debug_assertions)]
+    if std::env::var_os("CODESMITH_TEST_PANIC").is_some() {
+        terminal.draw(|f| view::draw(f, &r.app))?;
+        panic!("CODESMITH_TEST_PANIC is set");
     }
     let result: Result<()> = async {
         loop {
@@ -2973,9 +3070,9 @@ async fn run_in(
     }
     r.outside.close();
     r.flush_outside();
+    term::write(&term::MODES.leave());
     let _ = execute!(
         std::io::stdout(),
-        DisableBracketedPaste,
         ratatui::crossterm::event::DisableFocusChange,
         ratatui::crossterm::cursor::SetCursorStyle::DefaultUserShape
     );
@@ -3059,6 +3156,7 @@ const BUILTINS: &[(&str, bool)] = &[
     ("mobile", true),
     ("diff", false),
     ("editor", false),
+    ("mouse", true),
 ];
 
 /// The `codesmith` arguments `/mobile ARGS` hands the terminal to, in

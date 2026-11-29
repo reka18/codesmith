@@ -1,8 +1,10 @@
 # Design: the mouse in the terminal UI
 
-Status: **decisions made by Ray on 2026-11-29** (below); the design waits
-for his approval before any code ([D22](../../DECISIONLOG.md#d22)).
-Nothing here is built.
+Status: **approved** ([D22](../../DECISIONLOG.md#d22)); decisions made by
+Ray on 2026-11-29 (below). **Phase 1 is built** (reporting and the wheel:
+`tui.mouse`, `tui.hover`, `/mouse`, `tui.mouse.toggle`, the first-start
+note, `term::Modes` on every path and the panic hook); phases 2 to 6 are
+not. The terminal table below is not yet checked by hand.
 
 ## Why
 

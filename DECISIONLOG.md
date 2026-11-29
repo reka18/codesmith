@@ -364,10 +364,11 @@ all groups. The input field's ember is unchanged. Design:
 <a id="d22"></a>
 ### D22. Mouse support like Claude Code's (2026-11-27)
 
-Planned: in-app text selection with copy, clicking to expand, hover
-highlights and wheel scrolling, with `tui.mouse: false` to turn it off.
-Every key stays. Design, awaiting approval before code:
-[`docs/design/mouse.md`](docs/design/mouse.md).
+In-app text selection with copy, clicking to expand, hover highlights
+and wheel scrolling, with `tui.mouse: false` to turn it off. Every key
+stays. Design, approved:
+[`docs/design/mouse.md`](docs/design/mouse.md), built in six phases.
+Phase 1 (reporting and the wheel) is built; the rest is planned.
 
 - **The details** (all Ray, 2026-11-29):
   - the mouse and hover are on by default; `tui.hover: false` turns off
@@ -381,6 +382,15 @@ Every key stays. Design, awaiting approval before code:
     which applies always, phone or not;
   - `tui.mouse.toggle` has no default key (Ctrl+X m stays the model
     picker).
+- **Phase 1** (2026-11-29): CodeSmith writes its own modes (`?1000`,
+  `?1002`, `?1006`, and `?1003` while hover is on), never crossterm's
+  capture (which adds `?1015`), from one place (`term::Modes`) that every
+  hand-over path and a panic hook use; with `tui.mouse: false` no mouse
+  mode is ever written. The wheel scrolls three rows over what is under
+  the pointer and never answers a prompt. `/mouse` lasts until CodeSmith
+  exits, across a relaunch in another folder. Until selection is built
+  (phase 3), native selection is Shift-drag (Option in iTerm2) or `/mouse`
+  off, as the first-start note says.
 
 - **Why:** you should be able to click things and still select text.
   Drawing the selection inside CodeSmith fixes the problem that ruled the

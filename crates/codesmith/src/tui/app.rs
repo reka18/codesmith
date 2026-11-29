@@ -515,6 +515,8 @@ pub struct App {
     pub child_log: Vec<ChildMark>,
     /// The transcript's width and height as last drawn.
     pub view_size: std::cell::Cell<(u16, u16)>,
+    /// Where the parts the wheel scrolls were drawn last.
+    pub areas: std::cell::Cell<super::mouse::Areas>,
     /// Blank rows below the transcript, so a message jumped to near the
     /// end can be at the top.
     pub nav_slack: usize,
@@ -651,6 +653,7 @@ const HELP_COMMANDS: &str = "/new            start a new session
 /verbosity [l]  cycle the transcript's verbosity, or set low, medium or high
 /diff           open or close the diff viewer and review panel (? there: its keys)
 /editor         edit the prompt in $VISUAL or $EDITOR
+/mouse [on|off] turn the mouse off or on for this run
 /help           this help
 /exit           quit
 /calibrate      survey the codebase and choose review dimensions
@@ -760,6 +763,7 @@ const HELP_KEYS: &[(&str, &str)] = &[
     ("session.last", "follow the bottom again"),
     ("terminal.suspend", ""),
     ("prompt.editor", "edit the prompt in $VISUAL or $EDITOR"),
+    ("tui.mouse.toggle", "turn the mouse off or on"),
     ("help.show", "this help"),
     ("diff.open", "open or close the diff viewer"),
     ("pane.focus.right", "focus the docked diff viewer"),
@@ -839,6 +843,10 @@ pub const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     ("help", "keys and commands"),
     ("diff", "open or close the diff viewer and review panel"),
     ("editor", "edit the prompt in $VISUAL or $EDITOR"),
+    (
+        "mouse",
+        "turn the mouse off or on (Shift-drag selects natively either way)",
+    ),
     ("themes", "pick a theme, or set the light or dark mode"),
     ("exit", "quit"),
 ];
@@ -1542,6 +1550,7 @@ impl App {
             }
             Ev::Key(_)
             | Ev::Paste(_)
+            | Ev::Wheel { .. }
             | Ev::Resize
             | Ev::Focus(_)
             | Ev::Hangup
@@ -1887,6 +1896,96 @@ impl App {
         Some(None)
     }
 
+    /// A wheel notch (`up`, or down) at `(col, row)`: three rows of
+    /// whatever is under the pointer (docs/design/mouse.md, "The wheel").
+    /// It never answers a dialog or picks anything: a picker's selection
+    /// moves (which only previews a theme), text scrolls. What the runner
+    /// should do: only a theme preview.
+    pub fn wheel(&mut self, col: u16, row: u16, up: bool) -> Option<Action> {
+        use super::mouse::{over, step, Over, NOTCH};
+        let areas = self.areas.get();
+        let target = match over(&areas, col, row) {
+            // A prompt that fits its box has nothing to scroll: the
+            // transcript above it does.
+            Over::Prompt if !self.prompt_overflows(&areas) => Over::Transcript,
+            t => t,
+        };
+        match target {
+            Over::Nothing => None,
+            Over::Transcript => {
+                self.scroll = step(
+                    self.scroll.min(areas.transcript_max),
+                    !up,
+                    areas.transcript_max,
+                );
+                None
+            }
+            Over::Prompt => {
+                // The prompt's view follows its cursor: move it a row at a
+                // time, never on into the history.
+                for _ in 0..NOTCH {
+                    if !(if up {
+                        self.input.up()
+                    } else {
+                        self.input.down()
+                    }) {
+                        break;
+                    }
+                }
+                None
+            }
+            Over::Diff => {
+                if let Some(v) = self.diff.as_mut() {
+                    for _ in 0..NOTCH {
+                        v.command(if up { "diff.up" } else { "diff.down" });
+                    }
+                }
+                None
+            }
+            Over::Dialog => self.wheel_dialog(up, areas.dialog_max),
+        }
+    }
+
+    /// The wheel over the open dialog.
+    fn wheel_dialog(&mut self, up: bool, max: Option<usize>) -> Option<Action> {
+        match self.modal.as_mut()? {
+            // Scrolls the request's text; never an answer.
+            Modal::Permission { scroll, .. } => {
+                scroll.set(super::mouse::step(scroll.get(), up, usize::MAX));
+                None
+            }
+            Modal::Help(scroll) | Modal::DiffHelp(scroll) => {
+                let max = max.unwrap_or(usize::MAX);
+                *scroll = super::mouse::step((*scroll).min(max), up, max);
+                None
+            }
+            Modal::ShellOutput(v) => {
+                let n = super::mouse::NOTCH as isize;
+                v.scroll(if up { -n } else { n });
+                None
+            }
+            Modal::Picker(p) => {
+                let before = p.selected().map(|i| i.id.clone());
+                let last = p.shown.len().saturating_sub(1);
+                p.sel = super::mouse::step(p.sel.min(last), up, last);
+                self.preview(before)
+            }
+            // Question forms, the panel, the MCP list, the sign-in picker,
+            // the export and swap dialogs: the wheel does nothing (yet).
+            _ => None,
+        }
+    }
+
+    /// Whether the prompt's text is taller than its box (it has rows out
+    /// of view to scroll to).
+    fn prompt_overflows(&self, areas: &super::mouse::Areas) -> bool {
+        let Some(r) = areas.prompt else {
+            return false;
+        };
+        let inner = r.width.saturating_sub(2).max(1) as usize;
+        super::editor::rows(self.input.text(), inner).len() > r.height.saturating_sub(2) as usize
+    }
+
     /// Scroll the transcript by `rows` (up when positive).
     fn scroll_by(&mut self, rows: i64) -> Option<Option<Action>> {
         self.scroll = if rows >= 0 {
@@ -1943,6 +2042,7 @@ impl App {
             "terminal.suspend" => return Some(Some(Action::Run("terminal.suspend"))),
             "mcp.list" => return Some(Some(Action::Run("mcp.list"))),
             "terminal.title.toggle" => return Some(Some(Action::Run("terminal.title.toggle"))),
+            "tui.mouse.toggle" => return Some(Some(Action::Run("tui.mouse.toggle"))),
             "prompt.editor" => return Some(Some(Action::Run("prompt.editor"))),
             "model.cycle_recent" => return Some(Some(Action::Run("model.cycle_recent"))),
             "model.cycle_recent_reverse" => {

@@ -1,0 +1,306 @@
+//! The wheel on a drawn screen (docs/design/mouse.md, "The wheel"): each
+//! notch scrolls three rows of what is under the pointer, and never
+//! answers or picks anything.
+
+use super::app::{App, Modal, Pick, PickItem, Picker};
+use super::view;
+use ratatui::backend::TestBackend;
+use ratatui::Terminal;
+
+const W: u16 = 100;
+const H: u16 = 30;
+
+fn draw(a: &App) {
+    let mut t = Terminal::new(TestBackend::new(W, H)).unwrap();
+    t.draw(|f| view::draw(f, a)).unwrap();
+}
+
+/// A session of `n` notices, drawn.
+fn long(n: usize) -> App {
+    let mut a = App::new();
+    for i in 0..n {
+        a.notice(format!("line {i}"));
+    }
+    draw(&a);
+    a
+}
+
+/// A notch, then the frame after it (which records where things are).
+fn notch(a: &mut App, col: u16, row: u16, up: bool) -> Option<super::app::Action> {
+    let out = a.wheel(col, row, up);
+    draw(a);
+    out
+}
+
+fn transcript_cell(a: &App) -> (u16, u16) {
+    let r = a.areas.get().transcript.unwrap();
+    (r.x + 5, r.y + 2)
+}
+
+fn prompt_cell(a: &App) -> (u16, u16) {
+    let r = a.areas.get().prompt.unwrap();
+    (r.x + 5, r.y + 1)
+}
+
+#[test]
+fn a_notch_scrolls_the_transcript_three_rows() {
+    let mut a = long(200);
+    let (c, r) = transcript_cell(&a);
+    notch(&mut a, c, r, true);
+    assert_eq!(a.scroll, 3);
+    notch(&mut a, c, r, true);
+    assert_eq!(a.scroll, 6);
+    notch(&mut a, c, r, false);
+    assert_eq!(a.scroll, 3);
+    for _ in 0..5 {
+        notch(&mut a, c, r, false);
+    }
+    assert_eq!(a.scroll, 0, "down stops at the bottom (following)");
+}
+
+#[test]
+fn the_wheel_stops_at_the_top_of_the_transcript() {
+    // 40 rows of notices in a transcript about 24 rows tall.
+    let mut a = long(40);
+    let (c, r) = transcript_cell(&a);
+    for _ in 0..100 {
+        notch(&mut a, c, r, true);
+    }
+    // The whole transcript was laid out, so its top is known exactly.
+    let top = a.areas.get().transcript_max;
+    assert!(top > 3 && top < 100, "{top}");
+    assert!((top..=top + 3).contains(&a.scroll), "{} {top}", a.scroll);
+    // One notch down moves the view at once: nothing piled up past the top.
+    notch(&mut a, c, r, false);
+    assert_eq!(a.scroll, top - 3);
+}
+
+#[test]
+fn the_header_status_line_and_off_screen_scroll_nothing() {
+    let mut a = long(200);
+    for (c, r) in [(5, 0), (5, H - 1), (W + 5, 5), (u16::MAX, u16::MAX)] {
+        assert_eq!(notch(&mut a, c, r, true), None);
+        assert_eq!(a.scroll, 0, "at {c},{r}");
+    }
+}
+
+#[test]
+fn a_short_prompt_passes_the_wheel_to_the_transcript() {
+    let mut a = long(200);
+    a.input.set("short".to_string());
+    draw(&a);
+    let (c, r) = prompt_cell(&a);
+    notch(&mut a, c, r, true);
+    assert_eq!(a.scroll, 3);
+    assert_eq!(a.input.text(), "short");
+}
+
+#[test]
+fn a_long_prompt_scrolls_itself_and_never_reaches_the_history() {
+    let mut a = long(200);
+    a.history.push("an older prompt".into());
+    let text: String = (0..20).map(|i| format!("row {i}\n")).collect();
+    a.input.set(text.clone());
+    draw(&a);
+    let at_end = a.input.cursor();
+    let (c, r) = prompt_cell(&a);
+    notch(&mut a, c, r, true);
+    assert_eq!(a.scroll, 0, "the transcript stays");
+    assert!(a.input.cursor() < at_end);
+    for _ in 0..30 {
+        notch(&mut a, c, r, true);
+    }
+    assert_eq!(a.input.text(), text, "the history is never stepped into");
+    assert_eq!(a.input.cursor(), 0);
+    for _ in 0..30 {
+        notch(&mut a, c, r, false);
+    }
+    assert_eq!(a.input.text(), text);
+}
+
+fn permission(
+    title: &str,
+) -> (
+    Modal,
+    tokio::sync::oneshot::Receiver<codesmith_core::permission::Reply>,
+) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let m = Modal::Permission {
+        req: codesmith_core::permission::Request {
+            action: "shell".into(),
+            resources: vec!["x".into()],
+            save: vec![],
+            title: title.into(),
+            access: None,
+        },
+        reply: Some(tx),
+        feedback: String::new(),
+        diff: None,
+        from: None,
+        by: None,
+        scroll: Default::default(),
+    };
+    (m, rx)
+}
+
+#[test]
+fn the_wheel_never_answers_a_permission_prompt() {
+    let mut a = long(200);
+    let long_title: String = (0..80).map(|i| format!("$ step {i}\n")).collect();
+    let (m, mut rx) = permission(&long_title);
+    a.modal = Some(m);
+    draw(&a);
+    let d = a.areas.get().dialog.expect("the dialog was drawn");
+    let (c, r) = (d.x + 3, d.y + 2);
+    notch(&mut a, c, r, false);
+    let Some(Modal::Permission { scroll, .. }) = &a.modal else {
+        panic!("the dialog closed")
+    };
+    assert_eq!(scroll.get(), 3, "the request's text scrolls");
+    // Every notch, in and around the dialog, up and down.
+    for i in 0..200u16 {
+        let (c, r) = (i % W, (i * 7) % H);
+        assert_eq!(notch(&mut a, c, r, i % 3 == 0), None);
+    }
+    assert!(
+        matches!(a.modal, Some(Modal::Permission { .. })),
+        "still asking"
+    );
+    assert!(
+        matches!(
+            rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ),
+        "nothing was answered"
+    );
+}
+
+#[test]
+fn the_wheel_outside_a_permission_prompt_scrolls_the_transcript_behind() {
+    let mut a = long(200);
+    let (m, _rx) = permission("$ ls");
+    a.modal = Some(m);
+    draw(&a);
+    let d = a.areas.get().dialog.unwrap();
+    let t = a.areas.get().transcript.unwrap();
+    // Above the dialog, still in the transcript.
+    assert!(d.y > t.y + 1, "{d:?} {t:?}");
+    notch(&mut a, 5, t.y, true);
+    assert_eq!(a.scroll, 3);
+    assert!(matches!(a.modal, Some(Modal::Permission { .. })));
+}
+
+#[test]
+fn the_help_scrolls_and_stops_at_its_end() {
+    let mut a = long(10);
+    a.modal = Some(Modal::Help(0));
+    draw(&a);
+    let d = a.areas.get().dialog.unwrap();
+    let max = a.areas.get().dialog_max.unwrap();
+    assert!(max > 3, "the help is taller than the screen: {max}");
+    notch(&mut a, d.x + 2, d.y + 2, false);
+    assert!(matches!(a.modal, Some(Modal::Help(3))));
+    for _ in 0..500 {
+        notch(&mut a, d.x + 2, d.y + 2, false);
+    }
+    assert!(matches!(a.modal, Some(Modal::Help(n)) if n == max));
+    // Back up at once: nothing piled up past the end.
+    notch(&mut a, d.x + 2, d.y + 2, true);
+    assert!(matches!(a.modal, Some(Modal::Help(n)) if n == max - 3));
+}
+
+#[test]
+fn the_wheel_moves_a_pickers_selection_but_never_picks() {
+    let mut a = long(10);
+    let items = (0..30)
+        .map(|i| PickItem {
+            id: format!("m{i}"),
+            label: format!("model {i}"),
+            detail: String::new(),
+            current: false,
+        })
+        .collect();
+    a.modal = Some(Modal::Picker(Picker::new(Pick::Model, "Models", items)));
+    draw(&a);
+    let d = a.areas.get().dialog.unwrap();
+    notch(&mut a, d.x + 2, d.y + 3, false);
+    let Some(Modal::Picker(p)) = &a.modal else {
+        panic!()
+    };
+    assert_eq!(p.sel, 3);
+    for _ in 0..50 {
+        assert_eq!(notch(&mut a, d.x + 2, d.y + 3, false), None);
+    }
+    let Some(Modal::Picker(p)) = &a.modal else {
+        panic!("the picker closed")
+    };
+    assert_eq!(p.sel, 29, "stops at the last row");
+    for _ in 0..50 {
+        notch(&mut a, d.x + 2, d.y + 3, true);
+    }
+    let Some(Modal::Picker(p)) = &a.modal else {
+        panic!()
+    };
+    assert_eq!(p.sel, 0);
+}
+
+#[test]
+fn a_theme_picker_previews_what_the_wheel_moves_to() {
+    let mut a = long(10);
+    let items = ["one", "two", "three", "four", "five"]
+        .iter()
+        .map(|t| PickItem {
+            id: t.to_string(),
+            label: t.to_string(),
+            detail: String::new(),
+            current: false,
+        })
+        .collect();
+    a.modal = Some(Modal::Picker(Picker::new(Pick::Theme, "Themes", items)));
+    draw(&a);
+    let d = a.areas.get().dialog.unwrap();
+    assert_eq!(
+        notch(&mut a, d.x + 2, d.y + 3, false),
+        Some(super::app::Action::Preview(Pick::Theme, "four".into()))
+    );
+}
+
+#[test]
+fn the_wheel_over_the_diff_viewer_scrolls_its_patch() {
+    use super::diff_source::{FileDiff, Source, Status};
+    use super::diff_view::{Prefs, Response, Viewer};
+    let patch: String = (0..200).map(|i| format!("+line {i}\n")).collect();
+    let files = vec![FileDiff::from_patch(
+        "src/a.rs",
+        Status::Added,
+        &format!("@@ -0,0 +1,200 @@\n{patch}"),
+    )];
+    let mut a = long(200);
+    let mut v = Viewer::new(
+        "/repo".into(),
+        Some("main"),
+        Source::Working,
+        Prefs::default(),
+    );
+    v.reload(&a.diff_memory);
+    let seq = v.requests.last().unwrap().seq;
+    v.answer(Response::Diff {
+        seq,
+        lookup: None,
+        base: None,
+        files: Ok(Some(files)),
+    });
+    a.diff = Some(v);
+    draw(&a);
+    let d = a.areas.get().diff.expect("the viewer was drawn");
+    notch(&mut a, d.x + 5, d.y + 10, false);
+    assert_eq!(a.diff.as_ref().unwrap().scroll, 3);
+    notch(&mut a, d.x + 5, d.y + 10, true);
+    assert_eq!(a.diff.as_ref().unwrap().scroll, 0);
+    // Docked: the session beside it scrolls on its own.
+    if let Some(t) = a.areas.get().transcript {
+        notch(&mut a, t.x + 2, t.y + 2, true);
+        assert_eq!(a.scroll, 3);
+        assert_eq!(a.diff.as_ref().unwrap().scroll, 0);
+    }
+}

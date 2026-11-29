@@ -40,6 +40,9 @@
 //!   serves only Bifrost's integration routes.
 //! - `worktree`: `run -w`.
 //! - `tui`: the interactive UI in a pseudo-terminal.
+//! - `mouse`: the UI's mouse modes on every path that hands the terminal
+//!   over (exit, `$EDITOR`, Ctrl+Z, a hand-off, a relaunch, a panic), and
+//!   the wheel.
 //! - `catalog`: the models.dev catalog: listing, resolution, background
 //!   refresh.
 //! - `swap`: `codesmith models swap` and a provider's `swap` setting.
@@ -67,6 +70,7 @@ mod delegation;
 mod folder;
 mod limits;
 mod mcp;
+mod mouse;
 mod oc_cli;
 mod outside;
 mod pty;
