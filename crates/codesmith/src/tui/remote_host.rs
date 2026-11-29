@@ -8,7 +8,9 @@ use super::app::Entry;
 use super::bridge::Ev;
 use super::Runner;
 use codesmith_core::command::{self, Invoked};
-use codesmith_core::remote::tap::{Command, Controlled, Controller, Device, Origin, Refusal};
+use codesmith_core::remote::tap::{
+    refuse_photos_for, Command, Controlled, Controller, Device, Origin, Photo, Refusal,
+};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
@@ -64,11 +66,15 @@ impl Controller for Remote {
 }
 
 /// What a device's turn starts with, for `remote_start` to use in place
-/// of the terminal's: who, the text exactly as sent, and its client id.
+/// of the terminal's: who, the text exactly as sent, its client id, and
+/// its photos (as the phones list them, and for the model: a custom
+/// command's prompt takes them as the message's does).
 pub(super) struct FromDevice {
     pub origin: Origin,
     pub text: String,
     pub client_id: Option<String>,
+    pub photos: Vec<Photo>,
+    pub media: Vec<codesmith_ai::Media>,
 }
 
 fn closed() -> Refusal {
@@ -93,8 +99,12 @@ impl Runner {
             return;
         }
         match r.command {
-            Command::Message { text, client_id } => {
-                let out = self.device_message(&r.device, text, client_id);
+            Command::Message {
+                text,
+                client_id,
+                attachments,
+            } => {
+                let out = self.device_message(&r.device, text, client_id, attachments);
                 let _ = r.reply.send(out);
             }
             Command::Abort => {
@@ -130,22 +140,28 @@ impl Runner {
         device: &Device,
         text: String,
         client_id: Option<String>,
+        photos: Vec<Photo>,
     ) -> Result<Value, Refusal> {
         if self.app.busy || self.task.is_some() || self.stopping || self.session.is_none() {
             return Err(Refusal::busy());
         }
-        self.from_device = Some(FromDevice {
-            origin: Origin::device(&device.name),
-            text: text.clone(),
-            client_id,
-        });
-        self.last_turn = None;
-        let entries = self.app.entries.len();
         let all = if text.trim_start().starts_with('/') {
             crate::all_commands_with(&self.cwd, &self.loaded, &self.mcp)
         } else {
             Default::default()
         };
+        refuse_photos_for(&text, &all, &photos)?;
+        let media = Photo::all_media(&photos, &self.loaded.config.media.image)?;
+        let shown: Vec<String> = photos.iter().map(Photo::shown).collect();
+        self.from_device = Some(FromDevice {
+            origin: Origin::device(&device.name),
+            text: text.clone(),
+            client_id,
+            photos,
+            media,
+        });
+        self.last_turn = None;
+        let entries = self.app.entries.len();
         match command::invoked(&text, &all) {
             Some(Invoked::Command { name, args, .. }) => {
                 if let Err(e) = self.command(&name, &args) {
@@ -153,12 +169,20 @@ impl Runner {
                 }
             }
             Some(Invoked::Compact) => self.device_compact(),
-            None => self.submit(text.clone(), text, vec![]),
+            None => {
+                let media = self.device_media();
+                self.submit(text.clone(), text, media)
+            }
         }
         self.from_device = None;
-        // Shown as the device's (S11).
+        // Shown as the device's (S11), with its photos under the text.
         if let Some(Entry::User(t)) = self.app.entries.get_mut(entries) {
-            *t = format!("📱 From {}\n{t}", device.name);
+            let mut v = format!("📱 From {}\n{t}", device.name);
+            for p in &shown {
+                v.push('\n');
+                v.push_str(p);
+            }
+            *t = v;
         }
         match self.last_turn.take() {
             Some(id) if self.task.is_some() => Ok(json!({ "turn": id })),
@@ -168,6 +192,15 @@ impl Runner {
                 "the turn couldn't start; see the terminal",
             )),
         }
+    }
+
+    /// The photos the device's message brought, for the prompt it runs
+    /// (taken once).
+    pub(super) fn device_media(&mut self) -> Vec<codesmith_ai::Media> {
+        self.from_device
+            .as_mut()
+            .map(|d| std::mem::take(&mut d.media))
+            .unwrap_or_default()
     }
 
     /// `/compact` from a device: as the terminal's, but a turn the phones

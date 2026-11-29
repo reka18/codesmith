@@ -142,11 +142,15 @@ struct Inner {
     grants: Value,
 }
 
+/// Told the id of each session no process holds any more.
+pub type OnRelease = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct Owners {
     inner: Mutex<Inner>,
     next: AtomicU64,
     /// Set when the gateway stops: owner connections close.
     closing: tokio::sync::watch::Sender<bool>,
+    released: Mutex<Option<OnRelease>>,
 }
 
 impl Default for Owners {
@@ -155,6 +159,7 @@ impl Default for Owners {
             inner: Default::default(),
             next: AtomicU64::new(0),
             closing: tokio::sync::watch::channel(false).0,
+            released: Mutex::new(None),
         }
     }
 }
@@ -249,9 +254,28 @@ impl Owners {
         }
     }
 
+    /// Call `f` with each session no process holds any more (released,
+    /// or its owner gone), after the fact.
+    pub fn on_release(&self, f: OnRelease) {
+        *self.released.lock().unwrap() = Some(f);
+    }
+
+    fn tell_released(&self, sessions: &[String]) {
+        if let Some(f) = &*self.released.lock().unwrap() {
+            for s in sessions {
+                f(s);
+            }
+        }
+    }
+
     /// The owner's connection ended: its sessions are closed now, and
     /// their streams end (a client resuming gets `reset` `epoch`).
     pub fn disconnect(&self, owner: u64) {
+        let gone = self.disconnect_locked(owner);
+        self.tell_released(&gone);
+    }
+
+    fn disconnect_locked(&self, owner: u64) -> Vec<String> {
         let mut g = self.inner.lock().unwrap();
         g.owners.remove(&owner);
         let gone: Vec<String> = g
@@ -260,13 +284,14 @@ impl Owners {
             .filter(|(_, h)| h.owner == owner)
             .map(|(s, _)| s.clone())
             .collect();
-        for s in gone {
-            g.held.remove(&s);
-            for sub in g.subs.remove(&s).unwrap_or_default() {
+        for s in &gone {
+            g.held.remove(s);
+            for sub in g.subs.remove(s).unwrap_or_default() {
                 let _ = sub.tx.try_send(Item::End);
             }
         }
         g.waiting.retain(|_, (o, _)| *o != owner);
+        gone
     }
 
     /// The gateway is stopping: every owner connection and event stream
@@ -299,6 +324,14 @@ impl Owners {
 
     /// One line from `owner`.
     pub fn handle(&self, owner: u64, v: &Value) {
+        if self.handle_locked(owner, v) {
+            let s = v["session"].as_str().unwrap_or("").to_string();
+            self.tell_released(&[s]);
+        }
+    }
+
+    /// [`Owners::handle`]; true when it let a session go.
+    fn handle_locked(&self, owner: u64, v: &Value) -> bool {
         let session = v["session"].as_str().unwrap_or("").to_string();
         let mut guard = self.inner.lock().unwrap();
         let g = &mut *guard;
@@ -306,11 +339,11 @@ impl Owners {
         match v["op"].as_str().unwrap_or("") {
             "hold" => {
                 if !valid_id(&session) {
-                    return;
+                    return false;
                 }
                 if g.held.get(&session).is_some_and(|h| h.owner != owner) {
                     // Another process holds it: the first keeps it.
-                    return;
+                    return false;
                 }
                 let kind = g
                     .owners
@@ -345,6 +378,7 @@ impl Owners {
                 for sub in g.subs.remove(&session).unwrap_or_default() {
                     let _ = sub.tx.try_send(Item::End);
                 }
+                return true;
             }
             "event" if ours(g) => {
                 let f = event_frame(&v["event"]);
@@ -360,7 +394,9 @@ impl Owners {
                 }
             }
             "controlled" => {
-                let Some(req) = v["req"].as_u64() else { return };
+                let Some(req) = v["req"].as_u64() else {
+                    return false;
+                };
                 if let Some((from, Waiting::Control(tx))) = g.waiting.remove(&req) {
                     if from == owner {
                         let _ = tx.send(v.clone());
@@ -368,12 +404,14 @@ impl Owners {
                 }
             }
             "snapshot" | "replay" => {
-                let Some(req) = v["req"].as_u64() else { return };
+                let Some(req) = v["req"].as_u64() else {
+                    return false;
+                };
                 let Some((from, w)) = g.waiting.remove(&req) else {
-                    return;
+                    return false;
                 };
                 if from != owner {
-                    return;
+                    return false;
                 }
                 match w {
                     Waiting::Control(_) => {}
@@ -387,12 +425,12 @@ impl Owners {
                         let held = g.held.get(&session).is_some_and(|h| h.owner == owner);
                         if !held || v["error"].is_string() {
                             let _ = sub.tx.try_send(Item::End);
-                            return;
+                            return false;
                         }
                         if let Some(r) = v["reset"].as_str() {
                             give(&sub.tx, &reset_frame(&session, r));
                             let _ = sub.tx.try_send(Item::End);
-                            return;
+                            return false;
                         }
                         let mut ok = true;
                         for e in v["events"].as_array().into_iter().flatten() {
@@ -413,6 +451,7 @@ impl Owners {
             }
             _ => {}
         }
+        false
     }
 
     pub fn held(&self, session: &str) -> Option<Held> {

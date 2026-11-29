@@ -1482,7 +1482,19 @@ impl Agent {
         let bad =
             |e: RpcError| Refusal::bad(e.1.trim_start_matches("Invalid params: ").to_string());
         match command {
-            Command::Message { text, client_id } => {
+            Command::Message {
+                text,
+                client_id,
+                attachments,
+            } => {
+                // Photos go only where a prompt does, fitted as the
+                // editor's images are.
+                let media =
+                    remote::Photo::all_media(&attachments, &slot.loaded.config.media.image)?;
+                if !attachments.is_empty() && text.trim_start().starts_with('/') {
+                    let all = crate::all_commands_with(&slot.cwd, &slot.loaded, &slot.mcp);
+                    remote::refuse_photos_for(&text, &all, &attachments)?;
+                }
                 let mut g = slot.session.lock().await;
                 if late() {
                     return Err(Refusal::late());
@@ -1506,18 +1518,29 @@ impl Agent {
                     &Origin::device(&device.name),
                     Some(&text),
                     client_id.as_deref(),
+                    &attachments,
                 );
                 s.set_typed(&text);
                 // The editor shows the prompt, and whose it is.
+                let mid = unique("msg");
                 self.conn.update(
                     &sid,
                     chunk(
                         "user_message_chunk",
-                        &unique("msg"),
+                        &mid,
                         &format!("📱 From {}\n{text}", device.name),
                     ),
                 );
-                let task = tokio::spawn(self.clone().device_turn(slot.clone(), s, text));
+                // Its photos, as images in the same message.
+                for m in &media {
+                    if let Some(content) = media_content(m) {
+                        self.conn.update(
+                            &sid,
+                            json!({"sessionUpdate": "user_message_chunk", "messageId": mid, "content": content}),
+                        );
+                    }
+                }
+                let task = tokio::spawn(self.clone().device_turn(slot.clone(), s, text, media));
                 *slot.task.lock().unwrap() = Some(task);
                 drop(g);
                 Ok(json!({ "turn": turn }))
@@ -1578,7 +1601,13 @@ impl Agent {
     }
 
     /// A device's turn: as a prompt's, with no request to answer.
-    async fn device_turn(self: Arc<Self>, slot: Arc<Slot>, mut s: Session, text: String) {
+    async fn device_turn(
+        self: Arc<Self>,
+        slot: Arc<Slot>,
+        mut s: Session,
+        text: String,
+        media: Vec<Media>,
+    ) {
         *slot.stats.lock().unwrap() = TurnStats::default();
         let compaction = self.client_has("/session/compaction");
         let mut sink = AcpSink::new(
@@ -1592,7 +1621,7 @@ impl Agent {
         let mut phones = tap.sink();
         let title_before = s.title.clone();
         let result = self
-            .run_turn(&mut s, &slot, &text, vec![], &mut sink, &mut phones)
+            .run_turn(&mut s, &slot, &text, media, &mut sink, &mut phones)
             .await;
         tap.end(
             &s,
@@ -4062,6 +4091,82 @@ mod tests {
         HUBS.lock().unwrap().remove(&cwd);
     }
 
+    /// D51: a phone's photo, in a session an editor holds, shows in the
+    /// editor as an image in the prompt's message and reaches the model
+    /// after the text; `user_message` lists it without its data; with
+    /// /compact it's refused (400) before any turn starts.
+    #[cfg(all(unix, feature = "remote"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_phones_photo_reaches_the_editor_and_the_model() {
+        use codesmith_core::remote::tap::{kind, Command, Device, Limits, Photo};
+        let (_d, cwd, base) = tmp().await;
+        let hub = Hub::connect_to(
+            kind::ACP,
+            cwd.join("no-gateway"),
+            Limits {
+                merge_window: Duration::ZERO,
+                ..Default::default()
+            },
+            Duration::from_secs(60),
+        );
+        HUBS.lock().unwrap().insert(cwd.clone(), hub.clone());
+        let mut c = start(&cwd, &base);
+        let sid = c.new_session(&cwd).await;
+        let phone = Device {
+            id: "d".into(),
+            name: "Phone".into(),
+        };
+        let photo = Photo {
+            id: format!("att_{}", "a".repeat(32)),
+            mime: "image/png".into(),
+            name: "dot.png".into(),
+            width: 1,
+            height: 1,
+            bytes: codesmith_core::media::unbase64(PIXEL).unwrap().len(),
+            data: PIXEL.into(),
+        };
+        let msg = |text: &str| Command::Message {
+            text: text.into(),
+            client_id: None,
+            attachments: vec![photo.clone()],
+        };
+        let r = hub.run_control(&sid, &phone, msg("/compact")).await;
+        assert_eq!(r.unwrap_err().status, 400);
+        let r = hub
+            .run_control(&sid, &phone, msg("linked phone photo"))
+            .await
+            .unwrap();
+        assert!(r["turn"].is_string());
+        let (img, _) = c
+            .wait(|m| {
+                m["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+                    && m["params"]["update"]["content"]["type"] == "image"
+            })
+            .await;
+        assert_eq!(img["params"]["update"]["content"]["data"], PIXEL);
+        assert_eq!(img["params"]["update"]["content"]["mimeType"], "image/png");
+        let m = hub.tap_for(&sid, Default::default(), 0).mirror().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let evs = m.subscribe(Some((hub.epoch(), 0))).events;
+            if evs.iter().any(|e| e["type"] == "session_status") {
+                let said = evs.iter().find(|e| e["type"] == "user_message").unwrap();
+                assert_eq!(said["attachments"], json!([photo.info()]));
+                assert!(!said.to_string().contains(PIXEL), "no data on the stream");
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{evs:#?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let sent = MEDIA_REQUESTS.lock().unwrap().iter().any(|b| {
+            let t = b.to_string();
+            t.contains("linked phone photo")
+                && t.contains(&format!("data:image/png;base64,{PIXEL}"))
+        });
+        assert!(sent, "the model got the photo");
+        HUBS.lock().unwrap().remove(&cwd);
+    }
+
     /// Control from a phone (Phase B) of a session an editor holds: a
     /// device's message runs as a turn the editor sees stream, its
     /// permission request goes to the editor and the phone, the phone's
@@ -4096,6 +4201,7 @@ mod tests {
                 Command::Message {
                     text: "run it".into(),
                     client_id: Some("c1".into()),
+                    attachments: vec![],
                 },
             )
             .await
@@ -4111,6 +4217,7 @@ mod tests {
                 Command::Message {
                     text: "again".into(),
                     client_id: None,
+                    attachments: vec![],
                 },
             )
             .await;

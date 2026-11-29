@@ -7,6 +7,13 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **Photos from a paired phone.** A phone with control of a session can
+  send up to three JPEG or PNG photos (5 MiB each) with a message. The
+  machine removes their location and other metadata, turns them upright,
+  and keeps them privately in the data folder until the message goes (an
+  hour at most); the model gets them as it gets a pasted image. See
+  [docs/remote.md](docs/remote.md#what-a-phone-can-and-cant-do-yet) and
+  [the protocol](docs/remote-protocol.md#sending-photos). ([D51](DECISIONLOG.md#d51))
 - **Install with apt on Debian and Ubuntu.** CodeSmith is in reka18's
   signed apt repository as a `codesmith` package for amd64 and arm64,
   holding the same static binary as the release tarball. See the README's

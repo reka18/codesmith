@@ -385,14 +385,21 @@ fn path_forms_cover_shell_spellings() {
 }
 
 /// X1: the agent's reads of the remote-access files (the machine key,
-/// `remote.db` and its WAL) ask, by any route, and writing them (which
-/// would pair a device) asks too.
+/// `remote.db` and its WAL, and the photos waiting in `remote-uploads`)
+/// ask, by any route, and writing them (which would pair a device) asks
+/// too.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_remote_files_are_guarded() {
     let h = home();
     let data = h.path.join(".local/share/codesmith");
     std::fs::create_dir_all(&data).unwrap();
-    for f in ["remote-key", "remote.db", "remote.db-wal"] {
+    std::fs::create_dir_all(data.join("remote-uploads")).unwrap();
+    for f in [
+        "remote-key",
+        "remote.db",
+        "remote.db-wal",
+        "remote-uploads/att_1",
+    ] {
         std::fs::write(data.join(f), KEY).unwrap();
     }
     let mut rules = vec![
@@ -408,7 +415,12 @@ async fn the_remote_files_are_guarded() {
     let (env, rec) = Env::recording(rules);
     rec.deny_action("read");
     let ctx = env.ctx();
-    for f in ["remote-key", "remote.db", "remote.db-wal"] {
+    for f in [
+        "remote-key",
+        "remote.db",
+        "remote.db-wal",
+        "remote-uploads/att_1",
+    ] {
         let e = Tool::Read
             .run(&ctx, &json!({"path": s(&data.join(f))}))
             .await
@@ -428,7 +440,7 @@ async fn the_remote_files_are_guarded() {
             .unwrap_err();
         assert!(!e.contains(KEY), "{c}: {e}");
     }
-    assert_eq!(rec.actions(), ["read"; 5]);
+    assert_eq!(rec.actions(), ["read"; 6]);
     rec.deny_action("edit");
     let e = Tool::Write
         .run(

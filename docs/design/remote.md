@@ -4,7 +4,8 @@ Status: **design settled; being built.** Ray answered the open questions on
 2026-11-26 and approved building on 2026-11-28. Milestone M1's first three
 parts are built: the machine key, the gateway and pairing; watching (the
 owners' registration, the read routes, events and resuming); and control
-(messages, abort, prompt answers, config and slash commands); see
+(messages, abort, prompt answers, config and slash commands), and photos
+with a message ([D51](../../DECISIONLOG.md#d51)); see
 [the user guide](../remote.md) and [the protocol](../remote-protocol.md).
 
 Remote access lets you pair a phone with a CodeSmith session by scanning a QR

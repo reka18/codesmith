@@ -57,7 +57,9 @@
                 "pairing_refused",
                 "code_expired",
                 "too_large",
+                "unsupported_type",
                 "rate_limited",
+                "too_many_uploads",
                 "busy",
                 "closed",
                 "unavailable",
@@ -261,7 +263,7 @@
           "const": 1
         },
         "features": {
-          "description": "What this machine supports; a client hides what isn't listed. \"watch\": the read routes and event streams; \"control\": abort, prompt answers and config; \"session_reply\": sending messages and slash commands. Later ones include terminal and push.",
+          "description": "What this machine supports; a client hides what isn't listed. \"watch\": the read routes and event streams; \"control\": abort, prompt answers and config; \"session_reply\": sending messages and slash commands; \"attachments\": photos with a message. Later ones include terminal and push.",
           "type": "array",
           "items": {
             "type": "string"
@@ -457,12 +459,25 @@
           "description": "Echoed in the turn's user_message.",
           "type": "string",
           "pattern": "^[A-Za-z0-9._-]{1,64}$"
+        },
+        "attachments": {
+          "description": "Up to 3 different photos uploaded to this session by this device, in order.",
+          "type": "array",
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^att_[0-9a-f]{32}$"
+              }
+            }
+          }
         }
-      },
-      "not": {
-        "required": [
-          "attachments"
-        ]
       }
     },
     "messageAccepted": {
@@ -475,6 +490,112 @@
         "turn": {
           "description": "The turn's id, as its events' turn has it.",
           "type": "string"
+        }
+      }
+    },
+    "upload": {
+      "description": "200 to POST /v1/sessions/{id}/attachments: the photo is kept, cleaned, for a message.",
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "bytes",
+        "name",
+        "width",
+        "height",
+        "expires_in"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^att_[0-9a-f]{32}$"
+        },
+        "type": {
+          "enum": [
+            "image/jpeg",
+            "image/png"
+          ]
+        },
+        "bytes": {
+          "description": "The cleaned copy's size.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5242880
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        },
+        "expires_in": {
+          "description": "Seconds until it's deleted if no message names it.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "attachment": {
+      "description": "A photo a device sent, as user_message lists it: never its data.",
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "bytes",
+        "name",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^att_[0-9a-f]{32}$"
+        },
+        "type": {
+          "enum": [
+            "image/jpeg",
+            "image/png"
+          ]
+        },
+        "bytes": {
+          "description": "The cleaned copy's size.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5242880
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16384
+        }
+      }
+    },
+    "uploadDeleted": {
+      "description": "200 to DELETE /v1/sessions/{id}/attachments/{aid}.",
+      "type": "object",
+      "required": [
+        "deleted"
+      ],
+      "properties": {
+        "deleted": {
+          "const": true
         }
       }
     },
@@ -796,7 +917,11 @@
               "type": "string"
             },
             "attachments": {
-              "type": "array"
+              "description": "A device's photos, without their data; [] for a prompt typed on the machine.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/attachment"
+              }
             },
             "client_id": {
               "description": "A device's message: the client_id it was sent with, if any.",
