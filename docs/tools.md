@@ -31,7 +31,7 @@ its rules don't deny outright (`codesmith debug agents` lists them).
 
 [Plugins](plugins.md) can add tools of their own.
 
-There is no terminal tool: as in OpenCode, the model runs commands with
+There is no terminal tool: the model runs commands with
 `shell`, and the server's [terminals](local-server.md#terminals) are for the
 people using a client, not the model.
 
@@ -41,7 +41,7 @@ execution, when a model's `hostedTools` option turns them on
 never run locally.
 
 Before a call runs, its input is repaired against the tool's input schema
-where the schema leaves no doubt, as OpenCode does: an object or array sent
+where the schema leaves no doubt: an object or array sent
 as a JSON string is parsed, `"20"` becomes `20` for a number and `"false"`
 `false` for a boolean, a lone value becomes a one-item array, an optional
 field sent as `null` is dropped, and extras are dropped from an object that
@@ -49,7 +49,7 @@ allows none. MCP tools called from Code Mode are repaired the same way. A
 call to `bash` when no tool has that name runs as `shell`, and its result
 tells the model to call `shell` next time.
 
-Then the input is checked against that schema, as OpenCode checks it: input
+Then the input is checked against that schema: input
 that still does not fit (a wrong type, a missing required field, a value out
 of range or not among the allowed ones) never reaches the tool. The call
 fails with what is wrong, up to five issues, and the arguments as given, so
@@ -79,7 +79,7 @@ compiled once.
 
 ### Freeform tools
 
-As in OpenCode, `execute` and `patch` can take their one input as raw text
+`execute` and `patch` can take their one input as raw text
 instead of JSON arguments: `execute` its program as plain text, `patch` its
 patch constrained by the patch format's Lark grammar. This is offered only to
 models that list the format among their capabilities (`text`, `regex` or
@@ -100,8 +100,8 @@ last step, the model has to answer in text.
   else `$SHELL`, else the platform default (`/bin/zsh` on macOS, Bash
   elsewhere). Fish and Nushell, and a shell that cannot be found, fall back
   to that default. `$CODESMITH_SESSION_ID` is set.
-- Commands run without a terminal: each starts a session of its own (as
-  OpenCode's do), with no controlling terminal and stdin closed, so a
+- Commands run without a terminal: each starts a session of its own, with no
+  controlling terminal and stdin closed, so a
   prompt that opens `/dev/tty` (git or ssh asking for a password, `sudo`,
   gpg's pinentry, `read < /dev/tty`) fails at once instead of stopping the
   command or drawing over the UI. `!command` at the prompt runs the same
@@ -154,7 +154,7 @@ errors are added to the result.
 
 GPT models from GPT-5 on edit files with `patch`, the format OpenAI's
 models are trained on, and are not offered `write` and `edit`; every other
-model gets `write` and `edit` and not `patch`. As in OpenCode, a model
+model gets `write` and `edit` and not `patch`. A model
 counts when its name in the config or its provider id contains `gpt-`, and
 neither contains `gpt-4` or `oss` (so `gpt-4.1`, `gpt-4o` and `gpt-oss-*`
 keep `write` and `edit`). There is no setting to swap them; `edit`
@@ -206,8 +206,8 @@ denied host can't be reached through a redirect, and a public host may not
 redirect to `localhost` or a loopback, private or link-local address: the
 redirect target's name is checked in the same lookup its connection uses,
 so a name that answers differently the second time (DNS rebinding) cannot
-get around it (except through a proxy, which looks names up itself). As
-in OpenCode, a redirect to another origin is not asked about: `webfetch`
+get around it (except through a proxy, which looks names up itself). A
+redirect to another origin is not asked about: `webfetch`
 only sends GETs, without a body or credentials. (Code Mode's `fetch` does
 ask; see [fetch](mcp.md#fetch).)
 
@@ -246,7 +246,7 @@ A model's input modalities come from its config, else from the
 [model catalog](configuration.md#the-model-catalog-modelsdev). For a model
 neither knows, CodeSmith assumes it accepts images and PDFs (DeepSeek models
 other than `-vl` ones are taken as text-only). To mark a model text-only, set
-its input modalities as in OpenCode:
+its input modalities:
 
 ```jsonc
 "models": { "qwen3-coder": { "modalities": { "input": ["text"], "output": ["text"] } } }
@@ -315,7 +315,7 @@ to it with `-1`, `-2`, … (the others), and the session is told.
 
 ## `codesmith`
 
-The `codesmith` tool (OpenCode's `opencode` tools) lets the model look
+The `codesmith` tool lets the model look
 CodeSmith up and manage worktrees. `action` picks what it does:
 
 - `models` searches the models the session can use: chat models by default,

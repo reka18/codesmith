@@ -472,9 +472,8 @@ a mirror with the same layout (`<url>/latest` redirecting to
 
 ### Update checks
 
-Off by default. OpenCode checks for updates on start by default; CodeSmith
-only does if the **global** config (`codesmith.json[c]` in the config folder,
-never a project's) opts in:
+Off by default. CodeSmith checks for updates only if the **global** config
+(`codesmith.json[c]` in the config folder, never a project's) opts in:
 
 ```jsonc
 { "update": "notify" }   // or "disable" (the default); OpenCode's "autoupdate" is read too
