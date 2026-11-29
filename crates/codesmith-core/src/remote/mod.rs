@@ -47,6 +47,8 @@ pub mod http;
 #[cfg(feature = "remote")]
 pub mod key;
 #[cfg(feature = "remote")]
+pub mod light;
+#[cfg(feature = "remote")]
 pub mod link;
 pub mod mirror;
 #[cfg(feature = "remote")]
@@ -71,6 +73,8 @@ mod control_tests;
 mod fixture_tests;
 #[cfg(all(test, unix, feature = "remote"))]
 mod photo_tests;
+#[cfg(all(test, unix, feature = "remote"))]
+mod photos2_tests;
 #[cfg(all(test, feature = "remote"))]
 mod remote_tests;
 #[cfg(all(test, unix, feature = "remote"))]

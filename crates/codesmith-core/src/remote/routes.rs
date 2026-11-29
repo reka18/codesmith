@@ -33,8 +33,9 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 /// What a device may use, as this machine supports it (S16): watching,
-/// control, sending messages, and photos with them; no `terminal` or
-/// `push` yet.
+/// control, sending messages, photos with them, undo, changes, commands,
+/// read state, and light loading (`?media=meta` and the media route, D61);
+/// no `terminal` or `push` yet.
 pub const FEATURES: &[&str] = &[
     "watch",
     "control",
@@ -44,6 +45,7 @@ pub const FEATURES: &[&str] = &[
     "diff",
     "jobs",
     "read_state",
+    "media_meta",
 ];
 
 /// The most photos one message may carry.
@@ -111,6 +113,8 @@ pub enum Reply {
     Json(Response),
     /// An event stream: frames until it ends.
     Stream(mpsc::Receiver<Item>),
+    /// One media item's bytes (`GET /v1/sessions/{id}/media/{ref}`).
+    Media(super::light::Sending),
 }
 
 fn not_found() -> Reply {
@@ -143,37 +147,6 @@ fn granted(grants: &[Grant]) -> Granted {
 fn sessions(ctx: &Ctx) -> Option<crate::store::Store> {
     let p = ctx.sessions_db.as_ref().filter(|p| p.exists())?;
     crate::store::Store::open(p).ok()
-}
-
-/// A stored session's messages up to record `upto`, as serve shows them,
-/// with their record seqs; a user's message also has `text`, the prompt as
-/// typed (see [`super::rebuild::message_json`]).
-fn stored_messages(
-    db: &crate::store::Store,
-    id: &str,
-    upto: i64,
-) -> (Vec<Value>, Vec<Option<i64>>) {
-    let entries: Vec<_> = db
-        .entries(id)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| e.seq <= upto)
-        .collect();
-    let typed: std::collections::HashMap<i64, &str> = entries
-        .iter()
-        .filter_map(|e| match &e.record {
-            crate::store::Record::Typed { seq, text } => Some((*seq, text.as_str())),
-            _ => None,
-        })
-        .collect();
-    crate::store::history_with_seqs(&entries)
-        .into_iter()
-        .filter(|(_, m)| !crate::runner::is_engine(m))
-        .map(|(s, m)| {
-            let t = s.and_then(|s| typed.get(&s).copied());
-            (super::rebuild::message_json(&m, t), s)
-        })
-        .unzip()
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
@@ -209,8 +182,9 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
             };
             let id = id.to_string();
             match (get, rest) {
-                (true, []) => show(ctx, &id, sc).await,
+                (true, []) => show(ctx, &id, sc, req).await,
                 (true, ["messages"]) => messages(ctx, &id, req).await,
+                (true, ["media", r @ ..]) => media(ctx, &id, r).await,
                 (true, ["events"]) => events(ctx, &id, req).await,
                 (true, ["config"]) => drive(ctx, &id, sc, Drive::Read(Command::GetConfig)).await,
                 (true, ["commands"]) => drive(ctx, &id, sc, Drive::Read(Command::Commands)).await,
@@ -333,9 +307,17 @@ fn control_request(method: &str, rest: &[&str], body: &[u8]) -> Result<Option<Dr
                     ))
                 }
             };
+            // Photos may go without text (D61): it's then "", never
+            // anything made up.
             let text = match o.get("text") {
                 Some(Value::String(t)) if !t.trim().is_empty() => t.clone(),
-                _ => return Err(bad("\"text\" is required, and not blank")),
+                None | Some(Value::Null) if !photos.is_empty() => String::new(),
+                Some(Value::String(_)) if !photos.is_empty() => String::new(),
+                _ => {
+                    return Err(bad(
+                        "\"text\" is required, and not blank, unless photos are attached",
+                    ))
+                }
             };
             let client_id = match o.get("client_id") {
                 None | Some(Value::Null) => None,
@@ -852,7 +834,11 @@ async fn list(ctx: Arc<Ctx>) -> Response {
 /// `GET /v1/sessions/{id}`: a snapshot (S12, S18, S20, S23). Its messages
 /// are the store's up to the history the owner's cursor covers; the
 /// running turn's events all come after `events_seq`.
-async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope) -> Reply {
+async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope, req: &Request) -> Reply {
+    let meta = match super::light::wants_meta(req) {
+        Ok(m) => m,
+        Err(e) => return Reply::Json(e),
+    };
     if let Some(h) = ctx.owners.held(id) {
         let snap = match ctx.owners.snapshot(id).await {
             Ok(s) => s,
@@ -867,7 +853,9 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope) -> Reply {
         let upto = snap["history_seq"].as_i64().unwrap_or(0);
         let (c, sid) = (ctx.clone(), id.to_string());
         let (messages, seqs) = blocking(move || {
-            sessions(&c).map_or((vec![], vec![]), |db| stored_messages(&db, &sid, upto))
+            sessions(&c).map_or((vec![], vec![]), |db| {
+                super::light::stored(&db, &sid, upto, meta)
+            })
         })
         .await
         .unwrap_or_default();
@@ -893,7 +881,11 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope) -> Reply {
         let db = sessions(&c)?;
         let info = db.get(&sid).ok().flatten()?;
         let last = db.last_seq(&sid).unwrap_or(0);
-        Some((info.clone(), stored_messages(&db, &sid, i64::MAX), last))
+        Some((
+            info.clone(),
+            super::light::stored(&db, &sid, i64::MAX, meta),
+            last,
+        ))
     })
     .await
     .flatten();
@@ -926,6 +918,10 @@ async fn messages(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
                 .ok_or(()),
         }
     };
+    let meta = match super::light::wants_meta(req) {
+        Ok(m) => m,
+        Err(e) => return Reply::Json(e),
+    };
     let (Ok(limit), Ok(before)) = (num("limit"), num("before")) else {
         return Reply::Json(Response::error(
             400,
@@ -945,7 +941,7 @@ async fn messages(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
         if !held && db.get(&sid).ok().flatten().is_none() {
             return None;
         }
-        let (m, s) = stored_messages(&db, &sid, upto);
+        let (m, s) = super::light::stored(&db, &sid, upto, meta);
         let keep: Vec<usize> = (0..m.len())
             .filter(|i| before.is_none_or(|b| s[*i].is_some_and(|x| x < b)))
             .collect();
@@ -968,6 +964,48 @@ async fn messages(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
             json!({"messages": [], "seqs": [], "more": false}),
         )),
         None => not_found(),
+    }
+}
+
+/// `GET /v1/sessions/{id}/media/{seq}/{part}[/{n}]`: one media item of
+/// the session's stored history, as its bytes (D61). Any grant may read
+/// it; a reference to nothing, or to a part that isn't media, is 404.
+async fn media(ctx: Arc<Ctx>, id: &str, r: &[&str]) -> Reply {
+    use super::light::Fetched;
+    if super::light::parse_ref(r).is_none() {
+        return not_found();
+    }
+    // A place to hold the bytes in, before they're read.
+    let Some(place) = super::light::place().await else {
+        return Reply::Json(Response::error(
+            503,
+            "unavailable",
+            "the gateway is stopping",
+        ));
+    };
+    let (c, sid) = (ctx.clone(), id.to_string());
+    let r: Vec<String> = r.iter().map(|s| s.to_string()).collect();
+    let got = blocking(move || {
+        let db = sessions(&c)?;
+        let r: Vec<&str> = r.iter().map(String::as_str).collect();
+        Some(super::light::fetch(&db, &sid, &r))
+    })
+    .await
+    .flatten();
+    match got {
+        Some(Fetched::Found(t, bytes)) => {
+            Reply::Media(super::light::Sending::new(t, bytes, place))
+        }
+        Some(Fetched::TooLarge) => Reply::Json(Response::error(
+            413,
+            "too_large",
+            "this item is over the most the machine sends",
+        )),
+        _ => Reply::Json(Response::error(
+            404,
+            "not_found",
+            "no such media: the reference names nothing in this session's history, or a part that isn't media",
+        )),
     }
 }
 
@@ -1051,7 +1089,7 @@ mod tests {
     async fn status(r: Reply) -> (u16, Value) {
         match r {
             Reply::Json(r) => (r.status, r.body),
-            Reply::Stream(_) => panic!("a stream"),
+            Reply::Stream(_) | Reply::Media(_) => panic!("not JSON"),
         }
     }
 

@@ -71,6 +71,53 @@ pub async fn request(
     Ok(http::parse_response(&bytes)?)
 }
 
+/// A response as it came: its status, its head (header names lower-cased)
+/// and its body's bytes.
+#[derive(Debug, Clone)]
+pub struct Raw {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Raw {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// `GET path`, its body kept as bytes (a media item's, say).
+pub async fn fetch(conn: &Connection, path: &str) -> anyhow::Result<Raw> {
+    let (mut send, mut recv) = conn.open_bi().await?;
+    send.write_all(&http::request_bytes("GET", path, &[], b""))
+        .await?;
+    send.finish()?;
+    let bytes = recv.read_to_end(64 << 20).await?;
+    let end = bytes
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| anyhow::anyhow!("no head"))?;
+    let head = String::from_utf8_lossy(&bytes[..end]).to_string();
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| anyhow::anyhow!("no status"))?;
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
+    Ok(Raw {
+        status,
+        headers,
+        body: bytes[end + 4..].to_vec(),
+    })
+}
+
 /// `POST /v1/pair/claim` with this body.
 pub async fn claim(conn: &Connection, body: &serde_json::Value) -> anyhow::Result<Response> {
     request(

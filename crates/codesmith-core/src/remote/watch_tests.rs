@@ -223,7 +223,8 @@ async fn the_machine_and_the_granted_sessions() {
             "undo",
             "diff",
             "jobs",
-            "read_state"
+            "read_state",
+            "media_meta"
         ])
     );
     let l = get(&c, "/v1/sessions").await;

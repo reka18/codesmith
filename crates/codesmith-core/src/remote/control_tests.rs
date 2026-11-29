@@ -452,10 +452,10 @@ async fn bad_bodies_are_refused() {
             m,
             json!({"text": "x", "attachments": [{"id": "att_00000000000000000000000000000000"}, {"id": "att_11111111111111111111111111111111"}, {"id": "att_22222222222222222222222222222222"}, {"id": "att_33333333333333333333333333333333"}]}),
         ),
-        (
-            m,
-            json!({"attachments": [{"id": "att_00000000000000000000000000000000"}]}),
-        ),
+        // Photos without text are taken now (D61): no text and no photos
+        // isn't.
+        (m, json!({"attachments": []})),
+        (m, json!({"text": null})),
         (m, json!({"text": "x", "client_id": ""})),
         (m, json!({"text": "x", "client_id": "a b"})),
         (m, json!({"text": "x", "client_id": "x".repeat(65)})),

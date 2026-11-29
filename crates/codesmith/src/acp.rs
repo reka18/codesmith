@@ -1528,7 +1528,11 @@ impl Agent {
                     chunk(
                         "user_message_chunk",
                         &mid,
-                        &format!("📱 From {}\n{text}", device.name),
+                        &if text.is_empty() {
+                            format!("📱 From {}", device.name)
+                        } else {
+                            format!("📱 From {}\n{text}", device.name)
+                        },
                     ),
                 );
                 // Its photos, as images in the same message.
@@ -3699,6 +3703,18 @@ mod tests {
                     reply("A title")
                 });
             }
+            // Photos sent without text (D61), in a session with no tool
+            // calls yet: a prompt of images only.
+            let images_only = |m: &Value| {
+                m["role"] == "user"
+                    && m["content"].as_array().is_some_and(|p| {
+                        !p.is_empty() && p.iter().all(|x| x["type"] == "image_url")
+                    })
+            };
+            if msgs.last().is_some_and(images_only) && !msgs.iter().any(|m| m["role"] == "tool") {
+                MEDIA_REQUESTS.lock().unwrap().push(b.clone());
+                return sse(reply("photos only"));
+            }
             // The engine's continuation nudge continues the same prompt, as
             // do the images a tool returned (a user message of images only).
             let at = msgs
@@ -4179,6 +4195,88 @@ mod tests {
                 && t.contains(&format!("data:image/png;base64,{PIXEL}"))
         });
         assert!(sent, "the model got the photo");
+        HUBS.lock().unwrap().remove(&cwd);
+    }
+
+    /// D61: a phone's photo sent without text. The editor's message is
+    /// `📱 From Phone` (no empty line) and the image; `user_message` has
+    /// `""`; the model gets the image alone, with no text block.
+    #[cfg(all(unix, feature = "remote"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_phones_photo_without_text_reaches_the_editor_and_the_model() {
+        use codesmith_core::remote::tap::{kind, Command, Device, Limits, Photo};
+        let (_d, cwd, base) = tmp().await;
+        let hub = Hub::connect_to(
+            kind::ACP,
+            cwd.join("no-gateway"),
+            Limits {
+                merge_window: Duration::ZERO,
+                ..Default::default()
+            },
+            Duration::from_secs(60),
+        );
+        HUBS.lock().unwrap().insert(cwd.clone(), hub.clone());
+        let mut c = start(&cwd, &base);
+        let sid = c.new_session(&cwd).await;
+        let phone = Device {
+            id: "d".into(),
+            name: "Phone".into(),
+        };
+        let photo = Photo {
+            id: format!("att_{}", "b".repeat(32)),
+            mime: "image/png".into(),
+            name: "alone.png".into(),
+            width: 1,
+            height: 1,
+            bytes: codesmith_core::media::unbase64(PIXEL).unwrap().len(),
+            data: PIXEL.into(),
+        };
+        let r = hub
+            .run_control(
+                &sid,
+                &phone,
+                Command::Message {
+                    text: String::new(),
+                    client_id: None,
+                    attachments: vec![photo.clone()],
+                },
+            )
+            .await
+            .unwrap();
+        assert!(r["turn"].is_string());
+        let (said, _) = c
+            .wait(|m| {
+                m["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+                    && m["params"]["update"]["content"]["type"] == "text"
+            })
+            .await;
+        assert_eq!(said["params"]["update"]["content"]["text"], "📱 From Phone");
+        let (img, _) = c
+            .wait(|m| {
+                m["params"]["update"]["sessionUpdate"] == "user_message_chunk"
+                    && m["params"]["update"]["content"]["type"] == "image"
+            })
+            .await;
+        assert_eq!(img["params"]["update"]["content"]["data"], PIXEL);
+        let m = hub.tap_for(&sid, Default::default(), 0).mirror().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let evs = m.subscribe(Some((hub.epoch(), 0))).events;
+            if evs.iter().any(|e| e["type"] == "session_status") {
+                let said = evs.iter().find(|e| e["type"] == "user_message").unwrap();
+                assert_eq!(said["text"], "");
+                assert_eq!(said["attachments"], json!([photo.info()]));
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{evs:#?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let url = format!("data:image/png;base64,{PIXEL}");
+        let reached = MEDIA_REQUESTS.lock().unwrap().iter().any(|b| {
+            b["messages"].as_array().unwrap().last().unwrap()["content"]
+                == json!([{"type": "image_url", "image_url": {"url": url}}])
+        });
+        assert!(reached, "the model got the image alone");
         HUBS.lock().unwrap().remove(&cwd);
     }
 

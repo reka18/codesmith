@@ -7,6 +7,15 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **A phone can send photos without text, and load sessions light.** A
+  message from a paired phone can be photos alone; nothing is written in
+  for the missing text. The app can open a session with `?media=meta` to
+  get its images described instead of carried, then fetch each one with
+  `GET /v1/sessions/{id}/media/{ref}`, for photos, images pasted at the
+  terminal and tools' images alike. A request the machine refuses before
+  reading its body (413, 429) is answered in full, then its stream is
+  stopped (`STOP_SENDING` code 0), never reset. See
+  [the protocol](docs/remote-protocol.md#light-loading). ([D61](DECISIONLOG.md#d61))
 - **A paired phone can undo and redo a turn, see a session's changes and
   handle its running commands.** With control, it undoes or redoes the
   latest turn as `/undo` and `/redo` do (not in an editor's session),
@@ -35,7 +44,6 @@ All notable changes to CodeSmith are listed here. Versions follow
   nowhere and connect nowhere, in case a bug in the JavaScript engine ever
   let a program out. See [docs/sandbox.md](docs/sandbox.md#code-mode).
   ([D54](DECISIONLOG.md#d54))
-
 - **Photos from a paired phone.** A phone with control of a session can
   send up to three JPEG or PNG photos (5 MiB each) with a message. The
   machine removes their location and other metadata, turns them upright,
