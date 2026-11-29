@@ -8,8 +8,10 @@
 //! subscriber joins the live stream at the replay's line.
 //!
 //! Lines from an owner: `hold`, `info`, `event`, `release` (see
-//! [`super::tap`]), and the answers `snapshot`, `replay` and `sync`. Lines
-//! to it: `snapshot`, `subscribe` and `synced`.
+//! [`super::tap`]), and the answers `snapshot`, `replay`, `controlled`
+//! and `sync`. Lines to it: `snapshot`, `subscribe`, `control` (a
+//! device's request, Phase B), `control_grants` (which sessions devices
+//! have control of) and `synced`.
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -65,6 +67,18 @@ pub fn reset_frame(session: &str, reason: &str) -> Arc<String> {
     )
 }
 
+/// How a control request to an owner ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Controlled {
+    /// The owner's `controlled` line.
+    Answered(Value),
+    /// It never reached an owner: nothing was done.
+    NotDone(String),
+    /// It reached the owner, which may have acted on it before going
+    /// quiet or away.
+    Unknown(String),
+}
+
 /// The epoch a session no process holds has (S3).
 pub const CLOSED_EPOCH: &str = "closed";
 
@@ -104,7 +118,12 @@ struct MachineSub {
 
 enum Waiting {
     Snapshot(oneshot::Sender<Result<Value, String>>),
-    Subscribe { session: String, sub: Sub },
+    Subscribe {
+        session: String,
+        sub: Sub,
+    },
+    /// A control request's answer: the owner's whole `controlled` line.
+    Control(oneshot::Sender<Value>),
 }
 
 struct Owner {
@@ -119,6 +138,8 @@ struct Inner {
     waiting: HashMap<u64, (u64, Waiting)>,
     subs: HashMap<String, Vec<Sub>>,
     machine: Vec<MachineSub>,
+    /// The sessions devices have control of, as owners are told.
+    grants: Value,
 }
 
 pub struct Owners {
@@ -163,12 +184,69 @@ impl Owners {
             .filter(|c| c.is_ascii_alphanumeric())
             .take(16)
             .collect();
-        self.inner
-            .lock()
-            .unwrap()
-            .owners
-            .insert(id, Owner { tx, kind });
+        let mut g = self.inner.lock().unwrap();
+        if !g.grants.is_null() {
+            let _ = tx.send(line(g.grants.clone()));
+        }
+        g.owners.insert(id, Owner { tx, kind });
         id
+    }
+
+    /// Tell every owner which sessions devices have control of (C7): all
+    /// of them, or these.
+    pub fn set_control_grants(&self, all: bool, sessions: &[String]) {
+        let v = json!({"op": "control_grants", "all": all, "sessions": sessions});
+        let mut g = self.inner.lock().unwrap();
+        g.grants = v.clone();
+        for o in g.owners.values() {
+            let _ = o.tx.send(line(v.clone()));
+        }
+    }
+
+    /// Send a device's control request (`body`: `device`, and `command`
+    /// or `id` and `answer`) to the owner holding `session`, with a
+    /// deadline `deadline` from now, and wait for its `controlled` answer
+    /// up to `grace` past the deadline. The owner never acts on a request
+    /// it takes after the deadline, so [`Controlled::NotDone`] is
+    /// definite; only an owner that took it in time and then neither
+    /// answered nor went away within the grace leaves it
+    /// [`Controlled::Unknown`].
+    pub async fn control(
+        &self,
+        session: &str,
+        body: Value,
+        deadline: Duration,
+        grace: Duration,
+    ) -> Controlled {
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut g = self.inner.lock().unwrap();
+            let Some(h) = g.held.get(session).cloned() else {
+                return Controlled::NotDone("no process holds it now".into());
+            };
+            let req = self.id();
+            let mut msg = body;
+            msg["op"] = json!("control");
+            msg["req"] = json!(req);
+            msg["session"] = json!(session);
+            msg["deadline_ms"] = json!(super::mirror::now_ms() + deadline.as_millis() as i64);
+            g.waiting.insert(req, (h.owner, Waiting::Control(tx)));
+            let sent = g
+                .owners
+                .get(&h.owner)
+                .is_some_and(|o| o.tx.send(line(msg)).is_ok());
+            if !sent {
+                g.waiting.remove(&req);
+                return Controlled::NotDone("the process holding it went".into());
+            }
+        }
+        match tokio::time::timeout(deadline + grace, rx).await {
+            Ok(Ok(v)) => Controlled::Answered(v),
+            // Its connection ended with the request on it: it may have
+            // acted before it went.
+            Ok(Err(_)) => Controlled::Unknown("the process holding it went".into()),
+            Err(_) => Controlled::Unknown("the process holding it didn't answer".into()),
+        }
     }
 
     /// The owner's connection ended: its sessions are closed now, and
@@ -281,6 +359,14 @@ impl Owners {
                     let _ = o.tx.send(line(json!({"op": "synced", "req": v["req"]})));
                 }
             }
+            "controlled" => {
+                let Some(req) = v["req"].as_u64() else { return };
+                if let Some((from, Waiting::Control(tx))) = g.waiting.remove(&req) {
+                    if from == owner {
+                        let _ = tx.send(v.clone());
+                    }
+                }
+            }
             "snapshot" | "replay" => {
                 let Some(req) = v["req"].as_u64() else { return };
                 let Some((from, w)) = g.waiting.remove(&req) else {
@@ -290,6 +376,7 @@ impl Owners {
                     return;
                 }
                 match w {
+                    Waiting::Control(_) => {}
                     Waiting::Snapshot(tx) => {
                         let _ = tx.send(match v["error"].as_str() {
                             Some(e) => Err(e.to_string()),

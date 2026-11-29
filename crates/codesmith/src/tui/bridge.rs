@@ -5,6 +5,7 @@
 use codesmith_ai::{FinishReason, Usage};
 use codesmith_core::permission::{Asker, Reply, Request};
 use codesmith_core::question::{Prompt, Questioner};
+use codesmith_core::race::Race;
 use codesmith_core::session::{Session, Sink};
 use codesmith_core::tool::todo::Todo;
 use ratatui::crossterm::event::KeyEvent;
@@ -126,6 +127,14 @@ pub enum Ev {
     Tab(u64, Box<Ev>),
     /// A message from another session on the local bus.
     Bus(Box<codesmith_core::bus::Message>),
+    /// A paired device's command for one of this UI's sessions (remote
+    /// access).
+    Remote(Box<super::remote_host::Request>),
+    /// The open prompt was answered elsewhere first (`by`: the device's
+    /// name; empty when nobody answered in time).
+    PromptClosed {
+        by: String,
+    },
     /// This UI's place on the bus changed.
     BusStatus(codesmith_core::bus::Joined),
 }
@@ -289,18 +298,56 @@ impl ChanPrompter {
 
     /// The answer on `rx`, or `None` once the turn is being stopped (or
     /// the UI dropped the prompt).
-    fn wait<T>(&self, mut rx: oneshot::Receiver<T>) -> Option<T> {
+    fn wait<T>(&self, rx: oneshot::Receiver<T>) -> Option<T> {
+        match self.wait_racing::<T, ()>(rx, None) {
+            Waited::Answer(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// [`ChanPrompter::wait`], or until `race` is won elsewhere (a phone).
+    fn wait_racing<T, R: Clone>(
+        &self,
+        mut rx: oneshot::Receiver<T>,
+        race: Option<&Race<R>>,
+    ) -> Waited<T> {
         loop {
             if self.stopping.load(Ordering::SeqCst) {
-                return None;
+                return Waited::Stopped;
             }
             match rx.try_recv() {
-                Ok(v) => return Some(v),
-                Err(oneshot::error::TryRecvError::Closed) => return None,
-                Err(oneshot::error::TryRecvError::Empty) => std::thread::sleep(POLL),
+                Ok(v) => return Waited::Answer(v),
+                Err(oneshot::error::TryRecvError::Closed) => return Waited::Stopped,
+                Err(oneshot::error::TryRecvError::Empty) => {}
+            }
+            match race {
+                Some(r) => {
+                    if let Some((_, by)) = r.wait(POLL) {
+                        return Waited::Elsewhere(if by.kind == "timeout" {
+                            String::new()
+                        } else {
+                            by.name
+                        });
+                    }
+                }
+                None => std::thread::sleep(POLL),
             }
         }
     }
+
+    /// The prompt was answered elsewhere: its receiver is gone (dropped
+    /// by now), so the UI closes it.
+    fn closed(&self, by: String) {
+        let _ = self.tx.send(Ev::PromptClosed { by });
+    }
+}
+
+/// How a prompt's wait ended.
+enum Waited<T> {
+    Answer(T),
+    Stopped,
+    /// Won elsewhere, by this device (empty: nobody, in time).
+    Elsewhere(String),
 }
 
 impl Asker for ChanPrompter {
@@ -313,6 +360,23 @@ impl Asker for ChanPrompter {
         }
         self.wait(rx).unwrap_or(Reply::Reject(None))
     }
+
+    fn ask_racing(&self, req: &Request, _by: Option<&str>, race: &Race<Reply>) -> Option<Reply> {
+        let (tx, rx) = oneshot::channel();
+        if self.stopping.load(Ordering::SeqCst)
+            || self.tx.send(Ev::Permission(req.clone(), tx)).is_err()
+        {
+            return Some(Reply::Reject(None));
+        }
+        match self.wait_racing(rx, Some(race)) {
+            Waited::Answer(r) => Some(r),
+            Waited::Stopped => Some(Reply::Reject(None)),
+            Waited::Elsewhere(by) => {
+                self.closed(by);
+                None
+            }
+        }
+    }
 }
 
 impl Questioner for ChanPrompter {
@@ -324,6 +388,23 @@ impl Questioner for ChanPrompter {
             return None;
         }
         self.wait(rx).flatten()
+    }
+
+    fn ask_racing(&self, prompts: &[Prompt], race: &Race<Answers>) -> Option<Answers> {
+        let (tx, rx) = oneshot::channel();
+        if self.stopping.load(Ordering::SeqCst)
+            || self.tx.send(Ev::Question(prompts.to_vec(), tx)).is_err()
+        {
+            return Some(None);
+        }
+        match self.wait_racing(rx, Some(race)) {
+            Waited::Answer(a) => Some(a),
+            Waited::Stopped => Some(None),
+            Waited::Elsewhere(by) => {
+                self.closed(by);
+                None
+            }
+        }
     }
 
     fn ask_form(
@@ -384,5 +465,40 @@ mod tests {
         };
         reply.send(Reply::Once).unwrap();
         assert!(matches!(asking.join().unwrap(), Reply::Once));
+    }
+
+    // A phone answering first: the asker stops asking, its receiver is
+    // gone, and the UI is told to close the prompt.
+    #[test]
+    fn a_prompt_won_elsewhere_stops_asking() {
+        use codesmith_core::race::Answerer;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let p = Arc::new(ChanPrompter::new(tx));
+        let race: Race<Reply> = Race::new(true);
+        let asking = {
+            let (p, race) = (p.clone(), race.clone());
+            std::thread::spawn(move || Asker::ask_racing(&*p, &req(), None, &race))
+        };
+        let Some(Ev::Permission(_, reply)) = rx.blocking_recv() else {
+            panic!("no permission prompt");
+        };
+        assert!(race.settle(Reply::Session, Answerer::device("Phone")));
+        assert_eq!(asking.join().unwrap(), None);
+        let Some(Ev::PromptClosed { by }) = rx.blocking_recv() else {
+            panic!("not closed");
+        };
+        assert_eq!(by, "Phone");
+        assert!(reply.is_closed());
+        // The terminal answering first is its own answer.
+        let race: Race<Reply> = Race::new(true);
+        let asking = {
+            let (p, race) = (p.clone(), race.clone());
+            std::thread::spawn(move || Asker::ask_racing(&*p, &req(), None, &race))
+        };
+        let Some(Ev::Permission(_, reply)) = rx.blocking_recv() else {
+            panic!("no permission prompt");
+        };
+        reply.send(Reply::Once).unwrap();
+        assert_eq!(asking.join().unwrap(), Some(Reply::Once));
     }
 }

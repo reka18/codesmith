@@ -51,6 +51,7 @@ pub(super) struct Slot {
     jobs: Jobs,
     tap_slot: TapSlot,
     remote_turn: bool,
+    remote_pending: Option<(String, String)>,
 }
 
 /// Where a tab's state is.
@@ -177,6 +178,7 @@ impl Host {
             prompter: p.prompter,
             tap_slot: p.slot,
             remote_turn: false,
+            remote_pending: None,
             agent,
             model,
             session: None,
@@ -295,6 +297,28 @@ impl Runner {
         std::mem::swap(&mut self.jobs, &mut s.jobs);
         std::mem::swap(&mut self.tap_slot, &mut s.tap_slot);
         std::mem::swap(&mut self.remote_turn, &mut s.remote_turn);
+        std::mem::swap(&mut self.remote_pending, &mut s.remote_pending);
+    }
+
+    /// A device's command for one of the open tabs' sessions: run on that
+    /// tab, shown or not (a background tab's state is swapped in for it,
+    /// as for its own events). A tab not loaded yet holds no session the
+    /// phones can see, so nothing else can be asked of it.
+    pub(super) async fn on_remote(&mut self, r: super::remote_host::Request) {
+        let i = self.tabs.index_of(&r.session);
+        if i.is_none_or(|i| i == self.tabs.shown) {
+            return self.remote_command(r).await;
+        }
+        let i = i.unwrap();
+        let State::Live(mut slot) =
+            std::mem::replace(&mut self.tabs.entries[i].state, State::Dormant)
+        else {
+            return self.remote_command(r).await;
+        };
+        self.exchange(&mut slot);
+        self.remote_command(r).await;
+        self.exchange(&mut slot);
+        self.tabs.entries[i].state = State::Live(slot);
     }
 
     /// Open the tabs: the ones kept from last time (when tabs are on) and

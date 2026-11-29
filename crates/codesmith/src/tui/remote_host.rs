@@ -1,0 +1,257 @@
+//! A paired phone driving this UI's sessions (remote access, Phase B):
+//! the hub's [`Controller`] hands each command to the runner as an
+//! [`Ev::Remote`], which runs it on the tab holding the session, as the
+//! user at this terminal would. A turn a device starts shows `📱 From
+//! <device name>` (S11), as a bus request shows `⇄ Request from …`.
+
+use super::app::Entry;
+use super::bridge::Ev;
+use super::Runner;
+use codesmith_core::command::{self, Invoked};
+use codesmith_core::remote::tap::{Command, Controlled, Controller, Device, Origin, Refusal};
+use serde_json::{json, Value};
+use tokio::sync::{mpsc::UnboundedSender, oneshot};
+
+/// One device command, and where its answer goes.
+pub struct Request {
+    pub session: String,
+    pub device: Device,
+    pub command: Command,
+    /// Taken at or after this, it's refused, never run.
+    pub deadline: std::time::Instant,
+    pub reply: oneshot::Sender<Result<Value, Refusal>>,
+}
+
+/// The TUI's controller: commands go to the runner's loop.
+pub struct Remote(pub UnboundedSender<Ev>);
+
+impl Controller for Remote {
+    fn control(
+        &self,
+        session: &str,
+        device: &Device,
+        command: Command,
+        deadline: std::time::Instant,
+    ) -> Controlled {
+        let (reply, rx) = oneshot::channel();
+        let sent = self
+            .0
+            .send(Ev::Remote(Box::new(Request {
+                session: session.to_string(),
+                device: device.clone(),
+                command,
+                deadline,
+                reply,
+            })))
+            .is_ok();
+        Box::pin(async move {
+            if !sent {
+                return Err(Refusal::new(
+                    503,
+                    "unavailable",
+                    "the terminal app is closing",
+                ));
+            }
+            rx.await.unwrap_or_else(|_| {
+                Err(Refusal::new(
+                    503,
+                    "unavailable",
+                    "the terminal app didn't answer",
+                ))
+            })
+        })
+    }
+}
+
+/// What a device's turn starts with, for `remote_start` to use in place
+/// of the terminal's: who, the text exactly as sent, and its client id.
+pub(super) struct FromDevice {
+    pub origin: Origin,
+    pub text: String,
+    pub client_id: Option<String>,
+}
+
+fn closed() -> Refusal {
+    Refusal::new(
+        409,
+        "closed",
+        "no process holds this session; open it on the machine first",
+    )
+}
+
+impl Runner {
+    /// The shown tab's session runs a device's command.
+    pub(super) async fn remote_command(&mut self, r: Request) {
+        // The loop was busy past the deadline: the gateway may have told
+        // the phone it failed, so it must not happen now.
+        if std::time::Instant::now() >= r.deadline {
+            let _ = r.reply.send(Err(Refusal::late()));
+            return;
+        }
+        if self.session_id != r.session {
+            let _ = r.reply.send(Err(closed()));
+            return;
+        }
+        match r.command {
+            Command::Message { text, client_id } => {
+                let out = self.device_message(&r.device, text, client_id);
+                let _ = r.reply.send(out);
+            }
+            Command::Abort => {
+                let running = self.task.is_some() && !self.stopping;
+                // Answered first: the stop can take a while (C10 says
+                // when it's over).
+                let _ = r.reply.send(Ok(json!({ "aborted": running })));
+                if running {
+                    self.stop_reason = "aborted";
+                    self.app
+                        .notice(format!("📱 {} stopped the turn", r.device.name));
+                    self.interrupt().await;
+                }
+            }
+            Command::GetConfig => {
+                let _ = r.reply.send(Ok(self.remote_config()));
+            }
+            Command::Config(change) => {
+                let out = self.remote_change(&r.device, change);
+                let _ = r.reply.send(out);
+            }
+            Command::Commands => {
+                let all = crate::all_commands_with(&self.cwd, &self.loaded, &self.mcp);
+                let _ = r.reply.send(Ok(command::listed(&all)));
+            }
+        }
+    }
+
+    /// Start a device's message as a turn: a slash command it may run
+    /// (C4), else an ordinary prompt. 409 `busy` while one runs.
+    fn device_message(
+        &mut self,
+        device: &Device,
+        text: String,
+        client_id: Option<String>,
+    ) -> Result<Value, Refusal> {
+        if self.app.busy || self.task.is_some() || self.stopping || self.session.is_none() {
+            return Err(Refusal::busy());
+        }
+        self.from_device = Some(FromDevice {
+            origin: Origin::device(&device.name),
+            text: text.clone(),
+            client_id,
+        });
+        self.last_turn = None;
+        let entries = self.app.entries.len();
+        let all = if text.trim_start().starts_with('/') {
+            crate::all_commands_with(&self.cwd, &self.loaded, &self.mcp)
+        } else {
+            Default::default()
+        };
+        match command::invoked(&text, &all) {
+            Some(Invoked::Command { name, args, .. }) => {
+                if let Err(e) = self.command(&name, &args) {
+                    self.app.error(format!("{e:#}"));
+                }
+            }
+            Some(Invoked::Compact) => self.device_compact(),
+            None => self.submit(text.clone(), text, vec![]),
+        }
+        self.from_device = None;
+        // Shown as the device's (S11).
+        if let Some(Entry::User(t)) = self.app.entries.get_mut(entries) {
+            *t = format!("📱 From {}\n{t}", device.name);
+        }
+        match self.last_turn.take() {
+            Some(id) if self.task.is_some() => Ok(json!({ "turn": id })),
+            _ => Err(Refusal::new(
+                500,
+                "internal",
+                "the turn couldn't start; see the terminal",
+            )),
+        }
+    }
+
+    /// `/compact` from a device: as the terminal's, but a turn the phones
+    /// see start and end.
+    fn device_compact(&mut self) {
+        let Some(mut s) = self.session.take() else {
+            return;
+        };
+        self.app.entries.push(Entry::User("/compact".into()));
+        self.app.start_turn();
+        let tap = self.remote_start(Origin::terminal(), Some("/compact"));
+        let tx = self.tx.clone();
+        let cwd = s.cwd.clone();
+        self.task = Some(tokio::spawn(async move {
+            let mut sink = super::bridge::turn_sink(tx.clone(), cwd, &tap);
+            let result = s.compact(&mut sink).await.map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Ev::Done {
+                result,
+                session: Box::new(s),
+            });
+        }));
+    }
+
+    /// The agent and model the shown session runs on (or did, while its
+    /// turn has it).
+    fn selected(&self) -> (String, String) {
+        match &self.session {
+            Some(s) => (s.agent.id.clone(), s.model_spec.clone()),
+            None => self.tap_slot.get().mirror().map_or_else(
+                || (String::new(), String::new()),
+                |m| {
+                    let i = m.snapshot().info;
+                    (i.agent, i.model)
+                },
+            ),
+        }
+    }
+
+    fn remote_config(&self) -> Value {
+        let (agent, model) = self.selected();
+        let mut v = codesmith_core::selection::choices(&self.loaded.config, &agent, &model);
+        v["pending"] = match &self.remote_pending {
+            None => Value::Null,
+            Some((a, m)) => {
+                let (base, variant) = codesmith_core::config::split_variant(m);
+                json!({"agent": a, "model": base, "effort": variant})
+            }
+        };
+        v
+    }
+
+    /// A device's change of agent, model or effort (C3): now when idle,
+    /// else when the turn ends.
+    fn remote_change(
+        &mut self,
+        device: &Device,
+        change: codesmith_core::selection::Change,
+    ) -> Result<Value, Refusal> {
+        let (agent, model) = self
+            .remote_pending
+            .clone()
+            .unwrap_or_else(|| self.selected());
+        let next = codesmith_core::selection::apply(&self.loaded.config, &change, &agent, &model)
+            .map_err(|e| Refusal::bad(e.to_string()))?;
+        self.app
+            .notice(format!("📱 {} chose {} on {}", device.name, next.0, next.1));
+        self.remote_pending = Some(next);
+        self.apply_remote_pending();
+        Ok(self.remote_config())
+    }
+
+    /// Apply a device's waiting change once the session is idle.
+    pub(super) fn apply_remote_pending(&mut self) {
+        if self.app.busy || self.task.is_some() || self.session.is_none() {
+            return;
+        }
+        let Some((agent, model)) = self.remote_pending.take() else {
+            return;
+        };
+        let (pa, pm) = (self.agent.replace(agent), self.model.replace(model));
+        if let Err(e) = self.reload() {
+            self.agent = pa;
+            self.model = pm;
+            self.app.error(format!("{e:#}"));
+        }
+    }
+}

@@ -1,0 +1,991 @@
+//! Control (Phase B, C1–C10) end to end, in process: the gateway on
+//! loopback iroh with relays off, an owner's hub with a scripted
+//! [`Controller`], prompts asked through a [`TapSlot`] as the owners ask
+//! them, and fake device keys. Waits are on responses, events and
+//! conditions with deadlines, never on fixed sleeps.
+
+use super::http::Response;
+use super::phone::{self, Events};
+use super::store::Scope;
+use super::tap::{Command, Controlled, Controller, Device, Origin, Refusal, Tap, TapSlot};
+use super::watch_tests::{get, instant, next, subscribe, W, WAIT};
+use crate::permission::{Asker, Reply, Request};
+use crate::question::{Answers, Prompt, Questioner};
+use crate::race::Race;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+async fn send(c: &iroh::endpoint::Connection, method: &str, path: &str, body: &Value) -> Response {
+    let body = if body.is_null() {
+        vec![]
+    } else {
+        serde_json::to_vec(body).unwrap()
+    };
+    tokio::time::timeout(WAIT, phone::request(c, method, path, &[], &body))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn post(c: &iroh::endpoint::Connection, path: &str, body: Value) -> Response {
+    send(c, "POST", path, &body).await
+}
+
+fn code(r: &Response) -> (u16, Option<&str>) {
+    (r.status, r.body["error"]["code"].as_str())
+}
+
+/// The next event of type `t`, skipping others.
+async fn until(e: &mut Events, t: &str) -> Value {
+    loop {
+        let (_, v) = next(e).await;
+        if v["type"] == t {
+            return v;
+        }
+    }
+}
+
+/// A scripted owner: a message starts a turn on the session's tap and
+/// hands it to the test; abort ends it as stopped and goes idle (C10).
+#[derive(Default)]
+struct Owner {
+    taps: Mutex<HashMap<String, Tap>>,
+    busy: Mutex<HashSet<String>>,
+    turns: Mutex<Option<mpsc::UnboundedSender<(String, String, Device)>>>,
+    config: Mutex<Value>,
+    /// Hold the next command until this says go.
+    gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+impl Owner {
+    fn new(
+        taps: &[&Tap],
+    ) -> (
+        Arc<Owner>,
+        mpsc::UnboundedReceiver<(String, String, Device)>,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let o = Owner::default();
+        for t in taps {
+            o.taps
+                .lock()
+                .unwrap()
+                .insert(t.session().to_string(), (*t).clone());
+        }
+        *o.turns.lock().unwrap() = Some(tx);
+        *o.config.lock().unwrap() = json!({"agent": "build", "model": "m/x", "effort": null,
+            "pending": null, "agents": [], "models": [], "efforts": []});
+        (Arc::new(o), rx)
+    }
+
+    /// The turn of `session` ended.
+    fn finish(&self, session: &str) {
+        let tap = self.taps.lock().unwrap()[session].clone();
+        let seq = tap.mirror().unwrap().snapshot().history_seq;
+        tap.mirror().unwrap().done(None, json!({}), seq, None);
+        tap.idle();
+        self.busy.lock().unwrap().remove(session);
+    }
+}
+
+impl Controller for Owner {
+    fn control(
+        &self,
+        session: &str,
+        device: &Device,
+        command: Command,
+        deadline: std::time::Instant,
+    ) -> Controlled {
+        if let Some(gate) = self.gate.lock().unwrap().take() {
+            // Held up, as a busy UI loop would be (without blocking a
+            // runtime thread), then checked as owners check it: refused
+            // when it's past the deadline by then.
+            return Box::pin(async move {
+                let _ = gate.await;
+                if std::time::Instant::now() >= deadline {
+                    Err(Refusal::late())
+                } else {
+                    Err(Refusal::new(500, "internal", "a gated test command"))
+                }
+            });
+        }
+        if std::time::Instant::now() >= deadline {
+            return Box::pin(async { Err(Refusal::late()) });
+        }
+        let tap = self.taps.lock().unwrap().get(session).cloned();
+        let r = match (command, tap) {
+            (_, None) => Err(Refusal::new(409, "closed", "not here")),
+            (Command::Message { text, client_id }, Some(tap)) => {
+                if !self.busy.lock().unwrap().insert(session.to_string()) {
+                    Err(Refusal::busy())
+                } else {
+                    let id = tap.turn_start_with(
+                        &Origin::device(&device.name),
+                        Some(&text),
+                        client_id.as_deref(),
+                    );
+                    if let Some(tx) = self.turns.lock().unwrap().as_ref() {
+                        let _ = tx.send((session.to_string(), text, device.clone()));
+                    }
+                    Ok(json!({ "turn": id }))
+                }
+            }
+            (Command::Abort, Some(tap)) => {
+                let running = self.busy.lock().unwrap().remove(session);
+                if running {
+                    tap.end_stopped("aborted");
+                    tap.idle();
+                }
+                Ok(json!({ "aborted": running }))
+            }
+            (Command::GetConfig, Some(_)) => Ok(self.config.lock().unwrap().clone()),
+            (Command::Config(c), Some(_)) => {
+                let mut cfg = self.config.lock().unwrap();
+                if let Some(a) = c.agent {
+                    cfg["agent"] = json!(a);
+                }
+                Ok(cfg.clone())
+            }
+            (Command::Commands, Some(_)) => Ok(json!([{"name": "review", "description": "r"}])),
+        };
+        Box::pin(async move { r })
+    }
+}
+
+/// The terminal's side of a prompt: it hands each one to the test, and
+/// stops asking once a phone wins.
+struct Terminal(mpsc::UnboundedSender<tokio::sync::oneshot::Sender<Reply>>);
+
+impl Asker for Terminal {
+    fn ask(&self, _: &Request) -> Reply {
+        unreachable!("asked racing")
+    }
+    fn ask_racing(&self, _: &Request, _: Option<&str>, race: &Race<Reply>) -> Option<Reply> {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let _ = self.0.send(tx);
+        loop {
+            if race.wait(Duration::from_millis(5)).is_some() {
+                return None;
+            }
+            match rx.try_recv() {
+                Ok(r) => return Some(r),
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => return None,
+                Err(_) => {}
+            }
+        }
+    }
+}
+
+struct Asked(mpsc::UnboundedSender<tokio::sync::oneshot::Sender<Answers>>);
+
+impl Questioner for Asked {
+    fn ask(&self, _: &[Prompt]) -> Answers {
+        unreachable!("asked racing")
+    }
+    fn ask_racing(&self, _: &[Prompt], race: &Race<Answers>) -> Option<Answers> {
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let _ = self.0.send(tx);
+        loop {
+            if race.wait(Duration::from_millis(5)).is_some() {
+                return None;
+            }
+            match rx.try_recv() {
+                Ok(a) => return Some(a),
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => return None,
+                Err(_) => {}
+            }
+        }
+    }
+}
+
+type Pending = mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<Reply>>;
+
+/// An asker for `tap`'s session, as the owners wrap theirs, and where the
+/// terminal's side of its prompts comes out.
+fn asker(tap: &Tap) -> (Arc<dyn Asker>, Pending) {
+    let slot = TapSlot::default();
+    slot.set(tap.clone());
+    let (tx, rx) = mpsc::unbounded_channel();
+    (slot.asker(Arc::new(Terminal(tx))), rx)
+}
+
+fn edit(path: &str) -> Request {
+    Request {
+        action: "edit".into(),
+        resources: vec![path.into()],
+        save: vec![],
+        title: format!("Edit {path}"),
+        access: None,
+    }
+}
+
+/// Ask `req` on a blocking thread; its reply comes out of the handle.
+fn ask_in_background(a: &Arc<dyn Asker>, req: Request) -> std::thread::JoinHandle<Reply> {
+    let a = a.clone();
+    std::thread::spawn(move || a.ask(&req))
+}
+
+/// C1, S7, S25, S26: a message answers 202 with the turn's id at once;
+/// the turn's events name the device as its origin and carry the text as
+/// sent, with its client_id; another while it runs is 409 busy; once
+/// it's done and idle, the next one goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_starts_a_turn_from_the_device() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (owner, mut turns) = Owner::new(&[&tap]);
+    w.hub.set_controller(owner.clone());
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let mut e = subscribe(&c, "ses_a").await;
+    let text = "  fix the tést @src/a.rs  \n";
+    let r = post(
+        &c,
+        "/v1/sessions/ses_a/messages",
+        json!({"text": text, "client_id": "c_1.x-y"}),
+    )
+    .await;
+    assert_eq!(r.status, 202, "{:?}", r.body);
+    let turn = r.body["turn"].as_str().unwrap().to_string();
+    let (session, said, device) = turns.recv().await.unwrap();
+    assert_eq!((session.as_str(), said.as_str()), ("ses_a", text));
+    assert_eq!(device.name, "Phone");
+    let start = until(&mut e, "turn_start").await;
+    assert_eq!(start["turn"], turn.as_str(), "the 202's id is the turn's");
+    assert_eq!(start["origin"], json!({"kind": "device", "name": "Phone"}));
+    let m = until(&mut e, "user_message").await;
+    assert_eq!(m["text"], text, "exactly as sent");
+    assert_eq!(m["client_id"], "c_1.x-y");
+    let r = post(&c, "/v1/sessions/ses_a/messages", json!({"text": "again"})).await;
+    assert_eq!(code(&r), (409, Some("busy")));
+    owner.finish("ses_a");
+    assert_eq!(until(&mut e, "done").await["error"], Value::Null);
+    assert_eq!(until(&mut e, "session_status").await["busy"], false);
+    let r = post(&c, "/v1/sessions/ses_a/messages", json!({"text": "again"})).await;
+    assert_eq!(r.status, 202);
+    assert_ne!(r.body["turn"], turn.as_str(), "a new turn");
+    w.stop().await;
+}
+
+/// C10: an abort answers at once; `done {error: aborted}` then
+/// `session_status {busy: false}` follow; an abort of an idle session
+/// does nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abort_ends_the_turn_and_says_when_it_is_idle() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (owner, _turns) = Owner::new(&[&tap]);
+    w.hub.set_controller(owner.clone());
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let mut e = subscribe(&c, "ses_a").await;
+    let r = post(&c, "/v1/sessions/ses_a/abort", Value::Null).await;
+    assert_eq!((r.status, r.body["aborted"].clone()), (200, json!(false)));
+    assert_eq!(
+        post(&c, "/v1/sessions/ses_a/messages", json!({"text": "go"}))
+            .await
+            .status,
+        202
+    );
+    let r = post(&c, "/v1/sessions/ses_a/abort", Value::Null).await;
+    assert_eq!((r.status, r.body["aborted"].clone()), (200, json!(true)));
+    assert_eq!(until(&mut e, "done").await["error"], "aborted");
+    assert_eq!(until(&mut e, "session_status").await["busy"], false);
+    let log = w.store().log(None, 100).unwrap();
+    assert_eq!(
+        log.iter().filter(|a| a.action == "abort").count(),
+        2,
+        "U1: audited"
+    );
+    w.stop().await;
+}
+
+/// C8, S2, C9: a watch device gets 403 on every control route, and may
+/// read the config and commands; a session it has no grant for is 404
+/// on all of them; a session no process holds is 409 closed; the routes
+/// C9 rules out don't exist, even for control.
+#[tokio::test(flavor = "multi_thread")]
+async fn scopes_grants_and_routes_never_offered() {
+    let w = W::start(instant()).await;
+    for id in ["ses_a", "ses_b", "ses_c", "ses_closed"] {
+        w.stored(id);
+    }
+    let a = w.tap("ses_a").await;
+    let b = w.tap("ses_b").await;
+    let cc = w.tap("ses_c").await;
+    let (owner, _turns) = Owner::new(&[&a, &b, &cc]);
+    w.hub.set_controller(owner);
+    let (_p, c) = w
+        .phone(&[
+            ("ses_a", Scope::Watch),
+            ("ses_b", Scope::Control),
+            ("ses_closed", Scope::Control),
+        ])
+        .await;
+    // Another device has control of ses_c; this one has nothing there.
+    let (_q, _qc) = w.phone(&[("ses_c", Scope::Control)]).await;
+    let routes: [(&str, &str, Value); 6] = [
+        ("POST", "messages", json!({"text": "x"})),
+        ("POST", "abort", Value::Null),
+        ("POST", "permissions/perm_x", json!({"reply": "once"})),
+        ("POST", "questions/q_x", json!({"answers": [["a"]]})),
+        ("PUT", "config", json!({"agent": "plan"})),
+        ("POST", "messages", json!({})),
+    ];
+    for (m, r, body) in &routes {
+        let got = send(&c, m, &format!("/v1/sessions/ses_a/{r}"), body).await;
+        assert_eq!(code(&got), (403, Some("forbidden_scope")), "watch: {m} {r}");
+        for other in ["ses_c", "ses_nope"] {
+            let got = send(&c, m, &format!("/v1/sessions/{other}/{r}"), body).await;
+            assert_eq!(
+                code(&got),
+                (404, Some("not_found")),
+                "no grant: {m} {other} {r}"
+            );
+        }
+    }
+    // Reads are fine for watch.
+    assert_eq!(get(&c, "/v1/sessions/ses_a/config").await.status, 200);
+    assert_eq!(get(&c, "/v1/sessions/ses_a/commands").await.status, 200);
+    assert_eq!(get(&c, "/v1/sessions/ses_c/config").await.status, 404);
+    // Closed: nothing runs it.
+    let got = post(&c, "/v1/sessions/ses_closed/messages", json!({"text": "x"})).await;
+    assert_eq!(code(&got), (409, Some("closed")));
+    // C9: never offered, even with control.
+    for (m, r) in [
+        ("POST", "/v1/sessions/ses_b/fork"),
+        ("DELETE", "/v1/sessions/ses_b"),
+        ("PATCH", "/v1/sessions/ses_b"),
+        ("POST", "/v1/sessions/ses_b/archive"),
+        ("GET", "/v1/sessions/ses_b/environment"),
+        ("PUT", "/v1/sessions/ses_b/environment"),
+        ("POST", "/v1/sessions/ses_b/shell"),
+        ("POST", "/v1/sessions/ses_b/undo"),
+        ("GET", "/v1/permissions/saved"),
+        ("PATCH", "/v1/permissions/saved/x"),
+        ("DELETE", "/v1/permissions/saved/x"),
+        ("POST", "/v1/sessions/ses_b/permissions/x/always"),
+    ] {
+        let got = send(&c, m, r, &json!({"variables": {"A": "b"}})).await;
+        assert_eq!(code(&got), (404, Some("not_found")), "{m} {r}");
+    }
+    w.stop().await;
+}
+
+/// Bodies a control route refuses with 400, and one over the limit with
+/// 413; none of them reaches the owner.
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_bodies_are_refused() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (owner, mut turns) = Owner::new(&[&tap]);
+    w.hub.set_controller(owner);
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let m = "/v1/sessions/ses_a/messages";
+    for (path, body) in [
+        (m, json!({})),
+        (m, json!({"text": ""})),
+        (m, json!({"text": " \n\t"})),
+        (m, json!({"text": 3})),
+        (m, json!({"text": "x", "attachments": []})),
+        (m, json!({"text": "x", "client_id": ""})),
+        (m, json!({"text": "x", "client_id": "a b"})),
+        (m, json!({"text": "x", "client_id": "x".repeat(65)})),
+        (m, json!("text")),
+        (m, json!([1])),
+        (
+            "/v1/sessions/ses_a/permissions/p",
+            json!({"reply": "always"}),
+        ),
+        ("/v1/sessions/ses_a/permissions/p", json!({"reply": "yes"})),
+        ("/v1/sessions/ses_a/permissions/p", json!({})),
+        (
+            "/v1/sessions/ses_a/permissions/p",
+            json!({"reply": "reject", "message": "x".repeat(4097)}),
+        ),
+        ("/v1/sessions/ses_a/questions/q", json!({"answers": "a"})),
+        ("/v1/sessions/ses_a/questions/q", json!({"answers": [[1]]})),
+        ("/v1/sessions/ses_a/questions/q", json!({})),
+    ] {
+        let r = post(&c, path, body.clone()).await;
+        assert_eq!(code(&r), (400, Some("bad_request")), "{path} {body}");
+    }
+    let r = send(&c, "PUT", "/v1/sessions/ses_a/config", &json!({})).await;
+    assert_eq!(code(&r), (400, Some("bad_request")));
+    let r = send(&c, "PUT", "/v1/sessions/ses_a/config", &json!({"model": 4})).await;
+    assert_eq!(code(&r), (400, Some("bad_request")));
+    let r = post(&c, m, json!({"text": "x".repeat(70 * 1024)})).await;
+    assert_eq!(code(&r), (413, Some("too_large")));
+    // A body that isn't JSON at all.
+    let r = tokio::time::timeout(WAIT, phone::request(&c, "POST", m, &[], b"{nope"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(code(&r), (400, Some("bad_request")));
+    assert!(turns.try_recv().is_err(), "nothing reached the owner");
+    w.stop().await;
+}
+
+/// S9, S15, C2, E3: a permission request shows on the phone with its
+/// origin; the phone's answer wins, the terminal stops asking, and every
+/// side gets `prompt_resolved` with the same id and the device as `by`.
+/// A second answer, from anywhere, is 404; so is an answer to that id
+/// through another session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_answers_a_permission_first() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    w.stored("ses_b");
+    let tap = w.tap("ses_a").await;
+    let _b = w.tap("ses_b").await;
+    let (owner, _turns) = Owner::new(&[&tap]);
+    w.hub.set_controller(owner);
+    let (_p, c) = w
+        .phone(&[("ses_a", Scope::Control), ("ses_b", Scope::Control)])
+        .await;
+    let (_q, c2) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let mut e = subscribe(&c, "ses_a").await;
+    let mut e2 = subscribe(&c2, "ses_a").await;
+    let (a, mut terminal) = asker(&tap);
+    assert_eq!(
+        post(
+            &c,
+            "/v1/sessions/ses_a/messages",
+            json!({"text": "edit it"})
+        )
+        .await
+        .status,
+        202
+    );
+    for (reply, want) in [
+        ("once", Reply::Once),
+        ("session", Reply::Session),
+        ("reject", Reply::Reject(Some("not that file".into()))),
+    ] {
+        let asking = ask_in_background(&a, edit("a.rs"));
+        let _shown = terminal.recv().await.unwrap();
+        let p = until(&mut e, "permission").await;
+        assert_eq!(
+            until(&mut e2, "permission").await["id"],
+            p["id"],
+            "both phones"
+        );
+        assert_eq!(
+            p["origin"],
+            json!({"kind": "device", "name": "Phone"}),
+            "C6"
+        );
+        let id = p["id"].as_str().unwrap();
+        // Not through another session, even one this device has.
+        let r = post(
+            &c,
+            &format!("/v1/sessions/ses_b/permissions/{id}"),
+            json!({"reply": "once"}),
+        )
+        .await;
+        assert_eq!(code(&r), (404, Some("not_found")));
+        let r = post(
+            &c,
+            &format!("/v1/sessions/ses_a/permissions/{id}"),
+            json!({"reply": reply, "message": "not that file"}),
+        )
+        .await;
+        assert_eq!((r.status, r.body.clone()), (200, json!({"ok": true})));
+        assert_eq!(asking.join().unwrap(), want);
+        for e in [&mut e, &mut e2] {
+            let done = until(e, "prompt_resolved").await;
+            assert_eq!(done["id"], id, "S15");
+            assert_eq!(done["reply"], reply);
+            assert_eq!(done["by"], json!({"kind": "device", "name": "Phone"}));
+        }
+        // Answered: 404 from every phone.
+        for c in [&c, &c2] {
+            let r = post(
+                c,
+                &format!("/v1/sessions/ses_a/permissions/{id}"),
+                json!({"reply": "once"}),
+            )
+            .await;
+            assert_eq!(code(&r), (404, Some("not_found")), "E3");
+        }
+    }
+    let log = w.store().log(None, 100).unwrap();
+    let replies: Vec<&str> = log
+        .iter()
+        .filter(|a| a.action == "permission_reply")
+        .filter_map(|a| a.detail.as_deref())
+        .collect();
+    assert!(replies.contains(&"reject"), "{replies:?}");
+    assert!(
+        log.iter()
+            .all(|a| !a.detail.as_deref().unwrap_or("").contains("not that file")),
+        "U1: no content in the log"
+    );
+    w.stop().await;
+}
+
+/// The terminal answering first resolves it everywhere as the terminal's,
+/// and the phone's late answer is 404.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_terminal_answers_first() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let mut e = subscribe(&c, "ses_a").await;
+    let (a, mut terminal) = asker(&tap);
+    tap.turn_start(&Origin::terminal(), Some("x"));
+    let asking = ask_in_background(&a, edit("a.rs"));
+    let shown = terminal.recv().await.unwrap();
+    let p = until(&mut e, "permission").await;
+    assert_eq!(p["origin"]["kind"], "terminal");
+    shown.send(Reply::Once).unwrap();
+    assert_eq!(asking.join().unwrap(), Reply::Once);
+    let done = until(&mut e, "prompt_resolved").await;
+    assert_eq!(done["by"]["kind"], "terminal");
+    let r = post(
+        &c,
+        &format!(
+            "/v1/sessions/ses_a/permissions/{}",
+            p["id"].as_str().unwrap()
+        ),
+        json!({"reply": "once"}),
+    )
+    .await;
+    assert_eq!(code(&r), (404, Some("not_found")));
+    w.stop().await;
+}
+
+/// A question answered on the phone: one list per prompt (else 400, and
+/// it stays open), or dismissed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_answers_a_question() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let mut e = subscribe(&c, "ses_a").await;
+    let slot = TapSlot::default();
+    slot.set(tap.clone());
+    let (tx, mut shown) = mpsc::unbounded_channel();
+    let q = slot.questioner(Some(Arc::new(Asked(tx)))).unwrap();
+    let prompts: Vec<Prompt> = serde_json::from_value(json!([
+        {"question": "Which?", "options": [{"label": "Bun"}]},
+        {"question": "Sure?", "options": [{"label": "yes"}]}
+    ]))
+    .unwrap();
+    tap.turn_start(&Origin::terminal(), Some("x"));
+    for (body, want) in [
+        (
+            json!({"answers": [["Bun"], ["yes", "typed"]]}),
+            Some(vec![
+                vec!["Bun".to_string()],
+                vec!["yes".into(), "typed".into()],
+            ]),
+        ),
+        (json!({"dismiss": true}), None),
+    ] {
+        let (q2, p2) = (q.clone(), prompts.clone());
+        let asking = std::thread::spawn(move || q2.ask(&p2));
+        let _t = shown.recv().await.unwrap();
+        let ev = until(&mut e, "question").await;
+        let path = format!(
+            "/v1/sessions/ses_a/questions/{}",
+            ev["id"].as_str().unwrap()
+        );
+        let r = post(&c, &path, json!({"answers": [["Bun"]]})).await;
+        assert_eq!(code(&r), (400, Some("bad_request")), "one list per prompt");
+        let r = post(&c, &path, body).await;
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(asking.join().unwrap(), want);
+        let done = until(&mut e, "prompt_resolved").await;
+        assert_eq!(done["kind"], "question");
+        assert_eq!(done["by"]["kind"], "device");
+        // A question id isn't a permission's.
+        let r = post(
+            &c,
+            &path.replace("questions", "permissions"),
+            json!({"reply": "once"}),
+        )
+        .await;
+        assert_eq!(r.status, 404);
+    }
+    w.stop().await;
+}
+
+/// C6: an edit's permission request carries its unified diff, from the
+/// running call it's for.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_request_carries_its_diff() {
+    let w = W::start(instant()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    std::fs::write(cwd.join("a.rs"), "one\ntwo\n").unwrap();
+    let tap = w.hub.tap_for(
+        "ses_a",
+        super::tap::Info {
+            title: None,
+            agent: "build".into(),
+            model: "m/x".into(),
+            directory: cwd.display().to_string(),
+            effort: None,
+        },
+        0,
+    );
+    assert!(w.hub.sync().await);
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let mut e = super::watch_tests::stream(&c, "/v1/sessions/ses_a/events", None).await;
+    let (a, mut terminal) = asker(&tap);
+    tap.turn_start(&Origin::terminal(), Some("x"));
+    tap.push(json!({"type": "tool_start", "id": "c1", "name": "edit",
+        "input": {"path": "a.rs", "oldString": "two", "newString": "2"}}));
+    let asking = ask_in_background(&a, edit(&cwd.join("a.rs").display().to_string()));
+    let shown = terminal.recv().await.unwrap();
+    let p = until(&mut e, "permission").await;
+    assert_eq!(
+        p["diff"], "--- a/a.rs\n+++ b/a.rs\n@@ -2,1 +2,1 @@\n-two\n+2\n",
+        "{p}"
+    );
+    assert!(p.get("diff_truncated").is_none());
+    shown.send(Reply::Once).unwrap();
+    asking.join().unwrap();
+    // A huge write is cut.
+    tap.push(json!({"type": "tool_end", "id": "c1", "name": "edit", "output": "", "error": false}));
+    let big = "line\n".repeat(80_000);
+    tap.push(json!({"type": "tool_start", "id": "c2", "name": "write",
+        "input": {"path": "b.rs", "content": big}}));
+    let asking = ask_in_background(&a, edit("b.rs"));
+    let shown = terminal.recv().await.unwrap();
+    let p = until(&mut e, "permission").await;
+    assert_eq!(p["diff_truncated"], true);
+    let d = p["diff"].as_str().unwrap();
+    assert!(d.len() <= super::diff::MAX && d.ends_with('\n'));
+    shown.send(Reply::Once).unwrap();
+    asking.join().unwrap();
+    // A non-edit request has none.
+    let asking = ask_in_background(
+        &a,
+        Request {
+            action: "shell".into(),
+            resources: vec!["ls".into()],
+            save: vec![],
+            title: "ls".into(),
+            access: None,
+        },
+    );
+    let shown = terminal.recv().await.unwrap();
+    let p = until(&mut e, "permission").await;
+    assert!(p.get("diff").is_none());
+    shown.send(Reply::Once).unwrap();
+    asking.join().unwrap();
+    w.stop().await;
+}
+
+/// Wait until the hub hears that some device has control of `session`.
+async fn controlled(w: &W, session: &str) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !w.hub.controlled(session) {
+        assert!(tokio::time::Instant::now() < deadline, "never controlled");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// C7: in a session a device has control of, a prompt nobody answers is
+/// refused after `remote.prompt_timeout`, as `by: timeout`; the asker
+/// stops asking. Without a control grant there's no timeout of ours.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_nobody_answers_times_out() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    w.hub.set_prompt_timeout(Some(Duration::from_millis(300)));
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    controlled(&w, "ses_a").await;
+    assert!(!w.hub.controlled("ses_other"));
+    let mut e = subscribe(&c, "ses_a").await;
+    let (a, mut terminal) = asker(&tap);
+    tap.turn_start(&Origin::terminal(), Some("x"));
+    let asking = ask_in_background(&a, edit("a.rs"));
+    let _shown = terminal.recv().await.unwrap();
+    let r = asking.join().unwrap();
+    assert_eq!(
+        r,
+        Reply::Reject(Some("Nobody answered within 300 milliseconds.".into())),
+        "C7: the model hears how long"
+    );
+    let done = until(&mut e, "prompt_resolved").await;
+    assert_eq!(done["by"]["kind"], "timeout");
+    assert_eq!(done["reply"], "reject");
+    // Revoking the grant takes the timeout away (the gateway says so).
+    let id = _p.id();
+    w.store().revoke(&id).unwrap();
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while w.hub.controlled("ses_a") {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    w.stop().await;
+}
+
+/// Revoked, or narrowed to watch, while connected: the next control
+/// request is refused before it reaches the owner.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_or_narrowed_device_is_refused() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (owner, mut turns) = Owner::new(&[&tap]);
+    w.hub.set_controller(owner);
+    let (p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    // Narrowed in the store directly (as `codesmith remote` would).
+    w.store()
+        .pair(
+            &p.id(),
+            "Phone",
+            "ios",
+            None,
+            None,
+            Some(("ses_a", Scope::Watch)),
+        )
+        .unwrap();
+    let r = post(&c, "/v1/sessions/ses_a/messages", json!({"text": "x"})).await;
+    assert_eq!(code(&r), (403, Some("forbidden_scope")));
+    w.store().revoke(&p.id()).unwrap();
+    let r = post(&c, "/v1/sessions/ses_a/messages", json!({"text": "x"})).await;
+    assert_eq!(r.status, 404);
+    assert!(turns.try_recv().is_err());
+    w.stop().await;
+}
+
+/// Stress: two phones and the terminal answer each of many prompts at
+/// once; exactly one answer wins each, the others are 404, and the
+/// prompt resolves once.
+#[tokio::test(flavor = "multi_thread")]
+async fn racing_answers_have_one_winner() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_q, c2) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let mut e = subscribe(&c, "ses_a").await;
+    let (a, mut terminal) = asker(&tap);
+    tap.turn_start(&Origin::terminal(), Some("x"));
+    for round in 0..20 {
+        let asking = ask_in_background(&a, edit("a.rs"));
+        let shown = terminal.recv().await.unwrap();
+        let p = until(&mut e, "permission").await;
+        let path = format!(
+            "/v1/sessions/ses_a/permissions/{}",
+            p["id"].as_str().unwrap()
+        );
+        let (r1, r2, ()) = tokio::join!(
+            post(&c, &path, json!({"reply": "once"})),
+            post(&c2, &path, json!({"reply": "reject"})),
+            async {
+                let _ = shown.send(Reply::Session);
+            }
+        );
+        let reply = asking.join().unwrap();
+        let wins = [&r1, &r2].iter().filter(|r| r.status == 200).count();
+        for r in [&r1, &r2] {
+            assert!(matches!(r.status, 200 | 404), "{round}: {:?}", r.body);
+        }
+        let done = until(&mut e, "prompt_resolved").await;
+        let by = done["by"]["kind"].as_str().unwrap();
+        match by {
+            "device" => assert_eq!(wins, 1, "{round}"),
+            "terminal" => {
+                assert_eq!(wins, 0, "{round}");
+                assert_eq!(reply, Reply::Session);
+            }
+            k => panic!("{k}"),
+        }
+        assert_eq!(done["id"], p["id"]);
+    }
+    w.stop().await;
+}
+
+/// A 503 is definite: a command its owner takes after the deadline
+/// (its loop was busy) is refused, and nothing runs, even though the
+/// gateway is still waiting for the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_taken_after_its_deadline_never_runs() {
+    let w = W::start_with(instant(), |o| {
+        o.control_deadline = Duration::from_millis(300);
+    })
+    .await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (owner, mut turns) = Owner::new(&[&tap]);
+    let (go, gate) = tokio::sync::oneshot::channel();
+    *owner.gate.lock().unwrap() = Some(gate);
+    w.hub.set_controller(owner.clone());
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let sending = {
+        let c = c.clone();
+        tokio::spawn(async move {
+            post(&c, "/v1/sessions/ses_a/messages", json!({"text": "late"})).await
+        })
+    };
+    // Past the deadline, then the owner's loop gets to it.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    go.send(()).unwrap();
+    let r = sending.await.unwrap();
+    assert_eq!(code(&r), (503, Some("unavailable")), "{:?}", r.body);
+    assert!(turns.try_recv().is_err(), "nothing ran");
+    assert!(!tap.mirror().unwrap().turn_running());
+    // And the next one, in time, goes.
+    let r = post(&c, "/v1/sessions/ses_a/messages", json!({"text": "now"})).await;
+    assert_eq!(r.status, 202);
+    w.stop().await;
+}
+
+/// The one case the gateway can't know: an owner that took the command
+/// in time but didn't answer within the grace. That's 504
+/// `outcome_unknown`, never 503.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_that_goes_quiet_leaves_the_outcome_unknown() {
+    let w = W::start_with(instant(), |o| {
+        o.control_deadline = Duration::from_millis(200);
+        o.control_grace = Duration::from_millis(200);
+    })
+    .await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (owner, _turns) = Owner::new(&[&tap]);
+    let (go, gate) = tokio::sync::oneshot::channel();
+    *owner.gate.lock().unwrap() = Some(gate);
+    w.hub.set_controller(owner.clone());
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let r = post(&c, "/v1/sessions/ses_a/messages", json!({"text": "x"})).await;
+    assert_eq!(code(&r), (504, Some("outcome_unknown")), "{:?}", r.body);
+    assert!(r.body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("client_id"));
+    let _ = go.send(());
+    w.stop().await;
+}
+
+/// An answer that comes after its deadline is refused under the same
+/// lock the race is settled under, so it can never win afterwards: the
+/// prompt stays open, and the terminal's answer settles it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_can_never_win() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let mut e = subscribe(&c, "ses_a").await;
+    let (a, mut terminal) = asker(&tap);
+    tap.turn_start(&Origin::terminal(), Some("x"));
+    let asking = ask_in_background(&a, edit("a.rs"));
+    let shown = terminal.recv().await.unwrap();
+    let p = until(&mut e, "permission").await;
+    let id = p["id"].as_str().unwrap();
+    let phone = Device {
+        id: "d".into(),
+        name: "Phone".into(),
+    };
+    let past = std::time::Instant::now();
+    let r = w.hub.answer_before(
+        "ses_a",
+        id,
+        super::tap::Answer::Permission(Reply::Once),
+        &phone,
+        Some(past),
+    );
+    assert_eq!(r.unwrap_err().status, 503);
+    shown.send(Reply::Reject(None)).unwrap();
+    assert_eq!(asking.join().unwrap(), Reply::Reject(None));
+    assert_eq!(
+        until(&mut e, "prompt_resolved").await["by"]["kind"],
+        "terminal"
+    );
+    w.stop().await;
+}
+
+/// C7: the model is told how long nobody answered, in words.
+#[test]
+fn the_timeout_reason_says_how_long() {
+    use super::tap::{human_duration, timeout_reason};
+    assert_eq!(
+        timeout_reason(Duration::from_secs(1800)),
+        "Nobody answered within 30 minutes."
+    );
+    for (d, want) in [
+        (Duration::from_secs(1), "1 second"),
+        (Duration::from_secs(90), "1 minute 30 seconds"),
+        (Duration::from_secs(3600), "1 hour"),
+        (Duration::from_secs(7260), "2 hours 1 minute"),
+        (Duration::from_secs(86_400 * 2), "2 days"),
+        (Duration::from_millis(300), "300 milliseconds"),
+        (Duration::from_millis(1500), "1 second"),
+    ] {
+        assert_eq!(human_duration(d), want);
+    }
+}
+
+/// Stress the deadline's edge: a phone's answer due right about now
+/// races the terminal's. Whatever happens, a refused answer (503) never
+/// won, and an accepted one always did.
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_at_the_deadline_are_won_or_refused_never_both() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (a, mut terminal) = asker(&tap);
+    tap.turn_start(&Origin::terminal(), Some("x"));
+    let m = tap.mirror().unwrap();
+    for round in 0..40u64 {
+        let asking = ask_in_background(&a, edit("a.rs"));
+        let shown = terminal.recv().await.unwrap();
+        let id = m
+            .subscribe(Some((w.hub.epoch(), 0)))
+            .events
+            .iter()
+            .rev()
+            .find(|e| e["type"] == "permission")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let deadline = std::time::Instant::now() + Duration::from_micros(round * 50);
+        let hub = w.hub.clone();
+        let phone = std::thread::spawn(move || {
+            hub.answer_before(
+                "ses_a",
+                &id,
+                super::tap::Answer::Permission(Reply::Once),
+                &Device {
+                    id: "d".into(),
+                    name: "Phone".into(),
+                },
+                Some(deadline),
+            )
+        });
+        let _ = shown.send(Reply::Reject(None));
+        let ok = phone.join().unwrap();
+        let reply = asking.join().unwrap();
+        let by = m
+            .subscribe(Some((w.hub.epoch(), 0)))
+            .events
+            .iter()
+            .rev()
+            .find(|e| e["type"] == "prompt_resolved")
+            .unwrap()["by"]["kind"]
+            .clone();
+        match ok {
+            Ok(()) => assert_eq!((by, reply), (json!("device"), Reply::Once), "{round}"),
+            Err(e) => {
+                assert!(matches!(e.status, 503 | 404), "{round}: {e:?}");
+                assert_eq!(by, "terminal", "{round}");
+            }
+        }
+    }
+    w.stop().await;
+}

@@ -395,6 +395,24 @@ pub trait Asker: Send + Sync {
         let _ = by;
         self.ask(req)
     }
+
+    /// Ask while somewhere else (a phone with control of the session) may
+    /// answer first: wait for this asker's own answer or for `race` to be
+    /// won, whichever comes first, and stop asking (closing the prompt)
+    /// once it is won elsewhere. `None` when it was; `by` as for
+    /// [`Asker::ask_for`]. An asker that can't be interrupted just asks.
+    fn ask_racing(
+        &self,
+        req: &Request,
+        by: Option<&str>,
+        race: &crate::race::Race<Reply>,
+    ) -> Option<Reply> {
+        let _ = race;
+        Some(match by {
+            Some(b) => self.ask_for(req, b),
+            None => self.ask(req),
+        })
+    }
 }
 
 /// Answers every request with the same reply (for `--auto` and tests).
