@@ -810,16 +810,20 @@ impl Jobs {
         *self.shared.support.lock().unwrap() = support;
     }
 
-    /// What happens to the session's commands (see [`crate::sandbox::decide`]).
-    pub fn sandbox_decision(&self) -> crate::sandbox::Decision {
-        let support = self
-            .shared
+    /// Whether this machine can sandbox, as these jobs judge it (see
+    /// [`Jobs::set_sandbox_support`]).
+    pub fn sandbox_support(&self) -> crate::sandbox::Support {
+        self.shared
             .support
             .lock()
             .unwrap()
             .clone()
-            .unwrap_or_else(crate::sandbox::support);
-        crate::sandbox::decide(&self.sandbox_settings(), &support)
+            .unwrap_or_else(crate::sandbox::support)
+    }
+
+    /// What happens to the session's commands (see [`crate::sandbox::decide`]).
+    pub fn sandbox_decision(&self) -> crate::sandbox::Decision {
+        crate::sandbox::decide(&self.sandbox_settings(), &self.sandbox_support())
     }
 
     /// The notice that the session's commands run without the sandbox,
