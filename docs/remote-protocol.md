@@ -2,8 +2,9 @@
 
 > **In development**, like [remote access](remote.md) itself. This page
 > describes the parts built so far: the transport, pairing, the error
-> shape, and watching sessions (the read routes and the events). Control
-> is added as it's built. The JSON Schema for every body is
+> shape, watching sessions (the read routes and the events) and
+> [control](#control). The remote terminal and push wake-ups come later.
+> The JSON Schema for every body is
 > [remote-protocol.schema.json](remote-protocol.schema.json).
 
 This is the wire protocol between a CodeSmith machine's gateway
@@ -20,6 +21,7 @@ anyone may write a client.
 - [Events](#events)
 - [Resuming](#resuming)
 - [Rebuilding a turn](#rebuilding-a-turn)
+- [Control](#control)
 - [Versioning](#versioning)
 
 ## Transport
@@ -80,6 +82,8 @@ Every error body is:
 | `code_expired` | 410 | The pairing code is wrong, already used, or expired. |
 | `too_large` | 413 | The request is too large. |
 | `rate_limited` | 429 | Too many bad claims from this device key. |
+| `busy` | 409 | A turn is running in the session (or still stopping). |
+| `closed` | 409 | No process holds the session, so nothing can run it. Open it on the machine first. |
 | `unavailable` | 503 | The process holding the session didn't answer in time. |
 | `internal` | 500 | The machine couldn't save the pairing. |
 
@@ -208,22 +212,29 @@ answers 404 `not_found` on every route, and the lists leave it out.
 | `GET /v1/sessions/{id}/messages` | Its messages, a page at a time. |
 | `GET /v1/sessions/{id}/events` | Its events, as they happen (Server-Sent Events). |
 | `GET /v1/events` | The events of every session the device has grants for. |
+| `GET /v1/sessions/{id}/config` | Its agent, model and effort, and the choices. |
+| `GET /v1/sessions/{id}/commands` | The slash commands a device may run in it. |
 
-Control (sending prompts, answering permission requests, aborting) comes
-later. Until then, any other method on a session's routes answers 403
-`forbidden_scope` for a device that may only watch it, and 404 for one with
-control.
+The routes that drive a session are in [Control](#control). A device that
+may only watch the session gets 403 `forbidden_scope` on every one of them.
 
 ### The machine
 
 ```json
 {"id": "<node id>", "name": "Rays-Mac-mini", "version": "0.8.0", "protocol": 1,
- "features": ["watch"]}
+ "features": ["watch", "control", "session_reply"]}
 ```
 
 `features` lists what this machine supports; a client hides what isn't
-listed. So far it's `watch` alone. Later ones include `session_reply`,
-`terminal` and `push`.
+listed:
+
+| Feature | |
+|---|---|
+| `watch` | The read routes and the event streams. |
+| `control` | Aborting, answering permission requests and questions, and changing the agent, model and effort ([Control](#control)). |
+| `session_reply` | Sending messages and slash commands. |
+
+Later ones include `terminal` and `push`.
 
 ## Sessions
 
@@ -307,14 +318,14 @@ Every event has an envelope:
 | Type | Fields |
 |---|---|
 | `turn_start` | `origin: {kind, name}`: `kind` is `terminal` (a prompt on this machine: the TUI, an editor or a `serve` client), `device`, `bus` (another session, `name` saying which) or `resumed` (the machine resumed the session itself when a background command finished). |
-| `user_message` | `text`, the prompt exactly as it was typed in the terminal or posted, never with a skill's or command's content joined in, and `attachments`. |
+| `user_message` | `text`, the prompt exactly as it was typed in the terminal or posted, never with a skill's or command's content joined in, and `attachments`. A device's message also has the `client_id` it was sent with, if any. |
 | `text`, `reasoning` | `delta`. |
 | `tool_start` | `id`, `name`, `input`. |
 | `tool_output` | `id`, `delta`: a running command's output so far. |
 | `tool_end` | `id`, `name`, `output`, `error` (a boolean). |
-| `permission` | `id`, `action`, `resources`, `title`, `save`. |
-| `question` | `id`, `prompts`. |
-| `prompt_resolved` | `id` (the permission's or question's), `kind`, `reply`, `by: {kind, name}`. |
+| `permission` | `id`, `action`, `resources`, `title`, `save`, `origin` (who started the turn asking, as `turn_start` has it), and for an edit, write or patch `diff`. See [Answering prompts](#answering-prompts). |
+| `question` | `id`, `prompts`, `origin`. |
+| `prompt_resolved` | `id` (the permission's or question's), `kind`, `reply`, `by: {kind, name}`: `terminal`, `device` (with its name) or `timeout`. |
 | `notice` | `message`. |
 | `retry` | `attempt`, `error`, `wait_ms`. |
 | `todos`, `media`, `step_end`, `compacted`, `child_start`, `child_end`, `child_text`, `child_reasoning`, `tool_progress` | As `codesmith serve` sends them. |
@@ -402,6 +413,178 @@ requests and questions. And a stored user message's parts can be longer
 than the turn's `user_message`, when the prompt brought in a skill, a
 command's template or a mentioned file's text; its `text` is the same as
 the `user_message`'s.
+
+## Control
+
+A device with a `control` grant on a session can drive it, as the person
+at the terminal can, through the process that holds it: the TUI,
+`codesmith serve` or an editor over ACP. Every route here checks the
+grant first, on every request: no grant on the session is 404
+`not_found`, a `watch` grant is 403 `forbidden_scope`. A device revoked
+while its request is on the way is refused, and the grant is checked again
+just before the request reaches the session.
+
+A session no process holds (`owner: "closed"`) can't be driven: these
+routes answer 409 `closed`. When the process holding the session doesn't
+answer within 10 seconds, the answer is 503 `unavailable`.
+
+Everything a device does here is in the machine's audit log, without its
+content: the prompt sent, the reply given, the abort, the change.
+
+| Route | |
+|---|---|
+| `POST /v1/sessions/{id}/messages` | Send a message or a slash command. |
+| `POST /v1/sessions/{id}/abort` | Stop the running turn. |
+| `POST /v1/sessions/{id}/permissions/{pid}` | Answer a permission request. |
+| `POST /v1/sessions/{id}/questions/{qid}` | Answer a question. |
+| `PUT /v1/sessions/{id}/config` | Change the agent, model or effort. |
+
+### Sending a message
+
+```
+POST /v1/sessions/{id}/messages
+{"text": "fix the failing test", "client_id": "c_42"}
+```
+
+| Field | |
+|---|---|
+| `text` | Required, not blank, at most 64 KiB (the body limit). |
+| `client_id` | Optional, 1 to 64 of `A-Z a-z 0-9 - _ .`: echoed in the turn's `user_message`, so the app can match its own prompt. |
+| `attachments` | Not taken yet: a body with it answers 400 `bad_request`. |
+
+The answer comes at once, before the model is asked anything:
+
+| Status | |
+|---|---|
+| 202 | `{"turn": "trn_9c0e5f7a1b2c3d4e_7"}`: the turn started. Its events follow on the session's stream, starting with `turn_start` (`origin: {"kind": "device", "name": "<the device's name>"}`) and `user_message` (the text exactly as sent). |
+| 400 `bad_request` | No text, a blank one, a bad `client_id`, or `attachments`. |
+| 409 `busy` | A turn is running, or the last one is still stopping. Nothing is queued: send it again when `session_status {busy: false}` comes. |
+| 409 `closed` | No process holds the session. |
+
+The turn runs in the process holding the session exactly as a prompt
+typed there would: the same agent, permission rules and sandbox. The
+terminal shows it as `📱 From <device name>` above the text.
+
+**Slash commands.** A text that starts with `/name` runs the command
+`name` when it's one a device may run: a custom command (a project's or
+the user's), an MCP server's prompt (`/server:prompt`), a native command
+such as `/review`, or `/compact`. `GET /v1/sessions/{id}/commands` lists
+them:
+
+```json
+[{"name": "review", "description": "Review the changes"}, {"name": "compact", "description": "Compact the session"}]
+```
+
+A command that expands shell output into its prompt (`` !`cmd` ``) asks
+for that command as any shell command does. The terminal's own commands
+(`/exit`, `/sessions`, `/mobile`, `/undo` and the rest) are never run from
+a device: a text naming one goes to the model as an ordinary message, as
+does any `/text` that names no command.
+
+### Aborting
+
+```
+POST /v1/sessions/{id}/abort
+```
+
+200 `{"aborted": true}` when a turn was running; it's stopped as Esc stops
+it in the terminal. 200 `{"aborted": false}` when the session was idle:
+nothing is done (a device's abort never stops background commands).
+
+The stream gets `done {"error": "aborted"}` as soon as the turn is told
+to stop, and `session_status {busy:
+false}` once the session really is idle, which can be a little later
+when a tool is still finishing a blocking call. Wait for
+`session_status` before sending the next message.
+
+### Answering prompts
+
+A permission request or question shows on the terminal and on every
+device with control at once. The first answer wins, from wherever it
+comes, and every side then gets `prompt_resolved` with the request's `id`
+and `by` saying who answered. An answer that comes later, or for an `id`
+that isn't open in this session, is 404 `not_found` (E3): a device can
+answer only a prompt it was shown, in the session it was shown in.
+
+```
+POST /v1/sessions/{id}/permissions/{pid}
+{"reply": "once"}
+```
+
+| `reply` | |
+|---|---|
+| `once` | Allow this request. |
+| `session` | Allow it and the same requests for the rest of this session. |
+| `reject` | Refuse it. An optional `message` (at most 4 KiB) goes to the model as the reason. |
+
+`always`, which saves a rule, is only given at the terminal: it's 400
+`bad_request`, as is any other reply. 200 `{"ok": true}` when this answer
+won. Requests the secret-file guards always ask about (reading a `.env`,
+say) are answered the same way.
+
+```
+POST /v1/sessions/{id}/questions/{qid}
+{"answers": [["Bun"], ["yes", "no"]]}
+```
+
+`answers` has one list of strings per prompt in the question, in order:
+the labels chosen, or text typed. `{"dismiss": true}` dismisses it
+instead. 400 `bad_request` when `answers` isn't that shape; 200 `{"ok":
+true}` when this answer won.
+
+**What a `permission` event carries.** Besides `id`, `action`,
+`resources`, `title` and `save`:
+
+- `origin`: who started the turn that asks, `{kind, name}` as in
+  `turn_start` (a request in a turn another session started over the bus
+  says so).
+- `diff`, for an `edit`, `write` or `patch` request: the change as a
+  unified diff (`--- a/path`, `+++ b/path`, hunks), at most 256 KiB. A
+  longer one is cut at a line and has `"diff_truncated": true`.
+
+**How long a prompt waits.** In a session a device has control of, a
+prompt waits for an answer from anywhere for `remote.prompt_timeout`
+(default 30 minutes; `0` waits for ever), then is refused, with
+`prompt_resolved` `by: {"kind": "timeout"}`. That replaces `codesmith
+serve`'s 30-second refusal of prompts no client can see.
+
+### Changing the agent, model and effort
+
+```
+GET /v1/sessions/{id}/config
+```
+
+```json
+{"agent": "build", "model": "anthropic/claude-sonnet-4-5", "effort": "high",
+ "pending": null,
+ "agents": [{"id": "build", "name": "Build", "description": "…"}, {"id": "plan", "name": "Plan", "description": "…"}],
+ "models": [{"id": "anthropic/claude-sonnet-4-5", "name": "anthropic/Claude Sonnet 4.5"}],
+ "efforts": ["low", "high", "default"]}
+```
+
+`efforts` are the current model's levels (empty when it has none), with
+`default` for none chosen. A `watch` device may read this too.
+
+```
+PUT /v1/sessions/{id}/config
+{"agent": "plan", "model": "anthropic/claude-sonnet-4-5", "effort": "high"}
+```
+
+Give any of the three. `model` is a `provider/model` from the list (a
+`#variant` on it picks the effort too); `effort` is one of `efforts` for
+the model chosen. 400 `bad_request` names an agent, model or effort that
+isn't there. The answer is the same as the GET's.
+
+A change takes effect at the end of the running turn, or at once when
+the session is idle. Until then the GET's `pending` has the values
+waiting, and a `config` event comes when they take effect. A message sent
+in between runs with the new selection.
+
+### Never offered
+
+These stay at the machine: shell commands outside a turn, forking,
+deleting or archiving a session, its environment, and editing saved
+permission rules. There are no routes for them.
 
 ## Versioning
 
