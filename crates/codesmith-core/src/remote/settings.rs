@@ -8,7 +8,8 @@
 //! ```jsonc
 //! "remote": {
 //!   "enabled": false,     // set by /mobile, `codesmith remote pair` and `start`
-//!   "relay": "default"    // "default" (Skeptic Dog's relays) | a relay URL | "none"
+//!   "relay": "default",   // "default" (Skeptic Dog's relays) | a relay URL | "none"
+//!   "prompt_timeout": "30m" // how long a prompt a phone may answer waits; 0 for ever
 //! }
 //! ```
 
@@ -86,15 +87,38 @@ pub struct Settings {
     /// Off by default.
     pub enabled: bool,
     pub relay: Relay,
+    /// How long a prompt in a session a device has control of waits for
+    /// an answer from anywhere (C7); `None` waits for ever (`0`).
+    pub prompt_timeout: Option<std::time::Duration>,
 }
+
+/// `remote.prompt_timeout`'s default.
+pub const PROMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             enabled: false,
             relay: Relay::Default,
+            prompt_timeout: Some(PROMPT_TIMEOUT),
         }
     }
+}
+
+/// A `remote.prompt_timeout`: `"30m"`, `"90s"`, `"2h"` …, or `0` (or
+/// `"0"`) to wait for ever.
+pub fn parse_prompt_timeout(v: &Value) -> Result<Option<std::time::Duration>, String> {
+    let bad = || {
+        "remote.prompt_timeout must be a duration such as \"30m\", or 0 to wait for ever"
+            .to_string()
+    };
+    let d = match v {
+        Value::Number(n) if n.as_u64() == Some(0) => return Ok(None),
+        Value::String(t) if t.trim() == "0" => return Ok(None),
+        Value::String(t) => crate::warming::parse_duration(t).ok_or_else(bad)?,
+        _ => return Err(bad()),
+    };
+    Ok((!d.is_zero()).then_some(d))
 }
 
 impl Settings {
@@ -115,6 +139,9 @@ impl Settings {
         if let Some(r) = o.get("relay") {
             let r = r.as_str().ok_or("remote.relay must be a string")?;
             s.relay = Relay::parse(r)?;
+        }
+        if let Some(t) = o.get("prompt_timeout") {
+            s.prompt_timeout = parse_prompt_timeout(t)?;
         }
         Ok(s)
     }
@@ -401,6 +428,35 @@ mod tests {
         let s = Settings::from_value(Some(&json!({"enabled": true, "relay": "none"}))).unwrap();
         assert!(s.enabled);
         assert_eq!(s.relay, Relay::None);
+    }
+
+    // C7: the prompt timeout, default 30 minutes, 0 for ever.
+    #[test]
+    fn prompt_timeouts() {
+        use std::time::Duration;
+        let t = |v: Value| {
+            Settings::from_value(Some(&json!({ "prompt_timeout": v }))).map(|s| s.prompt_timeout)
+        };
+        assert_eq!(
+            Settings::default().prompt_timeout,
+            Some(Duration::from_secs(1800))
+        );
+        assert_eq!(t(json!("30m")), Ok(Some(Duration::from_secs(1800))));
+        assert_eq!(t(json!("90s")), Ok(Some(Duration::from_secs(90))));
+        assert_eq!(t(json!("2 hours")), Ok(Some(Duration::from_secs(7200))));
+        assert_eq!(t(json!(0)), Ok(None));
+        assert_eq!(t(json!("0")), Ok(None));
+        assert_eq!(t(json!("0s")), Ok(None));
+        for bad in [
+            json!(30),
+            json!("soon"),
+            json!("-5m"),
+            json!(true),
+            json!(null),
+            json!(""),
+        ] {
+            assert!(t(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

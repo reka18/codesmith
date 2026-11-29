@@ -15,12 +15,15 @@ use codesmith_core::media::{self, ImageLimits};
 use codesmith_core::permission::{Approvals, Asker, Effect, Reply, Request, Rule};
 use codesmith_core::question::{Prompt as Question, Questioner};
 use codesmith_core::remote::tap::{self as remote, Hub, Origin, TapSlot};
+use codesmith_core::selection::{
+    current_variant, models, primary_agents, variants_of, DEFAULT_VARIANT,
+};
 use codesmith_core::session::{Options, Session, Sink};
 use codesmith_core::store::{self, Record, Store};
 use codesmith_core::tool::shell::Jobs;
 use codesmith_core::tool::todo::{Status, Todo};
 use codesmith_core::tool::{peek_text, Peek};
-use codesmith_core::{agent, command, config};
+use codesmith_core::{command, config};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -1780,57 +1783,12 @@ fn tool_media_content(media: &[Media]) -> Vec<Value> {
         .collect()
 }
 
-fn primary_agents(config: &config::Config) -> Vec<agent::Agent> {
-    agent::list(config)
-        .into_iter()
-        .filter_map(|id| agent::resolve(config, &id))
-        .filter(|a| a.mode != "subagent")
-        .collect()
-}
-
 fn modes(s: &Session, config: &config::Config) -> Value {
     let available: Vec<Value> = primary_agents(config)
         .into_iter()
         .map(|a| json!({"id": a.id, "name": a.name, "description": a.description}))
         .collect();
     json!({"currentModeId": s.agent.id, "availableModes": available})
-}
-
-/// Models worth offering: the configured default, agents' models, every
-/// model listed under a provider, and the session's own (all without their
-/// `#variant`).
-fn models(config: &config::Config, current: &str) -> Vec<(String, String)> {
-    let mut specs: BTreeMap<String, String> = BTreeMap::new();
-    for (pid, p) in &config.providers {
-        for (mid, m) in &p.models {
-            let name = m.name.clone().unwrap_or_else(|| mid.clone());
-            specs.insert(format!("{pid}/{mid}"), format!("{pid}/{name}"));
-        }
-    }
-    let extra = config
-        .model
-        .iter()
-        .chain(config.agents.values().filter_map(|a| a.model.as_ref()))
-        .map(String::as_str)
-        .chain(std::iter::once(current))
-        .map(|s| config::split_variant(s).0.to_string())
-        .collect::<Vec<_>>();
-    for spec in extra {
-        specs.entry(spec.clone()).or_insert(spec);
-    }
-    specs.into_iter().collect()
-}
-
-/// The effort value that selects no variant (OpenCode's
-/// `DEFAULT_VARIANT_VALUE`).
-const DEFAULT_VARIANT: &str = "default";
-
-/// The variants a `provider/model` offers (none when it does not resolve).
-fn variants_of(config: &config::Config, base: &str) -> Vec<String> {
-    config
-        .resolve_model(base)
-        .map(|m| m.variants)
-        .unwrap_or_default()
 }
 
 /// `very-high` → `Very High`.
@@ -1845,19 +1803,6 @@ fn variant_label(v: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// The effort selector's current value (OpenCode's `selectVariant`).
-fn current_variant(variant: Option<&str>, variants: &[String]) -> String {
-    match variant {
-        None | Some(DEFAULT_VARIANT) => DEFAULT_VARIANT.into(),
-        Some(v) if variants.iter().any(|x| x == v) => v.into(),
-        _ if variants.iter().any(|x| x == DEFAULT_VARIANT) => DEFAULT_VARIANT.into(),
-        _ => variants
-            .first()
-            .cloned()
-            .unwrap_or_else(|| DEFAULT_VARIANT.into()),
-    }
 }
 
 /// `configOptions`: the model selector, an effort selector when the model
@@ -1909,49 +1854,29 @@ fn effort_not_found(value: &str) -> RpcError {
     )
 }
 
-/// The spec a `model` selection picks (OpenCode's `parseModelSelection` and
-/// `requireModel`): `provider/model`, `provider/model#variant`, or
-/// `provider/model/variant` when no listed model has that whole id. Without
-/// a variant, the current one is kept if the model is the same.
+/// The spec a `model` selection picks ([`codesmith_core::selection::model`]),
+/// as ACP reports a refusal.
 fn model_selection(
     config: &config::Config,
     value: &str,
     current: &str,
 ) -> Result<String, RpcError> {
-    let listed = models(config, current);
-    let is_listed = |spec: &str| listed.iter().any(|(v, _)| v == spec);
-    let (base, variant) = match config::split_variant(value) {
-        (base, Some(v)) => (base, Some(v)),
-        _ if is_listed(value) => (value, None),
-        _ => match value.rsplit_once('/') {
-            Some((base, v))
-                if is_listed(base) && variants_of(config, base).iter().any(|x| x == v) =>
-            {
-                (base, Some(v))
-            }
-            _ => (value, None),
-        },
-    };
-    config.resolve_model(base).map_err(|_| {
-        invalid(
+    codesmith_core::selection::model(config, value, current).map_err(refused)
+}
+
+/// A refused selection as ACP's error.
+fn refused(r: codesmith_core::selection::Refused) -> RpcError {
+    use codesmith_core::selection::Refused;
+    match r {
+        Refused::Model(value) => invalid(
             format!("model not found: {value}"),
             json!({"providerId": value.split('/').next(), "modelId": value}),
-        )
-    })?;
-    let variants = variants_of(config, base);
-    let variant = match variant {
-        Some(DEFAULT_VARIANT) => None,
-        Some(v) if variants.iter().any(|x| x == v) => Some(v),
-        Some(v) => return Err(effort_not_found(v)),
-        None => match config::split_variant(current) {
-            (b, Some(v)) if b == base && variants.iter().any(|x| x == v) => Some(v),
-            _ => None,
-        },
-    };
-    Ok(match variant {
-        Some(v) => format!("{base}#{v}"),
-        None => base.to_string(),
-    })
+        ),
+        Refused::Effort(value) => effort_not_found(&value),
+        Refused::Agent(value) => {
+            invalid(format!("mode not found: {value}"), json!({"mode": value}))
+        }
+    }
 }
 
 fn is_prompt(t: &str) -> bool {
@@ -2111,12 +2036,12 @@ impl Agent {
 
     fn commands(&self, slot: &Slot) -> Value {
         let all = crate::all_commands_with(&slot.cwd, &slot.loaded, &slot.mcp);
-        let mut cmds: Vec<Value> = all
-            .iter()
-            .map(|(name, c)| json!({"name": name, "description": c.description.clone().unwrap_or_default(), "input": {"hint": "arguments"}}))
-            .collect();
-        if !all.contains_key("compact") {
-            cmds.push(json!({"name": "compact", "description": "Compact the session"}));
+        let mut cmds = command::listed(&all);
+        // The ones with arguments take them.
+        for c in cmds.as_array_mut().into_iter().flatten() {
+            if all.contains_key(c["name"].as_str().unwrap_or("")) {
+                c["input"] = json!({"hint": "arguments"});
+            }
         }
         json!({"sessionUpdate": "available_commands_update", "availableCommands": cmds})
     }
@@ -2545,23 +2470,12 @@ impl Agent {
             .unwrap_or_else(|| slot.shown.lock().unwrap().0.clone());
         let (target, value) = match config_id {
             "model" => (&slot.model, model_selection(config, value, &current)?),
-            "effort" => {
-                let base = config::split_variant(&current).0;
-                let spec = if value == DEFAULT_VARIANT {
-                    base.to_string()
-                } else if variants_of(config, base).iter().any(|v| v == value) {
-                    format!("{base}#{value}")
-                } else {
-                    return Err(effort_not_found(value));
-                };
-                (&slot.model, spec)
-            }
+            "effort" => (
+                &slot.model,
+                codesmith_core::selection::effort(config, value, &current).map_err(refused)?,
+            ),
             "mode" => {
-                agent::resolve(config, value)
-                    .filter(|a| a.mode != "subagent")
-                    .ok_or_else(|| {
-                        invalid(format!("mode not found: {value}"), json!({"mode": value}))
-                    })?;
+                codesmith_core::selection::agent(config, value).map_err(refused)?;
                 (&slot.mode, value.to_string())
             }
             _ => {
@@ -2910,8 +2824,12 @@ impl Agent {
         } else {
             Default::default()
         };
-        if let Some((name, args)) = command::find_invocation(text, &all) {
-            if let Some(c) = all.get(&name) {
+        match command::invoked(text, &all) {
+            Some(command::Invoked::Command {
+                name,
+                args,
+                command: c,
+            }) => {
                 if let Some(n) = c.agent_notice(&name) {
                     self.conn.update(
                         &s.id,
@@ -2944,9 +2862,9 @@ impl Agent {
                     first: Borrowed(sink),
                     second: Borrowed(phones),
                 };
-                return s.run_command(text, c, &args, attached, &mut tee).await;
+                return s.run_command(text, &c, &args, attached, &mut tee).await;
             }
-            if name == "compact" {
+            Some(command::Invoked::Compact) => {
                 sink.manual = true;
                 let compacted = s
                     .compact(&mut Tee {
@@ -2961,6 +2879,7 @@ impl Agent {
                 }
                 return Ok(());
             }
+            None => {}
         }
         let mut tee = Tee {
             first: Borrowed(sink),

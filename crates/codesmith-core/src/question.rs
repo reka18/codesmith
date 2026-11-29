@@ -42,7 +42,18 @@ pub trait Questioner: Send + Sync {
     fn ask_form(&self, _form: &crate::form::Info) -> Option<Option<crate::form::Answer>> {
         None
     }
+
+    /// Ask while somewhere else (a phone) may answer first, as
+    /// [`crate::permission::Asker::ask_racing`]: `None` when the race was
+    /// won elsewhere, else this questioner's own answer.
+    fn ask_racing(&self, prompts: &[Prompt], race: &crate::race::Race<Answers>) -> Option<Answers> {
+        let _ = race;
+        Some(self.ask(prompts))
+    }
 }
+
+/// A question's answers: one list per prompt, or `None` when dismissed.
+pub type Answers = Option<Vec<Vec<String>>>;
 
 pub fn spec() -> (String, Value) {
     (

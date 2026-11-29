@@ -22,11 +22,118 @@ use super::mirror::Mirror;
 pub use super::mirror::{Info, Limits, Origin};
 use crate::events::{JsonEvents, SharedChildren};
 use crate::permission::{Asker, Reply, Request};
-use crate::question::{Prompt, Questioner};
+use crate::question::{Answers, Prompt, Questioner};
+use crate::race::{Answerer, Race};
 use crate::session::Session;
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+/// A paired device acting on a session (remote access, Phase B): its id
+/// and the name it paired with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+}
+
+/// What a device asks the process holding a session to do (see
+/// `docs/remote-protocol.md`, "Control"). Prompt answers never reach the
+/// owner: the hub settles them itself ([`Hub::answer`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Send a message or a slash command (C1, C4): start a turn with
+    /// [`Tap::turn_start_with`] and [`Origin::device`], and answer
+    /// `{"turn": <its id>}` at once, or refuse with `busy`.
+    Message {
+        text: String,
+        client_id: Option<String>,
+    },
+    /// Stop the running turn: `{"aborted": bool}`.
+    Abort,
+    /// The agent, model and effort, and the choices
+    /// ([`crate::selection::choices`] with `pending`).
+    GetConfig,
+    /// Change them, at the end of the running turn or now (C3); answers
+    /// as [`Command::GetConfig`].
+    Config(crate::selection::Change),
+    /// The slash commands a device may run ([`crate::command::listed`]).
+    Commands,
+}
+
+/// A device's request refused: the status and error code it answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub status: u16,
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl Refusal {
+    pub fn new(status: u16, code: &'static str, message: impl Into<String>) -> Refusal {
+        Refusal {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+    /// 409 `busy`.
+    pub fn busy() -> Refusal {
+        Refusal::new(
+            409,
+            "busy",
+            "a turn is running in this session; wait for it to end, or abort it",
+        )
+    }
+    /// 400 `bad_request`.
+    pub fn bad(message: impl Into<String>) -> Refusal {
+        Refusal::new(400, "bad_request", message)
+    }
+    /// 404 `not_found`.
+    pub fn not_found(message: impl Into<String>) -> Refusal {
+        Refusal::new(404, "not_found", message)
+    }
+}
+
+/// What a [`Controller`] answers.
+pub type Controlled = Pin<Box<dyn Future<Output = Result<Value, Refusal>> + Send>>;
+
+/// The owning process's side of control: the TUI, `codesmith serve` and
+/// ACP each run a device's [`Command`]s on the session they hold, as
+/// their own UI or client would.
+pub trait Controller: Send + Sync {
+    fn control(&self, session: &str, device: &Device, command: Command) -> Controlled;
+}
+
+/// A device's answer to an open prompt.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    Permission(Reply),
+    Question(Answers),
+}
+
+/// An open prompt a device may answer, by its id.
+enum Open {
+    Permission {
+        session: String,
+        race: Race<Reply>,
+    },
+    Question {
+        session: String,
+        race: Race<Answers>,
+        count: usize,
+    },
+}
+
+/// The sessions some device has control of, as the gateway last said.
+#[derive(Debug, Clone, Default)]
+struct ControlGrants {
+    all: bool,
+    sessions: HashSet<String>,
+}
 
 /// The kinds of owner, as `GET /v1/sessions` names them.
 pub mod kind {
@@ -44,6 +151,12 @@ struct HubInner {
     epoch: String,
     limits: Limits,
     mirrors: Mutex<HashMap<String, Arc<Mirror>>>,
+    /// The prompts open in this process's sessions, by id.
+    prompts: Mutex<HashMap<String, Open>>,
+    controller: Mutex<Option<Arc<dyn Controller>>>,
+    grants: Mutex<ControlGrants>,
+    /// `remote.prompt_timeout` (C7); `None` waits for ever.
+    prompt_timeout: Mutex<Option<Duration>>,
     #[cfg(all(unix, feature = "remote"))]
     link: link::Link,
 }
@@ -64,6 +177,9 @@ impl Hub {
                 return Hub::inert();
             }
             let inner = Arc::new(HubInner::new(Limits::default(), kind));
+            if let Ok(s) = super::settings::load() {
+                *inner.prompt_timeout.lock().unwrap() = s.prompt_timeout;
+            }
             link::spawn(&inner, link::Target::Configured);
             Hub(Some(inner))
         }
@@ -133,7 +249,47 @@ impl Hub {
         Tap(Some(Arc::new(TapInner {
             mirror: m,
             children: SharedChildren::default(),
+            hub: Arc::downgrade(h),
+            calls: Mutex::new(Vec::new()),
         })))
+    }
+
+    /// Run devices' [`Command`]s on this process's sessions with `c`.
+    pub fn set_controller(&self, c: Arc<dyn Controller>) {
+        if let Some(h) = &self.0 {
+            *h.controller.lock().unwrap() = Some(c);
+        }
+    }
+
+    /// How long a prompt in a session a device has control of waits
+    /// (C7); `None` for ever. Read from `remote.prompt_timeout` when the
+    /// hub starts.
+    pub fn set_prompt_timeout(&self, t: Option<Duration>) {
+        if let Some(h) = &self.0 {
+            *h.prompt_timeout.lock().unwrap() = t;
+        }
+    }
+
+    /// A device's answer to prompt `id` of `session` (C2, S9, E3): the
+    /// first answer wins. 404 when it isn't open in that session (it was
+    /// answered, timed out, or is another session's), 400 when the
+    /// answers don't fit the question.
+    pub fn answer(
+        &self,
+        session: &str,
+        id: &str,
+        answer: Answer,
+        by: &Device,
+    ) -> Result<(), Refusal> {
+        match &self.0 {
+            Some(h) => h.answer(session, id, answer, by),
+            None => Err(Refusal::not_found("that prompt isn't open in this session")),
+        }
+    }
+
+    /// Whether some device has control of `session`, as the gateway says.
+    pub fn controlled(&self, session: &str) -> bool {
+        self.0.as_ref().is_some_and(|h| h.controlled(session))
     }
 
     /// This process no longer holds session `id` (closed, deleted, or the
@@ -165,6 +321,10 @@ impl HubInner {
             epoch: super::mirror::new_epoch(),
             limits,
             mirrors: Mutex::new(HashMap::new()),
+            prompts: Mutex::new(HashMap::new()),
+            controller: Mutex::new(None),
+            grants: Mutex::new(ControlGrants::default()),
+            prompt_timeout: Mutex::new(Some(super::settings::PROMPT_TIMEOUT)),
             #[cfg(all(unix, feature = "remote"))]
             link: link::Link::new(kind),
         }
@@ -172,6 +332,110 @@ impl HubInner {
 
     fn mirror(&self, id: &str) -> Option<Arc<Mirror>> {
         self.mirrors.lock().unwrap().get(id).cloned()
+    }
+
+    fn controlled(&self, session: &str) -> bool {
+        let g = self.grants.lock().unwrap();
+        g.all || g.sessions.contains(session)
+    }
+
+    fn answer(&self, session: &str, id: &str, answer: Answer, by: &Device) -> Result<(), Refusal> {
+        let gone = || Refusal::not_found("that prompt isn't open in this session");
+        let prompts = self.prompts.lock().unwrap();
+        let won = match (prompts.get(id), answer) {
+            (Some(Open::Permission { session: s, race }), Answer::Permission(r))
+                if s == session =>
+            {
+                if r == Reply::Always {
+                    return Err(Refusal::bad("\"always\" is only given at the terminal"));
+                }
+                race.settle(r, Answerer::device(&by.name))
+            }
+            (
+                Some(Open::Question {
+                    session: s,
+                    race,
+                    count,
+                }),
+                Answer::Question(a),
+            ) if s == session => {
+                if a.as_ref().is_some_and(|a| a.len() != *count) {
+                    return Err(Refusal::bad(format!(
+                        "answers needs one list per prompt: {count}"
+                    )));
+                }
+                race.settle(a, Answerer::device(&by.name))
+            }
+            _ => false,
+        };
+        won.then_some(()).ok_or_else(gone)
+    }
+}
+
+impl Command {
+    /// On the owner line, as the gateway sends it.
+    pub fn json(&self) -> Value {
+        match self {
+            Command::Message { text, client_id } => {
+                json!({"kind": "message", "text": text, "client_id": client_id})
+            }
+            Command::Abort => json!({"kind": "abort"}),
+            Command::GetConfig => json!({"kind": "get_config"}),
+            Command::Config(c) => {
+                json!({"kind": "config", "agent": c.agent, "model": c.model, "effort": c.effort})
+            }
+            Command::Commands => json!({"kind": "commands"}),
+        }
+    }
+
+    pub fn from_json(v: &Value) -> Option<Command> {
+        let s = |k: &str| v[k].as_str().map(str::to_string);
+        Some(match v["kind"].as_str()? {
+            "message" => Command::Message {
+                text: s("text")?,
+                client_id: s("client_id"),
+            },
+            "abort" => Command::Abort,
+            "get_config" => Command::GetConfig,
+            "config" => Command::Config(crate::selection::Change {
+                agent: s("agent"),
+                model: s("model"),
+                effort: s("effort"),
+            }),
+            "commands" => Command::Commands,
+            _ => return None,
+        })
+    }
+}
+
+impl Answer {
+    pub fn json(&self) -> Value {
+        match self {
+            Answer::Permission(r) => {
+                let message = match r {
+                    Reply::Reject(m) => m.clone(),
+                    _ => None,
+                };
+                json!({"kind": "permission", "reply": reply_name(r), "message": message})
+            }
+            Answer::Question(a) => json!({"kind": "question", "answers": a}),
+        }
+    }
+
+    pub fn from_json(v: &Value) -> Option<Answer> {
+        match v["kind"].as_str()? {
+            "permission" => Some(Answer::Permission(match v["reply"].as_str()? {
+                "once" => Reply::Once,
+                "session" => Reply::Session,
+                "always" => Reply::Always,
+                "reject" => Reply::Reject(v["message"].as_str().map(str::to_string)),
+                _ => return None,
+            })),
+            "question" => Some(Answer::Question(
+                serde_json::from_value(v["answers"].clone()).ok()?,
+            )),
+            _ => None,
+        }
     }
 }
 
@@ -195,6 +459,18 @@ struct TapInner {
     mirror: Arc<Mirror>,
     /// The subagents running, shared by [`Tap::sink`] and the prompts.
     children: SharedChildren,
+    hub: Weak<HubInner>,
+    /// The edit, write and patch calls running, as `(id, name, input)`,
+    /// for a permission request's diff (C6).
+    calls: Mutex<Vec<(String, String, Value)>>,
+}
+
+/// The tools whose permission requests carry a diff.
+fn edits(name: &str) -> bool {
+    matches!(
+        name.rsplit(" › ").next().unwrap_or(name),
+        "edit" | "write" | "patch" | "apply_patch"
+    )
 }
 
 impl Tap {
@@ -205,8 +481,97 @@ impl Tap {
     /// One event, in serve's JSON ([`crate::events`]).
     pub fn push(&self, ev: Value) {
         if let Some(t) = &self.0 {
+            let id = ev["id"].as_str();
+            match (ev["type"].as_str(), id) {
+                (Some("tool_start"), Some(id)) if edits(ev["name"].as_str().unwrap_or("")) => {
+                    let mut c = t.calls.lock().unwrap();
+                    c.retain(|(i, _, _)| i != id);
+                    // A few at once at most; never grows without bound.
+                    if c.len() >= 16 {
+                        c.remove(0);
+                    }
+                    c.push((
+                        id.to_string(),
+                        ev["name"].as_str().unwrap_or("").to_string(),
+                        ev["input"].clone(),
+                    ));
+                }
+                (Some("tool_end"), Some(id)) => t.calls.lock().unwrap().retain(|(i, _, _)| i != id),
+                _ => {}
+            }
             t.mirror.push(ev);
         }
+    }
+
+    /// The diff for permission request `req` (C6): an `edit` request's,
+    /// from the running edit, write or patch call it's for.
+    fn diff_for(&self, req: &Request) -> Option<(String, bool)> {
+        let t = self.0.as_ref()?;
+        if req.action != "edit" {
+            return None;
+        }
+        let cwd = std::path::PathBuf::from(t.mirror.directory());
+        let calls = t.calls.lock().unwrap().clone();
+        let for_it = |input: &Value| {
+            let path = input["path"].as_str().map(|p| cwd.join(p));
+            let text = input["patchText"].as_str().unwrap_or("");
+            req.resources.iter().any(|r| {
+                let r = std::path::Path::new(r);
+                let r = if r.is_absolute() {
+                    r.to_path_buf()
+                } else {
+                    cwd.join(r)
+                };
+                path.as_ref() == Some(&r)
+                    || r.strip_prefix(&cwd).is_ok_and(|rel| {
+                        !rel.as_os_str().is_empty() && text.contains(&*rel.to_string_lossy())
+                    })
+            })
+        };
+        let call = calls
+            .iter()
+            .rev()
+            .find(|(_, _, input)| for_it(input))
+            .or_else(|| (calls.len() == 1).then(|| &calls[0]))?;
+        let d = super::diff::for_call(&call.1, &call.2, &cwd)?;
+        Some(super::diff::cap(d, super::diff::MAX))
+    }
+
+    /// Whether some device has control of this session (C7).
+    pub fn controlled(&self) -> bool {
+        self.0.as_ref().is_some_and(|t| {
+            t.hub
+                .upgrade()
+                .is_some_and(|h| h.controlled(t.mirror.session()))
+        })
+    }
+
+    /// How long a prompt here waits for an answer from anywhere: `None`
+    /// for ever, or when no device has control (its asker decides).
+    fn prompt_timeout(&self) -> Option<Duration> {
+        let t = self.0.as_ref()?;
+        let h = t.hub.upgrade()?;
+        if !h.controlled(t.mirror.session()) {
+            return None;
+        }
+        let d = *h.prompt_timeout.lock().unwrap();
+        d
+    }
+
+    /// Open prompt `id` for devices to answer, until the guard drops.
+    fn open(&self, id: &str, open: Open) -> Option<OpenGuard> {
+        let t = self.0.as_ref()?;
+        let h = t.hub.upgrade()?;
+        h.prompts.lock().unwrap().insert(id.to_string(), open);
+        Some(OpenGuard {
+            hub: h,
+            id: id.to_string(),
+        })
+    }
+
+    /// This session's id ("" for an inert tap).
+    pub fn session(&self) -> &str {
+        self.0.as_ref().map_or("", |t| t.mirror.session())
     }
 
     /// A sink that sends this session's events; tee it with the owner's
@@ -229,11 +594,27 @@ impl Tap {
     }
 
     /// A turn starts (`turn_start`), with the prompt's text when it has
-    /// one (`user_message`, exactly as typed or sent).
-    pub fn turn_start(&self, origin: &Origin, text: Option<&str>) {
-        if let Some(t) = &self.0 {
-            *t.children.lock().unwrap() = Default::default();
-            t.mirror.turn_start(origin, text);
+    /// one (`user_message`, exactly as typed or sent). Its id ("" for an
+    /// inert tap).
+    pub fn turn_start(&self, origin: &Origin, text: Option<&str>) -> String {
+        self.turn_start_with(origin, text, None)
+    }
+
+    /// [`Tap::turn_start`] for a device's message, with the `client_id` it
+    /// was sent with (S26).
+    pub fn turn_start_with(
+        &self,
+        origin: &Origin,
+        text: Option<&str>,
+        client_id: Option<&str>,
+    ) -> String {
+        match &self.0 {
+            Some(t) => {
+                *t.children.lock().unwrap() = Default::default();
+                t.calls.lock().unwrap().clear();
+                t.mirror.turn_start_with(origin, text, client_id)
+            }
+            None => String::new(),
         }
     }
 
@@ -365,9 +746,49 @@ fn of_child(mut ev: Value, child: &Option<String>) -> Value {
     ev
 }
 
-/// Who answers a prompt in this process: its own UI or client.
-fn answered_here() -> Value {
-    json!({"kind": "terminal", "name": ""})
+fn answerer_json(a: &Answerer) -> Value {
+    json!({"kind": a.kind, "name": a.name})
+}
+
+/// Takes an open prompt off the hub when it's resolved.
+struct OpenGuard {
+    hub: Arc<HubInner>,
+    id: String,
+}
+
+impl Drop for OpenGuard {
+    fn drop(&mut self) {
+        self.hub.prompts.lock().unwrap().remove(&self.id);
+    }
+}
+
+/// Settle `race` with `value` from nobody once `timeout` passes without
+/// an answer (C7). Every prompt's race is settled when it ends, so the
+/// thread never outlives it.
+fn time_out<T: Clone + Send + 'static>(race: &Race<T>, timeout: Option<Duration>, value: T) {
+    let Some(d) = timeout else { return };
+    let race = race.clone();
+    std::thread::spawn(move || {
+        if race.wait(d).is_none() {
+            race.settle(value, Answerer::timeout());
+        }
+    });
+}
+
+/// The answer a raced prompt ended with, and who gave it: this process's
+/// own (`mine`, `None` when it stopped asking because the race was won),
+/// unless another came first.
+fn resolve<T: Clone>(race: &Race<T>, mine: Option<T>, none: T) -> (T, Answerer) {
+    match mine {
+        Some(v) => {
+            if race.settle(v.clone(), Answerer::terminal()) {
+                (v, Answerer::terminal())
+            } else {
+                race.won().unwrap_or((v, Answerer::terminal()))
+            }
+        }
+        None => race.won().unwrap_or((none, Answerer::terminal())),
+    }
 }
 
 struct SlotAsker {
@@ -376,22 +797,45 @@ struct SlotAsker {
 }
 
 impl SlotAsker {
-    fn asked(&self, req: &Request, answer: impl FnOnce() -> Reply) -> Reply {
+    /// Show `req` here and to the phones; the first answer wins (S9).
+    fn asked(&self, req: &Request, by: Option<&str>) -> Reply {
         let tap = self.slot.get();
         if !tap.is_on() {
-            return answer();
+            return match by {
+                Some(b) => self.inner.ask_for(req, b),
+                None => self.inner.ask(req),
+            };
         }
         let id = format!("perm_{}", crate::paths::random_token(16));
         let child = tap.child();
-        tap.push(of_child(
-            json!({"type": "permission", "id": id, "action": req.action,
-            "resources": req.resources, "title": req.title, "save": req.save}),
-            &child,
-        ));
-        let r = answer();
+        let race: Race<Reply> = Race::new(tap.controlled());
+        let open = tap.open(
+            &id,
+            Open::Permission {
+                session: tap.session().to_string(),
+                race: race.clone(),
+            },
+        );
+        let mut ev = json!({"type": "permission", "id": id, "action": req.action,
+            "resources": req.resources, "title": req.title, "save": req.save});
+        if let Some((d, cut)) = tap.diff_for(req) {
+            ev["diff"] = json!(d);
+            if cut {
+                ev["diff_truncated"] = json!(true);
+            }
+        }
+        tap.push(of_child(ev, &child));
+        time_out(
+            &race,
+            tap.prompt_timeout(),
+            Reply::Reject(Some("Nobody answered in time.".into())),
+        );
+        let mine = self.inner.ask_racing(req, by, &race);
+        let (r, who) = resolve(&race, mine, Reply::Reject(None));
+        drop(open);
         tap.push(of_child(
             json!({"type": "prompt_resolved", "id": id, "kind": "permission",
-            "reply": reply_name(&r), "by": answered_here()}),
+            "reply": reply_name(&r), "by": answerer_json(&who)}),
             &child,
         ));
         r
@@ -400,10 +844,10 @@ impl SlotAsker {
 
 impl Asker for SlotAsker {
     fn ask(&self, req: &Request) -> Reply {
-        self.asked(req, || self.inner.ask(req))
+        self.asked(req, None)
     }
     fn ask_for(&self, req: &Request, by: &str) -> Reply {
-        self.asked(req, || self.inner.ask_for(req, by))
+        self.asked(req, Some(by))
     }
 }
 
@@ -420,14 +864,26 @@ impl Questioner for SlotQuestioner {
         }
         let id = format!("q_{}", crate::paths::random_token(16));
         let child = tap.child();
+        let race: Race<Answers> = Race::new(tap.controlled());
+        let open = tap.open(
+            &id,
+            Open::Question {
+                session: tap.session().to_string(),
+                race: race.clone(),
+                count: prompts.len(),
+            },
+        );
         tap.push(of_child(
             json!({"type": "question", "id": id, "prompts": prompts}),
             &child,
         ));
-        let a = self.inner.ask(prompts);
+        time_out(&race, tap.prompt_timeout(), None);
+        let mine = self.inner.ask_racing(prompts, &race);
+        let (a, who) = resolve(&race, mine, None);
+        drop(open);
         tap.push(of_child(
             json!({"type": "prompt_resolved", "id": id, "kind": "question",
-            "reply": a, "by": answered_here()}),
+            "reply": a, "by": answerer_json(&who)}),
             &child,
         ));
         a
@@ -442,7 +898,7 @@ impl Questioner for SlotQuestioner {
 mod link {
     use super::super::control::{self, Frame, Request};
     use super::super::mirror::{Out, Outlet};
-    use super::HubInner;
+    use super::{Answer, Command, Device, HubInner, Refusal};
     use serde_json::{json, Value};
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -656,6 +1112,17 @@ mod link {
         let req = v["req"].clone();
         let session = v["session"].as_str().unwrap_or("");
         match v["op"].as_str().unwrap_or("") {
+            "control_grants" => {
+                let mut g = h.grants.lock().unwrap();
+                g.all = v["all"].as_bool().unwrap_or(false);
+                g.sessions = v["sessions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| s.as_str().map(str::to_string))
+                    .collect();
+            }
+            "control" => control(h, tx, req, session, v),
             "synced" => {
                 if let Some(t) = v["req"]
                     .as_u64()
@@ -697,6 +1164,74 @@ mod link {
             }
             _ => {}
         }
+    }
+
+    /// The answer to a control request: `status` and `body`, or the
+    /// refusal's `status` and `error`.
+    fn controlled(req: &Value, r: Result<Value, Refusal>, status: u16) -> String {
+        line(match r {
+            Ok(body) => json!({"op": "controlled", "req": req, "status": status, "body": body}),
+            Err(e) => json!({"op": "controlled", "req": req, "status": e.status,
+                "error": {"code": e.code, "message": e.message}}),
+        })
+    }
+
+    /// A device's control request (Phase B): a prompt answer is settled
+    /// here; anything else goes to the process's [`super::Controller`].
+    fn control(
+        h: &HubInner,
+        tx: &mpsc::UnboundedSender<String>,
+        req: Value,
+        session: &str,
+        v: &Value,
+    ) {
+        let device = Device {
+            id: v["device"]["id"].as_str().unwrap_or("").to_string(),
+            name: v["device"]["name"].as_str().unwrap_or("").to_string(),
+        };
+        let send = |r: Result<Value, Refusal>, status: u16| {
+            let _ = tx.send(controlled(&req, r, status));
+        };
+        if h.mirror(session).is_none() {
+            return send(
+                Err(Refusal::new(
+                    409,
+                    "closed",
+                    "no process holds this session; open it on the machine first",
+                )),
+                200,
+            );
+        }
+        if let Some(a) = v.get("answer").filter(|a| !a.is_null()) {
+            let r = match Answer::from_json(a) {
+                Some(a) => h.answer(session, v["id"].as_str().unwrap_or(""), a, &device),
+                None => Err(Refusal::bad("a bad answer")),
+            };
+            return send(r.map(|()| json!({"ok": true})), 200);
+        }
+        let Some(cmd) = Command::from_json(&v["command"]) else {
+            return send(Err(Refusal::bad("an unknown command")), 200);
+        };
+        let Some(c) = h.controller.lock().unwrap().clone() else {
+            return send(
+                Err(Refusal::new(
+                    503,
+                    "unavailable",
+                    "the process holding this session doesn't take control from devices",
+                )),
+                200,
+            );
+        };
+        let status = if matches!(cmd, Command::Message { .. }) {
+            202
+        } else {
+            200
+        };
+        let (tx, session) = (tx.clone(), session.to_string());
+        tokio::spawn(async move {
+            let r = c.control(&session, &device, cmd).await;
+            let _ = tx.send(controlled(&req, r, status));
+        });
     }
 }
 

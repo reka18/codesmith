@@ -389,23 +389,31 @@ fn the_fixture_replays_through_the_mirror() {
                 assert_eq!(p.t.resets, 0);
             }
         }
-        // What the mirror sent has the fixture's fields, event by event.
+        // What the mirror sent has the fixture's fields, event by event,
+        // and nothing else but the fields control added since (clients
+        // ignore fields they don't know): a prompt's `origin` (C6).
         let run = Run::new();
         for e in evs {
             feed(&run.m, &e["data"]);
         }
+        let added = |t: &str| -> &[&str] {
+            match t {
+                "permission" | "question" => &["origin"],
+                _ => &[],
+            }
+        };
         for (ours, theirs) in run.since(0).iter().zip(evs) {
             let keys = |v: &Value| {
                 let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
                 k.sort();
                 k
             };
-            assert_eq!(
-                keys(ours),
-                keys(&theirs["data"]),
-                "{}",
-                theirs["data"]["type"]
-            );
+            let t = theirs["data"]["type"].as_str().unwrap_or("");
+            let ours: Vec<String> = keys(ours)
+                .into_iter()
+                .filter(|k| !added(t).contains(&k.as_str()) || theirs["data"].get(k).is_some())
+                .collect();
+            assert_eq!(ours, keys(&theirs["data"]), "{t}");
         }
     }
 }

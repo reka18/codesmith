@@ -44,6 +44,7 @@ pub mod providers;
 #[cfg(unix)]
 pub mod pty;
 pub mod question;
+pub mod race;
 pub mod reference;
 pub mod remote;
 pub mod repository;
@@ -51,6 +52,7 @@ pub mod retry;
 pub mod review;
 pub mod runner;
 pub mod sandbox;
+pub mod selection;
 pub mod session;
 pub mod shell_select;
 pub mod skill;

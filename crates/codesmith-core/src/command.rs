@@ -191,6 +191,83 @@ pub fn plugin_commands(config: &crate::config::Config) -> BTreeMap<String, Comma
         .collect()
 }
 
+/// Every command a session in `cwd` may run: the built-in and plugin
+/// commands, then the custom ones found from `cwd` up to the project root,
+/// in the config folder and at home, and the configured ones. A command
+/// naming an agent your config doesn't define runs on the session's agent
+/// (agents never come from a repository).
+pub fn all(cwd: &Path, loaded: &crate::config::Loaded) -> BTreeMap<String, Command> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let mut builtins = builtins(&loaded.root);
+    builtins.extend(plugin_commands(&loaded.config));
+    let mut all = discover(
+        builtins,
+        &roots(cwd, &loaded.root, &crate::paths::config_dir(), &home),
+        &loaded.config.commands,
+    );
+    settle(&mut all, &loaded.config);
+    all
+}
+
+/// [`all`], with the MCP servers' prompts as `/server:prompt` (a
+/// same-named custom command wins).
+pub fn all_with(
+    cwd: &Path,
+    loaded: &crate::config::Loaded,
+    mcp: &crate::mcp::Mcp,
+) -> BTreeMap<String, Command> {
+    let mut out = mcp.commands();
+    out.extend(all(cwd, loaded));
+    out
+}
+
+/// What a message from an editor over ACP or a phone runs (remote access,
+/// C4): a command of `known` ([`all_with`]), `/compact`, or nothing, in
+/// which case the text is an ordinary message. Neither ever runs the TUI's
+/// own commands (`/exit`, `/sessions`, `/mobile` …): they aren't in
+/// `known`.
+#[derive(Debug, Clone)]
+pub enum Invoked {
+    Command {
+        name: String,
+        args: String,
+        command: Command,
+    },
+    Compact,
+}
+
+pub fn invoked(text: &str, known: &BTreeMap<String, Command>) -> Option<Invoked> {
+    if !text.trim_start().starts_with('/') {
+        return None;
+    }
+    let (name, args) = find_invocation(text, known)?;
+    match known.get(&name) {
+        Some(c) => Some(Invoked::Command {
+            name,
+            args,
+            command: c.clone(),
+        }),
+        None if name == "compact" => Some(Invoked::Compact),
+        None => None,
+    }
+}
+
+/// The commands [`invoked`] runs, as ACP's `available_commands_update` and
+/// a phone's `GET /v1/sessions/{id}/commands` list them: `[{name,
+/// description}]`, `/compact` included.
+pub fn listed(known: &BTreeMap<String, Command>) -> Value {
+    let mut out: Vec<Value> = known
+        .iter()
+        .map(|(n, c)| json!({"name": n, "description": c.description.clone().unwrap_or_default()}))
+        .collect();
+    if !known.contains_key("compact") {
+        out.push(json!({"name": "compact", "description": "Compact the session"}));
+    }
+    Value::Array(out)
+}
+
 /// Claude Code's command folders, lowest precedence first: `<name>.md`
 /// files there sit below every config layer. (CodeSmith's own `commands/`
 /// folders are config layers: see [`documents`].)

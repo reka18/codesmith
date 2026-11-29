@@ -3512,36 +3512,14 @@ pub(crate) async fn connect_mcp(
     mcp
 }
 
-pub(crate) fn all_commands(
-    cwd: &std::path::Path,
-    loaded: &config::Loaded,
-) -> std::collections::BTreeMap<String, command::Command> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    let mut builtins = command::builtins(&loaded.root);
-    builtins.extend(command::plugin_commands(&loaded.config));
-    let mut all = command::discover(
-        builtins,
-        &command::roots(cwd, &loaded.root, &paths::config_dir(), &home),
-        &loaded.config.commands,
-    );
-    // A command naming an agent your config doesn't define runs on the
-    // session's agent (agents never come from a repository).
-    command::settle(&mut all, &loaded.config);
-    all
-}
-
 /// Every command, with the MCP servers' prompts as `/server:prompt`
-/// (a same-named custom command wins).
+/// (see [`command::all_with`]).
 pub(crate) fn all_commands_with(
     cwd: &std::path::Path,
     loaded: &config::Loaded,
     mcp: &codesmith_core::mcp::Mcp,
 ) -> std::collections::BTreeMap<String, command::Command> {
-    let mut all = mcp.commands();
-    all.extend(all_commands(cwd, loaded));
-    all
+    command::all_with(cwd, loaded, mcp)
 }
 
 /// `$CODESMITH_SERVER_TOKEN`, taken out of the environment at startup.

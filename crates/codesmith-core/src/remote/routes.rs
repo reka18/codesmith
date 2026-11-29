@@ -8,18 +8,35 @@
 //! A session a process holds is read from that process (through
 //! [`Owners`]) and the session store; one no process holds is `closed`,
 //! read-only, from the store (S3).
+//!
+//! # Control (Phase B, C1–C10)
+//!
+//! A device with a `control` grant drives a held session through the
+//! process holding it: messages and slash commands, abort, prompt
+//! answers, and the agent, model and effort. A `watch` grant answers 403
+//! `forbidden_scope` on all of them (C8). The device's grants are read
+//! again just before the request goes to the owner, so a revoke or a
+//! narrowed grant that lands meanwhile wins. Every action is audited,
+//! never its content (U1). Nothing outside a turn's own permission checks
+//! is offered (C9): no shell, fork, delete, archive, environment or saved
+//! rules.
 
 use super::http::{Request, Response};
 use super::owners::{Granted, Item, Owners, CLOSED_EPOCH};
 use super::store::{Grant, Scope, ALL_SESSIONS};
+use super::tap::{Answer, Command};
+use crate::permission::Reply as PermissionReply;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-/// What a device may use, as this machine supports it (S16). Watching
-/// is all there is so far: no `session_reply`, `terminal` or `push`.
-pub const FEATURES: &[&str] = &["watch"];
+/// What a device may use, as this machine supports it (S16): watching,
+/// control, and sending messages; no `terminal` or `push` yet.
+pub const FEATURES: &[&str] = &["watch", "control", "session_reply"];
+
+/// The longest `message` a permission's `reject` may carry.
+pub const MAX_REJECT_MESSAGE: usize = 4096;
 
 /// The most sessions `GET /v1/sessions` lists for an all-sessions grant
 /// from the store (the held ones are always listed).
@@ -39,6 +56,14 @@ pub struct Ctx {
     pub owners: Arc<Owners>,
     /// The session store, when there is one.
     pub sessions_db: Option<PathBuf>,
+    /// The device: its id and name.
+    pub device: String,
+    pub device_name: String,
+    /// The device's grants as they are now, read again; `None` once it's
+    /// revoked or gone.
+    pub recheck: Arc<dyn Fn() -> Option<Vec<Grant>> + Send + Sync>,
+    /// Record a device action (no content): `(action, session, detail)`.
+    pub audit: Arc<dyn Fn(&str, Option<&str>, Option<&str>) + Send + Sync>,
 }
 
 pub enum Reply {
@@ -140,17 +165,231 @@ pub async fn route(ctx: Arc<Ctx>, req: &Request) -> Reply {
                 (true, []) => show(ctx, &id, sc).await,
                 (true, ["messages"]) => messages(ctx, &id, req).await,
                 (true, ["events"]) => events(ctx, &id, req).await,
-                // Control (Phase B) isn't offered yet: a watch grant
-                // never may (C8), and with control it's not here yet.
-                (false, _) if sc == Scope::Watch => Reply::Json(Response::error(
-                    403,
-                    "forbidden_scope",
-                    "this device may only watch this session",
-                )),
+                (true, ["config"]) => drive(ctx, &id, sc, Drive::Read(Command::GetConfig)).await,
+                (true, ["commands"]) => drive(ctx, &id, sc, Drive::Read(Command::Commands)).await,
+                // A watch grant never may (C8).
+                (false, _) if sc == Scope::Watch => forbidden(),
+                (false, rest) => match control_request(&req.method, rest, &req.body) {
+                    Ok(Some(d)) => drive(ctx, &id, sc, d).await,
+                    Ok(None) => not_found(),
+                    Err(e) => Reply::Json(e),
+                },
                 _ => not_found(),
             }
         }
         _ => not_found(),
+    }
+}
+
+fn forbidden() -> Reply {
+    Reply::Json(Response::error(
+        403,
+        "forbidden_scope",
+        "this device may only watch this session",
+    ))
+}
+
+/// What a control route asks of the owner.
+enum Drive {
+    /// A read any grant may make (the config, the commands).
+    Read(Command),
+    /// A command only a control grant may give, with its audit action and
+    /// detail.
+    Do(Command, &'static str, Option<String>),
+    /// An answer to prompt `id`.
+    Answer(String, Answer),
+}
+
+fn bad(m: &str) -> Response {
+    Response::error(400, "bad_request", m)
+}
+
+/// The body as a JSON object.
+fn object(body: &[u8]) -> Result<serde_json::Map<String, Value>, Response> {
+    if body.is_empty() {
+        return Ok(Default::default());
+    }
+    match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(o)) => Ok(o),
+        _ => Err(bad("the body must be a JSON object")),
+    }
+}
+
+/// A `client_id` (S26): 1 to 64 of `A-Z a-z 0-9 - _ .`.
+fn valid_client_id(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+/// A control route's request (`rest` after the session id), checked;
+/// `None` for no such route.
+fn control_request(method: &str, rest: &[&str], body: &[u8]) -> Result<Option<Drive>, Response> {
+    let o = || object(body);
+    Ok(Some(match (method, rest) {
+        ("POST", ["messages"]) => {
+            let o = o()?;
+            if o.contains_key("attachments") {
+                return Err(bad("attachments aren't taken from devices yet"));
+            }
+            let text = match o.get("text") {
+                Some(Value::String(t)) if !t.trim().is_empty() => t.clone(),
+                _ => return Err(bad("\"text\" is required, and not blank")),
+            };
+            let client_id = match o.get("client_id") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(c)) if valid_client_id(c) => Some(c.clone()),
+                _ => return Err(bad("client_id is 1 to 64 of A-Z a-z 0-9 - _ .")),
+            };
+            let slash = text.trim_start().starts_with('/');
+            Drive::Do(
+                Command::Message { text, client_id },
+                "prompt_sent",
+                slash.then(|| "command".to_string()),
+            )
+        }
+        ("POST", ["abort"]) => Drive::Do(Command::Abort, "abort", None),
+        ("POST", ["permissions", pid]) => {
+            let o = o()?;
+            let message = match o.get("message") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(m)) if m.len() <= MAX_REJECT_MESSAGE => Some(m.clone()),
+                _ => return Err(bad("message is a string of at most 4 KiB")),
+            };
+            let reply = match o.get("reply").and_then(Value::as_str) {
+                Some("once") => PermissionReply::Once,
+                Some("session") => PermissionReply::Session,
+                Some("reject") => PermissionReply::Reject(message),
+                Some("always") => {
+                    return Err(bad(
+                        "\"always\" saves a rule, and is only given at the terminal; reply once or session",
+                    ))
+                }
+                _ => return Err(bad("reply must be once, session or reject")),
+            };
+            Drive::Answer(pid.to_string(), Answer::Permission(reply))
+        }
+        ("POST", ["questions", qid]) => {
+            let o = o()?;
+            let answers = if o.get("dismiss") == Some(&Value::Bool(true)) {
+                None
+            } else {
+                match o
+                    .get("answers")
+                    .map(|a| serde_json::from_value::<Vec<Vec<String>>>(a.clone()))
+                {
+                    Some(Ok(a)) => Some(a),
+                    _ => {
+                        return Err(bad(
+                            "answers must be a list of lists of strings, or dismiss: true",
+                        ))
+                    }
+                }
+            };
+            Drive::Answer(qid.to_string(), Answer::Question(answers))
+        }
+        ("PUT", ["config"]) => {
+            let o = o()?;
+            let field = |k: &str| -> Result<Option<String>, Response> {
+                match o.get(k) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::String(v)) if !v.trim().is_empty() && v.len() <= 256 => {
+                        Ok(Some(v.trim().to_string()))
+                    }
+                    _ => Err(bad(&format!("{k} must be a string"))),
+                }
+            };
+            let change = crate::selection::Change {
+                agent: field("agent")?,
+                model: field("model")?,
+                effort: field("effort")?,
+            };
+            if change.is_empty() {
+                return Err(bad("give agent, model or effort"));
+            }
+            let detail = [
+                ("agent", &change.agent),
+                ("model", &change.model),
+                ("effort", &change.effort),
+            ]
+            .iter()
+            .filter(|(_, v)| v.is_some())
+            .map(|(k, _)| *k)
+            .collect::<Vec<_>>()
+            .join(",");
+            Drive::Do(Command::Config(change), "config_changed", Some(detail))
+        }
+        _ => return Ok(None),
+    }))
+}
+
+/// Send a control route's request to the owner holding `id`, after
+/// checking the device's grant again (a revoke or a narrowed grant that
+/// landed since the request began wins), and answer as it does.
+async fn drive(ctx: Arc<Ctx>, id: &str, sc: Scope, d: Drive) -> Reply {
+    if ctx.owners.held(id).is_none() {
+        return Reply::Json(Response::error(
+            409,
+            "closed",
+            "no process holds this session; open it on the machine first",
+        ));
+    }
+    let _ = sc;
+    // Checked again now, not as the request found it.
+    let Some(grants) = (ctx.recheck)() else {
+        return not_found();
+    };
+    match scope(&grants, id) {
+        None => return not_found(),
+        Some(Scope::Watch) if !matches!(d, Drive::Read(_)) => return forbidden(),
+        _ => {}
+    }
+    let device = json!({"id": ctx.device, "name": ctx.device_name});
+    let body = match d {
+        Drive::Read(c) => json!({"device": device, "command": c.json()}),
+        Drive::Do(c, action, detail) => {
+            (ctx.audit)(action, Some(id), detail.as_deref());
+            json!({"device": device, "command": c.json()})
+        }
+        Drive::Answer(pid, a) => {
+            let detail = match &a {
+                Answer::Permission(r) => match r {
+                    PermissionReply::Once => "once",
+                    PermissionReply::Session => "session",
+                    PermissionReply::Always => "always",
+                    PermissionReply::Reject(_) => "reject",
+                },
+                Answer::Question(None) => "dismiss",
+                Answer::Question(Some(_)) => "answers",
+            };
+            let action = match a {
+                Answer::Permission(_) => "permission_reply",
+                Answer::Question(_) => "question_reply",
+            };
+            (ctx.audit)(action, Some(id), Some(detail));
+            json!({"device": device, "id": pid, "answer": a.json()})
+        }
+    };
+    match ctx.owners.control(id, body).await {
+        Err(e) => Reply::Json(Response::error(
+            503,
+            "unavailable",
+            &format!("the session's owner didn't answer: {e}"),
+        )),
+        Ok(line) => {
+            let status = line["status"].as_u64().unwrap_or(500) as u16;
+            Reply::Json(match line.get("error").filter(|e| e.is_object()) {
+                Some(e) => Response::error(
+                    status,
+                    e["code"].as_str().unwrap_or("internal"),
+                    e["message"].as_str().unwrap_or(""),
+                ),
+                None => super::http::Response {
+                    status,
+                    body: line["body"].clone(),
+                },
+            })
+        }
     }
 }
 
@@ -344,4 +583,153 @@ async fn events(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
     let (tx, rx) = mpsc::channel(super::owners::QUEUE);
     ctx.owners.subscribe(id, cursor.as_deref(), tx);
     Reply::Stream(rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// A session held by a fake owner, and what that owner was sent.
+    fn held() -> (Arc<Owners>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let owners = Arc::new(Owners::default());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let id = owners.connect("tui", tx);
+        owners.handle(id, &json!({"op": "hold", "session": "ses_a", "info": {}}));
+        (owners, rx)
+    }
+
+    fn ctx(
+        owners: Arc<Owners>,
+        now: Option<Vec<Grant>>,
+        audited: Arc<Mutex<Vec<String>>>,
+    ) -> Arc<Ctx> {
+        Arc::new(Ctx {
+            node_id: "n".into(),
+            machine: "m".into(),
+            version: "v".into(),
+            grants: vec![Grant {
+                session: "ses_a".into(),
+                scope: Scope::Control,
+                granted: 0,
+            }],
+            owners,
+            sessions_db: None,
+            device: "d".into(),
+            device_name: "Phone".into(),
+            recheck: Arc::new(move || now.clone()),
+            audit: Arc::new(move |a, _, _| audited.lock().unwrap().push(a.to_string())),
+        })
+    }
+
+    fn post(path: &str, body: &str) -> Request {
+        Request {
+            method: "POST".into(),
+            path: path.into(),
+            query: String::new(),
+            headers: vec![],
+            body: body.as_bytes().to_vec(),
+        }
+    }
+
+    async fn status(r: Reply) -> (u16, Value) {
+        match r {
+            Reply::Json(r) => (r.status, r.body),
+            Reply::Stream(_) => panic!("a stream"),
+        }
+    }
+
+    // The grant the request began with isn't trusted: it's read again
+    // just before the owner is asked, and a revoke (none left) or a
+    // narrowing to watch that landed meanwhile wins. Nothing reaches the
+    // owner, and nothing is audited as done.
+    #[tokio::test]
+    async fn a_grant_that_changed_since_the_request_began_wins() {
+        for (now, want) in [
+            (None, 404),
+            (Some(vec![]), 404),
+            (
+                Some(vec![Grant {
+                    session: "ses_a".into(),
+                    scope: Scope::Watch,
+                    granted: 0,
+                }]),
+                403,
+            ),
+            (
+                Some(vec![Grant {
+                    session: "ses_other".into(),
+                    scope: Scope::Control,
+                    granted: 0,
+                }]),
+                404,
+            ),
+        ] {
+            let (owners, mut sent) = held();
+            let audited = Arc::new(Mutex::new(vec![]));
+            let c = ctx(owners, now.clone(), audited.clone());
+            for (path, body) in [
+                ("/v1/sessions/ses_a/messages", r#"{"text": "x"}"#),
+                ("/v1/sessions/ses_a/abort", ""),
+                ("/v1/sessions/ses_a/permissions/p", r#"{"reply": "once"}"#),
+            ] {
+                let (s, b) = status(route(c.clone(), &post(path, body)).await).await;
+                assert_eq!(s, want, "{now:?} {path} {b}");
+            }
+            assert!(sent.try_recv().is_err(), "the owner was asked nothing");
+            assert!(audited.lock().unwrap().is_empty());
+        }
+    }
+
+    // Bounded property: no body, however odd, panics a control route or
+    // reaches the owner unchecked; each is answered 4xx or forwarded.
+    #[test]
+    fn control_bodies_never_panic() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(11);
+        let pieces = [
+            "{",
+            "}",
+            "[",
+            "]",
+            "\"text\"",
+            ":",
+            ",",
+            "\"x\"",
+            "null",
+            "true",
+            "1",
+            "\"reply\"",
+            "\"once\"",
+            "\"always\"",
+            "\"answers\"",
+            "[[\"a\"]]",
+            "\"dismiss\"",
+            "\"agent\"",
+            "\"client_id\"",
+            "\"attachments\"",
+            "\u{0}",
+            "é",
+            " ",
+        ];
+        let routes: [(&str, &[&str]); 5] = [
+            ("POST", &["messages"]),
+            ("POST", &["abort"]),
+            ("POST", &["permissions", "p"]),
+            ("POST", &["questions", "q"]),
+            ("PUT", &["config"]),
+        ];
+        for _ in 0..2000 {
+            let n = rng.gen_range(0..12);
+            let body: String = (0..n)
+                .map(|_| pieces[rng.gen_range(0..pieces.len())])
+                .collect();
+            let (m, rest) = routes[rng.gen_range(0..routes.len())];
+            match control_request(m, rest, body.as_bytes()) {
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("a route"),
+                Err(r) => assert_eq!(r.status, 400, "{body}"),
+            }
+        }
+    }
 }
