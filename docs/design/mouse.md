@@ -1,7 +1,8 @@
 # Design: the mouse in the terminal UI
 
-Status: **proposed**, for Ray's approval before any code
-([D22](../../DECISIONLOG.md#d22)). Nothing here is built.
+Status: **decisions made by Ray on 2026-11-29** (below); the design waits
+for his approval before any code ([D22](../../DECISIONLOG.md#d22)).
+Nothing here is built.
 
 ## Why
 
@@ -14,8 +15,7 @@ through the prompt history).
 The 2026-11-20 rule ("the mouse only copies and pastes") was there because
 an app that takes the mouse breaks the terminal's own selection. This
 design answers that by drawing the selection inside CodeSmith and copying
-it itself. Every key stays: the mouse adds a way in, it never becomes the
-only way.
+it itself. Every key stays: the mouse adds a way in.
 
 ## What the code does today
 
@@ -35,16 +35,19 @@ only way.
 ## Turning it on and off
 
 - **`tui.mouse`** (default `true`): `false` never turns on reporting, and
-  everything works as it does today.
-- **`/mouse`** turns reporting off or on for this run, with a toast
-  ("Mouse off: the terminal selects natively. /mouse turns it back on.").
-  It's also a keymap command, `tui.mouse.toggle`, unbound by default.
+  everything works as it does today. The first start with the mouse on
+  shows a toast once: "The mouse is on. Shift-drag selects natively;
+  /mouse or ctrl+x shift+m turns it off." (Remembered in `tui-state.json`.)
+- **`/mouse`** turns reporting off or on for this run, with a toast. It's
+  also the keymap command `tui.mouse.toggle`, on **Ctrl+X Shift+M** by
+  default. Ray asked for Ctrl+X m, but that's the model picker
+  (`model.list`); Shift+M is the nearest free leader key.
 - **The modes:** CodeSmith writes its own sequences, not crossterm's
-  `EnableMouseCapture`, which also asks for every motion (`?1003`) and the
-  old urxvt encoding (`?1015`):
+  `EnableMouseCapture`, which also asks for the old urxvt encoding
+  (`?1015`):
   - `?1000h ?1002h ?1006h`: clicks, drags and the wheel, SGR-encoded (so
     columns past 223 work);
-  - plus `?1003h` (all motion) only while hover is on.
+  - plus `?1003h` (all motion) while hover is on, which is the default.
 - **One place turns the modes on and off** (`term::Modes`), used by every
   path that now toggles bracketed paste: `$EDITOR`, Ctrl+Z, hand-off,
   relaunch, exit, and a panic hook, so a crash doesn't leave the terminal
@@ -60,39 +63,99 @@ A click acts on release, and only when the release lands on the same
 target as the press. A press that moves off its target before release
 becomes a selection (below), so dragging across a group line never toggles
 it. Targets are known by key (a group's key, a tab's session id, a
-dialog's prompt id and option), never by screen row, so output streaming in
-between can't move a click onto something else.
+dialog's prompt id and option, a link's text and place), never by screen
+row, so output streaming in between can't move a click onto something
+else.
 
 | Where | Click does | Keys today |
 |---|---|---|
 | A tool group's line | Opens or closes that group | Ctrl+X ↑, then Enter / ← |
 | `… N more lines (ctrl+o to expand)` under a call | Opens that call's output or diff in full (up to the 400 rows an open call shows) | Ctrl+O (all at once) |
 | A session link in the transcript (`@Fix the build (ses_…)`) | Opens that session in a tab | none: today the id stays in view to resume it |
+| A URL or file path in the transcript | Opens it, under the rules in [Links](#links) | none |
 | A tab in the tab strip | Switches to it | Alt+↑/↓, Ctrl+X 1…0 |
 | The agent or model in the header | Opens the agent or model picker | Ctrl+X a / Ctrl+X m |
 | A row in a picker, the open menu, the panel, the MCP list | Picks it, as Enter does | ↑/↓, Enter |
 | Outside a picker, menu, help or panel | Closes it, as Esc does | Esc |
-| A permission or question dialog's option | Answers with it, under the guard below | y / a / n, numbers, Enter |
+| A permission or question dialog's option, "always" included | Answers with it, under the [guard](#prompts-answered-by-click) | y / a / n, numbers, Enter |
 | Outside a permission or question dialog | Nothing | |
 | The prompt | Places the cursor | |
 | A toast | Dismisses it | |
 
 - Per-call output expansion is new: today only Ctrl+O expands output, for
   every call at once. A click opens one call; Ctrl+O still toggles all.
-- Right-click does nothing. Middle-click: see open question 6.
-- URLs and file paths aren't clickable (open question 5).
+- Right-click and middle-click do nothing. On Linux, Shift+middle-click
+  still pastes the primary selection natively in most terminals.
+
+## Links
+
+URLs and file paths in the transcript are clickable. They are found in the
+text as drawn (after `display_safe`), so what you see is exactly what
+opens: CodeSmith never draws a link whose target differs from its text.
+
+- **What counts:**
+  - **URLs:** `http://` and `https://` only, with a host, parsed with a
+    real URL parser. Trailing punctuation (`.`, `,`, `)` without a
+    matching `(`) isn't part of it. Every other scheme (`javascript:`,
+    `data:`, `file:`, `ftp:`, `mailto:`, custom app schemes) is plain
+    text.
+  - **File paths:** a run of path characters that contains a `/` or names
+    a file in the session's folder, with an optional `:line` or
+    `:line:col` (dropped before opening). Relative paths resolve against
+    the session's folder; `~/` against your home. It must exist when you
+    click, checked then, not when drawn.
+- **What never opens,** because opening it would run a program:
+  - a file with an execute bit;
+  - an application or launcher: `.app`, `.command`, `.tool`, `.terminal`,
+    `.workflow`, `.action`, `.pkg`, `.mpkg`, `.dmg`, `.desktop`,
+    `.AppImage`, `.jar`, `.sh`, `.bat`, `.exe`, and any directory that is
+    a macOS bundle;
+  - anything that resolves (through symlinks) to one of these.
+
+  Clicking one copies its path instead, with a toast: "Not opened: this
+  could run a program. Copied the path."
+- **Hover shows the target** in the status line, before you click:
+  `Open https://example.com/docs`, `Open ~/proj/src/main.rs` (the
+  resolved path), or `Copy …` where a click would copy instead. The link
+  is underlined while hovered.
+- **Opening locally:** `open` on macOS, `xdg-open` on Linux, started
+  directly with the one argument (never through a shell), stdin and output
+  to null, not waited on. URLs start with `http`, and paths are made
+  absolute, so the argument can never be read as an option.
+- **Over SSH** (`SSH_CONNECTION` or `SSH_TTY` set), a click **copies** the
+  link (through OSC 52) and says so: "Copied https://…: CodeSmith runs on
+  another machine, so links don't open from here." Not OSC 8, because:
+  - a file path names a file on the remote machine, so an OSC 8 `file://`
+    link would open the wrong file, or nothing, on yours;
+  - whether a terminal still handles its own Cmd/Ctrl+click on an OSC 8
+    link while the app has the mouse varies by terminal, so the click
+    would sometimes do nothing;
+  - copying works everywhere OSC 52 does, and where it doesn't, the toast
+    shows the link to select natively with Shift-drag.
+- **The guard:** a link opens only when it was at that place on screen
+  for at least 300 ms before the press, and is still there at the
+  release. A link that streamed in under the pointer, or moved there, is
+  not opened by a click already in progress.
+- **Double-clicks:** a link opens once the 500 ms double-click window has
+  passed with no second press. A second press cancels the open and
+  selects the word, so double-clicking a URL selects it without opening
+  it. A drag across a link never opens it.
+- Opening a link has no key yet: select and copy it to use it from the
+  keyboard.
 
 ## Hover
 
-- With hover on, the target under the pointer is tinted (the theme's
-  selection background, or reverse video with `NO_COLOR`), so you can see
-  what a click would do. Hover only shows; it never moves a picker's or
-  the transcript cursor's selection.
+- Hover is on by default. The target under the pointer is tinted (the
+  theme's selection background, or reverse video with `NO_COLOR`), so you
+  can see what a click would do, and a link's target shows in the status
+  line. Hover only shows; it never moves a picker's or the transcript
+  cursor's selection.
 - Motion arrives fast. The event loop already drains its queue before each
   frame, so many moves cost one frame, and a frame is drawn only when the
   hovered target changes.
-- `tui.hover: false` (or open question 2's answer) asks for drags
-  only (`?1002`), not every move.
+- **`tui.hover: false`** turns only hover off: CodeSmith then asks for
+  clicks and drags (`?1002`), not every move, which helps over slow SSH
+  links.
 
 ## The wheel
 
@@ -120,8 +183,9 @@ between can't move a click onto something else.
 
 - Double and triple clicks are presses on the same cell within 500 ms of
   each other.
-- The selection is drawn in the theme's selection colours (reverse video
-  with `NO_COLOR`), as the prompt's keyboard selection is.
+- **Selecting never touches the clipboard.** It only highlights, in the
+  theme's selection colours (reverse video with `NO_COLOR`), as the
+  prompt's keyboard selection is. Copying takes a key (below).
 - **Across scrolling:** dragging onto the transcript's top or bottom row
   scrolls one row every 50 ms while held there, and the selection follows.
   The wheel scrolls during a drag too.
@@ -150,8 +214,7 @@ What you see, minus the UI's own furniture:
 - **Kept:** list bullets and numbers, and table rules (they carry the
   table's shape).
 - **A collapsed group copies its summary line.** Open it first to copy its
-  calls and output. (Open question 3 asks about copying the underlying
-  text instead.)
+  calls and output.
 - **Model text copies as rendered,** not as Markdown source.
 - **Wide characters** (CJK, emoji) are selected whole: an end on a wide
   character's second column snaps to its start.
@@ -161,20 +224,27 @@ What you see, minus the UI's own furniture:
 This needs each laid-out row to say where it came from. `layout_tail`
 returns, beside each `Line`, a small row record: its entry or group, its
 row within it, whether it continues the row above (a soft wrap), which
-columns are furniture, the whole text of a row cut at the edge, and its
-click target if any. Line builders that
-don't say otherwise get "all text, a hard break, no target", so the change
-can land builder by builder. Copying a selection that's partly scrolled
-out lays out only the entries between its ends.
+columns are furniture, the whole text of a row cut at the edge, its links,
+and its click target if any. Line builders that don't say otherwise get
+"all text, a hard break, no target", so the change can land builder by
+builder. Copying a selection that's partly scrolled out lays out only the
+entries between its ends.
 
-### When it copies
+### When it copies: only on a key
 
-- **On release,** as many terminals do: the selection is copied when the
-  drag (or double or triple click) ends, with a toast: "Copied 3 lines".
-- **Ctrl+C** also copies while there's a transcript selection, instead of
-  what it does otherwise, as it already does for a selection in the
-  prompt. Cmd+C goes to the terminal on macOS, which copies its own
-  (empty) native selection, so it can't be the key.
+Ctrl+C decides in this order, first match wins:
+1. **A permission or question dialog has the keys:** Ctrl+C means what it
+   means there today (a question form clears the typed answer first).
+2. **A transcript selection is showing:** Ctrl+C copies it, with a toast
+   ("Copied 3 lines"), and the selection stays.
+3. **The prompt has a selection:** Ctrl+C copies it, as today.
+4. **Otherwise,** as today: it clears the prompt when it has text
+   (`prompt.clear`), and exits when it's empty (`app.exit`).
+
+So Ctrl+C never quits or clears while something is selected; Esc drops
+the selection first. Super+C copies too where the terminal passes it on.
+Cmd+C usually doesn't reach CodeSmith on macOS: the terminal takes it and
+copies its own (empty) native selection.
 
 ### How it copies
 
@@ -195,14 +265,16 @@ out lays out only the entries between its ends.
 - OSC 52 has no reply, so CodeSmith can't know a terminal ignored it. Where
   it's known not to work (below) and no helper is available, the toast
   says so instead of "Copied", and names the native-selection key.
-- Ctrl+C in the prompt and `session.copy.id` move to the same path.
+- Ctrl+C in the prompt, `session.copy.id` and links copied over SSH use
+  the same path.
 
 ## Prompts answered by click
 
 The remote design's rule ([remote.md, "Prompts answered in two
 places"](remote.md#prompts-answered-in-two-places), S10) covers clicks the
-same way as keys. A click answers a permission or question prompt only
-when:
+same way as keys, and applies always, whether or not a phone is paired.
+Every option is clickable, "always allow" included. A click answers a
+permission or question prompt only when:
 1. the press and the release land on the same option of the same prompt
    (by its id);
 2. the press came at least 300 ms after that prompt appeared, was replaced
@@ -212,7 +284,9 @@ when:
 
 Otherwise the click does nothing, not even moving the highlight. The wheel
 and hover never answer. One guard (`PromptGuard`: prompt id, shown-at
-time) serves keys and clicks, with a clock the tests control.
+time) serves keys and clicks, with a clock the tests control, so a key
+typed for one prompt never answers the next either. Links use the same
+clock for their own 300 ms rule.
 
 ## Terminals
 
@@ -233,20 +307,20 @@ table moves to the user docs with what was found.
 | tmux | Only with `set -g mouse on`; otherwise CodeSmith gets no mouse and behaves as today | Through `load-buffer -w` | Shift-drag reaches the outer terminal |
 | GNU screen | Only with `mousetrack on` | Through passthrough, chunked | the outer terminal's key |
 
-- A terminal that sends no mouse events leaves CodeSmith as it is today:
-  nothing is mouse-only.
+- A terminal that sends no mouse events leaves CodeSmith as it is today.
 - `?1006` (SGR) is required; a terminal that only knows the old X10
   encoding gets no clicks past column 223. crossterm parses both.
 
 ## Accessibility
 
-- Everything a click does has a key, and the keys don't change.
+- Everything a click does has a key, and the keys don't change, except
+  opening a link (see [Links](#links)).
 - Hover, selection and the transcript cursor don't rely on colour alone:
   `NO_COLOR` and the light themes use reverse video.
 - Nothing animates for the mouse.
-- `tui.mouse: false` or `/mouse` gives back the terminal's own selection,
-  for anyone whose tools (a screen reader's review cursor, a magnifier's
-  tracking, dictation's clicking) expect it.
+- `tui.mouse: false`, `/mouse` or Ctrl+X Shift+M gives back the
+  terminal's own selection, for anyone whose tools (a screen reader's
+  review cursor, a magnifier's tracking, dictation's clicking) expect it.
 
 ## Elsewhere
 
@@ -255,19 +329,20 @@ table moves to the user docs with what was found.
   the same rules.
 - **Docs that change with phase 1:** `interactive-ui.md` (its "the mouse has
   no effect" paragraph and the tool groups' "no mouse" note),
-  `configuration.md` (`tui.mouse`), `tool-groups.md` ("Keys (no mouse)"),
-  and `troubleshooting.md` (`reset` after CodeSmith was killed with the
-  mouse on).
+  `configuration.md` (`tui.mouse`, `tui.hover`), `tool-groups.md` ("Keys
+  (no mouse)"), and `troubleshooting.md` (`reset` after CodeSmith was
+  killed with the mouse on).
 
 ## Tests
 
 - **Modes:** the e2e UI test (`tests/e2e/tui.rs`, `script(1)` and a
   `vt100` screen) checks the screen's mouse mode and encoding:
-  - on at start, `?1003` only with hover;
-  - off with `tui.mouse: false`, after `/mouse`, while `$EDITOR` runs
-    (an `EDITOR` script that waits for a file), after exit, and after a
-    panic;
-  - off during the pairing dialog.
+  - on at start with `?1003`; `?1002` only with `tui.hover: false`;
+  - off with `tui.mouse: false`, after `/mouse` and Ctrl+X Shift+M, while
+    `$EDITOR` runs (an `EDITOR` script that waits for a file), after exit,
+    and after a panic;
+  - off during the pairing dialog;
+  - the first-start toast shows once, and not again after a restart.
 - **Hit-testing** (unit, ratatui's `TestBackend`): draw a screen, then
   ask what's at each cell:
   - every target in the table, with tabs on and off, vertical tabs, the
@@ -280,18 +355,47 @@ table moves to the user docs with what was found.
     doesn't; a drag from a group line selects without toggling;
   - streaming output between press and release doesn't change the target;
   - a click outside a permission dialog does nothing;
+  - right-click and middle-click do nothing anywhere;
   - a paste containing mouse escape sequences is text, never a click
     (bracketed paste).
 - **The prompt guard** (unit, injected clock):
-  - a click 299 ms after a prompt appears is ignored, 300 ms acts;
+  - a click 299 ms after a prompt appears is ignored, 300 ms acts, for
+    every option including "always";
   - a press before the prompt, released on it, is ignored;
   - the prompt replaced, or moved by a resize, between press and release:
     ignored;
-  - keys and clicks share the guard;
+  - keys and clicks share the guard, with and without a paired phone;
   - a bounded stress loop of random interleavings (prompts appearing and
     being replaced, presses, releases, keys) asserting that no prompt is
     ever answered except by a press made on it at least 300 ms after it
     was shown.
+- **Links** (unit, with a temp folder and injected clock):
+  - URL finding: `http` and `https` found; `javascript:`, `data:`,
+    `file:`, `ftp:`, `mailto:` and custom schemes never are, in any case
+    mix; trailing punctuation and unbalanced brackets cut off; IDN hosts;
+    a URL with no host; one thousands of characters long; control and
+    invisible characters (already stripped by `display_safe`) can't hide
+    a different target;
+  - a bounded property test over random text: every link found is
+    exactly a substring of the drawn row, and its scheme is `http` or
+    `https`;
+  - paths: relative, `~/`, absolute, with `:line:col`; missing at click
+    time (copied, not opened); a symlink to an executable or bundle;
+    an executable file; each refused extension; a directory; a path with
+    spaces, quotes, `$(…)` or a leading `-`;
+  - the guard: a link that appeared 299 ms before the press, moved
+    between press and release, or changed text, doesn't open; 300 ms
+    does;
+  - a double-click on a link selects it and opens nothing; a single click
+    opens after the 500 ms window; a drag across it opens nothing;
+  - hover shows the resolved target, and `Copy …` where a click copies.
+- **Opening** (e2e, temp `PATH` with fake `open` and `xdg-open` that
+  record their arguments):
+  - exactly one argument, passed literally (a path with `;` or `$(…)` runs
+    nothing);
+  - `SSH_CONNECTION` or `SSH_TTY` set: the opener never runs, the OSC 52
+    in the raw output decodes to the link, and the toast says why;
+  - a refused file is copied, never opened.
 - **Selection extraction** (unit, on laid-out rows):
   - soft wraps joined, hard breaks kept, continuation indents and
     trailing spaces dropped;
@@ -306,6 +410,13 @@ table moves to the user docs with what was found.
 - **Selection over time:** anchored while output streams; dropped on
   resize and on a group toggled above; autoscroll at the edges steps
   once per tick of the test clock.
+- **Copying only on a key:**
+  - a drag, double or triple click writes nothing (no OSC 52 in the raw
+    output, no helper run);
+  - Ctrl+C in each case of the order above: a dialog's meaning wins; a
+    transcript selection copies and stays; a prompt selection copies; with
+    nothing selected it clears a prompt with text and exits on an empty
+    one; it never exits or clears while something is selected.
 - **Copying** (e2e, temp `PATH` with fake `pbcopy`, `wl-copy`, `xclip`
   and `tmux` that record their stdin and arguments):
   - local: the helper gets the text, and the OSC 52 in the raw output
@@ -318,60 +429,52 @@ table moves to the user docs with what was found.
   - over the size limit: no OSC 52, the toast says why.
 - **Wheel:** over the transcript, the prompt (short and long), each
   scrolling dialog and picker; never answers a dialog.
-- **Render snapshots:** selection and hover in dark, light and `NO_COLOR`.
+- **Render snapshots:** selection, hover and a hovered link in dark, light
+  and `NO_COLOR`.
 
 ## Phases
 
 Each is one pull request, and the UI works fully at each step.
 
-1. **Reporting and the wheel.** `tui.mouse`, `/mouse`, `term::Modes`
-   on every path and the panic hook, mouse events through the input
-   thread, wheel scrolling everywhere above, and the docs. Checking the
-   terminal table by hand.
+1. **Reporting and the wheel.** `tui.mouse`, `tui.hover`, `/mouse` and
+   Ctrl+X Shift+M, the first-start toast, `term::Modes` on every path and
+   the panic hook, mouse events through the input thread, wheel scrolling
+   everywhere above, and the docs. Checking the terminal table by hand.
 2. **Clicks and hover.** The hit map recorded while drawing, every target
-   in the table except dialog options, per-call output expansion, and
-   hover.
+   in the table except links and dialog options, per-call output
+   expansion, and hover.
 3. **Selection and copy.** Row records from the layout, drag, double and
-   triple click, autoscroll, the prompt's mouse selection, and the copy
-   path (helpers, tmux, screen, size limit, toasts).
-4. **Prompts by click.** The shared prompt guard, for keys and clicks, and
-   clickable permission and question options.
-5. **The diff viewer.** Clicking a file in its tree, wheel in its panes,
+   triple click, autoscroll, the prompt's mouse selection, Ctrl+C's order,
+   and the copy path (helpers, tmux, screen, size limit, toasts).
+4. **Prompts by click.** The shared prompt guard, for keys and clicks,
+   always on, and clickable permission and question options.
+5. **Links.** Finding URLs and paths in row records, the refusals, the
+   opener, copying over SSH, hover targets and the link guard.
+6. **The diff viewer.** Clicking a file in its tree, wheel in its panes,
    selecting and copying code from it.
 
-## Open questions
+## Decisions (2026-11-29)
 
-1. **Default on?** Should `tui.mouse` default to `true`? Recommended:
-   **yes**, since that's what you asked for, with `/mouse` and Shift-drag as
-   the ways out and a one-time toast on first start naming them.
-2. **Hover by default?** It needs every pointer move reported, which some
-   people notice over slow SSH links. Recommended: **on**, with
-   `tui.hover: false` to turn just it off.
-3. **Copy what's shown, or what's underneath?** Recommended: **what's
-   shown** (a collapsed group copies its summary, model text copies as
-   rendered), so the clipboard holds what you selected. A separate,
-   later "copy message as Markdown" command could give the source.
-4. **Copy on release, or only on a key?** Recommended: **on release**, plus
-   Ctrl+C while a selection is showing. A release copy overwrites the
-   clipboard, which some people dislike; `tui.copy_on_release: false` could
-   offer that later if anyone asks.
-5. **Clickable URLs and file paths?** Opening a link the model wrote on a
-   single click is risky, and over SSH it would open on the wrong machine.
-   Recommended: **not in these phases**: double-click selects a URL whole to
-   copy it. Making them OSC 8 hyperlinks (which the terminal opens with
-   Cmd/Ctrl+click) can be its own design.
-6. **Middle-click.** With reporting on, the terminal no longer pastes
-   Linux's primary selection on a middle-click (Shift+middle-click still
-   does). Recommended: **middle-click pastes CodeSmith's own current
-   selection into the prompt**, the way primary selection behaves, and
-   does nothing when there is none.
-7. **Clicking permission options.** A click is as strong as `y` or `a`.
-   Recommended: **every option is clickable, "always" included**, under the
-   300 ms guard, since the keys are one press too. The alternative is to
-   make clicks allow only once and leave "always" to the key.
-8. **The prompt guard for keys without a phone.** S10's 300 ms guard isn't
-   built yet; phase 4 would build it. Recommended: **apply it always**, to
-   keys and clicks, phone paired or not: a key typed for the prompt before
-   should never answer a new one.
-9. **A default key for `tui.mouse.toggle`?** Recommended: **none**:
-   Shift-drag and `/mouse` cover it, and the leader keys are crowded.
+Ray's answers to the open questions:
+
+1. **`tui.mouse` defaults on,** with a one-time toast naming the ways out.
+2. **Hover is on by default;** `tui.hover: false` turns just it off.
+3. **Copy what's shown:** a collapsed group copies its summary, and model
+   text copies as rendered.
+4. **Copy only on a key, never on release.** Selecting never touches the
+   clipboard. Ctrl+C copies while a selection shows and keeps its other
+   meanings otherwise, in the order under [When it
+   copies](#when-it-copies-only-on-a-key).
+5. **URLs and file paths are clickable,** under the rules in
+   [Links](#links): only `http(s)` and existing paths, nothing that runs a
+   program, the target shown on hover, the platform opener locally, a copy
+   over SSH, and the 300 ms rule for links that just appeared.
+6. **Middle-click does nothing.**
+7. **Every permission option is clickable,** "always" included, under the
+   guard.
+8. **The 300 ms prompt guard applies always,** to keys and clicks, phone
+   or not.
+9. **`tui.mouse.toggle` gets a default key.** Ray asked for Ctrl+X m,
+   which is already the model picker (`model.list`), so this design uses
+   the nearest free one, **Ctrl+X Shift+M**, unless he'd rather move the
+   model picker.
