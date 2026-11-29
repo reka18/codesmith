@@ -281,6 +281,9 @@ impl Picker {
     }
 }
 
+/// How long keys are ignored after a prompt appears or is replaced (S10).
+pub const PROMPT_GUARD: std::time::Duration = std::time::Duration::from_millis(300);
+
 pub enum Modal {
     Permission {
         req: Request,
@@ -408,6 +411,11 @@ pub struct Header {
 
 #[derive(Default)]
 pub struct App {
+    /// How long keys are ignored after a prompt appears or is replaced
+    /// (S10): a key meant for one prompt never answers the next.
+    pub prompt_guard: std::time::Duration,
+    /// Keys are ignored until then.
+    guard_until: Option<std::time::Instant>,
     pub entries: Vec<Entry>,
     pub input: Editor,
     pub history: Vec<String>,
@@ -883,7 +891,46 @@ impl App {
     pub fn new() -> Self {
         let mut a = App::default();
         a.set_commands(&[]);
+        // Tests send keys at once; the guard has its own test.
+        a.prompt_guard = if cfg!(test) {
+            std::time::Duration::ZERO
+        } else {
+            PROMPT_GUARD
+        };
         a
+    }
+
+    /// A prompt appeared or was replaced: keys wait out the guard (S10).
+    fn guard(&mut self) {
+        self.guard_until = Some(std::time::Instant::now() + self.prompt_guard);
+    }
+
+    /// A prompt open here was answered elsewhere first (a phone, or
+    /// nobody in time): it goes, and so do held ones nobody waits for.
+    pub fn prompt_closed(&mut self, by: &str) {
+        let gone = |m: &Modal| match m {
+            Modal::Permission { reply: Some(r), .. } => r.is_closed(),
+            Modal::Question {
+                reply: Some(FormReply::Questions(_, r)),
+                ..
+            } => r.is_closed(),
+            Modal::Question {
+                reply: Some(FormReply::Form(r)),
+                ..
+            } => r.is_closed(),
+            _ => false,
+        };
+        self.held.retain(|m| !gone(m));
+        if self.modal.as_ref().is_some_and(gone) {
+            self.modal = None;
+            self.unhold();
+            self.guard();
+            self.notice(if by.is_empty() {
+                "Nobody answered in time: refused.".to_string()
+            } else {
+                format!("📱 Answered on {by}")
+            });
+        }
     }
 
     /// Set the autocomplete commands: the built-ins plus `extra`.
@@ -1461,7 +1508,9 @@ impl App {
                     by,
                     scroll: Default::default(),
                 });
+                self.guard();
             }
+            Ev::PromptClosed { by } => self.prompt_closed(&by),
             Ev::Question(prompts, reply) => {
                 let form = super::form::Form::questions(&prompts);
                 self.ask_form(form, FormReply::Questions(prompts.len(), reply));
@@ -1499,6 +1548,7 @@ impl App {
             | Ev::Background
             | Ev::Login(..)
             | Ev::Tab(..)
+            | Ev::Remote(_)
             | Ev::Bus(_)
             | Ev::BusStatus(_) => {}
         }
@@ -1528,7 +1578,10 @@ impl App {
         };
         match self.modal {
             Some(Modal::Picker(_) | Modal::Help(_) | Modal::DiffHelp(_)) => self.held.push(m),
-            _ => self.modal = Some(m),
+            _ => {
+                self.modal = Some(m);
+                self.guard();
+            }
         }
     }
 
@@ -1542,6 +1595,7 @@ impl App {
     pub fn unhold(&mut self) {
         if self.modal.is_none() && !self.held.is_empty() {
             self.modal = Some(self.held.remove(0));
+            self.guard();
         }
     }
 
@@ -2093,6 +2147,14 @@ impl App {
     }
 
     fn key(&mut self, k: KeyEvent) -> Option<Action> {
+        // Pressed as a prompt appeared or was replaced: meant for what
+        // was there before, so it answers nothing (S10).
+        if self
+            .guard_until
+            .is_some_and(|t| std::time::Instant::now() < t)
+        {
+            return None;
+        }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         // A focused diff viewer keeps its keys even with a permission or
         // question waiting beside it (Enter must not answer it).
@@ -3470,6 +3532,56 @@ mod tests {
             title: "$ rm x".into(),
             access: None,
         }
+    }
+
+    // S10: a key pressed as a prompt appears answers nothing; once the
+    // guard is over it answers that prompt.
+    #[test]
+    fn a_key_pressed_as_a_prompt_appears_answers_nothing() {
+        let mut a = App::new();
+        a.prompt_guard = std::time::Duration::from_secs(30);
+        let (tx, mut rx) = oneshot::channel();
+        a.on_event(Ev::Permission(req(), tx));
+        assert!(a.on_key(key(KeyCode::Char('y'))).is_none());
+        assert!(
+            matches!(a.modal, Some(Modal::Permission { .. })),
+            "still open"
+        );
+        assert!(rx.try_recv().is_err(), "not answered");
+        a.guard_until = None;
+        a.on_key(key(KeyCode::Char('y')));
+        assert_eq!(rx.try_recv().unwrap(), Reply::Once);
+    }
+
+    // A prompt a phone answered first closes, says so, and starts the
+    // guard, so a key meant for it can't answer the next one; one still
+    // waited for stays.
+    #[test]
+    fn a_prompt_answered_elsewhere_closes() {
+        let mut a = App::new();
+        let (tx, rx) = oneshot::channel();
+        a.on_event(Ev::Permission(req(), tx));
+        a.prompt_closed("Phone");
+        assert!(a.modal.is_some(), "its asker still waits: it stays");
+        drop(rx);
+        a.prompt_guard = std::time::Duration::from_secs(30);
+        a.on_event(Ev::PromptClosed { by: "Phone".into() });
+        assert!(a.modal.is_none());
+        assert!(a
+            .entries
+            .iter()
+            .any(|e| matches!(e, Entry::Notice(n) if n.contains("📱 Answered on Phone"))));
+        let (tx2, mut rx2) = oneshot::channel();
+        a.on_event(Ev::Permission(req(), tx2));
+        assert!(a.on_key(key(KeyCode::Char('y'))).is_none());
+        assert!(rx2.try_recv().is_err(), "the next prompt wasn't answered");
+        // A question nobody answered in time goes the same way.
+        let mut b = App::new();
+        let (qtx, qrx) = oneshot::channel();
+        b.on_event(Ev::Question(vec![], qtx));
+        drop(qrx);
+        b.prompt_closed("");
+        assert!(b.modal.is_none());
     }
 
     #[test]
