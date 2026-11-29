@@ -789,6 +789,8 @@ async fn owner_registration_needs_the_token_and_the_uid() {
         .await
         .unwrap();
     assert!(line.contains("authentication failed"), "{line}");
+    // The hub connects in the background; wait for it before counting.
+    assert!(w.hub.sync().await, "the hub connected");
     assert_eq!(
         control::status(&w.dir).await.unwrap().owners,
         1,
