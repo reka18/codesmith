@@ -287,6 +287,36 @@ impl Hub {
         }
     }
 
+    /// Run a device's `command` on `session` with this process's
+    /// [`Controller`], as the hub does for the gateway (tests call it
+    /// directly). 409 `closed` when this process doesn't hold it.
+    pub async fn run_control(
+        &self,
+        session: &str,
+        device: &Device,
+        command: Command,
+    ) -> Result<Value, Refusal> {
+        let Some(h) = &self.0 else {
+            return Err(Refusal::new(409, "closed", "remote access is off here"));
+        };
+        if h.mirror(session).is_none() {
+            return Err(Refusal::new(
+                409,
+                "closed",
+                "no process holds this session; open it on the machine first",
+            ));
+        }
+        let c = h.controller.lock().unwrap().clone();
+        match c {
+            Some(c) => c.control(session, device, command).await,
+            None => Err(Refusal::new(
+                503,
+                "unavailable",
+                "the process holding this session doesn't take control from devices",
+            )),
+        }
+    }
+
     /// Whether some device has control of `session`, as the gateway says.
     pub fn controlled(&self, session: &str) -> bool {
         self.0.as_ref().is_some_and(|h| h.controlled(session))
