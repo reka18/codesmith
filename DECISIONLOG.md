@@ -436,5 +436,19 @@ exist. Changes requirement G6, which waited for "the relay URLs".
 Import another tool's session, from CodeSmith, Claude Code, Codex, OpenCode,
 Pi and others in a set order, as a summary by default. Export a CodeSmith
 session for another tool too.
+- Imported text is untrusted data, never instructions, and is redacted.
+- Reading another tool's store asks as any read outside the project does.
+- Another tool's settings and permissions are never imported.
+
+Answered on 2026-11-29:
+- an import always goes into the current session;
+- a summary is written by the session's model, and its estimated cost is
+  always confirmed first;
+- a phone with a control grant may import and export, through the same
+  permission asks;
+- pattern redaction applies to every export too.
+
+Design (a plan, not yet approved):
+[`docs/design/context-import.md`](docs/design/context-import.md).
 
 - **Why:** moving between tools shouldn't mean losing the conversation.
