@@ -24,7 +24,7 @@ phone or other client. The **gateway** is `codesmith __remoted`.
 | G3 | CodeSmith contains no payment, subscription or licence logic. |
 | G4 | The protocol is public: `docs/remote-protocol.md` describes every route, status, event and signed byte string, and `docs/remote-protocol.schema.json` gives a JSON Schema for every body. |
 | G5 | Every `remote.*` setting is read only from the user's global config. A `remote` key in a project config has no effect and gets a warning. |
-| G6 | `/mobile` doesn't ship in a release until the Skeptic Dog relay URLs exist (G7). Until then it's in development builds only. |
+| G6 | **Changed** 2026-11-29 ([D50](../../DECISIONLOG.md#d50)). `/mobile` may ship in a release once one Skeptic Dog relay exists (G7). `relay-us` is live, and that's enough; other regions, `relay-eu` first, are added to the default list when they exist. |
 | G7 | **Changed** (brief: n0's preset is the default). `remote.relay: "default"` means Skeptic Dog's relays only, never n0's public ones. Development builds may use n0's preset. A relay URL means that one relay; `"none"` means direct addresses only. |
 
 ## I. Identity and the gateway
