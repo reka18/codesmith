@@ -4270,6 +4270,7 @@ mod tests {
             Command::Message {
                 text: "run it".into(),
                 client_id: None,
+                attachments: vec![],
             },
         )
         .await
