@@ -56,6 +56,7 @@ pub mod sandbox;
 pub mod selection;
 pub mod session;
 pub mod shell_select;
+pub mod signatures;
 pub mod skill;
 pub mod skill_mention;
 pub mod skill_remote;

@@ -96,7 +96,7 @@ codesmith run --format json "list the TODOs" | jq .
 | `--tools LIST` | Offer only these built-in tools (`read,grep`; `bash` and `task` are accepted for `shell` and `subagent`). Every other tool is denied, MCP tools, plugin tools and automations included, and no configured rule can allow it again. |
 | `--no-tools` | Offer no tools at all. |
 | `--no-mcp` | Connect no MCP servers. |
-| `--usage-log PATH` | Append a JSON line to `PATH` for each model step (`type: "step"`, with `model`, `input`, `output`, `cache_read`, `cache_write` and `reasoning`; `usd` only when the provider reports a billed cost above 0; `usd_estimated`, CodeSmith's estimate from the token counts and the model's rates, when every count the step has is priced; and on [Bifrost](configuration.md#bifrost) `request_id`, the gateway's id for the request, and `served_model`, the model that ran) and each tool call (`type: "tool"`, its `name`, and `path` for file tools), as the run goes. A run on Bifrost also ends with one `type: "run"` line, `usd_quota`, what the virtual key's budget moved by over the run (see [Bifrost](configuration.md#bifrost) for its caveats). `usd` and `usd_estimated` are never mixed: a computed figure is never written as `usd`. The file is created readable only by you, and a symlink is refused. |
+| `--usage-log PATH` | Append a JSON line to `PATH` for each model step (`type: "step"`, with `model`, `input`, `output`, `cache_read`, `cache_write` and `reasoning`; `usd` only when the provider reports a billed cost above 0; `usd_estimated`, CodeSmith's estimate from the token counts and the model's rates, when every count the step has is priced; and on [Bifrost](configuration.md#bifrost) `request_id`, the gateway's id for the request, and `served_model`, the model that ran) and each tool call (`type: "tool"`, its `name`, and `path` for file tools), as the run goes. A run on Bifrost also ends with one `type: "run"` line, `usd_quota`, what the virtual key's budget moved by over the run (see [Bifrost](configuration.md#bifrost) for its caveats). A [signature warning](#commits-signed-unlike-yours) is a `type: "warning"` line. `usd` and `usd_estimated` are never mixed: a computed figure is never written as `usd`. The file is created readable only by you, and a symlink is refused. |
 
 The message can come on stdin alone (`echo "review this" | codesmith
 run`). `CODESMITH_DB` points a run at another session database, so a
@@ -107,6 +107,57 @@ there.
 Without `--auto`, requests that a rule marks `ask` are asked on the
 terminal. See [answering a request](permissions.md#answering-a-request). The
 `question` tool is not offered without a terminal or with `--auto`.
+
+### Commits signed unlike yours
+
+When a run in a git repository ends, CodeSmith checks the commits it made.
+If any is signed differently from your recent commits in the repository
+(GPG, SSH, X.509 or unsigned), the run warns, so a commit signed with the
+wrong key doesn't go unnoticed:
+
+```text
+warning: commits from this run aren't signed like your recent commits in this repository (GPG): SSH: 3f2a9c1 (at feature/x). Check git's signing setup (gpg.format, user.signingKey, commit.gpgSign) before they're merged.
+```
+
+- **Which commits are the run's:** commits on a branch, remote-tracking
+  branch, tag or worktree `HEAD` at the end that weren't there at the
+  start, committed during the run by git's configured identity in the
+  repository (`git var GIT_COMMITTER_IDENT`, or a `user.email` set in
+  `GIT_CONFIG_COUNT` variables). Commits a fetch or a pull brings in,
+  made by someone else or before the run, don't count; a merge or rebase
+  the run makes does. Linked worktrees, `.worktrees/` included, are
+  covered; a separate repository inside the project, or a submodule,
+  isn't.
+- **Your recent commits:** of the newest 300 commits on those refs as the
+  run starts, the first 20 committed by the same identity. Commits made on
+  github.com (committed by GitHub, signed by GitHub with GPG) never count.
+  A kind more than half of them have, with at least 3, is what's expected.
+  With fewer, or no majority (a new repository, a change of key), there's
+  no warning.
+- **The kind** comes from the commit's `gpgsig` header. Nothing is
+  verified, so a commit signed with an unknown key of the right kind
+  passes.
+- **Bounds:** at most 200 new commits are read, and the warning says when
+  there were more. The check is a few read-only git commands, outside the
+  sandbox, with the repository's hooks and program settings turned off
+  (see [CodeSmith's own git](configuration.md#codesmiths-own-git)), and
+  it gives up after 20 seconds.
+- **Where it shows:** a `warning:` line on stderr in every format; with
+  `--format json` also an event before `done`, and with `--usage-log` a
+  line in the log:
+
+  ```json
+  {"type": "warning", "kind": "signature_mismatch", "message": "...", "baseline": "gpg", "commits": [{"id": "3f2a9c1...", "signature": "ssh"}], "refs": ["refs/heads/feature/x"], "checked": 1, "capped": false}
+  ```
+
+  The log's line also has `session` and `time`. `signature` and
+  `baseline` are `gpg`, `ssh`, `x509`, `unsigned` or `other` (a signature
+  git doesn't make). `refs` are the refs whose new tip is a named commit
+  (`HEAD` for a detached worktree). The warning never fails the run or
+  changes its exit code.
+
+`"signature_warning": false` in your config turns the check off. The
+interactive UI doesn't run it.
 
 ## `codesmith generate`
 

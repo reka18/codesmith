@@ -7,6 +7,18 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **`codesmith run` warns about commits signed unlike yours.** When a run
+  in a git repository ends, CodeSmith reads the commits it made, and if any
+  is signed differently from your recent commits in the repository (GPG,
+  SSH, X.509 or unsigned), it prints a `warning:` line on stderr naming
+  them, adds a `warning` event with `--format json`, and writes a
+  `{"type": "warning", "kind": "signature_mismatch", ...}` line to the
+  `--usage-log`, since a bridge drops stderr. Commits a fetch or pull
+  brings in don't count, nor do GitHub's own merges in what's expected.
+  Nothing is verified and nothing in the repository runs; at most 200 new
+  commits are read. It never fails the run. `"signature_warning": false`
+  turns it off. See [commits signed unlike
+  yours](docs/cli.md#commits-signed-unlike-yours). ([D72](DECISIONLOG.md#d72))
 - **`codesmith context import` summarises by default.** `--mode summary`,
   now the default, has the model write a summary of the conversation
   (compaction's template) with the session's model, or `--model` for one

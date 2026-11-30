@@ -140,6 +140,14 @@ impl UsageLog {
         self.write(v);
     }
 
+    /// A warning's line: its JSON (`type: "warning"` and its `kind`) with
+    /// the session and the time added.
+    pub fn warning(&mut self, mut v: Value) {
+        v["session"] = json!(self.session);
+        v["time"] = json!(chrono::Utc::now().to_rfc3339());
+        self.write(v);
+    }
+
     /// A tool call's line: its name and, for file tools, the path.
     pub fn tool(&mut self, name: &str, input: &Value) {
         let v = tool_line(&self.session, name, input);
@@ -257,6 +265,20 @@ impl Printer {
     /// The usage log, if the run keeps one.
     pub fn usage_log(&mut self) -> Option<&mut UsageLog> {
         self.usage_log.as_mut()
+    }
+
+    /// The signature check's warning (D72): a `warning:` line on stderr
+    /// in every format, a `warning` event with `--format json`, and a line
+    /// in the usage log, since a bridge drops stderr when a run succeeds.
+    pub fn signature_warning(&mut self, m: &codesmith_core::signatures::Mismatch) {
+        self.end_reasoning();
+        eprintln!("\x1b[33mwarning:\x1b[0m {}", safe(&m.message()));
+        if self.json {
+            self.emit(m.json());
+        }
+        if let Some(log) = &mut self.usage_log {
+            log.warning(m.json());
+        }
     }
 
     fn emit(&self, v: Value) {

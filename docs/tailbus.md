@@ -230,6 +230,18 @@ prints a warning on stderr and goes ahead; `"repo_warning": false` in the
 bridge home's `codesmith.json` quiets it. A narrowed run (`--tools` or
 `--no-tools`) never joins your [local bus](bus.md).
 
+A run that commits checks how its commits are signed (see [commits signed
+unlike yours](cli.md#commits-signed-unlike-yours)). When one is signed
+differently from your recent commits in the repository, say with SSH where
+yours are GPG, the run prints a `warning:` line on stderr, which a bridge
+drops when the run succeeds, and writes a `type: "warning"` line with
+`kind: "signature_mismatch"` to the usage log. The answer and the exit
+code don't change. The usage settings above count only `type: "step"`
+lines, so the warning doesn't touch the counts; to see it, look for
+`"kind":"signature_mismatch"` in `{SESSION_DIR}/usage.jsonl`. Git under the
+bridge's `home` reads the bridge's own git config, so its identity is the
+one the check looks for.
+
 #### Signing in, the model and the effort
 
 A run under a bridge sees none of your own sign-ins: only `HOME`, `PATH`,

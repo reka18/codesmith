@@ -124,6 +124,10 @@ pub struct Config {
     /// only, never a project's; the home folder and `/` are asked about
     /// regardless.
     pub repo_warning: Option<bool>,
+    /// `false` stops `codesmith run`'s warning about commits it made that
+    /// are signed unlike your recent commits in the repository (see
+    /// [`crate::signatures`]).
+    pub signature_warning: Option<bool>,
     /// The operating-system sandbox under shell commands (see
     /// [`crate::sandbox`]): on unless `enabled` is `false`.
     pub sandbox: crate::sandbox::Settings,

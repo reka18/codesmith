@@ -39,6 +39,9 @@
 //!   request ids, the usage log's costs and run total, and a gateway that
 //!   serves only Bifrost's integration routes.
 //! - `worktree`: `run -w`.
+//! - `signatures`: `run`'s warning about commits signed unlike the
+//!   repository's recent ones: stderr, the JSON event, the usage log, the
+//!   setting, and the exit code left alone.
 //! - `tui`: the interactive UI in a pseudo-terminal.
 //! - `mouse`: the UI's mouse modes on every path that hands the terminal
 //!   over (exit, `$EDITOR`, Ctrl+Z, a hand-off, a relaunch, a panic), and
@@ -84,6 +87,7 @@ mod run_bridge;
 mod run_cli;
 mod sandbox;
 mod serve;
+mod signatures;
 mod swap;
 mod tui;
 mod worktree;

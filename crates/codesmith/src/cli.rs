@@ -4337,6 +4337,17 @@ async fn run_prompt(cwd: PathBuf, args: RunArgs) -> Result<()> {
             )?;
         }
     }
+    // The refs as the turn starts, for the signature check at its end.
+    let signatures = match loaded.config.signature_warning {
+        Some(false) => None,
+        _ => {
+            let dir = session.cwd.clone();
+            tokio::task::spawn_blocking(move || codesmith_core::signatures::start(&dir))
+                .await
+                .ok()
+                .flatten()
+        }
+    };
     let result = match native {
         Some((name, rest)) => {
             let env = codesmith_core::review::Env::new(
@@ -4363,6 +4374,13 @@ async fn run_prompt(cwd: PathBuf, args: RunArgs) -> Result<()> {
             if let Some(log) = sink.usage_log() {
                 log.run_total("bifrost-quota", &budget, usd);
             }
+        }
+    }
+    // Commits the run made that are signed unlike yours: a warning, never
+    // a failure.
+    if let Some(snapshot) = signatures {
+        if let Ok(Some(m)) = tokio::task::spawn_blocking(move || snapshot.finish()).await {
+            sink.signature_warning(&m);
         }
     }
     // A run that never stored its session leaves no mark behind.

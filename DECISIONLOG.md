@@ -491,6 +491,54 @@ session", never "always". Design: [`docs/design/bus.md`](docs/design/bus.md).
 - **Why:** a bridge's reply should be the answer, not the model's narration
   along the way.
 
+<a id="d72"></a>
+### D72. `codesmith run` warns about commits signed unlike yours (2026-11-30)
+
+When a run in a git repository ends, it compares the signature kind (GPG,
+SSH, X.509 or unsigned) of the commits it made with your recent commits in
+the repository, and warns about each one that differs: a `warning:` line
+on stderr, a `warning` event in `--format json`, and a `type: "warning"`,
+`kind: "signature_mismatch"` line in the `--usage-log`. It never fails the
+run or changes its exit code. `signature_warning: false` turns it off. The
+maintainer decided on 2026-11-30 that it lives in `codesmith run`; the UI
+doesn't run it yet.
+
+- **The run's commits:** the refs and worktree `HEAD`s are recorded at the
+  start; new commits are those reachable at the end from branches,
+  remote-tracking branches, tags and worktree `HEAD`s and not from anything
+  at the start, at most 200 (the warning says when there were more). Of
+  those, only commits dated during the run (less 5 seconds) whose
+  committer is git's configured identity count, so a fetch or pull that
+  brings in someone else's work, or yours from before, doesn't warn. A
+  commit whose committer can't be read counts, so a malformed one can't
+  hide. Not covered: a commit nothing points at by the end, a commit made
+  under another identity or with `GIT_COMMITTER_DATE` set to before the
+  run, and repositories nested in the project or submodules.
+- **What's expected:** of the newest 300 commits on those refs at the
+  start, the first 20 by the same identity, never GitHub's web-flow
+  committer (merges made on github.com are signed by GitHub with GPG). A
+  kind more than half of them have, with at least 3, is the baseline;
+  otherwise there's no warning. Not only `HEAD`'s first-parent history:
+  in a repository merged with squash merges on github.com (as this one is,
+  [D8](#d8)), that history is all GitHub's, and a new branch has nothing
+  of yours on it.
+- **The kind** is read from the `gpgsig` (or `gpgsig-sha256`) header's
+  armour. Nothing is verified: verification runs gpg or ssh, is slow, and
+  fails where the keys aren't reachable, as in a bridge.
+- **Cost and safety:** a handful of read-only git commands from
+  CodeSmith's hardened git (no hooks or repository-named programs, and
+  `--no-replace-objects`), on the host and not in the agent's sandbox,
+  stopped after 20 seconds. Ref names in the warning have control and
+  bidi characters escaped.
+
+Code: [`crates/codesmith-core/src/signatures.rs`](crates/codesmith-core/src/signatures.rs).
+Docs: [`docs/cli.md`](docs/cli.md#commits-signed-unlike-yours).
+
+- **Why:** a headless worker that couldn't sign with GPG, as its brief
+  said, signed two commits with an SSH key instead and pushed them, and
+  nothing flagged it. A bridge drops stderr on success, so the warning is
+  in the usage log too.
+
 ## Remote access (CodeSmith Mobile)
 
 <a id="d30"></a>
