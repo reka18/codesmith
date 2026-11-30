@@ -208,8 +208,14 @@ codesmith context import STORE:SESSION [--mode summary|last|full] [--turns N] [-
 
 `SESSION` is an id, a unique id prefix, or `latest` (the newest for this
 folder); `--file FILE` names a `codesmith session export` file instead.
-`import` makes a new session unless `--session` names one. The only store
-so far is `codesmith`.
+`import` makes a new session unless `--session` names one. The stores so
+far are `codesmith` (this database, or `--file`) and `claude-code` (Claude
+Code's transcripts in `~/.claude/projects`, or under `$CLAUDE_CONFIG_DIR`).
+Reading Claude Code's folder asks first, on the terminal; with no
+terminal, an approval saved with **always** in the UI or an
+`external_directory` allow rule in your config lets it, and otherwise the
+command is refused, naming the rule to add (see
+[Claude Code sessions](sessions.md#claude-code-sessions)).
 
 `--mode summary` is the default (`--turns N` alone means `--mode last`):
 the model writes a summary now, with the session's model or `--model`. Its
