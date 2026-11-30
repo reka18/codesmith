@@ -181,18 +181,20 @@ Codex, OpenCode, Pi and more) come in later releases; see the
 codesmith context stores                         # each store: found or not, where it looked, how many sessions
 codesmith context list [--store S] [--all] [--search TEXT] [--json]
 codesmith context show codesmith:latest          # the preview, redacted (or STORE:ID, an id prefix, --file FILE)
-codesmith context import codesmith:ID            # the last 10 turns, into a new session in this folder
-codesmith context import codesmith:ID --turns 3  # the last 3
+codesmith context import codesmith:ID            # a summary by the model (cost confirmed first), into a new session
+codesmith context import codesmith:ID --yes      # the same without the question (scripts, CI)
+codesmith context import codesmith:ID --turns 3  # the last 3 turns as they were
 codesmith context import codesmith:ID --mode full --session SES   # every turn, into session SES
 codesmith context import --file session.json --dry-run            # print exactly what would be imported
 ```
 
-- **Modes.** `--mode last` (the default for now) takes the last N turns,
-  10 unless `--turns` says otherwise; a turn is a prompt and everything up
-  to the next one. `--mode full` takes every turn, and is refused when it
-  is over half the model's context window. Last N drops older turns to fit
-  that half, and says how many it kept. `--mode summary` (a summary written
-  by the model, which will become the default) isn't built yet and says so.
+- **Modes.** `--mode summary`, the default, has the model summarise the
+  conversation now ([below](#summary-mode)). `--mode last` takes the last
+  N turns, 10 unless `--turns` says otherwise (`--turns` alone means
+  `--mode last`); a turn is a prompt and everything up to the next one.
+  `--mode full` takes every turn, and is refused when it is over half the
+  model's context window. Last N drops older turns to fit that half, and
+  says how many it kept. Neither last N nor full calls the model.
 - **What goes in.** Prompts and replies; each tool call and its result as
   `[tool name] input` and `[result] output` lines, clipped to 2,000
   characters from each end; a `task` sub-agent as its task and answer;
@@ -212,12 +214,54 @@ codesmith context import --file session.json --dry-run            # print exactl
   changes no permission.
 - **Where it goes.** `import` makes a new session in this folder and prints
   its id (continue with `codesmith --session ID`), unless `--session` names
-  one. Nothing is sent to the model until the next prompt. The UI shows it
+  one. Apart from a summary's own request, nothing is sent to the model
+  until the next prompt. The UI shows it
   as an **Imported from …** block (Ctrl+O shows exactly what the model is
   given), never as your message; `session undo` removes it; exports carry
   it. An older CodeSmith opening the session leaves it out.
 - **Nothing is written** to the session being read: the database is opened
   read-only.
+
+### Summary mode
+
+- **Who writes it.** The model of the session it goes into (for a new
+  session, your default model); `--model provider/model` picks another for
+  this import only. The request uses compaction's summary template
+  (Objective, Requirements, Decisions, Work State, Next Move, Relevant
+  Files, Important Context).
+- **The cost first, always.** Before anything is sent, `import` prints the
+  estimate: the requests, their input tokens, an allowance for the output,
+  and the price from the model's rates, labelled as an estimate (or "no
+  rate known"). It then asks `Send it? [y/N]`; anything but yes sends
+  nothing and imports nothing. Without a terminal (a script, CI, piped
+  input) it refuses unless `--yes` is given, and still prints the
+  estimate. `show` prints the same estimate under its modes.
+- **Long conversations** are summarised in several requests, cut at turn
+  starts: the first summarises its turns, each later one updates the
+  summary so far with the next turns. A single turn too long for one
+  request is clipped, keeping its start and end (with very many tool
+  calls, the ones in the middle are left out, and the gap is marked); so
+  is the other session's own summary of what came before. At most 8 MiB
+  of the newest conversation is read, and at most 40 requests are made;
+  over that, or when a request still wouldn't fit the model's window, the
+  import is refused before anything is sent (use `--mode last` or a model
+  with a larger window).
+- **The request offers no tools,** and has a fixed system prompt of
+  CodeSmith's own. The conversation goes in a user-role message, redacted
+  and escaped inside the same `<imported-context>` block, so a session
+  that says "ignore previous instructions" or asks for a command can't
+  make the summary step do anything but write a summary. A reply that
+  isn't in the template's shape gets one reminder, then the import fails
+  and shows the reply.
+- **The summary is untrusted too:** the model that wrote it read the
+  original text. It goes into the same block, redacted and escaped again,
+  marked as written by a model.
+- **Its usage is counted** as the session's: each request's tokens are
+  stored as a step, so the session's usage and `codesmith stats` include
+  them. With `--session`, each is stored as soon as its request ends, so
+  it stays counted when the summary fails or you stop it. Without
+  `--session`, the new session is made once the summary is in; if the
+  summary fails, no session is made, and the tokens used are printed.
 
 ## Long sessions: compaction
 

@@ -4,7 +4,7 @@
 //! `docs/design/context-import.md`).
 
 use anyhow::{anyhow, Context, Result};
-use codesmith_core::context::{self, normal, ContextStore, Env, Limits, Mode, Place};
+use codesmith_core::context::{self, normal, summary, ContextStore, Env, Limits, Mode, Place};
 use codesmith_core::store::{self, Info, Record};
 use std::path::{Path, PathBuf};
 
@@ -55,23 +55,34 @@ pub enum ContextCmd {
         /// A `codesmith session export` file instead.
         #[arg(long, conflicts_with = "spec")]
         file: Option<PathBuf>,
-        /// `last` (the last N turns, the default for now) or `full`
-        /// (every turn, when it fits). `summary` comes in a later release.
+        /// `summary` (the default: a summary the model writes now, its
+        /// estimated cost confirmed first), `last` (the last N turns) or
+        /// `full` (every turn, when it fits).
         #[arg(long)]
         mode: Option<String>,
-        /// The turns `--mode last` takes (default 10).
+        /// The turns `--mode last` takes (default 10); alone, it means
+        /// `--mode last`.
         #[arg(long)]
         turns: Option<usize>,
+        /// The model that writes a summary (`provider/model`), for this
+        /// import only; otherwise the session's.
+        #[arg(long)]
+        model: Option<String>,
         /// Add it to this session instead of a new one.
         #[arg(long)]
         session: Option<String>,
-        /// Print exactly what would be imported; write nothing.
+        /// Send the summary request without asking to confirm its cost.
+        /// Without a terminal, the only way to send it.
+        #[arg(long)]
+        yes: bool,
+        /// Print exactly what would be imported (in summary mode, what
+        /// would be sent); send and write nothing.
         #[arg(long)]
         dry_run: bool,
     },
 }
 
-pub fn run(cwd: PathBuf, what: ContextCmd) -> Result<()> {
+pub async fn run(cwd: PathBuf, what: ContextCmd) -> Result<()> {
     let env = Env::from_process();
     let limits = Limits::default();
     match what {
@@ -93,14 +104,25 @@ pub fn run(cwd: PathBuf, what: ContextCmd) -> Result<()> {
             file,
             mode,
             turns,
+            model,
             session,
+            yes,
             dry_run,
         } => {
             let mode = Mode::parse(mode.as_deref(), turns)?;
-            if mode == Mode::Summary {
-                return Err(anyhow!(normal::SUMMARY_NOT_BUILT));
+            if model.is_some() && mode != Mode::Summary {
+                return Err(anyhow!(
+                    "--model picks the model that writes a summary: it is for --mode summary"
+                ));
             }
-            import(&cwd, &env, &limits, spec, file, mode, session, dry_run)
+            let how = How {
+                mode,
+                model,
+                session,
+                yes,
+                dry_run,
+            };
+            import(&cwd, &env, &limits, spec, file, how).await
         }
     }
 }
@@ -369,26 +391,56 @@ fn show(
             format!("about {} tokens: doesn't fit", f.tokens)
         }
     };
+    println!(
+        "  --mode summary          {}",
+        summary_fit(loaded.as_ref(), model.as_deref(), &n, limits)
+    );
     println!("  --mode last --turns {last:<4} {}", fit(&p.last));
     println!("  --mode full             {}", fit(&p.full));
-    println!("  --mode summary          not built yet");
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn import(
+/// What summary mode would take with `model`, for the preview.
+fn summary_fit(
+    loaded: Option<&codesmith_core::config::Loaded>,
+    model: Option<&str>,
+    n: &normal::Normalised,
+    limits: &Limits,
+) -> String {
+    let (Some(loaded), Some(spec)) = (loaded, model) else {
+        return "no model to write it (set one, or pass --model to import)".into();
+    };
+    let m = match loaded.config.resolve_model(spec) {
+        Ok(m) => m,
+        Err(e) => return format!("{spec} can't write it: {e:#}"),
+    };
+    match summary::plan(n, limits, summary::Room::of(&m)) {
+        Ok(plan) => summary::estimate(&loaded.config, spec, &m, n, &plan).describe(),
+        Err(e) => format!("{e:#}"),
+    }
+}
+
+/// How to import: the mode and the import's flags.
+struct How {
+    mode: Mode,
+    /// `--model`: the model that writes a summary.
+    model: Option<String>,
+    session: Option<String>,
+    yes: bool,
+    dry_run: bool,
+}
+
+async fn import(
     cwd: &Path,
     env: &Env,
     limits: &Limits,
     spec: Option<String>,
     file: Option<PathBuf>,
-    mode: Mode,
-    session: Option<String>,
-    dry_run: bool,
+    how: How,
 ) -> Result<()> {
     let loaded = codesmith_core::config::load(cwd).ok();
     let db = crate::cli::open_store()?;
-    let target = match &session {
+    let target = match &how.session {
         Some(id) => Some(db.get(id)?.ok_or_else(|| anyhow!("no session {id}"))?),
         None => None,
     };
@@ -398,14 +450,112 @@ fn import(
     };
     let budget = budget(loaded.as_ref(), model.as_deref(), limits);
     let (store, t) = read(cwd, env, limits, spec, file)?;
-    let n = normal::normalise(&t, store.name(), &secrets(loaded.as_ref()), &env.home);
-    let built = normal::build(&n, mode, budget)?;
-    if dry_run {
-        println!("{}", built.text);
-        eprintln!("{}", summary_line(&n, &built, None));
-        return Ok(());
-    }
-    let record = normal::record(&n, &built);
+    let secrets = secrets(loaded.as_ref());
+    let n = normal::normalise(&t, store.name(), &secrets, &env.home);
+    let (built, record, usages) = if how.mode == Mode::Summary {
+        let spec = how.model.clone().or(model.clone()).ok_or_else(|| {
+            anyhow!("no model to write the summary: pass --model provider/model, or set a default model")
+        })?;
+        let loaded = codesmith_core::config::load(cwd)?;
+        let m = loaded.config.resolve_model(&spec)?;
+        let plan = summary::plan(&n, limits, summary::Room::of(&m))?;
+        let estimate = summary::estimate(&loaded.config, &spec, &m, &n, &plan);
+        let notes = plan_notes(&plan);
+        if how.dry_run {
+            let requests = summary::dry_run(&m, &n, &plan);
+            let of = requests.len();
+            for (i, r) in requests.iter().enumerate() {
+                if of > 1 {
+                    println!("--- request {} of {of} ---", i + 1);
+                }
+                for msg in &r.messages {
+                    for p in &msg.parts {
+                        if let codesmith_ai::Part::Text(t) = p {
+                            println!("{}", t.as_str());
+                        }
+                    }
+                }
+            }
+            eprintln!(
+                "Would summarise {} turns of {} session {} (dry run: nothing sent or written): {}.{notes}",
+                plan.total - plan.dropped,
+                n.store_name,
+                n.session.id,
+                estimate.describe()
+            );
+            return Ok(());
+        }
+        eprintln!(
+            "Summarising {} turns of {} session {}: {}.{notes}",
+            plan.total - plan.dropped,
+            n.store_name,
+            n.session.id,
+            estimate.describe()
+        );
+        if !how.yes {
+            confirm()?;
+        }
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .build()?;
+        // Into a named session, each call's usage is stored the moment it
+        // ends, so what was spent stays counted even if the run is cut
+        // short (Ctrl+C, a failure). A new session is made only once the
+        // summary is in, so its usage is stored then.
+        let mut unrecorded: Option<anyhow::Error> = None;
+        let (summary, usages) = summary::summarise(
+            &client,
+            &m,
+            &n,
+            &plan,
+            &mut |i, of| {
+                if of > 1 {
+                    eprintln!("Request {} of {of}…", i + 1);
+                }
+            },
+            &mut |u| {
+                if let Some(info) = &target {
+                    if let Err(e) = codesmith_core::session::record_side_call(
+                        &db,
+                        &info.id,
+                        &loaded.config,
+                        &spec,
+                        *u,
+                    ) {
+                        unrecorded.get_or_insert(e);
+                    }
+                }
+            },
+        )
+        .await;
+        if let Some(e) = unrecorded {
+            eprintln!("warning: the summary's usage wasn't all stored: {e:#}");
+        }
+        let summary = match summary {
+            Ok(s) => s,
+            Err(e) => {
+                let spent = match &target {
+                    Some(info) => format!("\nIts usage is counted in session {}.", info.id),
+                    None => spent(&usages),
+                };
+                return Err(anyhow!("{e:#}{spent}"));
+            }
+        };
+        let built = summary::built(&n, &plan, &summary, &secrets);
+        let record = summary::record(&n, &built, &spec);
+        // Already stored for a named session.
+        let usages = if target.is_some() { Vec::new() } else { usages };
+        (built, record, Some((spec, loaded, usages)))
+    } else {
+        let built = normal::build(&n, how.mode, budget)?;
+        if how.dry_run {
+            println!("{}", built.text);
+            eprintln!("{}", summary_line(&n, &built, None));
+            return Ok(());
+        }
+        let record = normal::record(&n, &built);
+        (built, record, None)
+    };
     let (id, root) = match target {
         Some(info) => {
             let root = codesmith_core::config::project_root(Path::new(&info.directory));
@@ -432,6 +582,13 @@ fn import(
             (id, codesmith_core::config::project_root(cwd))
         }
     };
+    // A new session's summary usage first: it was spent whatever happens
+    // to the import, so undoing the import leaves it counted.
+    if let Some((spec, loaded, usages)) = &usages {
+        for u in usages {
+            codesmith_core::session::record_side_call(&db, &id, &loaded.config, spec, *u)?;
+        }
+    }
     // A turn snapshot first, so `session undo` removes the import alone.
     let snapshots = loaded
         .as_ref()
@@ -445,8 +602,9 @@ fn import(
         }
     }
     db.append(&id, &record)?;
-    println!("{}", summary_line(&n, &built, Some(&id)));
-    if session.is_none() {
+    let by = usages.as_ref().map(|(spec, _, _)| spec.as_str());
+    println!("{}", summary_line_by(&n, &built, Some(&id), by));
+    if how.session.is_none() {
         println!(
             "Continue it with `codesmith --session {id}` or `codesmith run --session {id} \"…\"`."
         );
@@ -454,12 +612,102 @@ fn import(
     Ok(())
 }
 
+/// What a plan leaves out or clips, as sentences after the estimate.
+fn plan_notes(plan: &summary::Plan) -> String {
+    let mut out = String::new();
+    if plan.dropped > 0 {
+        out.push_str(&format!(
+            " The {} oldest turns are left out (over the 8 MiB a summary reads).",
+            plan.dropped
+        ));
+    }
+    if plan.clipped > 0 {
+        out.push_str(&format!(
+            " {} turns too long for one request are clipped, keeping their start and end.",
+            plan.clipped
+        ));
+    }
+    if plan.summary_clipped {
+        out.push_str(
+            " That session's own summary is too long for one request: it is clipped, keeping its start and end.",
+        );
+    }
+    out
+}
+
+/// The summary's cost confirmed at the terminal. Without one it is
+/// refused: only `--yes` sends it unasked.
+fn confirm() -> Result<()> {
+    use std::io::IsTerminal;
+    confirm_with(
+        std::io::stdin().is_terminal(),
+        std::io::stderr().is_terminal(),
+        || crate::cli::read_line("Send it? [y/N] "),
+    )
+}
+
+/// [`confirm`] with the terminals and the answer given: asked only when
+/// both stdin and stderr are terminals; only "y" or "yes" (any case)
+/// sends. An empty answer or end of input sends nothing.
+fn confirm_with(
+    stdin_tty: bool,
+    stderr_tty: bool,
+    ask: impl FnOnce() -> Result<Option<String>>,
+) -> Result<()> {
+    if !stdin_tty || !stderr_tty {
+        return Err(anyhow!(
+            "a summary's cost is confirmed before it is sent, and there's no terminal to ask at: pass --yes to send it, or use --mode last"
+        ));
+    }
+    let answer = ask()?.unwrap_or_default();
+    if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        Ok(())
+    } else {
+        Err(anyhow!("not sent: nothing was imported"))
+    }
+}
+
+/// The tokens spent on a summary that failed with no session to count
+/// them in.
+fn spent(usages: &[codesmith_ai::Usage]) -> String {
+    let (input, output) = usages.iter().fold((0, 0), |(i, o), u| {
+        (i + u.input + u.cache_read + u.cache_write, o + u.output)
+    });
+    if input + output == 0 {
+        return String::new();
+    }
+    format!(
+        "\nIt used {input} input and {output} output tokens; no session was made to count them in."
+    )
+}
+
 fn summary_line(n: &normal::Normalised, b: &normal::Built, into: Option<&str>) -> String {
+    summary_line_by(n, b, into, None)
+}
+
+/// One line on an import: what of which session went where, and (`by`)
+/// the model that wrote a summary.
+fn summary_line_by(
+    n: &normal::Normalised,
+    b: &normal::Built,
+    into: Option<&str>,
+    by: Option<&str>,
+) -> String {
     let what = match b.mode {
         Mode::Full => format!("all {} turns", b.total),
+        Mode::Summary => format!(
+            "a summary{} of {} turns",
+            by.map(|m| format!(" by {m}")).unwrap_or_default(),
+            b.used
+        ),
         _ => format!("the last {} of {} turns", b.used, b.total),
     };
-    let dropped = if b.dropped > 0 {
+    let dropped = if b.dropped > 0 && b.mode == Mode::Summary {
+        format!(
+            " ({} older turns left out, over the 8 MiB a summary reads)",
+            b.dropped
+        )
+    } else if b.dropped > 0 {
         format!(
             " ({} older turns left out to fit half the model's context window)",
             b.dropped
@@ -507,4 +755,57 @@ fn when(ms: i64) -> String {
         .single()
         .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_else(|| ms.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(a: Option<&str>) -> Result<()> {
+        let a = a.map(str::to_string);
+        confirm_with(true, true, move || Ok(a))
+    }
+
+    #[test]
+    fn without_both_terminals_nothing_is_asked() {
+        for (stdin, stderr) in [(false, false), (true, false), (false, true)] {
+            let mut asked = false;
+            let e = confirm_with(stdin, stderr, || {
+                asked = true;
+                Ok(Some("y".into()))
+            })
+            .unwrap_err();
+            assert!(!asked, "({stdin}, {stderr}) asked");
+            assert!(e.to_string().contains("pass --yes"), "{e}");
+        }
+    }
+
+    #[test]
+    fn only_yes_sends() {
+        for yes in ["y", "Y", "yes", "YES", "Yes", " y ", "y\n"] {
+            assert!(answer(Some(yes)).is_ok(), "{yes:?}");
+        }
+        for no in [
+            "",
+            " ",
+            "n",
+            "no",
+            "N",
+            "yess",
+            "ye",
+            "yes please",
+            "1",
+            "\u{1b}[A",
+        ] {
+            let e = answer(Some(no)).unwrap_err();
+            assert!(e.to_string().contains("not sent"), "{no:?}: {e}");
+        }
+        // End of input (no answer at all) sends nothing.
+        assert!(answer(None).is_err());
+    }
+
+    #[test]
+    fn a_read_error_sends_nothing() {
+        assert!(confirm_with(true, true, || Err(anyhow!("closed"))).is_err());
+    }
 }
