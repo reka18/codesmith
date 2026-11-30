@@ -1487,8 +1487,8 @@ impl Runner {
                 }
             }
             Pick::DiffSource | Pick::DiffBase => self.app.diff_picked(kind, &id),
-            Pick::ContextStore => self.context_store_picked(&id)?,
-            Pick::ContextSession => self.context_session_picked(&id)?,
+            Pick::ContextStore if self.idle_or_say() => self.context_store_picked(&id)?,
+            Pick::ContextSession if self.idle_or_say() => self.context_session_picked(&id)?,
             Pick::ContextMode if self.idle_or_say() => self.context_mode_picked(&id)?,
             // The app runs what the palette chose.
             Pick::Command
@@ -1498,6 +1498,8 @@ impl Runner {
             | Pick::Model
             | Pick::Provider
             | Pick::Effort
+            | Pick::ContextStore
+            | Pick::ContextSession
             | Pick::ContextMode => {}
         }
         Ok(())
