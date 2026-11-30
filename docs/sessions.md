@@ -169,24 +169,46 @@ records still hold their media inline.
 
 ## Importing context
 
-`codesmith context` brings another session's conversation into a
-CodeSmith session as background, so you can carry on with any provider and
-model. It reads CodeSmith's own sessions for now: this database (or
-`$CODESMITH_DB`), and `codesmith session export` files, which is how a
-session from another machine comes in. Other tools' sessions (Claude Code,
-Codex, OpenCode, Pi and more) come in later releases; see the
+`/context-import` in the UI, and `codesmith context` on the command line,
+bring another session's conversation into a CodeSmith session as
+background, so you can carry on with any provider and model. They read:
+
+- **CodeSmith** (`codesmith`): this database (or `$CODESMITH_DB`), and
+  `codesmith session export` files, which is how a session from another
+  machine comes in;
+- **Claude Code** (`claude-code`): the transcripts Claude Code keeps in
+  `~/.claude/projects/` (or under `$CLAUDE_CONFIG_DIR`). See
+  [below](#claude-code-sessions).
+
+Codex, OpenCode, Pi and more come in later releases; see the
 [design](design/context-import.md).
 
 ```sh
 codesmith context stores                         # each store: found or not, where it looked, how many sessions
 codesmith context list [--store S] [--all] [--search TEXT] [--json]
-codesmith context show codesmith:latest          # the preview, redacted (or STORE:ID, an id prefix, --file FILE)
-codesmith context import codesmith:ID            # a summary by the model (cost confirmed first), into a new session
+codesmith context show claude-code:latest        # the preview, redacted (or STORE:ID, an id prefix, --file FILE)
+codesmith context import claude-code:latest      # a summary by the model (cost confirmed first), into a new session
 codesmith context import codesmith:ID --yes      # the same without the question (scripts, CI)
 codesmith context import codesmith:ID --turns 3  # the last 3 turns as they were
 codesmith context import codesmith:ID --mode full --session SES   # every turn, into session SES
 codesmith context import --file session.json --dry-run            # print exactly what would be imported
 ```
+
+In the UI, `/context-import` asks which store, then which session (this
+folder's first, newest first; type to search titles and folders), shows
+the preview (folder, age, turns, size, the first prompt and last reply,
+how many secrets were redacted) and offers the modes that fit, summary
+first. A summary then shows its estimated cost and asks "Send the summary
+request?": **Don't send** is selected, so Enter alone sends nothing; move
+to **Send it** to send it. While it runs it holds the session, as
+`/compact` does, and Esc stops it: nothing is imported, and the requests
+already answered stay counted. When no summary can be planned (no model,
+or a request that can't fit), summary isn't offered, the preview says
+why, and last N is selected; `--mode summary` then fails, saying the
+same. The import goes into the current session, whether or not it has
+messages. `/context-import STORE:SESSION [--mode summary|last|full]
+[--turns N]` does it in one go (`claude-code:latest` is this folder's
+newest Claude Code session).
 
 - **Modes.** `--mode summary`, the default, has the model summarise the
   conversation now ([below](#summary-mode)). `--mode last` takes the last
@@ -220,7 +242,50 @@ codesmith context import --file session.json --dry-run            # print exactl
   given), never as your message; `session undo` removes it; exports carry
   it. An older CodeSmith opening the session leaves it out.
 - **Nothing is written** to the session being read: the database is opened
-  read-only.
+  read-only, and another tool's files are only ever read.
+
+### Claude Code sessions
+
+- **Reading them asks first.** Claude Code's folder is outside the
+  project, so reading it is an `external_directory` read, asked before
+  anything in it is opened: "Read Claude Code's saved sessions in
+  ~/.claude/projects". In the UI that's the usual permission dialog, and
+  **always** saves it for this project. On the command line it asks on the
+  terminal. With no terminal (a script), it's allowed by an approval saved
+  with **always** for this project, or by a rule in the `permissions`
+  array of your config; otherwise it's refused, naming the rule to add:
+  `{"action": "external_directory", "resource": "/Users/you/.claude/projects/*", "effect": "allow"}`.
+  A config that doesn't load stops the command rather than being skipped.
+  A transcript a `read` rule asks about isn't opened to list it: it's
+  listed by its id and time only, marked "not opened", and reading it (by
+  its id, as `latest`, or picked in the UI) asks first. One a `read` rule
+  denies isn't listed at all. `codesmith context stores` doesn't count
+  sessions it would have to ask for, and counts the unopened ones apart.
+- **Which sessions.** Matched to this folder by the folder each session
+  recorded; an unopened one (above) by Claude Code's folder for it, named
+  after the project's path. Listing reads only the
+  newest 500 transcripts, at most 64 KiB from each end. The title is the
+  one you gave it, else Claude Code's own, else its latest summary line,
+  else the first prompt, clipped to 200 characters. Titles and folders are
+  shown redacted (the credentials CodeSmith holds too), without control or
+  invisible characters.
+- **What's read.** The conversation as `claude --resume` rebuilds it, from
+  the newest message back; a rewound branch is left out. A compacted
+  session is read from Claude Code's own summary on. Prompts, replies,
+  tool calls with their results, and a `Task` sub-agent as its task and
+  answer go in; images are named, not sent. Thinking, sub-agents' own
+  lines, Claude Code's injected text (slash commands and their output,
+  caveats, API error notices), attachments, system lines and its
+  settings, permissions, hooks and memory files never do.
+- **Read defensively.** The line format is Claude Code's own and changes
+  between releases. A line that isn't JSON, of a kind not known, or cut
+  off (Claude Code still writing) is skipped and counted, never fatal;
+  `show` says how many. A transcript over 512 MiB is refused, and so is
+  one with more than 500,000 lines that can be in the conversation's chain
+  (any line with an id: messages, and system and progress lines too),
+  saying so. A line over 16 MiB (a pasted image) is skipped and counted,
+  a title or folder on it too. Links out of the folder and paths a line
+  names are never followed.
 
 ### Summary mode
 

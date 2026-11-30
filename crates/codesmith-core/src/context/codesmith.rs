@@ -66,6 +66,12 @@ impl ContextStore for CodeSmith {
             read_export(&session.path, limits)
         }
     }
+
+    /// CodeSmith's own data: no ask (an export file you name is yours to
+    /// read).
+    fn asks(&self) -> bool {
+        false
+    }
 }
 
 /// Whether `path` is an SQLite database (by its header), not an export.
@@ -117,6 +123,7 @@ fn list_db(path: &Path, limits: &Limits) -> Result<Vec<SessionRef>> {
             updated: r.get(4)?,
             bytes: r.get::<_, i64>(5)?.max(0) as u64,
             parent: None,
+            unopened: false,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -239,6 +246,7 @@ pub fn parse_export(
         updated: info.updated,
         bytes: bytes.len() as u64,
         parent: info.parent_id,
+        unopened: false,
     };
     Ok((s, entries, skipped))
 }
