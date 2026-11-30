@@ -362,36 +362,129 @@ pub fn cache_dirs() -> Vec<PathBuf> {
     out
 }
 
-/// Rustup's folder, where its toolchains live: `RUSTUP_HOME`, else
-/// `~/.rustup`, canonical. It is never among the write folders (see
+/// Rustup's folder, where its toolchains live: `RUSTUP_HOME` from the
+/// command's environment (`env` when the session sets one, else
+/// CodeSmith's own; a relative one is taken from `cwd`, as rustup does),
+/// else `~/.rustup`; canonical. It is never among the write folders (see
 /// [`cache_dirs`]); `None` without a home folder.
-pub fn rustup_home() -> Option<PathBuf> {
-    let dir = std::env::var_os("RUSTUP_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| dirs::home_dir().map(|h| h.join(".rustup")))?;
+pub fn rustup_home(
+    env: Option<&std::collections::BTreeMap<String, String>>,
+    cwd: &Path,
+) -> Option<PathBuf> {
+    let set = match env {
+        Some(e) => e.get("RUSTUP_HOME").map(std::ffi::OsString::from),
+        None => std::env::var_os("RUSTUP_HOME"),
+    }
+    .filter(|v| !v.is_empty())
+    // An absolute one replaces `cwd`.
+    .map(|v| cwd.join(v));
+    let dir = set.or_else(|| dirs::home_dir().map(|h| h.join(".rustup")))?;
     Some(canonical(&dir))
 }
 
-/// What to do about a write the sandbox refused when the command isn't run
-/// again with the folder added (nobody could be asked, the answer was no,
-/// a rule refuses it, or a second folder was refused after a rerun): add
-/// `folder` to `sandbox.write`. A write under `rustup` (rustup's folder,
-/// see [`rustup_home`]) names that folder instead, and says to run rustup
-/// yourself first: it is kept out of the write folders on purpose.
-pub fn write_advice(path: &Path, folder: &Path, rustup: Option<&Path>) -> String {
-    match rustup.filter(|r| path.starts_with(r)) {
-        Some(r) => format!(
-            "Commands can't change rustup's toolchains in {} on purpose, since a toolchain runs outside the sandbox later: run that rustup step yourself (for example `rustup toolchain install`), or add {} to \"sandbox\": {{\"write\": [...]}} in your config.",
+/// Whether `folder` is too broad to make writable: `/`, or `home` (the
+/// home folder, canonical) or above it. Such a folder is never offered,
+/// and never suggested for `sandbox.write`.
+pub fn too_broad(folder: &Path, home: Option<&Path>) -> bool {
+    folder.parent().is_none() || home.is_some_and(|h| h.starts_with(folder))
+}
+
+/// Whether adding `folder` to the write folders would let commands write
+/// only to what it holds now: something in `protected` is under it, and
+/// a sandbox that can only allow (Landlock, on Linux) grants such a folder
+/// as its entries (see [`cover`]), so nothing new can be made directly in
+/// it.
+pub fn splits(folder: &Path, protected: &[String]) -> bool {
+    reaches_any(protected, &folder.display().to_string())
+}
+
+/// What [`write_advice`] goes by besides the refused path and its folder.
+#[derive(Clone, Debug, Default)]
+pub struct AdviceFacts {
+    /// The home folder, canonical: it and anything above it are never
+    /// suggested (see [`too_broad`]).
+    pub home: Option<PathBuf>,
+    /// Rustup's folder (see [`rustup_home`]).
+    pub rustup: Option<PathBuf>,
+    /// Adding the folder would let commands write only to what it holds
+    /// now (see [`splits`]); only ever true on Linux.
+    pub split: bool,
+}
+
+impl AdviceFacts {
+    /// The facts for a write refused in `folder` under `policy`, for a
+    /// command run in `cwd` with the session's environment `env`.
+    pub fn for_refusal(
+        folder: &Path,
+        policy: &Policy,
+        env: Option<&std::collections::BTreeMap<String, String>>,
+        cwd: &Path,
+    ) -> Self {
+        AdviceFacts {
+            home: dirs::home_dir().map(|h| canonical(&h)),
+            rustup: rustup_home(env, cwd),
+            split: cfg!(target_os = "linux") && splits(folder, &policy.protected),
+        }
+    }
+}
+
+/// What to do about a write to `path` the sandbox refused, when the command
+/// isn't run again with `folder` (the nearest folder that exists) added:
+/// nobody could be asked, the answer was no, or a second folder was refused
+/// after a rerun. (A rule or policy refusing the folder gets no advice: see
+/// the `shell` tool.)
+///
+/// - A write under rustup's folder (see [`rustup_home`]) names that folder
+///   and says to run rustup yourself: it is kept out of the write folders
+///   on purpose.
+/// - A folder too broad to make writable (see [`too_broad`]) isn't
+///   suggested: a narrower one is asked for.
+/// - Where adding the folder would let commands write only to what it holds
+///   now ([`AdviceFacts::split`]), the new folder the command was making is
+///   named, to make and add instead.
+/// - Otherwise: add `folder` to `sandbox.write`.
+pub fn write_advice(path: &Path, folder: &Path, facts: &AdviceFacts) -> String {
+    const WRITE: &str = "\"sandbox\": {\"write\": [...]}";
+    let home = facts.home.as_deref();
+    if let Some(r) = facts
+        .rustup
+        .as_deref()
+        .filter(|r| path.starts_with(r) && !too_broad(r, home))
+    {
+        return format!(
+            "Commands can't change rustup's toolchains in {} on purpose, since a toolchain runs outside the sandbox later: run that rustup step yourself (for example `rustup toolchain install`), or add {} to {WRITE} in your config.",
             r.display(),
             r.display()
-        ),
-        None => format!(
-            "To let commands write to {} from the start, add it to \"sandbox\": {{\"write\": [...]}} in your config.",
-            folder.display()
-        ),
+        );
     }
+    if too_broad(folder, home) {
+        return format!(
+            "CodeSmith doesn't offer {} for writing; add a narrower folder to {WRITE} in your config if commands need it.",
+            folder.display()
+        );
+    }
+    if facts.split {
+        let first = path
+            .strip_prefix(folder)
+            .ok()
+            .and_then(|rest| rest.components().next())
+            .map(|c| folder.join(c));
+        return match first.filter(|f| !f.exists()) {
+            Some(new) => format!(
+                "{} holds files the sandbox protects, so on Linux adding it to {WRITE} would let commands write only to what it holds now: create {} yourself, then add that to {WRITE} in your config.",
+                folder.display(),
+                new.display()
+            ),
+            None => format!(
+                "To let commands write to what {} holds now, add it to {WRITE} in your config; it holds files the sandbox protects, so on Linux new entries directly in it stay refused.",
+                folder.display()
+            ),
+        };
+    }
+    format!(
+        "To let commands write to {} from the start, add it to {WRITE} in your config.",
+        folder.display()
+    )
 }
 
 /// What the protected list is made from besides the rules: CodeSmith's own

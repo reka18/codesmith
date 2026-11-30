@@ -274,8 +274,10 @@ whole shell back.
 
 Commands still run in the [sandbox](sandbox.md). When it refuses a write
 outside the project, nobody can allow the folder, so the command isn't run
-again: its output tells the model which folder to add to `sandbox.write`.
-Add the folders a run's builds need there (see
+again. While the unattended deny on `external_directory` stands, the output
+says that rule refuses the folder; once `automation.permissions` allow
+`external_directory`, it tells the model which folder to add to
+`sandbox.write`. Add the folders a run's builds need there (see
 [when the sandbox refuses a write](sandbox.md#when-the-sandbox-refuses-a-write)).
 
 Unattended runs can't manage automations: the `automation` tool and event

@@ -2129,7 +2129,8 @@ Shift-drag while CodeSmith has the mouse (see
 ### Session tabs: `tui.tabs`
 
 The [session tabs](interactive-ui.md#session-tabs). The keys are those of
-OpenCode's `tabs` settings, so its config is read as is:
+OpenCode's `tabs` settings, so a `tabs` block written for OpenCode works as
+is in `codesmith.json`:
 
 ```jsonc
 { "tui": { "tabs": { "mode": "on", "scope": "global", "layout": "vertical", "indicators": "numbers" } } }

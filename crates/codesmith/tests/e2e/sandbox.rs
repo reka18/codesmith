@@ -212,6 +212,88 @@ async fn a_write_to_rustups_folder_says_to_run_rustup_yourself() {
     );
 }
 
+/// Rustup's folder not made yet (before rustup's first install): the
+/// write is refused at `~/.rustup` itself, in the home folder, which is
+/// never offered. The advice is still rustup's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_making_rustups_folder_says_to_run_rustup_yourself() {
+    if !supported() {
+        return;
+    }
+    let e = Env::new();
+    let rustup = e.home.join(".rustup");
+    e.write(
+        "w.sh",
+        "mkdir -p \"$HOME/.rustup/tmp\" && echo x > \"$HOME/.rustup/tmp/f\"\n",
+    );
+    let m = Model::start(running("sh w.sh")).await;
+    e.config(&m.url, allow_all());
+    e.run(&["run", "write it"]).await.ok();
+    assert!(!rustup.exists());
+    let r = shell_result(&m);
+    assert!(r.contains("rustup's toolchains"), "{r}");
+    assert!(r.contains("run that rustup step yourself"), "{r}");
+    assert!(!r.contains("add a narrower folder"), "{r}");
+}
+
+/// Run the model's `sh w.sh` with `RUSTUP_HOME` set to `value` in
+/// CodeSmith's environment, and return what the shell call returned.
+async fn with_rustup_home(e: &Env, value: &str) -> String {
+    let m = Model::start(running("sh w.sh")).await;
+    e.config(&m.url, allow_all());
+    let child = e
+        .command(&["run", "write it"])
+        .env("RUSTUP_HOME", value)
+        .spawn()
+        .unwrap();
+    crate::harness::finish(child).await.ok();
+    shell_result(&m)
+}
+
+/// `RUSTUP_HOME` names rustup's folder: through a symlink it is matched
+/// by its real path (the one a refusal names); a relative one is taken
+/// from the command's folder, as rustup does; an empty one means
+/// `~/.rustup`.
+#[tokio::test(flavor = "multi_thread")]
+async fn rustup_home_is_read_through_symlinks_relative_and_empty() {
+    if !supported() {
+        return;
+    }
+    let e = Env::new();
+    e.write("w.sh", "echo x > \"$RUSTUP_HOME/tmp/f\"\n");
+    // Through a symlink.
+    let real = e.root.join("real-rustup");
+    std::fs::create_dir_all(real.join("tmp")).unwrap();
+    let link = e.root.join("link-rustup");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let r = with_rustup_home(&e, &link.display().to_string()).await;
+    assert!(!real.join("tmp/f").exists(), "{r}");
+    assert!(r.contains("rustup's toolchains"), "{r}");
+    assert!(
+        r.contains(&format!("add {} to \"sandbox\"", real.display())),
+        "{r}"
+    );
+    // Relative: from the command's folder (the project).
+    let rel = e.root.join("rel-rustup");
+    std::fs::create_dir_all(rel.join("tmp")).unwrap();
+    let r = with_rustup_home(&e, "../rel-rustup").await;
+    assert!(!rel.join("tmp/f").exists(), "{r}");
+    assert!(
+        r.contains(&format!("add {} to \"sandbox\"", rel.display())),
+        "{r}"
+    );
+    // Empty: `~/.rustup`.
+    let home_rustup = e.home.join(".rustup");
+    std::fs::create_dir_all(home_rustup.join("tmp")).unwrap();
+    e.write("w.sh", "echo x > \"$HOME/.rustup/tmp/f\"\n");
+    let r = with_rustup_home(&e, "").await;
+    assert!(!home_rustup.join("tmp/f").exists(), "{r}");
+    assert!(
+        r.contains(&format!("add {} to \"sandbox\"", home_rustup.display())),
+        "{r}"
+    );
+}
+
 /// `--auto` approves the folder for that run: the command runs again
 /// with it, and the folder isn't saved.
 #[tokio::test(flavor = "multi_thread")]
