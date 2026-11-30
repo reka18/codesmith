@@ -1,7 +1,7 @@
 #![cfg(unix)]
 //! The release signing scripts, run against stand-ins: `scripts/sign-release.sh`
-//! (minisign, on Skeptic-Mac), `scripts/sign-macos.sh` (Developer ID and
-//! notarization, on skeptic-macmini), the preflight of
+//! (minisign, on the minisign Mac), `scripts/sign-macos.sh` (Developer ID and
+//! notarization, on the mini), the preflight of
 //! `scripts/release.sh --draft-upload` and of `scripts/ship-release.sh`, and
 //! `scripts/update-apt.sh` (the apt repository's packages).
 //!
