@@ -170,6 +170,12 @@ pub(super) async fn stream(
 /// Follow a session as the apps do: take its snapshot, then subscribe from
 /// the snapshot's cursor, so events sent while the stream is being set up
 /// are replayed, not missed (as a slow machine otherwise can).
+///
+/// The stream's 200 doesn't mean the hub has attached it: the subscribe is
+/// queued to the hub, and events numbered before the hub takes it come in
+/// the replay, where a running turn's deltas are merged (S19). Nothing is
+/// lost, but a test that counts events or reads their seqs also waits for
+/// the attach with `w.hub.sync()` before it pushes.
 pub(super) async fn subscribe(c: &iroh::endpoint::Connection, session: &str) -> Events {
     let snap = get(c, &format!("/v1/sessions/{session}")).await.body;
     let cursor = format!(

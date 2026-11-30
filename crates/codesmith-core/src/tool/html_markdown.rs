@@ -672,8 +672,29 @@ struct Frame {
     details: Option<usize>,
 }
 
+/// How much Markdown one conversion makes: `content` bytes of the page's
+/// text and code, and `output` bytes in all.
+#[derive(Clone, Copy, Debug)]
+struct Budget {
+    content: usize,
+    output: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Budget {
+        Budget {
+            content: CONTENT_BYTES,
+            output: MAX_MARKDOWN_BYTES,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Converter {
+    budget: Budget,
+    /// The rounds code blocks took to fit the budget, for tests to bound.
+    #[cfg(test)]
+    fit_rounds: usize,
     output: Vec<Chunk>,
     stack: Vec<Frame>,
     pending_space: bool,
@@ -709,9 +730,9 @@ struct Converter {
 impl Converter {
     fn append_limited(&mut self, value: &str, content: bool) -> bool {
         let limit = if content {
-            CONTENT_BYTES
+            self.budget.content
         } else {
-            MAX_MARKDOWN_BYTES
+            self.budget.output
         };
         if value.is_empty() || self.output_bytes >= limit {
             return false;
@@ -925,9 +946,16 @@ impl Converter {
             let fence = "`".repeat((backticks + 1).max(1));
             self.flush_space();
             self.prefix_quote();
-            let available = CONTENT_BYTES.saturating_sub(self.output_bytes + fence.len() * 2);
+            let available = self
+                .budget
+                .content
+                .saturating_sub(self.output_bytes + fence.len() * 2);
             let mut payload = slice_bytes(&text, available).to_string();
             while !payload.is_empty() {
+                #[cfg(test)]
+                {
+                    self.fit_rounds += 1;
+                }
                 let edge = payload.starts_with([' ', '`']) || payload.ends_with([' ', '`']);
                 let only_spaces = payload.chars().all(|c| c == ' ');
                 let padding = if edge && !only_spaces { " " } else { "" };
@@ -959,6 +987,10 @@ impl Converter {
         };
         let mut payload = text;
         loop {
+            #[cfg(test)]
+            {
+                self.fit_rounds += 1;
+            }
             let candidate = format!(
                 "{prefix}{payload}{}{fence}",
                 if payload.ends_with('\n') { "" } else { "\n" }
@@ -972,7 +1004,7 @@ impl Converter {
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            if self.output_bytes + value.len() <= CONTENT_BYTES {
+            if self.output_bytes + value.len() <= self.budget.content {
                 self.append_raw(&value);
                 self.block();
                 return;
@@ -980,7 +1012,7 @@ impl Converter {
             if payload.is_empty() {
                 return;
             }
-            let excess = value.len() - CONTENT_BYTES.saturating_sub(self.output_bytes);
+            let excess = value.len() - self.budget.content.saturating_sub(self.output_bytes);
             payload = slice_bytes(&payload, payload.len().saturating_sub(excess)).to_string();
         }
     }
@@ -1065,7 +1097,7 @@ impl Converter {
             }
         }
         flush(&mut pending, &mut normalized);
-        slice_bytes(normalized.trim(), MAX_MARKDOWN_BYTES).to_string()
+        slice_bytes(normalized.trim(), self.budget.output).to_string()
     }
 }
 
@@ -1263,7 +1295,10 @@ impl Handler for Converter {
                 Self::destination(attr(attrs, "src").unwrap_or("")),
                 Self::title(attr(attrs, "title"))
             );
-            let available = CONTENT_BYTES.saturating_sub(self.output_bytes + 2 + close.len());
+            let available = self
+                .budget
+                .content
+                .saturating_sub(self.output_bytes + 2 + close.len());
             let value = format!("![{}{close}", slice_bytes(&alt, available));
             self.inline(&value, true, false);
             return;
@@ -2274,9 +2309,56 @@ mod tests {
         assert_eq!(md(html), "Closed\n\nOpen\n\nvisible");
     }
 
+    /// `html` converted under a budget of `content` bytes (with the
+    /// output's 64 KiB of room past it, as in production): the Markdown,
+    /// and the rounds its code blocks took to fit. On its own thread, so
+    /// a conversion that never ends fails here instead of stalling the
+    /// run; the deadline is only for that, never a measure of speed.
+    fn within(html: &str, content: usize) -> (String, usize) {
+        let html = html.to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut c = Converter {
+                budget: Budget {
+                    content,
+                    output: content + 64 * 1024,
+                },
+                ..Default::default()
+            };
+            parse(&html, &mut c);
+            let rounds = c.fit_rounds;
+            let _ = tx.send((c.finish(), rounds));
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(got) => got,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                std::panic::resume_unwind(worker.join().unwrap_err())
+            }
+            Err(e) => panic!("the conversion never finished: {e}"),
+        }
+    }
+
+    /// A paragraph of `count` bytes, then `code` (quoted or not).
+    fn prose_then(count: usize, code: &str, quoted: bool) -> String {
+        format!(
+            "<p>{}</p>{}",
+            "x".repeat(count),
+            if quoted {
+                format!("<blockquote>{code}</blockquote>")
+            } else {
+                code.to_string()
+            }
+        )
+    }
+
+    /// Each case is checked against a small budget, so it costs no time:
+    /// what's kept depends on the bytes left, not on the budget's size.
+    /// The fit takes a few rounds whatever the payload (see
+    /// [`code_bigger_than_the_budget_fits_in_a_few_rounds`]), and one case
+    /// runs at the production budget, end to end.
     #[test]
     fn oc_html_markdown_budget_finishes_bounded_code_conversion() {
-        let budget = MAX_MARKDOWN_BYTES - 64 * 1024;
+        let budget = 4096;
         for (name, count, payload, suffix, quoted) in [
             ("exhausted budget", budget, "x", "", false),
             (
@@ -2330,30 +2412,63 @@ mod tests {
                 true,
             ),
         ] {
-            let code = format!("<pre>{payload}</pre>");
-            let html = format!(
-                "<p>{}</p>{}",
-                "x".repeat(count),
-                if quoted {
-                    format!("<blockquote>{code}</blockquote>")
-                } else {
-                    code
-                }
-            );
-            assert!(html.len() <= MAX_MARKDOWN_BYTES);
-            let start = std::time::Instant::now();
-            let out = md(&html);
-            assert!(
-                start.elapsed() < std::time::Duration::from_secs(3),
-                "{name}"
-            );
-            assert!(out.len() <= MAX_MARKDOWN_BYTES);
+            let html = prose_then(count, &format!("<pre>{payload}</pre>"), quoted);
+            let (out, rounds) = within(&html, budget);
             assert_eq!(
                 out,
                 format!("{}{suffix}", "x".repeat(count.min(budget - 2))),
                 "{name}"
             );
+            assert!(rounds <= 3, "{name}: {rounds} rounds");
         }
+        let budget = MAX_MARKDOWN_BYTES - 64 * 1024;
+        let html = prose_then(budget - 23, "<pre>x</pre>", true);
+        assert!(html.len() <= MAX_MARKDOWN_BYTES);
+        let out = md(&html);
+        assert!(out.len() <= MAX_MARKDOWN_BYTES);
+        assert_eq!(
+            out,
+            format!("{}\n\n> ```\n> x\n> ```", "x".repeat(budget - 23))
+        );
+    }
+
+    /// Code bigger than the budget is cut to fit in at most three rounds,
+    /// however it's made: lines, multibyte text, runs of fences' marks,
+    /// edge spaces, inline or a block, quoted deep, after any amount of
+    /// prose. A fit that trims a byte a round would take thousands here.
+    #[test]
+    fn code_bigger_than_the_budget_fits_in_a_few_rounds() {
+        let budget = 4096;
+        let mut cases = 0;
+        for unit in ["x", "x\n", "\n", "😀é", "`", "~", " x ", "a`b~"] {
+            let payload = unit.repeat(2 * budget / unit.len() + 1);
+            for tag in ["pre", "code"] {
+                for depth in [0, 1, 8] {
+                    for prose in [0, budget / 2, budget - 30, budget - 2] {
+                        let code = (0..depth).fold(format!("<{tag}>{payload}</{tag}>"), |c, _| {
+                            format!("<blockquote>{c}</blockquote>")
+                        });
+                        let html = format!("<p>{}</p>{code}", "y".repeat(prose));
+                        let (out, rounds) = within(&html, budget);
+                        let case = format!("{unit:?} in <{tag}>, quoted {depth}, after {prose}");
+                        assert!(rounds <= 3, "{case}: {rounds} rounds");
+                        assert!(out.len() <= budget + 64 * 1024, "{case}: {}", out.len());
+                        // Cut to fit, not dropped: alone, the code fills
+                        // the budget. Not held to this: inline code of
+                        // fence marks only, whose fence alone is bigger
+                        // than the budget, and a quoted block of many
+                        // lines, which today is cut by more than it needs
+                        // (its lines' quote marks are counted as payload).
+                        let lines = tag == "pre" && depth > 0 && unit.contains('\n');
+                        if prose == 0 && !(tag == "code" && unit == "`") && !lines {
+                            assert!(out.len() >= budget - 32, "{case}: {}", out.len());
+                        }
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 8 * 2 * 3 * 4);
     }
 
     #[test]

@@ -19,6 +19,8 @@
 use super::http::{Request, Response};
 use codesmith_ai::{Media, Message, Part, Source};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 /// How much of an image is read to find its dimensions.
 pub const HEAD: usize = 64 * 1024;
@@ -31,7 +33,84 @@ pub const AT_ONCE: usize = 4;
 /// reset.
 pub const SEND_TIME: std::time::Duration = std::time::Duration::from_secs(120);
 
-static SENDING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(AT_ONCE);
+/// A gateway's [`AT_ONCE`] places to send media from. A fetch takes one
+/// before it reads the item and keeps it until the last byte is written,
+/// or the device stops reading; more fetches wait their turn, in order.
+/// Each gateway has its own.
+#[derive(Clone, Debug)]
+pub struct Places {
+    free: Arc<tokio::sync::Semaphore>,
+    /// Places taken now, waiting for one, and the most taken at once,
+    /// counted apart from the semaphore so tests can check its bound.
+    taken: Arc<AtomicUsize>,
+    waiting: Arc<AtomicUsize>,
+    peak: Arc<AtomicUsize>,
+}
+
+/// One of a gateway's [`Places`], given back when dropped.
+pub struct Place {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    taken: Arc<AtomicUsize>,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.taken.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Default for Places {
+    fn default() -> Places {
+        Places {
+            free: Arc::new(tokio::sync::Semaphore::new(AT_ONCE)),
+            taken: Default::default(),
+            waiting: Default::default(),
+            peak: Default::default(),
+        }
+    }
+}
+
+impl Places {
+    /// Wait for a place to send from.
+    pub async fn take(&self) -> Option<Place> {
+        // Counted down however the wait ends, a dropped request's too.
+        struct Waiting<'a>(&'a AtomicUsize);
+        impl Drop for Waiting<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        self.waiting.fetch_add(1, Ordering::Relaxed);
+        let waiting = Waiting(&self.waiting);
+        let permit = self.free.clone().acquire_owned().await;
+        drop(waiting);
+        let permit = permit.ok()?;
+        let now = self.taken.fetch_add(1, Ordering::Relaxed) + 1;
+        self.peak.fetch_max(now, Ordering::Relaxed);
+        Some(Place {
+            _permit: permit,
+            taken: self.taken.clone(),
+        })
+    }
+
+    /// The places fetches hold now.
+    #[cfg(test)]
+    pub fn taken(&self) -> usize {
+        self.taken.load(Ordering::Relaxed)
+    }
+
+    /// The fetches waiting for a place now.
+    #[cfg(test)]
+    pub fn waiting(&self) -> usize {
+        self.waiting.load(Ordering::Relaxed)
+    }
+
+    /// The most places taken at once so far.
+    #[cfg(test)]
+    pub fn peak(&self) -> usize {
+        self.peak.load(Ordering::Relaxed)
+    }
+}
 
 /// Whether the request asks for light loading: `?media=meta`. Without
 /// `media` nothing changes; another value is 400.
@@ -298,24 +377,15 @@ pub fn content_type(mime: &str) -> String {
 }
 
 /// A fetched item on its way: the bytes, held under one of the
-/// [`AT_ONCE`] places until they're sent.
+/// gateway's [`Places`] until they're sent.
 pub struct Sending {
     pub content_type: String,
     pub bytes: Vec<u8>,
-    _place: tokio::sync::SemaphorePermit<'static>,
-}
-
-/// Wait for a place to send from.
-pub async fn place() -> Option<tokio::sync::SemaphorePermit<'static>> {
-    SENDING.acquire().await.ok()
+    _place: Place,
 }
 
 impl Sending {
-    pub fn new(
-        content_type: String,
-        bytes: Vec<u8>,
-        place: tokio::sync::SemaphorePermit<'static>,
-    ) -> Sending {
+    pub fn new(content_type: String, bytes: Vec<u8>, place: Place) -> Sending {
         Sending {
             content_type,
             bytes,
@@ -336,6 +406,53 @@ impl Sending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A gateway's places: [`AT_ONCE`] taken, the next waits and gets one
+    /// when one is given back; a wait that's dropped isn't counted; each
+    /// gateway's places are its own.
+    #[tokio::test]
+    async fn places_bound_the_sends_and_come_back() {
+        use std::future::Future;
+        let places = Places::default();
+        let mut held: Vec<Place> = vec![];
+        for _ in 0..AT_ONCE {
+            held.push(places.take().await.unwrap());
+        }
+        assert_eq!(
+            (places.taken(), places.waiting(), places.peak()),
+            (AT_ONCE, 0, AT_ONCE)
+        );
+        // Another gateway's aren't taken.
+        let other = Places::default();
+        let one = other.take().await.unwrap();
+        assert_eq!((other.taken(), places.taken()), (1, AT_ONCE));
+        drop(one);
+        assert_eq!(other.taken(), 0);
+        // The next waits; a dropped wait stops counting.
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        {
+            let mut next = std::pin::pin!(places.take());
+            assert!(next.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(places.waiting(), 1);
+        }
+        assert_eq!(places.waiting(), 0);
+        // One given back: the next waiting gets it.
+        let mut next = std::pin::pin!(places.take());
+        assert!(next.as_mut().poll(&mut cx).is_pending());
+        drop(held.pop());
+        assert_eq!(places.taken(), AT_ONCE - 1);
+        let std::task::Poll::Ready(Some(got)) = next.as_mut().poll(&mut cx) else {
+            panic!("a place was free");
+        };
+        assert_eq!(
+            (places.taken(), places.waiting(), places.peak()),
+            (AT_ONCE, 0, AT_ONCE)
+        );
+        drop(got);
+        held.clear();
+        assert_eq!((places.taken(), places.peak()), (0, AT_ONCE));
+    }
 
     #[test]
     fn references_have_one_spelling() {
