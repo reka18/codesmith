@@ -120,37 +120,145 @@ fn the_environments_home_has_its_keys_protected() {
     );
     assert!(p.writes(&h.join("trustdb.gpg")));
     assert!(p.sockets.contains(&h.join("S.gpg-agent")));
+    assert_eq!(p.gpg_homes, vec![h.clone()]);
+    // With a home on the command line too, GPG's failures are put on
+    // that one; the environment's keeps its protection and files.
+    let (_d2, line) = fake_home();
+    let homes = [line.clone()];
+    let p = policy(&inputs(None, &[], Some(&env), &homes, &s)).unwrap();
+    assert_eq!(p.gpg_homes, vec![line.clone()]);
+    assert!(p.refuses_read(&h.join("private-keys-v1.d/K.key")));
+    assert!(p.refuses_read(&line.join("private-keys-v1.d/K.key")));
+    assert!(p.writes(&h.join("trustdb.gpg")) && p.writes(&line.join("trustdb.gpg")));
 }
 
-/// A home inside a folder the command may write anyway (a new one in
-/// the project, a test's in `$TMPDIR`) needs no keyring and adds no write
-/// entry, but its private keys are still protected.
+/// Regression: a home inside a folder the command may write anyway (a
+/// new one in the project, a test's in `$TMPDIR`), on the command line or
+/// in the environment, is the command's own, as before: nothing is added
+/// for it. Protecting its private keys there protected nothing (a command
+/// can move the folder they're in) and broke GPG: the agent a command
+/// started there couldn't read the keys and went on running that way, for
+/// `gpg` outside CodeSmith too. On Linux, a protected path in the project
+/// also cost the project its single write rule, so a command couldn't
+/// make files at its root.
 #[test]
-fn a_home_inside_the_project_is_protected_and_adds_no_write() {
+fn a_home_inside_a_write_folder_is_the_commands_own() {
     let proj = tempfile::tempdir().unwrap();
     let root = proj.path().canonicalize().unwrap();
+    std::fs::write(root.join("Cargo.toml"), "").unwrap();
     let h = root.join("testhome");
+    std::fs::create_dir_all(h.join("private-keys-v1.d")).unwrap();
+    std::fs::write(h.join("pubring.kbx"), "").unwrap();
+    let s = Settings::default();
+    let without = policy(&inputs(Some(&root), &[], None, &[], &s)).unwrap();
+    let tmp_home = without.tmpdir.join("gh");
+    let in_proj = env_with(&[("GNUPGHOME", &shown(&h))]);
+    let in_tmp = env_with(&[("GNUPGHOME", &shown(&tmp_home))]);
+    let homes = [h.clone()];
+    let relative = [root.join("x/../testhome")];
+    for (label, inp) in [
+        ("inline", inputs(Some(&root), &[], None, &homes, &s)),
+        (
+            "inline, relative",
+            inputs(Some(&root), &[], None, &relative, &s),
+        ),
+        (
+            "environment",
+            inputs(Some(&root), &[], Some(&in_proj), &[], &s),
+        ),
+        (
+            "temp folder",
+            inputs(Some(&root), &[], Some(&in_tmp), &[], &s),
+        ),
+    ] {
+        assert_eq!(check_gpg_homes(&inp).unwrap(), Ok(()), "{label}");
+        let p = policy(&inp).unwrap();
+        for w in &p.write {
+            assert!(without.write.contains(w), "{label}: {w:?} added");
+        }
+        assert_eq!(p.protected, without.protected, "{label}");
+        if label.starts_with("inline") {
+            // A GPG failure isn't put on `~/.gnupg` either.
+            assert!(p.gpg_homes.is_empty(), "{label}: {:?}", p.gpg_homes);
+        }
+        for g in [&h, &tmp_home] {
+            assert!(!p.gpg_homes.contains(g), "{label}: {:?}", p.gpg_homes);
+            assert!(
+                !p.refuses_read(&g.join("private-keys-v1.d/K.key")),
+                "{label}"
+            );
+            assert!(p.writes(&g.join("private-keys-v1.d/K.key")), "{label}");
+            assert!(p.writes(&g.join("gpg-agent.conf")), "{label}");
+        }
+        // Linux's write rules: the project stays one, whole.
+        let covered: Vec<PathBuf> = p
+            .write
+            .iter()
+            .flat_map(|w| cover(w, &p.protected, &[]))
+            .collect();
+        assert!(covered.contains(&root), "{label}: {covered:?}");
+        assert!(!covered.contains(&root.join("Cargo.toml")), "{label}");
+    }
+}
+
+/// A home whose private keys (or revocation certificates) are a symlink
+/// to a folder elsewhere: the folder it points to is protected too, as
+/// for `~/.gnupg`. Before, only the link's own path was.
+#[test]
+fn a_homes_linked_key_folder_is_protected_where_it_points() {
+    let (_d, h) = fake_home();
+    let base = h.parent().unwrap().to_path_buf();
+    for name in ["private-keys-v1.d", "openpgp-revocs.d"] {
+        let real = base.join(format!("real-{name}"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, h.join(name)).unwrap();
+    }
     let s = Settings::default();
     let homes = [h.clone()];
-    let without = policy(&inputs(Some(&root), &[], None, &[], &s)).unwrap();
-    let with = policy(&inputs(Some(&root), &[], None, &homes, &s)).unwrap();
-    assert_eq!(
-        check_gpg_homes(&inputs(Some(&root), &[], None, &homes, &s)).unwrap(),
-        Ok(())
-    );
-    let env_files = |p: &Policy| {
-        p.write
-            .iter()
-            .filter(|w| !w.starts_with(&root))
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(env_files(&with), env_files(&without));
-    assert!(with.refuses_read(&h.join("private-keys-v1.d/K.key")));
-    assert!(
-        with.writes(&h.join("pubring.kbx")),
-        "the project stays writable"
-    );
+    let env = env_with(&[("GNUPGHOME", &shown(&h))]);
+    for (label, inp) in [
+        ("inline", inputs(None, &[], None, &homes, &s)),
+        ("environment", inputs(None, &[], Some(&env), &[], &s)),
+    ] {
+        let p = policy(&inp).unwrap();
+        for name in ["private-keys-v1.d", "openpgp-revocs.d"] {
+            let real = base.join(format!("real-{name}"));
+            assert!(p.refuses_read(&h.join(name).join("K")), "{label} {name}");
+            assert!(
+                p.refuses_read(&real.join("K")),
+                "{label} {name}: {:?}",
+                p.protected
+            );
+            assert!(!p.writes(&real.join("K")), "{label} {name}");
+        }
+    }
+}
+
+/// `Policy.gpg_homes` defaults when a policy from an older build (a shell
+/// daemon still running) leaves it out.
+#[test]
+fn a_policy_without_gpg_homes_still_parses() {
+    let (_d, h) = fake_home();
+    let s = Settings::default();
+    let homes = [h.clone()];
+    let p = policy(&inputs(None, &[], None, &homes, &s)).unwrap();
+    let mut v = serde_json::to_value(&p).unwrap();
+    v.as_object_mut().unwrap().remove("gpg_homes").unwrap();
+    let old: Policy = serde_json::from_value(v).unwrap();
+    assert!(old.gpg_homes.is_empty());
+    assert_eq!(old.write, p.write);
+    assert_eq!(old.protected, p.protected);
+}
+
+/// `codesmith debug sandbox` lists the GPG homes.
+#[test]
+fn describe_lists_the_gpg_homes() {
+    let (_d, h) = fake_home();
+    let s = Settings::default();
+    let homes = [h.clone()];
+    let p = policy(&inputs(None, &[], None, &homes, &s)).unwrap();
+    let d = describe(&p);
+    assert!(d.contains(&format!("GPG homes:\n  {}\n", shown(&h))), "{d}");
 }
 
 /// Hostile homes: each is refused with a message saying why and what to
@@ -271,7 +379,7 @@ fn gpgs_failure_to_start_its_agent_is_never_a_folder_to_offer() {
     );
     let agent = Some(Refusal::Gpg(GpgFailure {
         home: h.clone(),
-        lock: false,
+        kind: GpgKind::Agent,
     }));
     assert_eq!(refused_write(&mac, cwd, &p), agent);
     // Linux: Landlock says "Permission denied"; the socket's folder.
@@ -284,7 +392,7 @@ fn gpgs_failure_to_start_its_agent_is_never_a_folder_to_offer() {
     );
     let locked = Some(Refusal::Gpg(GpgFailure {
         home: h.clone(),
-        lock: true,
+        kind: GpgKind::Lock,
     }));
     assert_eq!(refused_write(&lock, cwd, &p), locked);
     let note = gpg_lock_note(&h);
@@ -318,13 +426,200 @@ fn gpgs_failure_to_start_its_agent_is_never_a_folder_to_offer() {
     assert!(note.contains("Don't sign another way instead"), "{note}");
 }
 
+/// Regression: GPG failing in a home the policy doesn't know (a
+/// `GNUPGHOME` only the run knows, a relative one after a `cd`) isn't put
+/// on the policy's home: the refusal is the folder GPG was refused in, as
+/// for any other folder. Before, the note named the environment's home
+/// (`~/.gnupg`), whose agent has nothing to do with it.
+#[test]
+fn a_failure_in_a_home_the_policy_doesnt_know_isnt_put_on_another() {
+    let (_d, h) = fake_home();
+    let env = env_with(&[("GNUPGHOME", &shown(&h))]);
+    let s = Settings::default();
+    let p = policy(&inputs(None, &[], Some(&env), &[], &s)).unwrap();
+    assert_eq!(p.gpg_homes, vec![h.clone()]);
+    let other = tempfile::tempdir().unwrap();
+    let o = other.path().canonicalize().unwrap().join("h");
+    std::fs::create_dir(&o).unwrap();
+    let os = shown(&o);
+    let cwd = Path::new("/");
+    for out in [
+        format!(
+            "gpg: failed to create temporary file '{os}/.#lk0x0000000104c6f780.host.40857': Operation not permitted\n\
+             gpg: can't connect to the gpg-agent: Operation not permitted\n\
+             gpg: keydb_search failed: No agent running\n"
+        ),
+        format!(
+            "gpg: error binding socket to '{os}/S.gpg-agent': Permission denied\n\
+             gpg: signing failed: No agent running\n"
+        ),
+    ] {
+        match refused_write(&out, cwd, &p) {
+            Some(Refusal::Write { folder, .. }) => assert_eq!(folder, o, "{out}"),
+            r => panic!("{out}: {r:?}"),
+        }
+    }
+}
+
+/// Regression: a refused write in a GPG home that isn't GPG starting its
+/// agent (editing `gpg-agent.conf` or `gpg.conf`, importing into a
+/// keyring) says the GPG folder isn't writable from the sandbox. Before,
+/// it said GPG couldn't reach its agent.
+#[test]
+fn a_plain_write_in_a_gpg_home_is_explained_as_one() {
+    let (_d, h) = fake_home();
+    let s = Settings::default();
+    let homes = [h.clone()];
+    let p = policy(&inputs(None, &[], None, &homes, &s)).unwrap();
+    let hs = shown(&h);
+    let cwd = Path::new("/");
+    for (out, file) in [
+        (
+            format!("sh: {hs}/gpg-agent.conf: Operation not permitted\n"),
+            "gpg-agent.conf",
+        ),
+        (
+            format!("sed: couldn't open temporary file {hs}/sedX1b2: Operation not permitted\n"),
+            "sedX1b2",
+        ),
+        (
+            format!(
+                "tee: {hs}/common.conf: Permission denied\ngpg: signing failed: No agent running\n"
+            ),
+            "common.conf",
+        ),
+        (
+            format!("gpg: keyblock resource '{hs}/pubring.kbx': Permission denied\n"),
+            "pubring.kbx",
+        ),
+    ] {
+        let Some(Refusal::Gpg(f)) = refused_write(&out, cwd, &p) else {
+            panic!("{out}: {:?}", refused_write(&out, cwd, &p));
+        };
+        let note = f.note();
+        assert!(!note.contains("couldn't reach its agent"), "{out}: {note}");
+        assert!(note.contains(&format!("{hs}/{file}")), "{note}");
+        assert!(
+            note.contains("only lets a command write trustdb.gpg and random_seed"),
+            "{note}"
+        );
+    }
+    // Writes GPG's own files may make stay as they were.
+    let ok = format!(
+        "gpg: failed to create temporary file '{hs}/.#lk0x1.host.2': Operation not permitted\n"
+    );
+    assert!(matches!(
+        refused_write(&ok, cwd, &p),
+        Some(Refusal::Gpg(GpgFailure {
+            kind: GpgKind::Agent,
+            ..
+        }))
+    ));
+}
+
+/// Bounded property test over random failure outputs: a GPG failure is
+/// only ever put on one of the policy's homes; a refused write in a home
+/// is the agent (or lock) for GPG's own lock files and sockets and the
+/// folder note for anything else; GPG's lock file or socket refused in a
+/// folder the policy doesn't know is never put on a policy home; and a
+/// protected key is never a GPG note.
+#[test]
+fn failures_are_put_on_the_right_home_over_random_outputs() {
+    let (_d, a) = fake_home();
+    let (_d2, b) = fake_home();
+    let other = tempfile::tempdir().unwrap();
+    let o = other.path().canonicalize().unwrap();
+    let s = Settings::default();
+    let homes = [a.clone(), b.clone()];
+    let p = policy(&inputs(None, &[], None, &homes, &s)).unwrap();
+    assert_eq!(p.gpg_homes, vec![a.clone(), b.clone()]);
+    let mut seed: u64 = 0x6e70_6768;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let dirs = [&a, &b, &o];
+    let names = [
+        ".#lk0x01.host.2",
+        "S.gpg-agent",
+        "S.keyboxd",
+        "gpg-agent.conf",
+        "gpg.conf",
+        "pubring.kbx",
+        "private-keys-v1.d/K.key",
+        "é.x",
+    ];
+    let lines: [&dyn Fn(&str) -> String; 5] = [
+        &|p| format!("gpg: failed to create temporary file '{p}': Operation not permitted"),
+        &|p| format!("gpg: error binding socket to '{p}': Permission denied"),
+        &|p| format!("sh: {p}: Operation not permitted"),
+        &|p| format!("cat: {p}: Read-only file system"),
+        &|p| format!("echo {p}"),
+    ];
+    let said = [
+        "gpg: signing failed: No agent running",
+        "gpg: can't connect to the gpg-agent: IPC connect call failed",
+        "gpg: can't allocate lock for 'x'",
+        "error: gpg failed to sign the data",
+        "",
+    ];
+    for _ in 0..600 {
+        let mut out = String::new();
+        // (dir index, name index, refused) of each path line.
+        let mut seen: Vec<(usize, usize, bool)> = Vec::new();
+        for _ in 0..1 + next() % 4 {
+            if next() % 3 == 0 {
+                out.push_str(said[(next() % said.len() as u64) as usize]);
+            } else {
+                let d = (next() % dirs.len() as u64) as usize;
+                let n = (next() % names.len() as u64) as usize;
+                let l = (next() % lines.len() as u64) as usize;
+                out.push_str(&lines[l](&shown(&dirs[d].join(names[n]))));
+                seen.push((d, n, l != 4));
+            }
+            out.push('\n');
+        }
+        let r = refused_write(&out, Path::new("/"), &p);
+        let first_in_home = seen.iter().find(|(d, n, r)| *r && *d < 2 && *n != 6);
+        let own = |n: usize| n < 3;
+        match &r {
+            Some(Refusal::Gpg(f)) => {
+                assert!(p.gpg_homes.contains(&f.home), "{out}");
+                if let Some((d, n, _)) = first_in_home {
+                    assert_eq!(&f.home, dirs[*d], "{out}");
+                    match &f.kind {
+                        GpgKind::Write(path) => {
+                            assert!(!own(*n), "{out}");
+                            assert_eq!(path, &dirs[*d].join(names[*n]), "{out}");
+                        }
+                        _ => assert!(own(*n), "{out}"),
+                    }
+                } else {
+                    assert!(
+                        !seen.iter().any(|(d, n, r)| *r && *d == 2 && own(*n)),
+                        "a lock file or socket elsewhere: {out}"
+                    );
+                    assert_eq!(f.home, a, "{out}");
+                }
+            }
+            Some(Refusal::Protected(path)) => {
+                assert!(path.ends_with("private-keys-v1.d/K.key"), "{out}");
+                assert!(first_in_home.is_none(), "{out}");
+            }
+            _ => assert!(first_in_home.is_none(), "{out}: {r:?}"),
+        }
+    }
+}
+
 // ---------- through the shell tool, with a real gpg ----------
 
 /// A throwaway GPG home with a key, made outside the sandbox (which
 /// leaves its agent running), in a short folder: a Unix socket's path
 /// has a length limit.
 struct Home {
-    _dir: tempfile::TempDir,
+    _dir: Option<tempfile::TempDir>,
     home: PathBuf,
     fpr: String,
     gpg: String,
@@ -339,13 +634,25 @@ impl Home {
     }
 
     fn made(lock_never: bool) -> Option<Home> {
+        Home::made_in(None, lock_never)
+    }
+
+    /// In folder `parent` (`h` there) when given, else in a new short
+    /// temp folder.
+    fn made_in(parent: Option<&Path>, lock_never: bool) -> Option<Home> {
         let gpg = crate::shell_select::executable("gpg")?;
         crate::shell_select::executable("gpgconf")?;
-        let dir = tempfile::Builder::new()
-            .prefix("sbg")
-            .tempdir_in("/tmp")
-            .ok()?;
-        let home = dir.path().canonicalize().ok()?.join("h");
+        let (dir, home) = match parent {
+            Some(p) => (None, p.join("h")),
+            None => {
+                let dir = tempfile::Builder::new()
+                    .prefix("sbg")
+                    .tempdir_in("/tmp")
+                    .ok()?;
+                let home = dir.path().canonicalize().ok()?.join("h");
+                (Some(dir), home)
+            }
+        };
         std::fs::create_dir(&home).ok()?;
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).ok()?;
@@ -593,31 +900,174 @@ async fn hostile_inline_homes_are_refused_before_running() {
     let (env, _) = allow_all();
     let ctx = env.ctx();
     let marker = env.root().join("ran");
+    // Enough `..` from the project to reach `/`.
+    let up = vec![".."; env.root().components().count() + 1].join("/");
     for (home, why) in [
         ("~", "home folder"),
         ("$HOME", "home folder"),
         ("/", "home folder"),
-        ("..", "home folder"),
+        (up.as_str(), "home folder"),
         ("~/.ssh", "protects"),
         ("\"$HOME/.gnupg/private-keys-v1.d\"", "protects"),
         ("/tmp", "shared folder"),
     ] {
-        // `..` from the project is its parent: a temp folder here, so
-        // only checked where that parent is the home folder or above.
-        if home == ".." {
-            let parent = env.root().parent().map(canonical);
-            let h = dirs::home_dir().map(|h| canonical(&h));
-            if !matches!((parent, h), (Some(p), Some(h)) if h.starts_with(&p)) {
-                continue;
-            }
-        }
-        let cmd = format!("touch ran; GNUPGHOME={home} gpg -k");
+        // `true`, not `gpg`: if the refusal ever went, nothing would run
+        // with the real home folder as GPG's.
+        let cmd = format!("touch ran; GNUPGHOME={home} true");
         if let Some(o) = sandboxed(&ctx, &cmd).await {
             assert!(o.starts_with("Not run: GNUPGHOME="), "{home}: {o}");
             assert!(o.contains(why), "{home}: {o}");
             assert!(!marker.exists(), "{home}: nothing ran");
         }
     }
+}
+
+/// Regression: a home in the project, with no agent running, works as in
+/// any folder the command may write: on macOS the command starts the
+/// agent there and signs. Whatever happened in the sandbox, `gpg` outside
+/// it still signs afterwards. Before, the home's keys were protected, so
+/// the agent started in the sandbox couldn't read them ("No secret key")
+/// and went on running that way, and `gpg` outside CodeSmith failed too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_in_the_project_signs_and_leaves_gpg_working() {
+    let (env, _) = allow_all();
+    let ctx = env.ctx();
+    let root = canonical(&env.root());
+    let Some(g) = Home::made_in(Some(&root), cfg!(target_os = "linux")) else {
+        return;
+    };
+    g.stop();
+    let Some(o) = sandboxed(&ctx, &g.sign("inline")).await else {
+        return;
+    };
+    if cfg!(target_os = "macos") {
+        assert!(o.contains("SIGNED"), "{o}");
+    }
+    assert!(!o.contains("No secret key"), "{o}");
+    let args = [
+        "--batch",
+        "--pinentry-mode",
+        "loopback",
+        "--passphrase",
+        "",
+        "-u",
+        &g.fpr,
+        "--clearsign",
+    ];
+    assert!(g.run(&g.gpg, &args).is_some(), "gpg still signs outside");
+}
+
+/// A new key made in a home in the project (`GNUPGHOME=./kh gpg
+/// --quick-gen-key`), as a test's setup does: made, as before. (Before
+/// this was fixed, the protected `private-keys-v1.d` stopped the agent
+/// from writing it: "agent_genkey failed".) macOS only: on Linux, GPG
+/// puts the agent's socket for a home other than `~/.gnupg` in
+/// `/run/user/<uid>/gnupg`, which a command can't write.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_key_can_be_made_in_a_home_in_the_project() {
+    if !cfg!(target_os = "macos") || crate::shell_select::executable("gpg").is_none() {
+        return;
+    }
+    let (env, _) = allow_all();
+    let ctx = env.ctx();
+    let root = canonical(&env.root());
+    let kh = root.join("kh");
+    let cmd = "mkdir -m 700 kh && GNUPGHOME=./kh gpg --batch --pinentry-mode loopback \
+               --passphrase '' --quick-gen-key 'R <r@example.invalid>' ed25519 sign never \
+               && echo MADE";
+    let o = sandboxed(&ctx, cmd).await;
+    let _ = std::process::Command::new("gpgconf")
+        .args(["--kill", "all"])
+        .env("GNUPGHOME", &kh)
+        .output();
+    if let Some(o) = o {
+        assert!(o.contains("MADE"), "{o}");
+    }
+}
+
+/// Regression: a `GNUPGHOME` only the run knows (`$(cat hp)`), with no
+/// agent running. The output names the folder GPG was refused in, not
+/// the environment's home (before, the note said to start the agent for
+/// `~/.gnupg`, which doesn't help).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_only_the_run_knows_isnt_mistaken_for_the_environments() {
+    let Some(g) = Home::new() else { return };
+    let (env, _) = allow_all();
+    let ctx = env.ctx();
+    g.stop();
+    std::fs::write(env.root().join("hp"), shown(&g.home)).unwrap();
+    let cmd = format!(
+        "printf hi | GNUPGHOME=\"$(cat hp)\" {} --batch --pinentry-mode loopback --passphrase '' \
+         -u {} --clearsign >/dev/null && echo SIGNED",
+        g.gpg, g.fpr
+    );
+    if let Some(o) = sandboxed(&ctx, &cmd).await {
+        assert!(!o.contains("SIGNED"), "{o}");
+        if let Some(d) = gnupg_home(None) {
+            assert!(!o.contains(&gpg_note(&canonical(&d))), "{o}");
+        }
+        assert!(!o.contains("GPG couldn't reach its agent for"), "{o}");
+    }
+}
+
+/// A command template's `` !`cmd` `` gets the same: a home it sets is
+/// given to GPG, a hostile one refuses it with the reason, and GPG
+/// failing to reach its agent gets the note.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_templates_home_is_honoured_or_refused() {
+    use crate::tool::shell::{prepare_template, template_refusal};
+    let (env, _) = allow_all();
+    let ctx = env.ctx();
+    let root = canonical(&env.root());
+    let (_d, h) = fake_home();
+    let cmd = format!("GNUPGHOME={} gpg -k", shown(&h));
+    match prepare_template(&ctx, &cmd, &root) {
+        Ok(t) => {
+            let p = t.policy().expect("sandboxed");
+            assert!(p.writes(&h.join("trustdb.gpg")), "{:?}", p.write);
+            assert!(p.refuses_read(&h.join("private-keys-v1.d/K")));
+            assert_eq!(p.gpg_homes.first(), Some(&h));
+            let out = "gpg: signing failed: No agent running\n";
+            let note = template_refusal(&t, out, &root).unwrap();
+            assert_eq!(note, format!("({})", gpg_note(&h)));
+        }
+        Err(e) => assert!(!supported(), "{e}"),
+    }
+    let Err(e) = prepare_template(&ctx, "GNUPGHOME=/ gpg -k", &root) else {
+        panic!("a hostile home is refused");
+    };
+    if supported() {
+        assert!(
+            e.starts_with("Not run: GNUPGHOME=/ is your home folder"),
+            "{e}"
+        );
+    }
+}
+
+/// A line that also sets a home only the run knows never has a GPG
+/// failure with no path put on the environment's home.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_with_a_home_only_the_run_knows_keeps_the_environments_out() {
+    use crate::tool::shell::{prepare_template, template_refusal};
+    let (env, _) = allow_all();
+    let ctx = env.ctx();
+    let root = canonical(&env.root());
+    let (_d, h) = fake_home();
+    let out = "gpg: signing failed: No agent running\n";
+    let Ok(t) = prepare_template(&ctx, "GNUPGHOME=\"$(cat hp)\" gpg -k", &root) else {
+        assert!(!supported());
+        return;
+    };
+    assert!(t.policy().unwrap().gpg_homes.is_empty());
+    assert_eq!(template_refusal(&t, out, &root), None);
+    // With a known home too, that one is named.
+    let cmd = format!("GNUPGHOME={} gpg -k; GNUPGHOME=$X gpg -k", shown(&h));
+    let t = prepare_template(&ctx, &cmd, &root).unwrap();
+    assert_eq!(t.policy().unwrap().gpg_homes, vec![h.clone()]);
+    assert_eq!(
+        template_refusal(&t, out, &root),
+        Some(format!("({})", gpg_note(&h)))
+    );
 }
 
 /// Bounded stress: many signs at once through one running agent.

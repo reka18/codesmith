@@ -238,14 +238,18 @@ Design: [`docs/design/sandbox.md`](docs/design/sandbox.md).
   gets what the environment's home gets: `trustdb.gpg` and `random_seed`
   writable, its agent's sockets reachable, and its private keys and
   revocation certificates protected, which the environment's own
-  `GNUPGHOME` now gets too. A value that would widen anything (`/`, the
-  home folder or above it, a shared temp folder, a protected path, a link
-  to one, a folder that isn't a GPG home, a linked `trustdb.gpg`) refuses
-  the command with the reason. A command can't start `gpg-agent`: when
-  GPG fails to, the output says to start the agent outside CodeSmith,
-  and the folder is never offered. Every agent with the shell is told to
-  stop and say so when a commit can't be signed as configured, never to
-  sign another way or turn signing off.
+  `GNUPGHOME` now gets too. A home inside a folder commands may write
+  (the project, the session's temp folder) is the command's own and gets
+  nothing: protecting keys there wouldn't hold (a command can move the
+  folder) and would cripple an agent started there. A value that would
+  widen anything (`/`, the home folder or above it, a shared temp folder,
+  a protected path, a link to one, a folder that isn't a GPG home, a
+  linked `trustdb.gpg`) refuses the command with the reason. Elsewhere a
+  command can't start `gpg-agent`: when GPG fails to, the output says to
+  start the agent outside CodeSmith, and the folder is never offered.
+  Every agent with the shell is told to stop and say so when a commit
+  can't be signed as configured, never to sign another way or turn
+  signing off.
   - **Why:** a headless run set `GNUPGHOME` inline. The sandbox only read
     it from the environment, so verifying failed on `trustdb.gpg` and the
     custom home's keys weren't protected; with no agent running, GPG

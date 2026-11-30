@@ -86,8 +86,9 @@ protected list, which is never read or written:
   Code's `~/.claude/.credentials.json`;
 - GPG's private keys and revocation certificates
   (`~/.gnupg/private-keys-v1.d`, `secring.gpg`, `openpgp-revocs.d`), and
-  the same files in a home folder `GNUPGHOME` names (see
-  [Agents](#agents)); the public keyring and trust database stay readable;
+  the same files in a home folder `GNUPGHOME` names outside the folders
+  commands may write (see [Agents](#agents)); the public keyring and trust
+  database stay readable;
 - on macOS, the keychain files (`~/Library/Keychains`,
   `/Library/Keychains`);
 - CodeSmith's own keys and runtime files: `auth.json`, `mcp-auth.json`, the
@@ -114,27 +115,41 @@ GPG's home folder is `GNUPGHOME` from the session's environment, else
 `~/.gnupg`, and also any `GNUPGHOME` the command line sets:
 `GNUPGHOME=~/work-gnupg git commit -S`, `export GNUPGHOME=…; git …`, `env
 GNUPGHOME=… git …`, written as a plain path (`~` and `$HOME` count; a
-relative one only before any `cd`). Each such home gets the same: its agent's
-sockets, `trustdb.gpg` and `random_seed` (never through a symlink), with its
-private keys and revocation certificates protected. Nothing else there is
-writable: a writable `gpg-agent.conf` could make the agent run a program
-outside the sandbox. A `GNUPGHOME` that would let a command write more is
-refused before the command runs, with the reason: `/`, your home folder or
-above it, a shared temp folder, a protected path, a symlink to any of these,
-or, outside the folders the command may write, a folder that isn't a GPG home
-(no keyring or `trustdb.gpg`) or whose `trustdb.gpg` or `random_seed` is a
-symlink. A value only known when the command runs (`GNUPGHOME=$(mktemp -d)`)
-gets nothing; a home in the project or the session's temp folder needs
-nothing more.
+relative one only before any `cd`). Each such home outside the folders the
+command may write gets the same: its agent's sockets, `trustdb.gpg` and
+`random_seed` (never through a symlink), with its private keys and
+revocation certificates protected (and, when those are symlinks, what they
+point to). Nothing else there is writable: a writable `gpg-agent.conf` could
+make the agent run a program outside the sandbox. A `GNUPGHOME` that would
+let a command write more is refused before the command runs, with the
+reason: `/`, your home folder or above it, a shared temp folder, a protected
+path, a symlink to any of these, or, outside the folders the command may
+write, a folder that isn't a GPG home (no keyring or `trustdb.gpg`) or whose
+`trustdb.gpg` or `random_seed` is a symlink. A value only known when the
+command runs (`GNUPGHOME=$(mktemp -d)`) gets nothing.
 
-A command can't start `gpg-agent`: the agent's lock file and socket would go
-in the home folder, which isn't writable, and an agent started in the
-sandbox couldn't read the keys and would keep running that way after the
-command, for your own `gpg` too. So the agent must already be running. When
-it isn't, the command fails with a note saying so; start it in your own
-terminal with `GNUPGHOME=<home> gpg-connect-agent /bye` (a key with a
-passphrase also needs it unlocked, as with `ssh-add`) and run the command
-again. CodeSmith doesn't offer the GPG folder for writing.
+A home in the project, the session's temp folder or another folder the
+command may write (a test's throwaway home) is the command's own: GPG works
+there as in any folder it may write, nothing is protected, and on macOS a
+command can make a key there and start its agent. (Protecting the keys
+there wouldn't keep them from the command, which could move the folder
+they're in, and an agent started in the sandbox couldn't read them.) On
+Linux, GPG puts the agent's socket for such a home in
+`/run/user/<uid>/gnupg`, which commands can't write, so its agent must
+already be running too.
+
+For any other home, a command can't start `gpg-agent`: the agent's lock
+file and socket would go in the home folder, which isn't writable, and an
+agent started in the sandbox couldn't read the keys and would keep running
+that way after the command, for your own `gpg` too. So the agent must
+already be running. When it isn't, the command fails with a note saying so;
+start it in your own terminal with `GNUPGHOME=<home> gpg-connect-agent /bye`
+(a key with a passphrase also needs it unlocked, as with `ssh-add`) and run
+the command again. CodeSmith doesn't offer that GPG folder for writing; a
+command that writes anything else there (`gpg-agent.conf`, `gpg.conf`, a
+keyring) gets a note that the folder isn't writable from the sandbox. When
+the home is one only the run knows, the refusal names the folder GPG was
+refused in, as for any other folder.
 
 A GPG home's private keys are protected only when it's the environment's or
 the command line names it. To keep a home's keys out of reach of every

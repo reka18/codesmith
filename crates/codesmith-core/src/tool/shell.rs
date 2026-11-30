@@ -1856,6 +1856,11 @@ pub struct Grants {
     /// access there as in the environment's home, or refuses the command
     /// (see [`crate::sandbox::gpg_home_problem`]).
     pub gpg_homes: Vec<PathBuf>,
+    /// The command line also sets a `GNUPGHOME` whose folder only the run
+    /// knows (`$(mktemp -d)`, `$X`, or a relative one, which a program
+    /// may take from another folder: `cd`, `git -C`). A GPG failure with
+    /// no path is then never put on the environment's home.
+    pub gpg_unplaced: bool,
 }
 
 impl Grants {
@@ -1945,7 +1950,7 @@ pub fn authorize_grants(ctx: &Ctx<'_>, command: &str, dir: &Path) -> Result<Gran
     for t in targets.iter().filter(|t| t.external) {
         grants.add(t.real.parent().map(Path::to_path_buf).unwrap_or_default());
     }
-    grants.gpg_homes = gpg_homes(&analysis, &dir);
+    (grants.gpg_homes, grants.gpg_unplaced) = gpg_homes(&analysis, &dir);
     grants.sudo = analysis
         .commands
         .iter()
@@ -2066,13 +2071,7 @@ pub async fn run(ctx: &Ctx<'_>, input: &Value) -> Outcome {
     crate::plugin::active().shell_before(&mut sc);
     let dir = sc.cwd.clone();
     let mut grants = authorize_grants(ctx, &sc.command, &dir)?;
-    // A plugin's `GNUPGHOME` is set for the command as one on its line.
-    if let Some(h) = sc.env.get("GNUPGHOME").filter(|h| h.starts_with('/')) {
-        let h = crate::tool::normalize(Path::new(h));
-        if !grants.gpg_homes.contains(&h) {
-            grants.gpg_homes.push(h);
-        }
-    }
+    plugin_gpg_home(&mut grants, &sc.env);
     // Approval can outlive the directory, so check it just before spawning.
     match std::fs::metadata(&dir) {
         Err(_) => {
@@ -2111,7 +2110,7 @@ pub async fn run(ctx: &Ctx<'_>, input: &Value) -> Outcome {
         let policy = if sandboxed {
             let mut all = grants.write.clone();
             all.extend(extra.iter().cloned());
-            Some(sandbox_policy(ctx, &jobs, &all, &grants.gpg_homes)?)
+            Some(sandbox_policy(ctx, &jobs, &all, &grants)?)
         } else {
             None
         };
@@ -2194,38 +2193,65 @@ enum Ran {
 /// folder first (`cd x && GNUPGHOME=g …` is left out: where `g` is, only
 /// the run knows). One the scan doesn't know (`GNUPGHOME=$(mktemp -d)`)
 /// gets nothing from the sandbox; if GPG then fails to reach its agent,
-/// the output says why.
-fn gpg_homes(analysis: &shell_scan::Analysis, dir: &Path) -> Vec<PathBuf> {
+/// the output says why. Second: whether some value's folder only the run
+/// knows (see [`Grants::gpg_unplaced`]); an empty value is GPG's default
+/// home.
+fn gpg_homes(analysis: &shell_scan::Analysis, dir: &Path) -> (Vec<PathBuf>, bool) {
     let mut out: Vec<PathBuf> = Vec::new();
+    let mut unplaced = false;
     let moved = analysis.unknown_cwd || !analysis.directories.is_empty();
     for h in &analysis.gnupg_homes {
-        let Some(p) = h.path.as_deref().filter(|p| !p.is_empty()) else {
+        let Some(p) = h.path.as_deref() else {
+            unplaced = true;
             continue;
         };
+        if p.is_empty() {
+            continue;
+        }
         let p = Path::new(p);
         let p = if p.is_absolute() {
             crate::tool::normalize(p)
-        } else if moved {
-            continue;
         } else {
+            unplaced = true;
+            if moved {
+                continue;
+            }
             crate::tool::normalize(&dir.join(p))
         };
         if !out.contains(&p) {
             out.push(p);
         }
     }
-    out
+    (out, unplaced)
+}
+
+/// A plugin's `GNUPGHOME` (`env`, set in [`crate::plugin::Plugin::shell_before`])
+/// is set for the whole command, as one on its line: an absolute one is
+/// a home the sandbox gives GPG its access in, or refuses the command
+/// for; any other leaves its folder to the run.
+fn plugin_gpg_home(grants: &mut Grants, env: &std::collections::BTreeMap<String, String>) {
+    let Some(h) = env.get("GNUPGHOME").filter(|h| !h.is_empty()) else {
+        return;
+    };
+    if !h.starts_with('/') {
+        grants.gpg_unplaced = true;
+        return;
+    }
+    let h = crate::tool::normalize(Path::new(h));
+    if !grants.gpg_homes.contains(&h) {
+        grants.gpg_homes.push(h);
+    }
 }
 
 /// The sandbox policy for one of the session's commands, with `grants`
 /// (folders approved for it) added, and GPG's access in the homes
-/// `gpg_homes` names. `Err` when it can't give GPG that access in one
+/// `gpg.gpg_homes` names. `Err` when it can't give GPG that access in one
 /// (see [`crate::sandbox::gpg_home_problem`]): the message says why.
 fn sandbox_policy(
     ctx: &Ctx<'_>,
     jobs: &Jobs,
     grants: &[PathBuf],
-    gpg_homes: &[PathBuf],
+    gpg: &Grants,
 ) -> Result<crate::sandbox::Policy, String> {
     let mut rules = ctx.gate.configured().to_vec();
     rules.extend(ctx.gate.saved());
@@ -2242,11 +2268,22 @@ fn sandbox_policy(
         grants,
         rules: &rules,
         env: env.as_ref(),
-        gpg_homes,
+        gpg_homes: &gpg.gpg_homes,
     };
     crate::sandbox::check_gpg_homes(&inputs)
         .map_err(|e| format!("Unable to prepare the sandbox: {e}"))??;
-    crate::sandbox::policy(&inputs).map_err(|e| format!("Unable to prepare the sandbox: {e}"))
+    let mut policy = crate::sandbox::policy(&inputs)
+        .map_err(|e| format!("Unable to prepare the sandbox: {e}"))?;
+    // A home only the run knows: GPG may not be using the environment's.
+    if gpg.gpg_unplaced {
+        let named: Vec<PathBuf> = gpg
+            .gpg_homes
+            .iter()
+            .map(|h| crate::sandbox::canonical(h))
+            .collect();
+        policy.gpg_homes.retain(|g| named.contains(g));
+    }
+    Ok(policy)
 }
 
 /// A command template's `` !`cmd` `` (see [`crate::command`]), checked and
@@ -2297,12 +2334,7 @@ pub fn prepare_template(ctx: &Ctx<'_>, command: &str, dir: &Path) -> Result<Temp
         return Err(format!("Not run: {}", crate::sandbox::SUDO_NOTE));
     }
     let policy = if sandboxed {
-        Some(sandbox_policy(
-            ctx,
-            &jobs,
-            &grants.write,
-            &grants.gpg_homes,
-        )?)
+        Some(sandbox_policy(ctx, &jobs, &grants.write, &grants)?)
     } else {
         None
     };
@@ -5804,11 +5836,15 @@ mod secreview {
 mod gpg_home_tests {
     //! Which `GNUPGHOME`s on a command line the sandbox is given (see
     //! `sandbox/gpg_tests.rs` for what it then allows).
-    use super::gpg_homes;
+    use super::{gpg_homes, plugin_gpg_home, Grants};
     use crate::tool::shell_scan;
     use std::path::{Path, PathBuf};
 
     fn homes(src: &str) -> Vec<PathBuf> {
+        both(src).0
+    }
+
+    fn both(src: &str) -> (Vec<PathBuf>, bool) {
         let dir = Path::new("/w/proj");
         gpg_homes(&shell_scan::analyze(src, dir).unwrap(), dir)
     }
@@ -5851,10 +5887,61 @@ mod gpg_home_tests {
             "pushd /tmp; GNUPGHOME=x gpg -k",
             "cd \"$(cat d)\"; GNUPGHOME=g gpg -k",
         ] {
-            assert!(homes(src).is_empty(), "{src}: {:?}", homes(src));
+            assert_eq!(both(src), (vec![], true), "{src}");
         }
         // An absolute one after a `cd` is still known.
-        assert_eq!(homes("cd sub && GNUPGHOME=/x/g gpg -k"), paths(&["/x/g"]));
+        assert_eq!(
+            both("cd sub && GNUPGHOME=/x/g gpg -k"),
+            (paths(&["/x/g"]), false)
+        );
+    }
+
+    /// Which lines leave a home's folder to the run: a value the scan
+    /// doesn't know, and a relative one (`git -C` takes it from another
+    /// folder). An absolute or empty value doesn't.
+    #[test]
+    fn a_home_only_the_run_can_place_is_flagged() {
+        for src in [
+            "GNUPGHOME=$(mktemp -d) gpg -k",
+            "GNUPGHOME=$X gpg -k",
+            "GNUPGHOME=g gpg -k",
+            "GNUPGHOME=./h git -C other commit -S",
+            "GNUPGHOME=/x/g gpg -k; GNUPGHOME=\"$(cat p)\" gpg -k",
+        ] {
+            assert!(both(src).1, "{src}");
+        }
+        for src in [
+            "GNUPGHOME=/x/g gpg -k",
+            "GNUPGHOME= gpg -k",
+            "GNUPGHOME='' gpg -k",
+            "gpg -k",
+            "echo GNUPGHOME=$X",
+        ] {
+            assert!(!both(src).1, "{src}");
+        }
+    }
+
+    /// A plugin's `GNUPGHOME` counts as one on the line: an absolute one
+    /// is a home (normalised, once), a relative one leaves the folder to
+    /// the run, an empty one is GPG's default.
+    #[test]
+    fn a_plugins_home_is_one_more_home() {
+        let env =
+            |v: &str| std::collections::BTreeMap::from([("GNUPGHOME".to_string(), v.to_string())]);
+        let mut g = Grants {
+            gpg_homes: paths(&["/x/g"]),
+            ..Default::default()
+        };
+        plugin_gpg_home(&mut g, &env("/y/./h/"));
+        plugin_gpg_home(&mut g, &env("/x/g"));
+        assert_eq!(g.gpg_homes, paths(&["/x/g", "/y/h"]));
+        assert!(!g.gpg_unplaced);
+        plugin_gpg_home(&mut g, &env(""));
+        plugin_gpg_home(&mut g, &Default::default());
+        assert!(!g.gpg_unplaced);
+        plugin_gpg_home(&mut g, &env("rel/h"));
+        assert!(g.gpg_unplaced);
+        assert_eq!(g.gpg_homes, paths(&["/x/g", "/y/h"]));
     }
 
     #[test]

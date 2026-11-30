@@ -1,6 +1,6 @@
 //! `GNUPGHOME` on a command line: the GPG home folders the scan finds,
 //! which the sandbox gives GPG its access in (`crate::sandbox` and the
-//! GPG tests in `sandbox/tests.rs`). A field run set
+//! GPG tests in `sandbox/gpg_tests.rs`). A field run set
 //! `GNUPGHOME=/x/gnupg git -c gpg.program=… commit -S` inline, and the
 //! sandbox, which only read `GNUPGHOME` from the environment, never saw
 //! it.
