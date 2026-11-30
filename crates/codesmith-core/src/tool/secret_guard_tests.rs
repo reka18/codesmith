@@ -770,7 +770,7 @@ async fn tailbus_commands_dont_ask_but_naming_the_store_does() {
     let ctx = env.ctx();
     let stub = r#"tailbus() { echo "TAILBUS $*"; };"#;
     for c in [
-        "tailbus send reviewer@stable-mac \"done\"",
+        "tailbus send helper@other-mac \"done\"",
         "tailbus inbox",
         "tailbus call coder \"hi ✓\"",
     ] {
