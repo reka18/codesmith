@@ -15,6 +15,19 @@ All notable changes to CodeSmith are listed here. Versions follow
   is deleted when it opens, with a `grant_removed` audit entry, never turned
   into control. `scope` stays in the protocol, always `control`.
   ([D62](DECISIONLOG.md#d62))
+- **The mouse wheel scrolls the UI.** CodeSmith now turns on mouse
+  reporting (SGR, `?1000`/`?1002`/`?1006`, plus `?1003` for hover), and a
+  wheel notch scrolls three rows of whatever is under the pointer: the
+  transcript, a long prompt, a permission request, the help, a background
+  command's output, a picker's list or the diff viewer. It never answers a
+  prompt. Shift-drag (Option-drag in iTerm2) still selects text natively;
+  `/mouse` (or a key bound to `tui.mouse.toggle`, unbound by default)
+  turns the mouse off or on for the run, and `tui.mouse: false` never
+  turns it on. `tui.hover: false` stops reporting every move. The modes go
+  off whenever the terminal is handed over (`$EDITOR`, Ctrl+Z, `/mobile`,
+  a relaunch, exit) and on a crash. A note says all this the first time.
+  Clicks, hover and selection come in later releases. See
+  [the mouse](docs/interactive-ui.md#the-mouse). ([D22](DECISIONLOG.md#d22))
 - **A phone's event stream and tool output can be compressed.** The app
   can ask for the event stream as frames
   (`Accept: application/x-codesmith-events-1`), each event compressed on

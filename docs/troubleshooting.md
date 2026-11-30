@@ -112,6 +112,18 @@ generated folders out with [`watcher.ignore`](configuration.md#file-watching).
 other than the server's own address, or a body that isn't JSON are refused.
 See [local server](local-server.md).
 
+**The terminal prints escape codes when the mouse moves.** CodeSmith
+turns mouse reporting off whenever it exits, crashes or hands the terminal
+to another program, but a process killed outright (`kill -9`, a closed SSH
+link) can't. Run `reset` (or `printf '\e[?1003l\e[?1006l\e[?1002l\e[?1000l'`)
+to give the terminal its mouse back. To keep CodeSmith off the mouse
+altogether, set [`tui.mouse: false`](configuration.md#the-terminal-ui-tui).
+
+**Selecting text with the mouse doesn't work in CodeSmith.** It has the
+mouse for the wheel: hold Shift while dragging (Option in iTerm2, Fn in
+Terminal.app), or turn it off with `/mouse`. See
+[the mouse](interactive-ui.md#the-mouse).
+
 **Undo says snapshots are not kept, or there is nothing to undo.**
 Snapshots need `git` on `PATH`, and `"snapshots"` must not be `false`. They
 are never taken when the project root is your home folder or `/` (a folder

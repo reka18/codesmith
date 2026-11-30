@@ -81,7 +81,7 @@ async fn the_ui_answers_a_prompt_and_quits() {
 }
 
 /// The screen's text: escape sequences become spaces, runs of spaces one.
-fn plain(raw: &str) -> String {
+pub(crate) fn plain(raw: &str) -> String {
     let mut out = String::new();
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
@@ -204,7 +204,7 @@ impl Ui {
     /// searches the whole accumulated output, because an escape sequence
     /// like the window title is interleaved with other writes and may have
     /// arrived before the previous match's marker.
-    async fn wait_for_raw(&mut self, raw: &str) {
+    pub(crate) async fn wait_for_raw(&mut self, raw: &str) {
         let mut buf = [0u8; 8192];
         let stdout = &mut self.stdout;
         let term = &mut self.term;
@@ -224,6 +224,36 @@ impl Ui {
         })
         .await;
         assert_eq!(seen, Ok(true), "{raw:?} was not written:\n{screen:?}");
+    }
+
+    /// Read until `done` holds for everything written so far (escape
+    /// sequences included), or fail saying `what` never happened.
+    pub(crate) async fn wait_until(&mut self, what: &str, done: impl Fn(&str) -> bool) {
+        let mut buf = [0u8; 8192];
+        let (stdout, term, screen) = (&mut self.stdout, &mut self.term, &mut self.screen);
+        let seen = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if done(screen) {
+                    return true;
+                }
+                let n = stdout.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    return done(screen);
+                }
+                term.process(&buf[..n]);
+                screen.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        })
+        .await;
+        assert_eq!(seen, Ok(true), "{what}:\n{screen:?}");
+    }
+
+    /// How the UI exited, after `read_to_end`.
+    pub(crate) async fn status(&mut self) -> std::process::ExitStatus {
+        tokio::time::timeout(Duration::from_secs(20), self.child.wait())
+            .await
+            .expect("the UI did not exit")
+            .unwrap()
     }
 
     pub(crate) async fn send(&mut self, bytes: &[u8]) {
@@ -257,7 +287,7 @@ impl Ui {
 
     /// Quit, reading (into `screen` and `term`) all the UI writes until it
     /// exits.
-    async fn quit_reading(&mut self) {
+    pub(crate) async fn quit_reading(&mut self) {
         self.send(b"\x04").await;
         let mut buf = [0u8; 8192];
         let (stdout, term, screen) = (&mut self.stdout, &mut self.term, &mut self.screen);

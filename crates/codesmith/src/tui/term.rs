@@ -317,6 +317,153 @@ pub fn reads_progress(env: &dyn Fn(&str) -> Option<String>) -> bool {
         || env("TERM_PROGRAM").is_some_and(|t| t.eq_ignore_ascii_case("ghostty"))
 }
 
+/// Bracketed paste on and off.
+pub const PASTE_ON: &str = "\x1b[?2004h";
+pub const PASTE_OFF: &str = "\x1b[?2004l";
+/// Mouse reporting: presses, releases, drags and the wheel (`?1000`,
+/// `?1002`), SGR-encoded (`?1006`, so columns past 223 work). Not
+/// crossterm's `EnableMouseCapture`, which also asks for the old urxvt
+/// encoding (`?1015`).
+pub const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+/// Every move of the pointer too (`?1003`), while hover is on.
+pub const HOVER_ON: &str = "\x1b[?1003h";
+/// Every mouse mode CodeSmith turns on, turned off, the last one first.
+pub const MOUSE_OFF: &str = "\x1b[?1003l\x1b[?1006l\x1b[?1002l\x1b[?1000l";
+
+/// The input modes CodeSmith sets on the terminal while the UI has it:
+/// bracketed paste always, and its own mouse modes while the mouse is on
+/// (`tui.mouse`, `/mouse`). Every path that hands the terminal over
+/// (`$EDITOR`, Ctrl+Z, a hand-off, a relaunch, exit, a panic) turns them
+/// off with [`leave`](Modes::leave) and back on with
+/// [`enter`](Modes::enter), so nothing else prints mouse reports.
+///
+/// Atomics, so the panic hook and the threads that hand the terminal over
+/// read it without a lock. The methods return what to write; [`MODES`] is
+/// the process's own, written with [`write`].
+#[derive(Debug, Default)]
+pub struct Modes {
+    /// The mouse is wanted (`tui.mouse`, or `/mouse` since).
+    mouse: AtomicBool,
+    /// Hover is wanted (`tui.hover`): every move is reported.
+    hover: AtomicBool,
+    /// The UI has the terminal (between `enter` and `leave`).
+    entered: AtomicBool,
+    /// The terminal has the mouse modes on now.
+    active: AtomicBool,
+}
+
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+/// The process's modes.
+pub static MODES: Modes = Modes::new();
+
+impl Modes {
+    pub const fn new() -> Modes {
+        Modes {
+            mouse: AtomicBool::new(false),
+            hover: AtomicBool::new(false),
+            entered: AtomicBool::new(false),
+            active: AtomicBool::new(false),
+        }
+    }
+
+    /// Set what is wanted (written at the next `enter`, or now with
+    /// [`set_mouse`](Modes::set_mouse)).
+    pub fn configure(&self, mouse: bool, hover: bool) {
+        self.mouse.store(mouse, SeqCst);
+        self.hover.store(hover, SeqCst);
+    }
+
+    /// Whether the mouse is wanted.
+    pub fn mouse(&self) -> bool {
+        self.mouse.load(SeqCst)
+    }
+
+    /// Whether the terminal has the mouse modes on now.
+    pub fn active(&self) -> bool {
+        self.active.load(SeqCst)
+    }
+
+    fn mouse_on(&self) -> String {
+        self.active.store(true, SeqCst);
+        if self.hover.load(SeqCst) {
+            format!("{MOUSE_ON}{HOVER_ON}")
+        } else {
+            MOUSE_ON.to_string()
+        }
+    }
+
+    /// Off, only when they are on: with the mouse off nothing is written.
+    fn mouse_off(&self) -> &'static str {
+        if self.active.swap(false, SeqCst) {
+            MOUSE_OFF
+        } else {
+            ""
+        }
+    }
+
+    /// The UI takes the terminal: bracketed paste, and the mouse modes
+    /// when the mouse is wanted.
+    pub fn enter(&self) -> String {
+        self.entered.store(true, SeqCst);
+        let mut out = PASTE_ON.to_string();
+        if self.mouse() && !self.active() {
+            out.push_str(&self.mouse_on());
+        }
+        out
+    }
+
+    /// The UI hands the terminal over (or exits, or panics): everything
+    /// `enter` turned on, off again. Nothing when the UI did not have the
+    /// terminal, so a second `leave` writes nothing.
+    pub fn leave(&self) -> String {
+        if !self.entered.swap(false, SeqCst) {
+            return self.mouse_off().to_string();
+        }
+        format!("{}{PASTE_OFF}", self.mouse_off())
+    }
+
+    /// `/mouse`: want the mouse or not, written now while the UI has the
+    /// terminal. What to write (nothing when nothing changes).
+    pub fn set_mouse(&self, on: bool) -> String {
+        self.mouse.store(on, SeqCst);
+        if !self.entered.load(SeqCst) {
+            return String::new();
+        }
+        match (on, self.active()) {
+            (true, false) => self.mouse_on(),
+            (false, true) => self.mouse_off().to_string(),
+            _ => String::new(),
+        }
+    }
+}
+
+/// Write `seq` to the terminal now (nothing for an empty one).
+pub fn write(seq: &str) {
+    use std::io::Write as _;
+    if seq.is_empty() {
+        return;
+    }
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(seq.as_bytes());
+    let _ = out.flush();
+}
+
+/// Once per process: a panic turns [`MODES`] off before the previous
+/// hook runs (ratatui's, which leaves the alternate screen, then the
+/// default one, which prints the message), so a crash doesn't leave the
+/// terminal printing mouse reports on every move.
+pub fn install_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            write(&MODES.leave());
+            previous(info);
+        }));
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +479,137 @@ mod tests {
             window_title(Some(&long)),
             format!("CS | {}…", "x".repeat(37))
         );
+    }
+
+    const ALL_ON: &str = "\x1b[?2004h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1003h";
+    const ALL_OFF: &str = "\x1b[?1003l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?2004l";
+
+    #[test]
+    fn the_modes_go_on_and_off_together() {
+        let m = Modes::new();
+        m.configure(true, true);
+        assert_eq!(m.enter(), ALL_ON);
+        assert!(m.active());
+        assert_eq!(m.leave(), ALL_OFF);
+        assert!(!m.active());
+        // A second leave (a panic after exit) writes nothing.
+        assert_eq!(m.leave(), "");
+        // And it comes back on the same way (after $EDITOR, Ctrl+Z, …).
+        assert_eq!(m.enter(), ALL_ON);
+        assert_eq!(m.leave(), ALL_OFF);
+    }
+
+    #[test]
+    fn without_hover_only_presses_and_drags_are_asked_for() {
+        let m = Modes::new();
+        m.configure(true, false);
+        let on = m.enter();
+        assert_eq!(on, "\x1b[?2004h\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+        assert!(!on.contains("1003"));
+        // Off still clears every mode, in case another program set one.
+        assert_eq!(m.leave(), ALL_OFF);
+    }
+
+    #[test]
+    fn with_the_mouse_off_no_mouse_mode_is_ever_written() {
+        let m = Modes::new();
+        m.configure(false, true);
+        let mut written = String::new();
+        for _ in 0..3 {
+            written.push_str(&m.enter());
+            written.push_str(&m.leave());
+        }
+        written.push_str(&m.leave());
+        assert_eq!(written, format!("{PASTE_ON}{PASTE_OFF}").repeat(3));
+        assert!(!written.contains("?100"), "{written:?}");
+    }
+
+    #[test]
+    fn mouse_toggles_now_while_the_ui_has_the_terminal() {
+        let m = Modes::new();
+        m.configure(true, true);
+        // Before the UI starts: remembered, nothing written.
+        assert_eq!(m.set_mouse(false), "");
+        assert_eq!(m.enter(), PASTE_ON);
+        assert_eq!(
+            m.set_mouse(true),
+            "\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1003h"
+        );
+        // On again: nothing changes.
+        assert_eq!(m.set_mouse(true), "");
+        assert_eq!(m.set_mouse(false), MOUSE_OFF);
+        assert_eq!(m.set_mouse(false), "");
+        // Off when handed over: only paste goes off, and back on stays off.
+        assert_eq!(m.leave(), PASTE_OFF);
+        assert_eq!(m.enter(), PASTE_ON);
+        m.set_mouse(true);
+        assert_eq!(m.leave(), ALL_OFF);
+        // Toggled while handed over (it can't be, but): written at enter.
+        assert_eq!(m.set_mouse(false), "");
+        assert_eq!(m.enter(), PASTE_ON);
+    }
+
+    // Bounded property: over random sequences of enter, leave and
+    // toggles, what was written always leaves the terminal in the state
+    // the modes report, and never turns a mouse mode on while the mouse
+    // is not wanted.
+    #[test]
+    fn random_sequences_keep_the_terminal_in_step() {
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..200 {
+            let m = Modes::new();
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            m.configure(seed.is_multiple_of(2), seed.is_multiple_of(3));
+            let mut term_on = false;
+            for _ in 0..40 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let out = match seed % 4 {
+                    0 => m.enter(),
+                    1 => m.leave(),
+                    2 => m.set_mouse(true),
+                    _ => m.set_mouse(false),
+                };
+                if out.contains("\x1b[?1000h") {
+                    assert!(m.mouse(), "turned on while not wanted");
+                    assert!(!term_on, "turned on twice: {out:?}");
+                    term_on = true;
+                }
+                if out.contains("\x1b[?1000l") {
+                    assert!(term_on, "turned off while off: {out:?}");
+                    term_on = false;
+                }
+                assert_eq!(term_on, m.active());
+            }
+            m.leave();
+            assert!(!m.active());
+        }
+    }
+
+    // Stress: threads entering and leaving at once (the panic hook beside
+    // a hand-off) never both turn the mouse off, nor leave it on.
+    #[test]
+    fn concurrent_leaves_turn_the_mouse_off_once() {
+        for _ in 0..200 {
+            let m = std::sync::Arc::new(Modes::new());
+            m.configure(true, true);
+            m.enter();
+            let offs: Vec<String> = (0..4)
+                .map(|_| {
+                    let m = m.clone();
+                    std::thread::spawn(move || m.leave())
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect();
+            assert_eq!(offs.iter().filter(|o| o.contains(MOUSE_OFF)).count(), 1);
+            assert_eq!(offs.iter().filter(|o| o.contains(PASTE_OFF)).count(), 1);
+            assert!(!m.active());
+        }
     }
 
     #[test]

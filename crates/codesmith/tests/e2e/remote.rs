@@ -434,14 +434,19 @@ async fn w_grants_nothing_and_all_sessions_needs_its_second_confirmation() {
     let args = ["remote", "pair", "--session", "ses_w", "--title", "t"];
     let mut p = Pairing::start(&e, &args, &[]);
     let (l, at) = p.link(0).await;
-    assert!(
-        !p.screen.lock().unwrap().contains("watch"),
-        "no watch choice is offered"
-    );
     let (status, body, next) = claim_and_answer(&mut p, &phone, &l, at, &["w\r"]).await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(body["error"]["code"], "pairing_refused");
     let at = p.until(next, "Not paired: refused at the terminal").await;
+    // The confirmation has been drawn and answered by now.
+    {
+        let screen = p.screen.lock().unwrap();
+        assert!(screen.contains("[a] all sessions"), "the choices showed");
+        assert!(
+            !screen.to_lowercase().contains("watch"),
+            "no watch choice is offered"
+        );
+    }
     let devs = run(&e, &["remote", "devices", "--json"]).await;
     assert_eq!(devs.stdout.trim(), "[]", "w paired nothing");
     let l = newest_link(&p);

@@ -64,9 +64,11 @@ groups cost nothing extra.
 - **`tui.animations: false`:** every glyph stays on its first frame, for
   anyone who wants less motion.
 
-## Keys (no mouse)
+## Keys
 
-CodeSmith never captures the mouse, so groups are reached from the keyboard.
+Groups are reached from the keyboard. (The mouse's wheel scrolls the
+transcript; clicking a group is phase 2 of the
+[mouse design](mouse.md).)
 
 | Key | Does |
 |---|---|

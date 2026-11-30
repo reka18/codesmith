@@ -746,11 +746,14 @@ pub async fn run(
                 }
             }
             _ = tokio::time::sleep_until(deadline.unwrap_or(far).into()) => {
-                // Out of time here too; the gateway refuses it.
-                if let Some(Stage::Asking { id, .. }) = &stage {
-                    let id = *id;
-                    conn.send(&Answer { id, allow: false, grant: None }).await?;
+                // Out of time here too: stop asking, and leave the refusal
+                // to the gateway's own timeout. Answering "no" here would be
+                // recorded as "refused at the terminal" when nobody answered
+                // (on a busy machine this clock can fire first).
+                if matches!(stage, Some(Stage::Asking { .. })) {
                     stage = None;
+                    write!(out, "\r\x1b[2K")?;
+                    out.flush()?;
                 }
             }
         }
@@ -1149,6 +1152,95 @@ mod dialog_tests {
             title: Some("t".into()),
             ..Default::default()
         }
+    }
+
+    /// When the terminal's own countdown runs out before the gateway's (a
+    /// busy machine can wake the gateway's timer late), the terminal stops
+    /// asking but sends no answer: an answer would be reported as "refused
+    /// at the terminal" when nobody answered. The gateway's timeout says
+    /// "no answer in time", and that's what shows.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_terminal_running_out_of_time_answers_nothing() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+        let (r, w) = ours.into_split();
+        let mut conn = control::Conn {
+            reader: BufReader::new(r),
+            writer: w,
+            registration: control::Registration {
+                pid: 1,
+                protocol: control::PROTOCOL,
+                version: "0".into(),
+                token: "t".into(),
+                node_id: "n".into(),
+                started: 0,
+            },
+        };
+        let (keys, mut rx) = mpsc::unbounded_channel::<Pressed>();
+        let screen = Screen::default();
+        let mut out = screen.clone();
+        let offer = offer();
+        let dialog =
+            tokio::spawn(async move { run(&mut conn, &offer, &mut rx, &mut out, 100).await });
+        let (gr, mut gw) = theirs.into_split();
+        let mut gr = BufReader::new(gr);
+        let send = |f: Frame| format!("{}\n", serde_json::to_string(&f).unwrap());
+        let code = |link: &str| Frame::Code {
+            link: link.into(),
+            code: "c".into(),
+            expires_in_ms: 60_000,
+            machine: "m".into(),
+            relay: None,
+            relay_connected: false,
+        };
+        gw.write_all(send(code("codesmith://pair?v=1")).as_bytes())
+            .await
+            .unwrap();
+        gw.write_all(
+            send(Frame::Confirm {
+                id: 7,
+                device: Asking {
+                    id: "d".repeat(64),
+                    name: "P".into(),
+                    platform: "ios".into(),
+                    paired: false,
+                },
+                check: "123456789012".into(),
+                // Past SETTLE, so it asks before its time runs out.
+                expires_in_ms: 600,
+            })
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        screen.until("Answer: ").await;
+        // Well past the terminal's 600 ms: it must have sent nothing.
+        let mut line = String::new();
+        let sent = tokio::time::timeout(Duration::from_millis(1800), gr.read_line(&mut line)).await;
+        assert!(sent.is_err(), "the terminal answered on its own: {line:?}");
+        // A key now answers nothing either.
+        keys.send((Instant::now(), Key::Char('y'))).unwrap();
+        keys.send((Instant::now(), Key::Enter)).unwrap();
+        let sent = tokio::time::timeout(Duration::from_millis(300), gr.read_line(&mut line)).await;
+        assert!(
+            sent.is_err(),
+            "a key after the time ran out answered: {line:?}"
+        );
+        // The gateway's own refusal is what the terminal shows.
+        gw.write_all(
+            send(Frame::Refused {
+                reason: "no answer in time".into(),
+            })
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        gw.write_all(send(code("codesmith://pair?v=2")).as_bytes())
+            .await
+            .unwrap();
+        screen.until("Not paired: no answer in time.").await;
+        drop(gw);
+        let _ = tokio::time::timeout(WAIT, dialog).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
