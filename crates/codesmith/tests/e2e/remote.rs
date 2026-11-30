@@ -1193,7 +1193,9 @@ async fn a_phones_photo_without_text_is_loaded_light_and_fetched() {
 /// reasoning events and a cut `tool_end` that says how much there is; the
 /// whole result comes from the output route, page by page, and is what
 /// the full snapshot has; a limited low snapshot carries the newest
-/// messages only, with the result cut the same way.
+/// messages only, with the result cut the same way. D64: a second stream
+/// of the same turn, framed, carries the same events in far fewer bytes,
+/// and the output's pages come coded when asked.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_follows_in_low_detail_and_fetches_a_calls_output() {
     if !have_pty() {
@@ -1252,7 +1254,7 @@ async fn a_phone_follows_in_low_detail_and_fetches_a_calls_output() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     let features = phone_get(&c, "/v1/machine").await["features"].clone();
-    for f in ["detail_low", "tool_output", "snapshot_limit"] {
+    for f in ["detail_low", "tool_output", "snapshot_limit", "compression"] {
         assert!(
             features.as_array().unwrap().contains(&json!(f)),
             "{features}"
@@ -1277,6 +1279,21 @@ async fn a_phone_follows_in_low_detail_and_fetches_a_calls_output() {
     .await
     .unwrap()
     .unwrap();
+    let mut framed = tokio::time::timeout(
+        WAIT,
+        phone::frames(
+            &c,
+            &format!("/v1/sessions/{sid}/events?detail=low"),
+            Some(&cursor),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        framed.content_type,
+        codesmith::core::remote::frames::MEDIA_TYPE
+    );
     let b = serde_json::to_vec(&json!({"text": "read the log"})).unwrap();
     let r = tokio::time::timeout(
         WAIT,
@@ -1329,6 +1346,44 @@ async fn a_phone_follows_in_low_detail_and_fetches_a_calls_output() {
         .collect();
     assert_eq!(text, "Read it.");
     ui.until(0, "Read a file").await;
+    // The framed stream: the same events (text may be merged at other
+    // moments), for far fewer bytes.
+    let mut same: Vec<Value> = vec![];
+    loop {
+        let (id, v) = tokio::time::timeout(WAIT, framed.event())
+            .await
+            .expect("a frame in time")
+            .expect("the framed stream is open");
+        assert_eq!(
+            id,
+            Some(format!("{}:{}", v["epoch"].as_str().unwrap(), v["seq"]))
+        );
+        let idle = v["type"] == "session_status";
+        same.push(v);
+        if idle {
+            break;
+        }
+    }
+    assert!(framed.refused.is_none());
+    let rest = |evs: &[Value]| -> Vec<Value> {
+        evs.iter()
+            .filter(|v| v["type"] != "text")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(rest(&same), rest(&got));
+    let said: String = same
+        .iter()
+        .filter(|v| v["type"] == "text")
+        .map(|v| v["delta"].as_str().unwrap())
+        .collect();
+    assert_eq!(said, "Read it.");
+    assert!(
+        framed.received * 2 < ev.received,
+        "{} of {}",
+        framed.received,
+        ev.received
+    );
     // The whole result, in pages.
     let call = end["id"].as_str().unwrap();
     let (mut whole, mut offset, mut pages) = (String::new(), 0u64, 0);
@@ -1351,6 +1406,19 @@ async fn a_phone_follows_in_low_detail_and_fetches_a_calls_output() {
     }
     assert_eq!(whole.len(), full_bytes);
     assert!(whole.contains("row 0100") && whole.contains("row 0999"));
+    // A page, coded: the same JSON in a fraction of the bytes.
+    let page = format!("/v1/sessions/{sid}/tools/{call}/output");
+    let plain = phone::fetch(&c, &page).await.unwrap();
+    let coded = phone::fetch_with(&c, &page, &[("accept-encoding", "zstd, gzip")])
+        .await
+        .unwrap();
+    assert_eq!(plain.header("content-encoding"), None);
+    assert_eq!(coded.header("content-encoding"), Some("zstd"));
+    assert!(coded.body.len() * 4 < plain.body.len());
+    assert_eq!(
+        codesmith::core::remote::frames::decode(&coded.body, "zstd", 1 << 20).unwrap(),
+        plain.body
+    );
     assert_eq!(pages, full_bytes.div_ceil(64 * 1024));
     // It's what the full snapshot has, and the low one has it cut.
     let result = |snap: &Value| -> Value {

@@ -1320,6 +1320,14 @@ async fn remote_conn(state: &Shared, conn: Connection) {
                     stream(&mut send, rx, ping).await;
                 }
                 Reply::Media(m) => send_media(&mut send, m).await,
+                Reply::Frames(rx) => {
+                    let ping = state.lock().unwrap().opts.ping;
+                    frames(&mut send, rx, ping).await;
+                }
+                Reply::Encoded(e) => {
+                    let _ = send.write_all(e.head().as_bytes()).await;
+                    let _ = send.write_all(&e.body).await;
+                }
             }
             let _ = send.finish();
             // The answer is never reset: the device has all of it before
@@ -1532,6 +1540,44 @@ async fn stream(
                 Some(Item::End) | None => return,
             },
             _ = tick.tick() => std::borrow::Cow::Borrowed(b": ping\n\n"),
+            // The device closed its side.
+            _ = send.stopped() => return,
+        };
+        if send.write_all(&bytes).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// [`stream`] as frames (D64): each event compressed on its own, a ping
+/// an empty frame. A stream whose encoder can't be made ends at once.
+async fn frames(
+    send: &mut iroh::endpoint::SendStream,
+    mut rx: mpsc::Receiver<super::owners::Item>,
+    ping: Duration,
+) {
+    use super::owners::Item;
+    let Ok(mut encoder) = super::frames::Encoder::new() else {
+        return;
+    };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: {}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n",
+        super::frames::MEDIA_TYPE
+    );
+    if send.write_all(head.as_bytes()).await.is_err() {
+        return;
+    }
+    let mut tick = tokio::time::interval_at(Instant::now() + ping, ping);
+    loop {
+        let bytes = tokio::select! {
+            item = rx.recv() => match item {
+                Some(Item::Frame(f)) => match encoder.sse(&f) {
+                    Some(b) => b,
+                    None => continue,
+                },
+                Some(Item::End) | None => return,
+            },
+            _ = tick.tick() => super::frames::PING.to_vec(),
             // The device closed its side.
             _ = send.stopped() => return,
         };

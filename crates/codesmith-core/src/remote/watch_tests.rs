@@ -227,7 +227,8 @@ async fn the_machine_and_the_granted_sessions() {
             "media_meta",
             "detail_low",
             "tool_output",
-            "snapshot_limit"
+            "snapshot_limit",
+            "compression"
         ])
     );
     let l = get(&c, "/v1/sessions").await;

@@ -35,8 +35,9 @@ use tokio::sync::mpsc;
 /// What a device may use, as this machine supports it (S16): watching,
 /// control, sending messages, photos with them, undo, changes, commands,
 /// read state, light loading (`?media=meta` and the media route, D61),
-/// and low data mode's parts (`?detail=low`, a tool's output on demand,
-/// and `?limit=` on the snapshot, D63); no `terminal` or `push` yet.
+/// low data mode's parts (`?detail=low`, a tool's output on demand, and
+/// `?limit=` on the snapshot, D63), and compression (framed event streams
+/// and coded output pages, D64); no `terminal` or `push` yet.
 pub const FEATURES: &[&str] = &[
     "watch",
     "control",
@@ -50,6 +51,7 @@ pub const FEATURES: &[&str] = &[
     "detail_low",
     "tool_output",
     "snapshot_limit",
+    "compression",
 ];
 
 /// The most photos one message may carry.
@@ -119,6 +121,10 @@ pub enum Reply {
     Stream(mpsc::Receiver<Item>),
     /// One media item's bytes (`GET /v1/sessions/{id}/media/{ref}`).
     Media(super::light::Sending),
+    /// An event stream as frames, each event compressed on its own (D64).
+    Frames(mpsc::Receiver<Item>),
+    /// One tool call's output, compressed whole (D64).
+    Encoded(super::frames::Encoded),
 }
 
 fn not_found() -> Reply {
@@ -182,7 +188,7 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
             };
             let (tx, rx) = mpsc::channel(super::owners::QUEUE);
             ctx.owners.subscribe_all(granted(&ctx.grants), tx);
-            Reply::Stream(detail(rx, low))
+            events_reply(detail(rx, low), req)
         }
         ["", "v1", "sessions", id, rest @ ..] => {
             let Some(sc) = scope(&ctx.grants, id) else {
@@ -193,7 +199,9 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
                 (true, []) => show(ctx, &id, sc, req).await,
                 (true, ["messages"]) => messages(ctx, &id, req).await,
                 (true, ["media", r @ ..]) => media(ctx, &id, r).await,
-                (true, ["tools", call, "output"]) => tool_output(ctx, &id, sc, call, req).await,
+                (true, ["tools", call, "output"]) => {
+                    coded(tool_output(ctx, &id, sc, call, req).await, req)
+                }
                 (true, ["events"]) => events(ctx, &id, req).await,
                 (true, ["config"]) => drive(ctx, &id, sc, Drive::Read(Command::GetConfig)).await,
                 (true, ["commands"]) => drive(ctx, &id, sc, Drive::Read(Command::Commands)).await,
@@ -213,7 +221,7 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
                         id: jid.to_string(),
                         offset,
                     };
-                    drive(ctx, &id, sc, Drive::Look(c)).await
+                    coded(drive(ctx, &id, sc, Drive::Look(c)).await, req)
                 }
                 (false, _) if sc == Scope::Watch => forbidden(),
                 (false, ["attachments"]) if req.method == "POST" => {
@@ -961,6 +969,32 @@ fn newest(
     (messages, seqs, from > 0)
 }
 
+/// An event stream's answer: frames when the request's `Accept` asks for
+/// them (D64), else SSE.
+fn events_reply(rx: mpsc::Receiver<Item>, req: &Request) -> Reply {
+    if super::frames::wants_frames(req) {
+        Reply::Frames(rx)
+    } else {
+        Reply::Stream(rx)
+    }
+}
+
+/// A 200 answer that is one tool call's output, compressed whole when the
+/// request's `Accept-Encoding` takes that (D64). Only those: an answer
+/// that mixes sources is never compressed.
+fn coded(reply: Reply, req: &Request) -> Reply {
+    match reply {
+        Reply::Json(r) if r.status == 200 => {
+            let json = serde_json::to_vec(&r.body).unwrap_or_default();
+            match super::frames::body(req, &json) {
+                Some(e) => Reply::Encoded(e),
+                None => Reply::Json(r),
+            }
+        }
+        other => other,
+    }
+}
+
 /// An event stream as the request asked for it: trimmed for low detail
 /// (D63), or as it is.
 fn detail(rx: mpsc::Receiver<Item>, low: bool) -> mpsc::Receiver<Item> {
@@ -1171,7 +1205,7 @@ async fn events(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
     }
     let (tx, rx) = mpsc::channel(super::owners::QUEUE);
     ctx.owners.subscribe(id, cursor.as_deref(), tx);
-    Reply::Stream(detail(rx, low))
+    events_reply(detail(rx, low), req)
 }
 
 #[cfg(test)]
@@ -1233,7 +1267,7 @@ mod tests {
     async fn status(r: Reply) -> (u16, Value) {
         match r {
             Reply::Json(r) => (r.status, r.body),
-            Reply::Stream(_) | Reply::Media(_) => panic!("not JSON"),
+            _ => panic!("not JSON"),
         }
     }
 
@@ -1335,5 +1369,79 @@ mod tests {
                 Err(r) => assert_eq!(r.status, 400, "{body}"),
             }
         }
+    }
+    // D64: an answer is compressed whole only where it's one command's
+    // output. The jobs output route's is, when the request takes a
+    // coding; the jobs list, from the same owner, never is.
+    #[tokio::test]
+    async fn a_commands_output_is_coded_and_the_list_of_commands_is_not() {
+        let owners = Arc::new(Owners::default());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let id = owners.connect("tui", tx);
+        owners.handle(id, &json!({"op": "hold", "session": "ses_a", "info": {}}));
+        let page = json!({"output": "building target\n".repeat(4000), "offset": 0, "next": 64000,
+                          "more": false, "running": true});
+        let list = json!([{"id": "job_1", "command": "make all ".repeat(400), "background": true,
+                           "running": true, "pid": 7}]);
+        let (o, p, l) = (owners.clone(), page.clone(), list.clone());
+        tokio::spawn(async move {
+            while let Some(line) = rx.recv().await {
+                let v: Value = serde_json::from_str(&line).unwrap();
+                if v["op"] != "control" {
+                    continue;
+                }
+                let body = match v["command"]["kind"].as_str() {
+                    Some("job_output") => p.clone(),
+                    _ => l.clone(),
+                };
+                o.handle(
+                    id,
+                    &json!({"op": "controlled", "req": v["req"], "status": 200, "body": body}),
+                );
+            }
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let now = vec![Grant {
+            session: "ses_a".into(),
+            scope: Scope::Control,
+            granted: 0,
+        }];
+        let c = ctx(owners, Some(now), Arc::default(), &tmp);
+        let get = |path: &str, coding: Option<&str>| Request {
+            method: "GET".into(),
+            path: path.into(),
+            query: String::new(),
+            headers: coding
+                .map(|c| vec![("accept-encoding".to_string(), c.to_string())])
+                .unwrap_or_default(),
+            body: vec![],
+        };
+        let out = "/v1/sessions/ses_a/jobs/job_1/output";
+        for coding in ["zstd", "gzip"] {
+            match route(c.clone(), &get(out, Some(coding))).await {
+                Reply::Encoded(e) => {
+                    assert_eq!((e.status, e.encoding.name()), (200, coding));
+                    let plain = super::super::frames::decode(&e.body, coding, 1 << 20).unwrap();
+                    assert_eq!(serde_json::from_slice::<Value>(&plain).unwrap(), page);
+                    assert!(e.body.len() * 20 < plain.len());
+                }
+                _ => panic!("{coding}: not coded"),
+            }
+        }
+        assert_eq!(
+            status(route(c.clone(), &get(out, None)).await).await,
+            (200, page)
+        );
+        assert_eq!(
+            status(route(c.clone(), &get(out, Some("br"))).await)
+                .await
+                .0,
+            200
+        );
+        let jobs = "/v1/sessions/ses_a/jobs";
+        assert_eq!(
+            status(route(c.clone(), &get(jobs, Some("zstd, gzip"))).await).await,
+            (200, list)
+        );
     }
 }
