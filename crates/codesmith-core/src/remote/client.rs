@@ -39,20 +39,44 @@ impl Cursor {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// Apply it; the cursor moves here (`None`: an unnumbered event,
-    /// applied without moving it).
+    /// Apply it; the cursor moves here (`None`: an unnumbered event, or a
+    /// prompt sent again, applied without moving it).
     Apply(Option<Cursor>),
     Skip,
     /// Reload the session.
     Reset(String),
 }
 
+/// Whether `data` is a permission request or a question: what the machine
+/// sends again, without an SSE id, when a stream opens (S6).
+pub fn is_prompt(data: &Value) -> bool {
+    data["type"] == "permission" || data["type"] == "question"
+}
+
 /// What to do with one event (`id` is its SSE id).
+///
+/// - A `reset` resets, with its reason.
+/// - A prompt without a usable id (none, or one that isn't
+///   `<epoch>:<seq>`) is one sent again when the stream opened (S6, D71):
+///   it applies without moving the cursor, whatever its seq, unless its
+///   envelope names another epoch than the cursor's. Its seq is the one
+///   it was first sent with, at or below the cursor, so taking it as a
+///   position would skip it.
+/// - Any other event's position is its id, else its envelope's epoch and
+///   seq; without either it applies without moving the cursor.
 pub fn observe(cursor: Option<&Cursor>, id: Option<&str>, data: &Value) -> Verdict {
     if data["type"] == "reset" {
         return Verdict::Reset(data["reason"].as_str().unwrap_or("unknown").to_string());
     }
-    let pos = id.and_then(Cursor::parse).or_else(|| {
+    let own = id.and_then(Cursor::parse);
+    if own.is_none() && is_prompt(data) {
+        let epoch = data["epoch"].as_str().filter(|e| !e.is_empty());
+        return match (cursor, epoch) {
+            (Some(c), Some(e)) if e != c.epoch => Verdict::Reset("epoch".into()),
+            _ => Verdict::Apply(None),
+        };
+    }
+    let pos = own.or_else(|| {
         let e = data["epoch"].as_str().filter(|e| !e.is_empty())?;
         Some(Cursor {
             epoch: e.to_string(),
@@ -303,17 +327,19 @@ impl Transcript {
                     t["status"] = json!(if err { "error" } else { "done" });
                 }
             }
-            "permission" => {
+            // A prompt shows once, by its id: one sent again (S6) that's
+            // already here, answered or not, stays as it is.
+            "permission" if self.card(&s("id")).is_none() => {
                 self.items
                     .push(json!({"kind": "permission", "requestId": s("id"),
                     "title": e["title"], "action": e["action"], "resources": e["resources"],
                     "answered": null}));
                 self.restore(&s("id"));
             }
-            "question" => {
+            "question" if self.card(&s("id")).is_none() => {
                 self.items
                     .push(json!({"kind": "question", "questionId": s("id"),
-                    "prompts": e["prompts"], "status": "pending"}));
+                    "prompts": e["prompts"], "status": "open", "answers": null}));
                 self.restore(&s("id"));
             }
             "prompt_resolved" => self.resolve(&s("id"), &e["reply"]),
@@ -346,3 +372,7 @@ fn tool_item(id: &str, name: &str, input: &Value) -> Value {
         .unwrap_or_else(|| input.to_string());
     json!({"kind": "tool", "callId": id, "name": name, "input": input, "output": "", "status": "running"})
 }
+
+#[cfg(test)]
+#[path = "client_tests.rs"]
+mod tests;
