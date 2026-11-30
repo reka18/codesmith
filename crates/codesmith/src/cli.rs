@@ -901,7 +901,7 @@ enum Debug {
 }
 
 /// Asks on the controlling terminal.
-struct Terminal;
+pub(crate) struct Terminal;
 
 /// Request text longer than this is shortened in the prompt; `v` shows it all.
 const PROMPT_CHARS: usize = 2000;

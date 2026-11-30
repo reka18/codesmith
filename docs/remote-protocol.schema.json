@@ -1361,6 +1361,7 @@
           }
         },
         "permission": {
+          "description": "Also sent again, as first sent but without an SSE id, when a stream opens while it's open: a client applies it without moving its cursor (or reloads if its epoch isn't the cursor's) and shows it once by id.",
           "type": "object",
           "required": [
             "id",
@@ -1405,6 +1406,7 @@
           }
         },
         "question": {
+          "description": "Also sent again, as first sent but without an SSE id, when a stream opens while it's open: a client applies it without moving its cursor (or reloads if its epoch isn't the cursor's) and shows it once by id.",
           "type": "object",
           "required": [
             "id",
