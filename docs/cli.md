@@ -106,11 +106,16 @@ there.
 
 **The run's session id.** Every `--usage-log` line (`step`, `tool` and
 `run`) has a `session` field, and so does the `done` event that ends
-`--format json`, also when the run fails or is interrupted. That's the
-supported way for a program running CodeSmith, such as a bridge, to learn
-which session a run used, to continue it with `-s` or audit it with
-`session export`. The `>` line on stderr names it too, but it's meant for
-people.
+`--format json`, also when the model fails or the run is interrupted
+(the first Ctrl-C or SIGTERM).
+That's the supported way for a program running CodeSmith, such as a
+bridge, to learn which session a run used, to continue it with `-s` or
+audit it with `session export`. The `>` line on stderr names it too, but
+it's meant for people. A run that fails before it sends anything (an
+unknown model, a `-f` file it can't read, a usage log it can't open, `-c`
+with nothing to continue) prints no `done`: it exits 1 with the reason on
+stderr. Nor does a run stopped by a second Ctrl-C, which exits 130 at
+once; its session id is in the usage log's lines, if it got that far.
 
 When a run ends, however it ends (an answer, an error, Ctrl-C or
 SIGTERM), it copies the session database's write-ahead log into the

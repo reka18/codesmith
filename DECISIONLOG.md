@@ -496,12 +496,15 @@ session", never "always". Design: [`docs/design/bus.md`](docs/design/bus.md).
 
 The session database is `$CODESMITH_DB`, else `codesmith.db` in the data
 folder.
-- Only what stores a session creates it: `run`, the UI, `serve`, ACP,
-  `session import` and the like. Commands that only read sessions
-  (`session list`, `export`, `messages`, `diff`, `stats`, `debug paths`),
-  and those that only load config, never do. When it isn't there they say
-  so, with its full path: `session list` exits 0 (`[]` with `--json`), and
-  a command that needs a session exits 1.
+- What stores a new session creates it: `run`, the UI, `serve`, ACP,
+  `session import` and the like. Commands that only read sessions or need
+  one that's already there (`session list`, `export`, `messages`, `diff`,
+  `stats`, `debug paths`, `bus inbox`, `generate --session`, `remote pair
+  --session`), and those that only load config, never do. When it isn't
+  there they say so, with its full path: `session list` exits 0 (`[]` with
+  `--json`), and a command that needs a session exits 1. The
+  `permissions` and `automation` commands, which keep their own tables in
+  the same file, still open it as before, creating it.
 - An existing database is opened as before: opening still tightens its
   permissions and adds the core tables an old one lacks, and a newer
   schema is refused with "upgrade codesmith". The reads themselves create

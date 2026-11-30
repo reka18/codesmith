@@ -74,6 +74,19 @@ async fn after_a_run_that_fails_the_database_file_alone_has_the_session() {
     assert_eq!(ids_in(&copy_alone(&e, &e.db)), [sid]);
 }
 
+/// As docs/cli.md says: a run that fails before it sends anything prints
+/// no `done` event (so no session id), only the reason on stderr.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_fails_before_it_starts_prints_no_done() {
+    let e = Env::new();
+    let out = e
+        .run(&["run", "--format", "json", "--model", "nope/x", "hello"])
+        .await;
+    assert_eq!(out.code, Some(1), "{}", out.both());
+    assert_eq!(out.stdout, "", "{}", out.both());
+    assert!(out.stderr.contains("nope"), "{}", out.both());
+}
+
 /// Ctrl-C (SIGINT) in the middle of a reply ends the run through the same
 /// path, which empties the log too.
 #[cfg(unix)]
@@ -232,6 +245,13 @@ async fn reading_a_missing_database_creates_nothing_and_names_it() {
         (&["session", "delete", "ses_x"][..], "no session ses_x:"),
         (&["session", "fork", "ses_x"][..], "no session ses_x:"),
         (&["session", "undo"][..], "no session in "),
+        // Regression: these looked the session up through a database they
+        // created, then said there was no session.
+        (&["bus", "inbox"][..], "no session in "),
+        (
+            &["generate", "--session", "ses_x", "hi"][..],
+            "no session ses_x: there's no session database at",
+        ),
     ] {
         let mut c = e.command(args);
         c.env("CODESMITH_DB", &db);
@@ -242,6 +262,7 @@ async fn reading_a_missing_database_creates_nothing_and_names_it() {
             "{args:?}: {}",
             out.both()
         );
+        assert!(!db.exists(), "{args:?} created the database");
     }
     let out = run(&["session", "migrate-media"]).await;
     out.ok();
@@ -560,6 +581,115 @@ async fn children_are_listed_under_their_parents() {
         first.starts_with("ses_stray  ") && first.ends_with("(subagent of ses_far)"),
         "{}",
         out.stdout
+    );
+}
+
+/// A subagent session's own archived mark doesn't take it out of its
+/// top-level session's list: the top-level session's mark decides for its
+/// whole tree. One whose parent isn't listed is top-level here, so its own
+/// mark decides.
+#[tokio::test(flavor = "multi_thread")]
+async fn archived_children_go_with_their_top_level_session() {
+    let e = Env::new();
+    let other = e.root.join("elsewhere");
+    {
+        let st = e.store();
+        for i in [
+            seeded("ses_p", &e.project, None, 10),
+            seeded("ses_p1", &e.project, Some("ses_p"), 11),
+            seeded("ses_p1x", &e.project, Some("ses_p1"), 12),
+            seeded("ses_p2", &e.project, Some("ses_p"), 13),
+            seeded("ses_q", &e.project, None, 20),
+            seeded("ses_q1", &e.project, Some("ses_q"), 21),
+            seeded("ses_far", &other, None, 30),
+            seeded("ses_orph_a", &e.project, Some("ses_far"), 40),
+            seeded("ses_orph_b", &e.project, Some("ses_far"), 41),
+        ] {
+            st.create(&i).unwrap();
+        }
+        // A child archived under a parent that isn't, and its own child.
+        st.archive("ses_p1").unwrap();
+        st.archive("ses_p1x").unwrap();
+        // A parent archived with a child that isn't.
+        st.archive("ses_q").unwrap();
+        // A child whose parent is in another folder, archived itself.
+        st.archive("ses_orph_a").unwrap();
+    }
+    let ids = |out: &crate::harness::Out| -> Vec<String> {
+        out.ok();
+        out.stdout
+            .lines()
+            .map(|l| {
+                l.trim_start()
+                    .trim_start_matches("└ ")
+                    .split("  ")
+                    .next()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    };
+    let out = e.run(&["session", "list", "--children"]).await;
+    assert_eq!(
+        ids(&out),
+        ["ses_orph_b", "ses_p", "ses_p1", "ses_p1x", "ses_p2"],
+        "{}",
+        out.stdout
+    );
+    let out = e
+        .run(&["session", "list", "--children", "--archived"])
+        .await;
+    assert_eq!(
+        ids(&out),
+        ["ses_orph_a", "ses_q", "ses_q1"],
+        "{}",
+        out.stdout
+    );
+    let out = e
+        .run(&["session", "list", "--children", "--archived", "--all"])
+        .await;
+    // With --all the far parent is listed, so the strays sit under it and
+    // go with its (unarchived) mark, their own marks aside.
+    assert_eq!(ids(&out), ["ses_q", "ses_q1"], "{}", out.stdout);
+    let out = e.run(&["session", "list", "--children", "--all"]).await;
+    assert_eq!(
+        ids(&out),
+        [
+            "ses_far",
+            "ses_orph_a",
+            "ses_orph_b",
+            "ses_p",
+            "ses_p1",
+            "ses_p1x",
+            "ses_p2"
+        ],
+        "{}",
+        out.stdout
+    );
+    // Without --children, as before: top-level sessions by their own mark.
+    assert_eq!(ids(&e.run(&["session", "list"]).await), ["ses_p"]);
+    assert_eq!(
+        ids(&e.run(&["session", "list", "--archived"]).await),
+        ["ses_q"]
+    );
+    let out = e
+        .run(&["session", "list", "--children", "--archived", "--json"])
+        .await;
+    out.ok();
+    let v: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    let got: Vec<(&str, Option<&str>)> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["id"].as_str().unwrap(), s["parent_id"].as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("ses_orph_a", Some("ses_far")),
+            ("ses_q", None),
+            ("ses_q1", Some("ses_q")),
+        ]
     );
 }
 

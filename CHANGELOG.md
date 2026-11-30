@@ -9,13 +9,16 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 - **Reading sessions never creates the session database.** `session list`,
   `session export` and the other `session` commands that need a session,
-  `stats`, and every command that only loads config (`debug config`,
-  `models`, …) no longer create `codesmith.db` where it isn't. They say
-  there's no session database at its full path and whether `CODESMITH_DB`
-  set it: `session list` exits 0 (`[]` with `--json`), and a command that
-  needs a session exits 1. A database that's there but has nothing to list
-  is named too: `No sessions for this folder in PATH (--all lists every
-  folder's).` `session import`, `run` and the UI still create it.
+  `stats`, `bus inbox`, `generate --session`, `remote pair --session`,
+  and every command that only loads config (`debug config`, `models`, …)
+  no longer create `codesmith.db` where it isn't. They say there's no
+  session database at its full path and whether `CODESMITH_DB` set it:
+  `session list` exits 0 (`[]` with `--json`), and a command that needs a
+  session exits 1. A database that's there but has nothing to list is
+  named too: `No sessions for this folder in PATH (--all lists every
+  folder's).`
+  `session import`, `run` and the UI still create it, and so do the
+  `permissions` and `automation` commands, as before.
   Reading also works on a read-only copy of a database, and no longer
   waits for, or fails on, a run holding its write lock (the reads used to
   create tables). ([D73](DECISIONLOG.md#d73))

@@ -3659,6 +3659,16 @@ async fn generate_cmd(
     }
     let text = match session_id {
         Some(id) => {
+            // The session must be there already, so a missing database is
+            // said, not created (D73).
+            let loc = store::location();
+            let Some(db) = crate::sessionctl::open_existing(&loc)? else {
+                return Err(anyhow!(
+                    "no session {}: {}",
+                    crate::sessionctl::one_line(&id),
+                    crate::sessionctl::missing(&loc)
+                ));
+            };
             let mut s = Session::new(
                 &loaded,
                 cwd.to_path_buf(),
@@ -3673,7 +3683,7 @@ async fn generate_cmd(
                     mcp: None,
                 },
                 Arc::new(Fixed(Reply::Reject(None))),
-                Some(open_store()?),
+                Some(db),
             )?;
             s.generate(&prompt).await?
         }

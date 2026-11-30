@@ -2545,4 +2545,38 @@ mod tests {
             assert_eq!(wal_len(&path), 0);
         }
     }
+
+    /// The wait `codesmith run` gives its checkpoint is the one D73 and the
+    /// docs promise (half a second per lock), and with a reader holding
+    /// the log it gives up well within a few of them. Regression guard: the
+    /// run's own wait was untested, so a store-sized wait (5 s) passed.
+    #[test]
+    fn the_wait_a_run_gives_its_checkpoint_is_half_a_second_per_lock() {
+        assert!(
+            CHECKPOINT_WAIT <= std::time::Duration::from_millis(500),
+            "{CHECKPOINT_WAIT:?}"
+        );
+        for _ in 0..5 {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("s.db");
+            let st = Store::open(&path).unwrap();
+            st.create(&info("s", "/p", 1)).unwrap();
+            let reader = Connection::open(&path).unwrap();
+            reader
+                .execute_batch("BEGIN; SELECT * FROM session;")
+                .unwrap();
+            st.append("s", &msg(Role::User, "after the read began"))
+                .unwrap();
+            let t = std::time::Instant::now();
+            assert!(!checkpoint(&path, CHECKPOINT_WAIT));
+            // Two locks at most (writers, then readers), with room for a
+            // slow machine; a 5 s wait can't pass.
+            assert!(
+                t.elapsed() < std::time::Duration::from_millis(2500),
+                "{:?}",
+                t.elapsed()
+            );
+            reader.execute_batch("COMMIT;").unwrap();
+        }
+    }
 }
