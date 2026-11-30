@@ -96,7 +96,7 @@ codesmith run --format json "list the TODOs" | jq .
 | `--tools LIST` | Offer only these built-in tools (`read,grep`; `bash` and `task` are accepted for `shell` and `subagent`). Every other tool is denied, MCP tools, plugin tools and automations included, and no configured rule can allow it again. |
 | `--no-tools` | Offer no tools at all. |
 | `--no-mcp` | Connect no MCP servers. |
-| `--usage-log PATH` | Append a JSON line to `PATH` for each model step (`type: "step"`, with `model`, `input`, `output`, `cache_read`, `cache_write` and `reasoning`; `usd` only when the provider reports a billed cost above 0; `usd_estimated`, CodeSmith's estimate from the token counts and the model's rates, when every count the step has is priced; and on [Bifrost](configuration.md#bifrost) `request_id`, the gateway's id for the request, and `served_model`, the model that ran) and each tool call (`type: "tool"`, its `name`, and `path` for file tools), as the run goes. A run on Bifrost also ends with one `type: "run"` line, `usd_quota`, what the virtual key's budget moved by over the run (see [Bifrost](configuration.md#bifrost) for its caveats). A [signature warning](#commits-signed-unlike-yours) is a `type: "warning"` line. `usd` and `usd_estimated` are never mixed: a computed figure is never written as `usd`. The file is created readable only by you, and a symlink is refused. |
+| `--usage-log PATH` | Append a JSON line to `PATH` for each model step (`type: "step"`, with `model`, `input`, `output`, `cache_read`, `cache_write` and `reasoning`; `usd` only when the provider reports a billed cost above 0; `usd_estimated`, CodeSmith's estimate from the token counts and the model's rates, when every count the step has is priced; and on [Bifrost](configuration.md#bifrost) `request_id`, the gateway's id for the request, and `served_model`, the model that ran) and each tool call (`type: "tool"`, its `name`, and `path` for file tools), as the run goes. A run on Bifrost also ends with one `type: "run"` line, `usd_quota`, what the virtual key's budget moved by over the run (see [Bifrost](configuration.md#bifrost) for its caveats). A [signature warning](#commits-signed-unlike-yours) is a `type: "warning"` line, and its notice about a new signing key a `type: "notice"` line. `usd` and `usd_estimated` are never mixed: a computed figure is never written as `usd`. The file is created readable only by you, and a symlink is refused. |
 
 The message can come on stdin alone (`echo "review this" | codesmith
 run`). `CODESMITH_DB` points a run at another session database, so a
@@ -111,21 +111,26 @@ terminal. See [answering a request](permissions.md#answering-a-request). The
 ### Commits signed unlike yours
 
 When a run in a git repository ends, CodeSmith checks the commits it made.
-If any is signed differently from your recent commits in the repository
-(GPG, SSH, X.509 or unsigned), the run warns, so a commit signed with the
-wrong key doesn't go unnoticed:
+If any is signed differently from what's expected of you in the repository
+(GPG, SSH, X.509 or unsigned, or another key of the expected kind), the
+run warns, so a commit signed with the wrong key doesn't go unnoticed:
 
 ```text
-warning: commits from this run aren't signed like your recent commits in this repository (GPG): SSH: 3f2a9c1 (at feature/x). Check git's signing setup (gpg.format, user.signingKey, commit.gpgSign) before they're merged.
+warning: commits from this run aren't signed as expected: git's config here signs with GPG (commit.gpgSign, gpg.format). This run's: SSH: 3f2a9c1 (at feature/x). Check git's signing setup (gpg.format, user.signingKey, commit.gpgSign) before they're merged.
 ```
 
 - **Which commits are the run's:** commits on a branch, remote-tracking
   branch, tag or the run's own worktree `HEAD` at the end that weren't
-  there at the start, committed during the run by git's configured
-  identity in the repository (`git var GIT_COMMITTER_IDENT`, or a
-  `user.email` set in `GIT_CONFIG_COUNT` variables). Commits a fetch or a
-  pull brings in, made by someone else or before the run, don't count; a
-  merge or rebase the run makes does.
+  there at the start, committed by git's configured identity in the
+  repository (`git var GIT_COMMITTER_IDENT`, or a `user.email` set in
+  `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`), and either dated during
+  the run or, when dated before it, reached at the end by a local branch
+  or the run's worktree `HEAD` and by no remote-tracking branch. So a
+  rebase or `filter-repo` that keeps the old dates counts, and commits a
+  fetch or a pull brings in, made by someone else or before the run,
+  don't. Not covered: rewritten commits the run has also pushed (a
+  remote-tracking branch then reaches them). Taken for the run's: your
+  own older commits pulled from a URL, with no remote-tracking branch.
 - **Worktrees:** the run's own are the worktree its folder is in and any
   it makes inside its folder (`.worktrees/<name>`). Commits that another
   worktree's `HEAD` or checked-out branch reaches belong to that
@@ -137,37 +142,92 @@ warning: commits from this run aren't signed like your recent commits in this re
   Another session's commit can still be taken for the run's when no
   worktree has its branch checked out by the end, or when that session's
   worktree was made inside this run's folder while this run was going.
-- **Your recent commits:** of the newest 300 commits on those refs as the
-  run starts, the first 20 committed by the same identity. Commits made on
-  github.com (committed by GitHub, signed by GitHub with GPG) never count.
-  A kind more than half of them have, with at least 3, is what's expected.
-  With fewer, or no majority (a new repository, a change of key), there's
-  no warning.
-- **The kind** comes from the commit's `gpgsig` header. Nothing is
-  verified, so a commit signed with an unknown key of the right kind
-  passes.
-- **Bounds:** at most 200 new commits are read, and the warning says when
-  there were more. The check is a few read-only git commands, outside the
-  sandbox, with the repository's hooks and program settings turned off
-  (see [CodeSmith's own git](configuration.md#codesmiths-own-git)) and
-  no remote reached (a partial clone never fetches), and it gives up
-  after 20 seconds.
-- **Where it shows:** a `warning:` line on stderr in every format; with
-  `--format json` also an event before `done`, and with `--usage-log` a
-  line in the log:
+- **The kind expected** comes from git's config as the run starts, read
+  the way git reads it for a commit in the repository: its config files
+  with `include` and `includeIf`, then the `GIT_CONFIG_COUNT` and
+  `GIT_CONFIG_PARAMETERS` variables, the last value winning. Only when
+  `commit.gpgSign` isn't set does it come from your recent commits:
 
-  ```json
-  {"type": "warning", "kind": "signature_mismatch", "message": "...", "baseline": "gpg", "commits": [{"id": "3f2a9c1...", "signature": "ssh"}], "refs": ["refs/heads/feature/x"], "checked": 1, "capped": false}
+  | `commit.gpgSign` | `gpg.format` | Expected | `source` |
+  |---|---|---|---|
+  | true | `openpgp` or unset | GPG | `config` |
+  | true | `ssh` | SSH | `config` |
+  | true | `x509` | X.509 | `config` |
+  | false | any | unsigned | `config` |
+  | unset, or a value git refuses | any | the kind more than half of your recent commits have | `history` |
+  | unset, and no such kind | any | nothing is checked | |
+
+  Your recent commits are, of the newest 300 commits on those refs as the
+  run starts, the first 20 committed by the same identity. Commits made
+  on github.com (committed by GitHub, signed by GitHub with GPG) never
+  count, nor do anyone else's, whatever they're signed with. A kind from
+  history needs at least 3 of yours and more than half of them. If the
+  config changes during the run, the message says so; the comparison is
+  still with the config as the run started.
+- **The key:** a run's commit of the expected kind (GPG or SSH) whose
+  signature names its key is checked for the key too:
+
+  | `user.signingKey` | The commit's key | Outcome |
+  |---|---|---|
+  | comparable, of that kind | the same | fine |
+  | comparable, of that kind | another | named in the warning |
+  | not comparable | in your recent commits, or remembered | fine |
+  | not comparable | neither | one notice, then remembered |
+
+  `user.signingKey` is comparable for GPG only as a key id or fingerprint
+  ending in `!` (without it gpg may sign with a subkey, whose id is
+  another), and for SSH as a `key::` or `ssh-...` literal or a key file
+  (`~/` is your home folder, a relative path is from the worktree's top;
+  the `.pub` file next to it is read when there is one, and a private key
+  is never parsed). The commit's key is read from its signature: an
+  OpenPGP signature's issuer fingerprint, else its issuer key id (a
+  version 4 key id is the low 64 bits of the fingerprint, a version 6 one
+  the high 64 bits), and an SSH signature's public key, as its `SHA256:`
+  fingerprint. Nothing is verified and gpg and ssh never run, so a forged
+  signature that names the right key passes. X.509 keys aren't read.
+- **Remembered keys:** the keys of your recent commits and of the run's
+  commits that pass are kept per repository in `signing-keys/` under
+  CodeSmith's data folder: one file per repository (known by its git
+  folder), readable only by you, at most 64 keys, the least recently seen
+  dropped first. A key from a commit named in the warning is never kept.
+  So two machines with two keys never warn, and a key stays known after
+  its commits leave every branch (squash merges, then the branch
+  deleted). A new key gets one notice:
+
+  ```text
+  notice: this run signed commits with a key not seen in your commits in this repository before: SSH key SHA256:Ab3... (3f2a9c1). It's remembered now, so it won't be named again. If it isn't yours, check git's signing setup (user.signingKey) before they're merged.
   ```
 
-  The log's line also has `session` and `time`. `signature` and
-  `baseline` are `gpg`, `ssh`, `x509`, `unsigned` or `other` (a signature
-  git doesn't make). `refs` are the refs whose new tip is a named commit
-  (`HEAD` for a detached worktree). The warning never fails the run or
-  changes its exit code.
+  An unreadable store is taken as empty; when it can't be written, the
+  notice says it may come again. A repository moved or cloned again
+  starts with nothing remembered.
+- **Bounds:** at most 200 new commits are read, and the warning says when
+  there were more. A signature over 64 KB names no key. The check is a
+  few read-only git commands, outside the sandbox, with the repository's
+  hooks and program settings turned off (see [CodeSmith's own
+  git](configuration.md#codesmiths-own-git)) and no remote reached (a
+  partial clone never fetches), and it gives up after 20 seconds.
+- **Where it shows:** a `warning:` or `notice:` line on stderr in every
+  format; with `--format json` also an event before `done`, and with
+  `--usage-log` a line in the log:
 
-`"signature_warning": false` in your config turns the check off. The
-interactive UI doesn't run it.
+  ```json
+  {"type": "warning", "kind": "signature_mismatch", "message": "...", "expected_kind": "gpg", "expected_key": null, "source": "config", "key_source": null, "commits": [{"id": "3f2a9c1...", "signature": "ssh", "key": "SHA256:Ab3...", "reason": "kind"}], "refs": ["refs/heads/feature/x"], "checked": 1, "capped": false, "config_changed": false}
+  {"type": "notice", "kind": "new_signing_key", "message": "...", "expected_kind": "ssh", "source": "config", "key_source": "history", "keys": [{"key": "SHA256:Ab3...", "signature": "ssh", "commits": ["3f2a9c1..."]}], "remembered": true, "config_changed": false}
+  ```
+
+  The log's lines also have `session` and `time`. `signature` and
+  `expected_kind` are `gpg`, `ssh`, `x509`, `unsigned` or `other` (a
+  signature git doesn't make). `source` is where the expected kind came
+  from, `config` or `history`. `expected_key` is `user.signingKey` when
+  it's comparable (`key_source` is then `config`), else `null`. A
+  commit's `key` is what its signature names (`null` when it names none),
+  and its `reason` is `kind` or `key`. `refs` are the refs whose new tip
+  is a named commit (`HEAD` for a detached worktree). Neither the warning
+  nor the notice fails the run or changes its exit code.
+
+`"signature_warning": false` in your config turns the check off, notice
+included. The interactive UI doesn't run it.
 
 ## `codesmith generate`
 

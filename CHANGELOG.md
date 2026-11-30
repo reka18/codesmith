@@ -8,18 +8,27 @@ All notable changes to CodeSmith are listed here. Versions follow
 ## Unreleased
 
 - **`codesmith run` warns about commits signed unlike yours.** When a run
-  in a git repository ends, CodeSmith reads the commits it made, and if any
-  is signed differently from your recent commits in the repository (GPG,
-  SSH, X.509 or unsigned), it prints a `warning:` line on stderr naming
-  them, adds a `warning` event with `--format json`, and writes a
-  `{"type": "warning", "kind": "signature_mismatch", ...}` line to the
-  `--usage-log`, since a bridge drops stderr. Commits a fetch or pull
-  brings in don't count, nor do commits another session makes in its own
-  worktree of the repository, nor GitHub's own merges in what's expected.
-  Nothing is verified, nothing in the repository runs and no remote is
-  reached; at most 200 new commits are read. It never fails the run.
-  `"signature_warning": false` turns it off. See [commits signed unlike
-  yours](docs/cli.md#commits-signed-unlike-yours). ([D72](DECISIONLOG.md#d72))
+  in a git repository ends, CodeSmith reads the commits it made and warns
+  about any signed differently from what's expected (GPG, SSH, X.509 or
+  unsigned): what git's config says (`commit.gpgSign`, `gpg.format`, read
+  as git would, `GIT_CONFIG_COUNT` and `GIT_CONFIG_PARAMETERS` included),
+  or, when it doesn't set `commit.gpgSign`, what most of your recent
+  commits in the repository have. A commit of the right kind signed with
+  another key than a comparable `user.signingKey` is named too; without
+  one, a key not seen in your recent commits or remembered from before
+  gets one notice and is remembered per repository in the data folder, so
+  two machines with two keys, or squash-merged branches, stay quiet. The
+  warning is a `warning:` line on stderr, a `warning` event with `--format
+  json`, and a `{"type": "warning", "kind": "signature_mismatch", ...}`
+  line in the `--usage-log`, with the expected and actual kind and key and
+  where the expectation came from (`config` or `history`); the notice is
+  the same as `notice` and `new_signing_key`. Commits a fetch or pull
+  brings in don't count, nor do another session's in its own worktree or
+  anyone else's; a rebase that keeps the old dates does. The key comes
+  from the signature itself: nothing is verified, gpg and ssh never run,
+  nothing in the repository runs and no remote is reached. It never fails
+  the run. `"signature_warning": false` turns it off. See [commits signed
+  unlike yours](docs/cli.md#commits-signed-unlike-yours). ([D72](DECISIONLOG.md#d72))
 - **A refused write says what would allow it.** When the sandbox refuses a
   write and the command isn't run again (nobody to ask, as in
   `codesmith run` without a terminal, a bridge or an automation; the answer

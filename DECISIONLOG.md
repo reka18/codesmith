@@ -494,14 +494,19 @@ session", never "always". Design: [`docs/design/bus.md`](docs/design/bus.md).
 <a id="d72"></a>
 ### D72. `codesmith run` warns about commits signed unlike yours (2026-11-30)
 
-When a run in a git repository ends, it compares the signature kind (GPG,
-SSH, X.509 or unsigned) of the commits it made with your recent commits in
-the repository, and warns about each one that differs: a `warning:` line
-on stderr, a `warning` event in `--format json`, and a `type: "warning"`,
-`kind: "signature_mismatch"` line in the `--usage-log`. It never fails the
-run or changes its exit code. `signature_warning: false` turns it off. The
+When a run in a git repository ends, it compares the commits it made with
+what's expected of you there, by kind (GPG, SSH, X.509 or unsigned) and by
+key, and warns about each one that differs: a `warning:` line on stderr, a
+`warning` event in `--format json`, and a `type: "warning"`, `kind:
+"signature_mismatch"` line in the `--usage-log`, with the expected and
+actual kind and key and where the expectation came from (`source`:
+`config` or `history`). A key not seen before gets a notice instead
+(`type: "notice"`, `kind: "new_signing_key"`), once. Neither fails the run
+or changes its exit code. `signature_warning: false` turns both off. The
 maintainer decided on 2026-11-30 that it lives in `codesmith run`; the UI
-doesn't run it yet.
+doesn't run it yet. The maintainer's answers on 2026-11-30 set the
+expectation (config first, history second), the key check, remembered
+keys and counting rewrites, below.
 
 - **The run's commits:** the refs and worktrees are recorded at the
   start; new commits are those reachable at the end from branches,
@@ -512,32 +517,84 @@ doesn't run it yet.
   that the agent adds). A commit the `HEAD` or checked-out branch of any
   other worktree reaches, at the start or the end, is that worktree's, so
   parallel sessions in their own worktrees of one repository, under one
-  identity, never report each other's commits. Of the new commits, only
-  those dated during the run (less 5 seconds) whose committer is git's
-  configured identity count, so a fetch or pull that brings in someone
-  else's work, or yours from before, doesn't warn. A commit whose
-  committer can't be read counts, so a malformed one can't hide. Not
-  covered: a commit nothing points at by the end, a commit made under
-  another identity or with `GIT_COMMITTER_DATE` set to before the run, a
-  commit the run makes in a worktree outside its folder or in one inside
-  it that was there before the run, a commit of the run's that another
-  worktree also reaches by the end (another session merged it), and
-  repositories nested in the project or submodules. Still taken for the
-  run's: another session's commit on a branch no worktree has checked out
-  (made, then switched away from), or in a worktree that session made
-  inside this run's folder during the run (a `codesmith run --worktree`
-  started from the same folder while this one runs).
-- **What's expected:** of the newest 300 commits on those refs at the
+  identity, never report each other's commits. Of the new commits, those
+  whose committer is git's configured identity count when dated during
+  the run (less 5 seconds), or, dated before it, when at the end a local
+  branch or the run's worktree `HEAD` reaches them and no
+  remote-tracking branch does: a rebase (`--committer-date-is-author-date`,
+  also with `--root`), `filter-branch` or `filter-repo` that keeps the
+  dates. So a fetch or pull that brings in someone else's work, or yours
+  from before, doesn't warn. A commit whose committer can't be read
+  counts, so a malformed one can't hide. Not covered: a commit nothing
+  points at by the end, a commit made under another identity, rewritten
+  commits the run also pushed, a commit the run makes in a worktree
+  outside its folder or in one inside it that was there before the run, a
+  commit of the run's that another worktree also reaches by the end
+  (another session merged it), and repositories nested in the project or
+  submodules. Still taken for the run's: another session's commit on a
+  branch no worktree has checked out (made, then switched away from), or
+  in a worktree that session made inside this run's folder during the run
+  (a `codesmith run --worktree` started from the same folder while this
+  one runs), and your own older commits pulled from a URL with no
+  remote-tracking branch.
+- **The kind expected: config first, history second.** Git's config is
+  read as the run starts, as git reads it for a commit in the repository:
+  `commit.gpgSign` and `gpg.format` from the config files (with `include`
+  and `includeIf`), then from `GIT_CONFIG_COUNT` and
+  `GIT_CONFIG_PARAMETERS`, parsed in-process because the hardened git
+  strips them, in that order, the last value winning. Signing is often
+  turned on through those variables.
+
+  | `commit.gpgSign` | `gpg.format` | Expected | Source |
+  |---|---|---|---|
+  | true | `openpgp` or unset | GPG | config |
+  | true | `ssh` | SSH | config |
+  | true | `x509` | X.509 | config |
+  | false | any | unsigned | config |
+  | unset, or a value git refuses | any | the majority kind of your recent commits | history |
+  | unset, no majority | any | nothing checked | |
+
+  Your recent commits: of the newest 300 commits on those refs at the
   start, the first 20 by the same identity, never GitHub's web-flow
   committer (merges made on github.com are signed by GitHub with GPG). A
-  kind more than half of them have, with at least 3, is the baseline;
-  otherwise there's no warning. Not only `HEAD`'s first-parent history:
-  in a repository merged with squash merges on github.com (as this one is,
-  [D8](#d8)), that history is all GitHub's, and a new branch has nothing
-  of yours on it.
-- **The kind** is read from the `gpgsig` (or `gpgsig-sha256`) header's
-  armour. Nothing is verified: verification runs gpg or ssh, is slow, and
-  fails where the keys aren't reachable, as in a bridge.
+  majority needs more than half of them and at least 3. Not only `HEAD`'s
+  first-parent history: in a repository merged with squash merges on
+  github.com (as this one is, [D8](#d8)), that history is all GitHub's.
+  The config is read again at the end; if it changed, the message says
+  so, and the comparison stays with the config at the start.
+- **The key.** A run commit of the expected kind (GPG or SSH) whose
+  signature names its key:
+
+  | `user.signingKey` | Commit's key | Outcome |
+  |---|---|---|
+  | comparable, of that kind | the same, or can't be told | accepted |
+  | comparable, of that kind | another | warning (`reason: "key"`) |
+  | not comparable | in your recent commits, or remembered | accepted |
+  | not comparable | neither | one notice, then remembered |
+
+  Comparable means: for GPG, an id or fingerprint ending in `!` (without
+  it gpg may pick a subkey, so a mismatch can't be proven without running
+  gpg); for SSH, a `key::` or `ssh-...` literal, or a key file (`~/`
+  expanded, a relative path from the worktree's top, as git runs
+  ssh-keygen there; its `.pub` next to it when there is one, else the
+  file when it's a public key). The commit's key is read from the
+  signature: the OpenPGP issuer fingerprint (subpacket 33) or issuer key
+  id (16), hashed area first, v3, v4 and v6 signatures (a v4 key id is the
+  low 64 bits of the fingerprint, a v6 one the high 64 bits), and the
+  SSHSIG public key's SHA-256 fingerprint. Nothing is verified and gpg and
+  ssh never run; the parsers are bounded (a signature over 64 KB names no
+  key) and never panic.
+- **Remembered keys.** Per repository, in `signing-keys/<hash>.json` under
+  CodeSmith's data folder, 0600, written atomically, at most 64 keys (the
+  least recently seen dropped first). The repository is known by its
+  common git folder, resolved: every worktree shares it, and it exists
+  before any commit, where a root commit is missing from a new repository
+  and shared by every fork of it; a repository moved or cloned again
+  starts empty and names each key once more. The keys added are those of
+  your recent commits that pass and of the run's commits that pass (a new
+  key after its notice included), never a key from a commit named in the
+  warning. An unreadable or malformed store is taken as empty and is never
+  fatal; when it can't be written, the notice says it may come again.
 - **Cost and safety:** a handful of read-only git commands from
   CodeSmith's hardened git (no hooks or repository-named programs, and
   `--no-replace-objects`), with every transport refused and
@@ -545,15 +602,19 @@ doesn't run it yet.
   object, on the host and not in the agent's sandbox, stopped after 20
   seconds. A commit's header is read a line at a time (a signed tag
   merged into it can make it any size), never kept whole. Ref names in
-  the warning have control and bidi characters escaped.
+  the warning have control and bidi characters escaped; config values are
+  never printed, only key fingerprints computed from bytes.
 
 Code: [`crates/codesmith-core/src/signatures.rs`](crates/codesmith-core/src/signatures.rs).
 Docs: [`docs/cli.md`](docs/cli.md#commits-signed-unlike-yours).
 
 - **Why:** a headless worker that couldn't sign with GPG, as its brief
   said, signed two commits with an SSH key instead and pushed them, and
-  nothing flagged it. A bridge drops stderr on success, so the warning is
-  in the usage log too.
+  nothing flagged it. History alone misjudged one person on two machines
+  with two kinds, and a key swap within a kind went unseen; squash merges
+  and pruned branches take your signed commits out of every ref, hence
+  the remembered keys. A bridge drops stderr on success, so both are in
+  the usage log too.
 
 ## Remote access (CodeSmith Mobile)
 

@@ -99,11 +99,12 @@ async fn a_differently_signed_commit_is_reported_everywhere() {
     let line = out
         .stderr
         .lines()
-        .find(|l| l.contains("warning:") && l.contains("signed like"))
+        .find(|l| l.contains("warning:") && l.contains("signed as expected"))
         .unwrap_or_else(|| panic!("no warning:\n{}", out.both()));
     assert!(line.contains(&format!("SSH: {}", &id[..7])), "{line}");
     assert!(
-        line.contains("(GPG)") && line.contains("(at main)"),
+        line.contains("your recent commits in this repository are signed with GPG.")
+            && line.contains("(at main)."),
         "{line}"
     );
 
@@ -114,8 +115,14 @@ async fn a_differently_signed_commit_is_reported_everywhere() {
         .unwrap_or_else(|| panic!("no warning event:\n{}", out.both()));
     let w = &ev[at];
     assert_eq!(w["kind"], "signature_mismatch");
-    assert_eq!(w["baseline"], "gpg");
-    assert_eq!(w["commits"], json!([{"id": id, "signature": "ssh"}]));
+    assert_eq!(w["expected_kind"], "gpg");
+    assert_eq!(w["source"], "history");
+    assert_eq!(w["expected_key"], Value::Null);
+    assert_eq!(
+        w["commits"],
+        json!([{"id": id, "signature": "ssh", "key": null, "reason": "kind"}])
+    );
+    assert_eq!(w["config_changed"], false);
     assert_eq!(w["refs"], json!(["refs/heads/main"]));
     assert_eq!(w["capped"], false);
     let done = ev.iter().position(|v| v["type"] == "done").unwrap();
@@ -158,7 +165,7 @@ async fn the_answer_stays_alone_on_stdout() {
     out.ok();
     assert_eq!(out.stdout.trim(), "Committed.");
     assert!(
-        out.stderr.contains("warning:") && out.stderr.contains("signed like"),
+        out.stderr.contains("warning:") && out.stderr.contains("signed as expected"),
         "{}",
         out.both()
     );
@@ -193,7 +200,7 @@ async fn the_setting_turns_it_off() {
         .await;
     out.ok();
     assert!(out.stdout.contains("made "), "{}", out.both());
-    assert!(!out.stderr.contains("signed like"), "{}", out.both());
+    assert!(!out.stderr.contains("signed as expected"), "{}", out.both());
     assert!(!out.events().iter().any(|v| v["type"] == "warning"));
     assert!(!log_lines(&log).iter().any(|l| l["type"] == "warning"));
 }
@@ -242,8 +249,8 @@ async fn a_failed_run_keeps_its_exit_code() {
     let (on, off) = (&outs[0], &outs[1]);
     assert_ne!(on.code, Some(0), "{}", on.both());
     assert_eq!(on.code, off.code, "{}\n{}", on.both(), off.both());
-    assert!(on.stderr.contains("signed like"), "{}", on.both());
-    assert!(!off.stderr.contains("signed like"), "{}", off.both());
+    assert!(on.stderr.contains("signed as expected"), "{}", on.both());
+    assert!(!off.stderr.contains("signed as expected"), "{}", off.both());
 }
 
 /// What the agent runs when its identity comes from git's environment: an
@@ -302,6 +309,208 @@ async fn an_identity_set_through_git_config_count_is_yours() {
         .into_iter()
         .find(|v| v["type"] == "warning")
         .unwrap_or_else(|| panic!("no warning event:\n{}", out.both()));
-    assert_eq!(w["commits"], json!([{"id": id, "signature": "ssh"}]));
-    assert_eq!(w["baseline"], "gpg");
+    assert_eq!(
+        w["commits"],
+        json!([{"id": id, "signature": "ssh", "key": null, "reason": "kind"}])
+    );
+    assert_eq!(w["expected_kind"], "gpg");
+}
+
+/// Signing turned on in the repository's config: what's expected comes
+/// from it, even against a GPG history, and the warning says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_config_decides_before_the_history() {
+    need_git!();
+    let e = Env::new();
+    gpg_history(&e);
+    e.git(&["config", "commit.gpgsign", "true"]);
+    e.git(&["config", "gpg.format", "ssh"]);
+    let m = Model::start(script()).await;
+    e.config(&m.url, json!({}));
+    let out = e
+        .run(&["run", "--auto", "--format", "json", "commit it"])
+        .await;
+    out.ok();
+    // The SSH commit is what the config says: no warning.
+    assert!(out.stdout.contains("made "), "{}", out.both());
+    assert!(
+        !out.events().iter().any(|v| v["type"] == "warning"),
+        "{}",
+        out.both()
+    );
+
+    // With the config saying GPG, the same commit warns, from the config.
+    let e = Env::new();
+    gpg_history(&e);
+    e.git(&["config", "commit.gpgsign", "true"]);
+    let m = Model::start(script()).await;
+    e.config(&m.url, json!({}));
+    let out = e
+        .run(&["run", "--auto", "--format", "json", "commit it"])
+        .await;
+    out.ok();
+    let w = out
+        .events()
+        .into_iter()
+        .find(|v| v["type"] == "warning")
+        .unwrap_or_else(|| panic!("no warning event:\n{}", out.both()));
+    assert_eq!(w["source"], "config");
+    assert_eq!(w["expected_kind"], "gpg");
+    assert!(
+        w["message"]
+            .as_str()
+            .unwrap()
+            .contains("git's config here signs with GPG"),
+        "{w}"
+    );
+}
+
+fn ssh_string(v: &mut Vec<u8>, s: &[u8]) {
+    v.extend_from_slice(&(s.len() as u32).to_be_bytes());
+    v.extend_from_slice(s);
+}
+
+/// A made-up ed25519 key's `.pub` line and an SSH signature naming it (not
+/// a real signature: nothing verifies it).
+fn made_up_key(seed: u8) -> (String, String) {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let mut blob = Vec::new();
+    ssh_string(&mut blob, b"ssh-ed25519");
+    ssh_string(&mut blob, &[seed; 32]);
+    let mut sig = b"SSHSIG".to_vec();
+    sig.extend_from_slice(&1u32.to_be_bytes());
+    ssh_string(&mut sig, &blob);
+    for s in [&b"git"[..], b"", b"sha512", &[1; 83]] {
+        ssh_string(&mut sig, s);
+    }
+    let body = b64.encode(&sig);
+    let mut header = "gpgsig -----BEGIN SSH SIGNATURE-----\n".to_string();
+    for chunk in body.as_bytes().chunks(70) {
+        header.push(' ');
+        header.push_str(std::str::from_utf8(chunk).unwrap());
+        header.push('\n');
+    }
+    header.push_str(" -----END SSH SIGNATURE-----\n");
+    (format!("ssh-ed25519 {} test", b64.encode(&blob)), header)
+}
+
+/// The agent commits the object in `file` on `HEAD`.
+fn commit_file_script(file: &std::path::Path) -> Script {
+    let cmd = format!(
+        "id=$(git hash-object -t commit -w '{}') && git update-ref HEAD \"$id\" && echo \"made $id\"",
+        file.display()
+    );
+    Script::new()
+        .then(
+            "commit",
+            M::prompt("commit it").and(M::step(0)),
+            Reply::call("shell", json!({"command": cmd, "description": "Commit"})),
+        )
+        .then(
+            "answer",
+            M::prompt("commit it").and(M::step(1)),
+            Reply::text("Committed."),
+        )
+}
+
+/// A commit object on `HEAD`, dated now, with `sig` as its signature
+/// header, written to a file for the agent to store.
+fn signed_commit_file(e: &Env, sig: &str, name: &str) -> std::path::PathBuf {
+    let tree = e.git(&["write-tree"]);
+    let parent = e.git(&["rev-parse", "HEAD"]);
+    let t = chrono::Utc::now().timestamp();
+    let text = format!(
+        "tree {tree}\nparent {parent}\nauthor Tester <tester@example.com> {t} +0000\n\
+         committer Tester <tester@example.com> {t} +0000\n{sig}\n{name}\n"
+    );
+    let file = e.root.join(format!("{name}.txt"));
+    std::fs::write(&file, text).unwrap();
+    file
+}
+
+/// A key not seen before gets one notice (stderr, a JSON event, the usage
+/// log) and is remembered in the data folder; the next run with it says
+/// nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_key_is_named_once() {
+    need_git!();
+    let e = Env::new();
+    e.git(&["config", "commit.gpgsign", "true"]);
+    e.git(&["config", "gpg.format", "ssh"]);
+    let (line, sig) = made_up_key(7);
+    let want = codesmith_core::signatures::ssh_public_key(&line)
+        .unwrap()
+        .name();
+    let log = e.root.join("usage.jsonl");
+    let mut seen = Vec::new();
+    for round in 0..2 {
+        let file = signed_commit_file(&e, &sig, &format!("work-{round}"));
+        let m = Model::start(commit_file_script(&file)).await;
+        e.config(&m.url, json!({}));
+        let out = e
+            .run(&[
+                "run",
+                "--auto",
+                "--format",
+                "json",
+                "--usage-log",
+                log.to_str().unwrap(),
+                "commit it",
+            ])
+            .await;
+        out.ok();
+        assert!(out.stdout.contains("made "), "{}", out.both());
+        assert!(
+            !out.events().iter().any(|v| v["type"] == "warning"),
+            "{}",
+            out.both()
+        );
+        seen.push(out);
+    }
+    let first = &seen[0];
+    let n = first
+        .events()
+        .into_iter()
+        .find(|v| v["type"] == "notice" && v["kind"] == "new_signing_key")
+        .unwrap_or_else(|| panic!("no notice:\n{}", first.both()));
+    assert_eq!(n["keys"][0]["key"], want.as_str());
+    assert_eq!(n["remembered"], true);
+    assert!(
+        first
+            .stderr
+            .lines()
+            .any(|l| l.contains("notice:") && l.contains(&want)),
+        "{}",
+        first.both()
+    );
+    let second = &seen[1];
+    assert!(
+        !second
+            .events()
+            .iter()
+            .any(|v| v["kind"] == "new_signing_key"),
+        "{}",
+        second.both()
+    );
+    assert!(!second.stderr.contains(&want), "{}", second.both());
+    let notices: Vec<Value> = log_lines(&log)
+        .into_iter()
+        .filter(|l| l["type"] == "notice")
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0]["session"].is_string());
+    // Kept in the data folder, owner-only.
+    let dir = e.data.join("codesmith/signing-keys");
+    let files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&files[0]).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
 }

@@ -140,9 +140,9 @@ impl UsageLog {
         self.write(v);
     }
 
-    /// A warning's line: its JSON (`type: "warning"` and its `kind`) with
-    /// the session and the time added.
-    pub fn warning(&mut self, mut v: Value) {
+    /// A warning's or notice's line: its JSON (`type` and `kind`) with the
+    /// session and the time added.
+    pub fn event(&mut self, mut v: Value) {
         v["session"] = json!(self.session);
         v["time"] = json!(chrono::Utc::now().to_rfc3339());
         self.write(v);
@@ -277,7 +277,21 @@ impl Printer {
             self.emit(m.json());
         }
         if let Some(log) = &mut self.usage_log {
-            log.warning(m.json());
+            log.event(m.json());
+        }
+    }
+
+    /// The signature check's notice about a key not seen before (D72):
+    /// a `notice:` line on stderr in every format, a `notice` event with
+    /// `--format json`, and a line in the usage log.
+    pub fn signature_notice(&mut self, n: &codesmith_core::signatures::Notice) {
+        self.end_reasoning();
+        eprintln!("\x1b[33mnotice:\x1b[0m {}", safe(&n.message()));
+        if self.json {
+            self.emit(n.json());
+        }
+        if let Some(log) = &mut self.usage_log {
+            log.event(n.json());
         }
     }
 

@@ -4376,11 +4376,16 @@ async fn run_prompt(cwd: PathBuf, args: RunArgs) -> Result<()> {
             }
         }
     }
-    // Commits the run made that are signed unlike yours: a warning, never
-    // a failure.
+    // Commits the run made that are signed unlike what's expected: a
+    // warning (or a notice for a key not seen before), never a failure.
     if let Some(snapshot) = signatures {
-        if let Ok(Some(m)) = tokio::task::spawn_blocking(move || snapshot.finish()).await {
-            sink.signature_warning(&m);
+        if let Ok(r) = tokio::task::spawn_blocking(move || snapshot.finish()).await {
+            if let Some(m) = &r.warning {
+                sink.signature_warning(m);
+            }
+            if let Some(n) = &r.notice {
+                sink.signature_notice(n);
+            }
         }
     }
     // A run that never stored its session leaves no mark behind.
