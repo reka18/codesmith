@@ -354,11 +354,13 @@ fn holders_and_sweeps_race_without_losing_a_live_folder() {
 fn letting_go_removes_it_while_other_threads_start_processes() {
     let (_t, root) = fresh();
     let stop = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let spawner = {
-        let stop = stop.clone();
+        let (stop, started) = (stop.clone(), started.clone());
         std::thread::spawn(move || {
             let mut n = 0u32;
             while !stop.load(Ordering::SeqCst) {
+                started.fetch_add(1, Ordering::SeqCst);
                 let _ = std::process::Command::new("/bin/sh")
                     .args(["-c", "exit 0"])
                     .status();
@@ -367,6 +369,16 @@ fn letting_go_removes_it_while_other_threads_start_processes() {
             n
         })
     };
+    // Rounds only count once the other thread is starting processes (on
+    // a busy machine it may not have been scheduled yet).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while started.load(Ordering::SeqCst) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the spawner never ran"
+        );
+        std::thread::yield_now();
+    }
     for i in 0..100 {
         let id = format!("f{i}");
         let h = hold_in(&root, &id).unwrap();
