@@ -154,7 +154,7 @@ On `codesmith/pair/1`:
 ```
 POST /v1/pair/claim
 {"code": "pn00cOpwBxfLmPR62H1EaQ",
- "device": {"name": "Ray's iPhone", "platform": "ios"},
+ "device": {"name": "My iPhone", "platform": "ios"},
  "push": {"kind": "apns", "token": "…"},
  "unlock_key": {"alg": "ES256", "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE…"}}
 ```
@@ -190,8 +190,8 @@ claim.
 A 200's body:
 
 ```json
-{"machine": {"id": "<node id>", "name": "Rays-Mac-mini"},
- "device": {"id": "<the device's node id>", "name": "Ray's iPhone", "platform": "ios"},
+{"machine": {"id": "<node id>", "name": "my-mac"},
+ "device": {"id": "<the device's node id>", "name": "My iPhone", "platform": "ios"},
  "grants": [{"session": "ses_1a21547aca5e297de", "scope": "control"}]}
 ```
 
@@ -252,7 +252,7 @@ a grant on the session may use all of them: every grant is control.
 ### The machine
 
 ```json
-{"id": "<node id>", "name": "Rays-Mac-mini", "version": "0.8.0", "protocol": 1,
+{"id": "<node id>", "name": "my-mac", "version": "0.8.0", "protocol": 1,
  "features": ["watch", "control", "session_reply", "attachments", "undo", "diff", "jobs", "read_state",
               "media_meta", "detail_low", "tool_output", "snapshot_limit", "compression"]}
 ```
@@ -292,7 +292,7 @@ sessions it holds with the gateway itself.
 
 ```json
 [{"id": "ses_1a2b", "title": "fix the login page", "agent": "build",
-  "model": "anthropic/claude-sonnet-4-5", "directory": "/Users/ray/app",
+  "model": "anthropic/claude-sonnet-4-5", "directory": "/Users/you/app",
   "busy": true, "owner": "tui", "scope": "control"}]
 ```
 

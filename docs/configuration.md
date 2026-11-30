@@ -603,8 +603,8 @@ cluster, can be told to load another one from CodeSmith. Give the provider a
 
 ```jsonc
 "swap": {
-  "list": ["ssh", "-o", "BatchMode=yes", "stable", "/usr/local/bin/tblink", "models", "--json"],
-  "use":  ["ssh", "-o", "BatchMode=yes", "stable", "/usr/local/bin/tblink", "use", "{model}", "--json"],
+  "list": ["ssh", "-o", "BatchMode=yes", "cluster", "/usr/local/bin/tblink", "models", "--json"],
+  "use":  ["ssh", "-o", "BatchMode=yes", "cluster", "/usr/local/bin/tblink", "use", "{model}", "--json"],
   "timeout": 1200
 }
 ```
@@ -643,14 +643,14 @@ How CodeSmith runs them:
   built-in rule that a broad allow doesn't lift).
 
   **These are not a security boundary.** The model's shell tool can still
-  run the `list` and `use` commands themselves (`ssh stable tblink use
+  run the `list` and `use` commands themselves (`ssh cluster tblink use
   MODEL`), as it can any command, and only your [permission
   rules](permissions.md) for `shell` govern that. To keep the model from
   swapping on its own, deny those commands, for example:
 
   ```jsonc
   "permissions": [
-    { "action": "shell", "resource": "ssh stable *", "effect": "deny" },
+    { "action": "shell", "resource": "ssh cluster *", "effect": "deny" },
     { "action": "shell", "resource": "*tblink use*", "effect": "deny" }
   ]
   ```
@@ -689,36 +689,36 @@ PROVIDER` shows what the server has afterwards.
 oMLX cluster up over Thunderbolt and has `tblink models` and `tblink use
 MODEL`, which unloads the live model, measures each Mac's free memory,
 plans, and loads the new one, or puts the old one back if it does not fit.
-Here the coordinator Mac is reached as `stable` over SSH:
+Here the coordinator Mac is reached as `cluster` over SSH:
 
 ```sshconfig
 # ~/.ssh/config on the Mac running CodeSmith
-Host stable
-  HostName 10.77.0.1
-  User sk-karnes
+Host cluster
+  HostName 192.0.2.10
+  User you
 ```
 
 ```jsonc
 // ~/.config/codesmith/codesmith.json
 {
-  "model": "stable/Qwen3.5-122B-A10B-heretic-v2-2.34bit-msq",
+  "model": "cluster/big-model-2bit",
   "providers": {
-    "stable": {
-      "name": "Stable-Mac cluster",
+    "cluster": {
+      "name": "Mac cluster",
       "protocol": "openai-chat",
       "local": true,
       "settings": {
-        "baseURL": "http://10.77.0.1:8000/v1",
+        "baseURL": "http://192.0.2.10:8000/v1",
         "apiKey": "{env:OMLX_API_KEY}",        // the key you already use for chat, never the admin key
         "discovery": "openai"
       },
       "models": {
-        "Qwen3.5-122B-A10B-heretic-v2-2.34bit-msq": { "limit": { "context": 32768, "output": 16384 } },
-        "Qwen3.5-122B-A10B-oQ3.5e-mtp": { "limit": { "context": 32768, "output": 16384 } }
+        "big-model-2bit": { "limit": { "context": 32768, "output": 16384 } },
+        "big-model-3bit": { "limit": { "context": 32768, "output": 16384 } }
       },
       "swap": {
-        "list": ["ssh", "-o", "BatchMode=yes", "stable", "/usr/local/bin/tblink", "models", "--json"],
-        "use":  ["ssh", "-o", "BatchMode=yes", "stable", "/usr/local/bin/tblink", "use", "{model}", "--json"],
+        "list": ["ssh", "-o", "BatchMode=yes", "cluster", "/usr/local/bin/tblink", "models", "--json"],
+        "use":  ["ssh", "-o", "BatchMode=yes", "cluster", "/usr/local/bin/tblink", "use", "{model}", "--json"],
         "timeout": 1200
       }
     }
@@ -731,10 +731,10 @@ Host stable
 - `timeout` is 1200 because `tblink use` may first wait for the
   coordinator's current check, then unload, measure, plan and load a 58 GB
   model and wait for its first answer.
-- `codesmith models stable` lists both models and marks the live one;
+- `codesmith models cluster` lists both models and marks the live one;
   `/model` shows the other with "loads it on the server, which takes
-  several minutes"; `codesmith models swap stable
-  Qwen3.5-122B-A10B-oQ3.5e-mtp` loads it from a terminal.
+  several minutes"; `codesmith models swap cluster
+  big-model-3bit` loads it from a terminal.
 - Give each model the `limit.context` you plan it with (`tblink use MODEL
   --context N` changes the plan; add `"--context", "65536"` to `use` to
   always ask for that).

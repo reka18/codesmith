@@ -127,7 +127,7 @@ below spells out what those amount to.
 3. Start it: `tailbus bridge install reviewer`.
 
 A message to `reviewer@your-mac` now goes through the relay to the session
-on your screen. It shows as **⇄ Request from `crucible@stable-mac`**, runs
+on your screen. It shows as **⇄ Request from `helper@other-mac`**, runs
 under that session's own permission rules, and asks you when a rule asks,
 offering allow once or allow for this session (see
 [permissions](bus.md#permissions)). Its answer is what the relay prints,
@@ -273,12 +273,12 @@ cd /tmp/bridge-home
 # the new HOME.
 KEY=$(cat /Users/you/.secrets/fireworks)
 echo "say hi" | HOME=/tmp/bridge-home FIREWORKS_API_KEY="$KEY" \
-  codesmith run --output final -m fireworks/accounts/fireworks/models/kimi-k3p1-pro --effort high
+  codesmith run --output final -m fireworks/accounts/fireworks/models/MODEL --effort high
 ```
 
 With a CodeSmith from before `--effort`, put the effort in the model
 instead, quoted so the shell leaves the `#` alone:
-`-m 'fireworks/accounts/fireworks/models/kimi-k3p1-pro#high'`.
+`-m 'fireworks/accounts/fireworks/models/MODEL#high'`.
 
 It should print the model's answer and nothing else on stdout. An error
 about a missing key means the bridge needs one of the sign-ins above; an
