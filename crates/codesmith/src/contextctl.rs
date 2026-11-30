@@ -200,6 +200,7 @@ fn stores(cwd: &Path, env: &Env, limits: &Limits, json: bool) -> Result<()> {
     let root = codesmith_core::config::project_root(cwd);
     let loaded = Some(codesmith_core::config::load(cwd)?);
     let gate = gate(loaded.as_ref(), cwd);
+    let secrets = secrets(loaded.as_ref());
     let mut rows = Vec::new();
     for s in context::stores() {
         let looked = s.roots(env);
@@ -212,20 +213,24 @@ fn stores(cwd: &Path, env: &Env, limits: &Limits, json: bool) -> Result<()> {
                     &context::read_request(s.as_ref(), r, &env.home).resources,
                 )
         });
-        let (sessions, here, error) = if found.is_empty() || asks {
-            (0, 0, None)
+        let (sessions, here, unopened, error) = if found.is_empty() || asks {
+            (0, 0, 0, None)
         } else {
-            match context::list_granted(s.as_ref(), &found, limits, &gate) {
+            match context::list_granted(s.as_ref(), &found, limits, &gate, &secrets) {
                 Ok(list) => {
-                    let here = list
+                    // Sessions a `read` rule asks about aren't opened, so
+                    // only counted apart.
+                    let (closed, open): (Vec<_>, Vec<_>) =
+                        list.into_iter().partition(|x| x.unopened);
+                    let here = open
                         .iter()
                         .filter(|x| {
                             context::place(x.cwd.as_deref(), &root, &env.home) != Place::Other
                         })
                         .count();
-                    (list.len(), here, None)
+                    (open.len(), here, closed.len(), None)
                 }
-                Err(e) => (0, 0, Some(format!("{e:#}"))),
+                Err(e) => (0, 0, 0, Some(format!("{e:#}"))),
             }
         };
         rows.push(serde_json::json!({
@@ -236,6 +241,7 @@ fn stores(cwd: &Path, env: &Env, limits: &Limits, json: bool) -> Result<()> {
             "looked": looked,
             "sessions": sessions,
             "here": here,
+            "unopened": unopened,
             "error": error,
         }));
     }
@@ -256,7 +262,16 @@ fn stores(cwd: &Path, env: &Env, limits: &Limits, json: bool) -> Result<()> {
         } else if r["asks"] == true {
             "found; not counted, since reading it asks first (`context list` asks)".into()
         } else if r["found"] == true {
-            format!("{} sessions, {} for this folder", r["sessions"], r["here"])
+            let unopened = match r["unopened"].as_u64().unwrap_or(0) {
+                0 => String::new(),
+                n => format!(
+                    "; {n} more not opened, since a `read` rule asks first (`context list` shows them)"
+                ),
+            };
+            format!(
+                "{} sessions, {} for this folder{unopened}",
+                r["sessions"], r["here"]
+            )
         } else {
             "not found".into()
         };
@@ -292,13 +307,14 @@ fn list(
     let root = codesmith_core::config::project_root(cwd);
     let loaded = Some(codesmith_core::config::load(cwd)?);
     let gate = gate(loaded.as_ref(), cwd);
+    let secrets = secrets(loaded.as_ref());
     let mut rows = Vec::new();
     for s in chosen_stores(store.as_deref())? {
         if context::found_roots(s.as_ref(), env).is_empty() {
             continue;
         }
         let roots = context::grant(s.as_ref(), env, &root, &gate)?;
-        let sessions = context::list_granted(s.as_ref(), &roots, limits, &gate)?;
+        let sessions = context::list_granted(s.as_ref(), &roots, limits, &gate, &secrets)?;
         for (place, r) in context::ordered(sessions, &root, &env.home) {
             if !all && place == Place::Other {
                 continue;
@@ -313,7 +329,7 @@ fn list(
         let v: Vec<serde_json::Value> = rows
             .iter()
             .map(|(p, r)| {
-                let mut v = json_ref(r);
+                let mut v = json_ref(r, &secrets);
                 v["place"] = serde_json::to_value(p).unwrap_or_default();
                 v
             })
@@ -332,15 +348,18 @@ fn list(
         );
     }
     for (_, r) in rows {
-        let title = r
-            .title
-            .as_deref()
-            .map(one_line)
-            .unwrap_or("(untitled)".into());
+        let title = if r.unopened {
+            UNOPENED.to_string()
+        } else {
+            r.title
+                .as_deref()
+                .map(|t| context::shown_title(t, &secrets))
+                .unwrap_or("(untitled)".into())
+        };
         let folder = r
             .cwd
             .as_deref()
-            .map(|c| context::shown_folder(c, &env.home))
+            .map(|c| context::shown_folder(c, &env.home, &secrets))
             .unwrap_or_default();
         println!(
             "{}:{}  {}  {title}  \x1b[2m{folder}\x1b[0m",
@@ -385,10 +404,19 @@ fn read(
     let root = codesmith_core::config::project_root(cwd);
     // A config that doesn't load is an error, never the built-in rules
     // alone: they'd drop every `read` deny you configured.
-    let gate = gate(Some(&codesmith_core::config::load(cwd)?), cwd);
+    let loaded = codesmith_core::config::load(cwd)?;
+    let gate = gate(Some(&loaded), cwd);
     let roots = context::grant(store.as_ref(), env, &root, &gate)?;
+    // A session a `read` rule asks about is listed unopened: named (or
+    // `latest`), reading it asks.
     let sessions = context::ordered(
-        context::list_granted(store.as_ref(), &roots, limits, &gate)?,
+        context::list_granted(
+            store.as_ref(),
+            &roots,
+            limits,
+            &gate,
+            &secrets(Some(&loaded)),
+        )?,
         &root,
         &env.home,
     );
@@ -435,7 +463,7 @@ fn show(
     let last = turns.unwrap_or(normal::DEFAULT_TURNS);
     let p = normal::preview(&n, last, budget);
     if json {
-        let v = serde_json::json!({"session": json_ref(&n.session), "title": n.title, "folder": n.folder, "preview": p});
+        let v = serde_json::json!({"session": json_ref(&n.session, &secrets(loaded.as_ref())), "title": n.title, "folder": n.folder, "preview": p});
         println!("{}", serde_json::to_string_pretty(&v)?);
         return Ok(());
     }
@@ -821,18 +849,18 @@ fn summary_line_by(
     )
 }
 
-/// A session as JSON, its folder as shown (printable), not as recorded.
-fn json_ref(r: &context::SessionRef) -> serde_json::Value {
+/// A session as JSON, its folder as shown (printable, `secrets`
+/// redacted), not as recorded.
+fn json_ref(r: &context::SessionRef, secrets: &[String]) -> serde_json::Value {
     let mut v = serde_json::to_value(r).unwrap_or_default();
     if let Some(c) = &r.cwd {
-        v["cwd"] = serde_json::Value::String(context::printable(&c.to_string_lossy(), &[]));
+        v["cwd"] = serde_json::Value::String(context::printable(&c.to_string_lossy(), secrets));
     }
     v
 }
 
-fn one_line(s: &str) -> String {
-    context::shown_title(s, &[])
-}
+/// What an unopened session shows for its title.
+pub(crate) const UNOPENED: &str = "(not opened: a read rule asks first)";
 
 fn indent(s: &str) -> String {
     s.lines()

@@ -874,13 +874,17 @@ the UI:
   checked when it's opened. "Always" saves it for the project. Headless,
   only a configured rule allows it, and the refusal names the rule;
 - listing opens only transcripts the rules (and saved approvals) let it
-  read without asking: one a `read` rule denies or asks about is left out
-  unopened, and reading it by id asks;
+  read without asking: one a `read` rule asks about is listed unopened
+  (its id and time from the folder, placed by Claude Code's folder name),
+  and reading it, by id, as `latest` or from the picker, asks; one a rule
+  denies isn't listed;
 - a config that doesn't load stops `codesmith context`, never falling back
   to the built-in rules (which would drop your `read` denies);
-- titles and folders are another tool's text: redacted and stripped of
-  control and format characters where they're listed, so every picker,
-  list and JSON output shows them so;
+- titles and folders are another tool's text: redacted (the credentials
+  CodeSmith holds too) and stripped of control and format characters
+  where they're listed, so every picker, list and JSON output shows them
+  so; a title is clipped to 200 characters, and a line over 16 MiB gives
+  no title or folder;
 - a reader keeps only lines that can be in the chain, at most 500,000 per
   session; a session with more is refused, saying so;
 - `codesmith context stores` doesn't count a store it would have to ask
@@ -891,7 +895,8 @@ the UI:
 - the UI's mode picker offers summary (selected), last N, and full when
   it fits. Summary shows its estimated cost and asks before any request,
   every time, and each request's usage is stored in the current session
-  as it ends.
+  (its step and the session's total) as it ends, so Esc, a failed
+  summary or quitting keeps it counted.
 
 Design: [`docs/design/context-import.md`](docs/design/context-import.md).
 

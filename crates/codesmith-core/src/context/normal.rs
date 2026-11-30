@@ -192,7 +192,7 @@ pub fn normalise(t: &Transcript, store_name: &str, secrets: &[String], home: &Pa
         .session
         .cwd
         .as_deref()
-        .map(|c| super::shown_folder(c, home));
+        .map(|c| super::shown_folder(c, home, secrets));
     let mut summary: Option<String> = None;
     let mut summary_redactions = Redactions::default();
     let mut turns: Vec<Turn> = Vec::new();

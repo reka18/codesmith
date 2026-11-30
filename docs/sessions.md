@@ -198,8 +198,14 @@ In the UI, `/context-import` asks which store, then which session (this
 folder's first, newest first; type to search titles and folders), shows
 the preview (folder, age, turns, size, the first prompt and last reply,
 how many secrets were redacted) and offers the modes that fit, summary
-first. A summary then shows its estimated cost and asks before anything is
-sent. The import goes into the current session, whether or not it has
+first. A summary then shows its estimated cost and asks "Send the summary
+request?": **Don't send** is selected, so Enter alone sends nothing; move
+to **Send it** to send it. While it runs it holds the session, as
+`/compact` does, and Esc stops it: nothing is imported, and the requests
+already answered stay counted. When no summary can be planned (no model,
+or a request that can't fit), summary isn't offered, the preview says
+why, and last N is selected; `--mode summary` then fails, saying the
+same. The import goes into the current session, whether or not it has
 messages. `/context-import STORE:SESSION [--mode summary|last|full]
 [--turns N]` does it in one go (`claude-code:latest` is this folder's
 newest Claude Code session).
@@ -250,15 +256,19 @@ newest Claude Code session).
   array of your config; otherwise it's refused, naming the rule to add:
   `{"action": "external_directory", "resource": "/Users/you/.claude/projects/*", "effect": "allow"}`.
   A config that doesn't load stops the command rather than being skipped.
-  A `read` rule that denies or asks about a transcript leaves it out of the
-  list unopened (reading it by its id then asks). `codesmith context
-  stores` doesn't count sessions it would have to ask for.
+  A transcript a `read` rule asks about isn't opened to list it: it's
+  listed by its id and time only, marked "not opened", and reading it (by
+  its id, as `latest`, or picked in the UI) asks first. One a `read` rule
+  denies isn't listed at all. `codesmith context stores` doesn't count
+  sessions it would have to ask for, and counts the unopened ones apart.
 - **Which sessions.** Matched to this folder by the folder each session
-  recorded, not by Claude Code's folder name. Listing reads only the
+  recorded; an unopened one (above) by Claude Code's folder for it, named
+  after the project's path. Listing reads only the
   newest 500 transcripts, at most 64 KiB from each end. The title is the
   one you gave it, else Claude Code's own, else its latest summary line,
-  else the first prompt. Titles and folders are shown redacted, without
-  control or invisible characters.
+  else the first prompt, clipped to 200 characters. Titles and folders are
+  shown redacted (the credentials CodeSmith holds too), without control or
+  invisible characters.
 - **What's read.** The conversation as `claude --resume` rebuilds it, from
   the newest message back; a rewound branch is left out. A compacted
   session is read from Claude Code's own summary on. Prompts, replies,
@@ -270,10 +280,12 @@ newest Claude Code session).
 - **Read defensively.** The line format is Claude Code's own and changes
   between releases. A line that isn't JSON, of a kind not known, or cut
   off (Claude Code still writing) is skipped and counted, never fatal;
-  `show` says how many. A transcript over 512 MiB, or with more than
-  500,000 message lines, is refused, saying so; a line over 16 MiB (a
-  pasted image) is skipped. Links out of the folder
-  and paths a line names are never followed.
+  `show` says how many. A transcript over 512 MiB is refused, and so is
+  one with more than 500,000 lines that can be in the conversation's chain
+  (any line with an id: messages, and system and progress lines too),
+  saying so. A line over 16 MiB (a pasted image) is skipped and counted,
+  a title or folder on it too. Links out of the folder and paths a line
+  names are never followed.
 
 ### Summary mode
 

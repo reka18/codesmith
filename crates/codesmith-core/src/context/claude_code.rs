@@ -13,7 +13,9 @@
 //!   and the sub-agent folders aren't listed. Nothing is ever written.
 //! - **Bounded:** a file over `limits.file_bytes` is refused before it is
 //!   read, with its size; a line over `limits.line_bytes` keeps its place
-//!   in the conversation's chain but its content is skipped and counted;
+//!   in the conversation's chain but its content (a title or folder too)
+//!   is skipped and counted; a title is clipped to 200 characters, and an
+//!   id, folder or time too long to be one is ignored;
 //!   JSON nested past `serde_json`'s limit is skipped; listing reads at
 //!   most `limits.slice` from each end of the newest `limits.sessions`
 //!   files.
@@ -33,7 +35,7 @@
 //! metadata kind but the titles. The title is the `custom-title`, else the
 //! `ai-title`, else the latest `summary` line, else the first prompt.
 
-use super::{Block, ContextStore, Entry, Env, Limits, SessionRef, Transcript, Who};
+use super::{Block, ContextStore, Entry, Env, Limits, Place, SessionRef, Transcript, Who};
 use anyhow::{anyhow, Result};
 use serde::Deserialize;
 use serde_json::Value;
@@ -111,6 +113,95 @@ impl ContextStore for ClaudeCode {
     fn read(&self, session: &SessionRef, limits: &Limits) -> Result<Transcript> {
         read_session(session, limits)
     }
+
+    fn unopened(&self, path: &Path) -> Option<SessionRef> {
+        let id = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(session_file_id)?;
+        // The folder entry only, never following a link.
+        let meta = std::fs::symlink_metadata(path)
+            .ok()
+            .filter(|m| m.file_type().is_file())?;
+        Some(SessionRef {
+            store: ID,
+            id: id.to_string(),
+            path: path.to_path_buf(),
+            cwd: None,
+            title: None,
+            created: None,
+            updated: modified_ms(&meta),
+            bytes: meta.len(),
+            parent: None,
+            unopened: true,
+        })
+    }
+
+    fn unopened_place(&self, path: &Path, project: &Path, home: &Path) -> Place {
+        folder_place(path, project, home)
+    }
+}
+
+/// A file's modification time in milliseconds (0 when unknown).
+fn modified_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Claude Code's folder name for a project at `path`: every character
+/// but an ASCII letter or digit made `-` (one per UTF-16 unit, as its
+/// JavaScript does).
+fn folder_name(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else {
+            for _ in 0..c.len_utf16() {
+                out.push('-');
+            }
+        }
+    }
+    out
+}
+
+/// Where the transcript at `path` was recorded relative to the project at
+/// `project`, by the name of its folder alone (Claude Code keeps a
+/// project's sessions in a folder named after its path, see
+/// [`folder_name`]): [`Place::Root`] when that is the project's folder,
+/// else [`Place::Other`]. A folder below the project can't be told from a
+/// sibling by name (`/a/b/c` and `/a/b-c` share one), nor can a very long
+/// path's, which Claude Code shortens.
+pub fn folder_place(path: &Path, project: &Path, home: &Path) -> Place {
+    let Some(name) = path
+        .parent()
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+    else {
+        return Place::Other;
+    };
+    let resolved = super::norm_path(project, home);
+    let written = {
+        let s = project.to_string_lossy();
+        let s = match s.strip_prefix("~/") {
+            Some(rest) => format!("{}/{rest}", home.display()),
+            None if s == "~" => home.display().to_string(),
+            None => s.into_owned(),
+        };
+        let mut s = s.replace('\\', "/");
+        while s.len() > 1 && s.ends_with('/') {
+            s.pop();
+        }
+        s
+    };
+    if [resolved, written].iter().any(|p| folder_name(p) == name) {
+        Place::Root
+    } else {
+        Place::Other
+    }
 }
 
 /// A session id as Claude Code names its files: letters, digits, `-` and
@@ -133,43 +224,159 @@ pub fn session_file_id(name: &str) -> Option<&str> {
     Some(id)
 }
 
-/// A JSON value of the expected type, or nothing (a field of the wrong
-/// type is the same as a missing one).
-struct Loose<T>(Option<T>);
+/// The characters a title keeps (more are clipped, with `…`).
+pub const TITLE_CHARS: usize = 200;
 
-impl<T> Default for Loose<T> {
+/// What a top-level field held, as far as a [`Head`] keeps it.
+enum Scalar {
+    Text(String),
+    Bool(bool),
+    Other,
+}
+
+/// Reads one field without copying more than it keeps: a string of at
+/// most `N` bytes (with `CLIP`, its first `N` characters and `…`), a
+/// bool; anything else (a longer string, a number, an array, an object)
+/// is skipped in place.
+struct ScalarVisitor<const N: usize, const CLIP: bool>;
+
+impl<'de, const N: usize, const CLIP: bool> serde::de::Visitor<'de> for ScalarVisitor<N, CLIP> {
+    type Value = Scalar;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, v: &str) -> std::result::Result<Scalar, E> {
+        Ok(if CLIP {
+            Scalar::Text(clip(v, N))
+        } else if v.len() <= N {
+            Scalar::Text(v.to_string())
+        } else {
+            Scalar::Other
+        })
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, v: bool) -> std::result::Result<Scalar, E> {
+        Ok(Scalar::Bool(v))
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Scalar, E> {
+        Ok(Scalar::Other)
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Scalar, E> {
+        Ok(Scalar::Other)
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Scalar, E> {
+        Ok(Scalar::Other)
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Scalar, E> {
+        Ok(Scalar::Other)
+    }
+
+    fn visit_none<E: serde::de::Error>(self) -> std::result::Result<Scalar, E> {
+        Ok(Scalar::Other)
+    }
+
+    fn visit_some<D: serde::Deserializer<'de>>(
+        self,
+        d: D,
+    ) -> std::result::Result<Scalar, D::Error> {
+        d.deserialize_any(self)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+        self,
+        mut a: A,
+    ) -> std::result::Result<Scalar, A::Error> {
+        while a.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(Scalar::Other)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(
+        self,
+        mut a: A,
+    ) -> std::result::Result<Scalar, A::Error> {
+        while a
+            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+            .is_some()
+        {}
+        Ok(Scalar::Other)
+    }
+}
+
+/// `v`'s first `n` characters, with `…` when there were more.
+fn clip(v: &str, n: usize) -> String {
+    match v.char_indices().nth(n) {
+        Some((at, _)) => format!("{}…", &v[..at]),
+        None => v.to_string(),
+    }
+}
+
+/// A string field of at most `N` bytes (`CLIP`: clipped to `N`
+/// characters instead); a longer one, or a value of another type, is the
+/// same as a missing one.
+struct Str<const N: usize, const CLIP: bool = false>(Option<String>);
+
+impl<const N: usize, const CLIP: bool> Default for Str<N, CLIP> {
     fn default() -> Self {
-        Loose(None)
+        Str(None)
     }
 }
 
-impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Loose<T> {
+impl<'de, const N: usize, const CLIP: bool> Deserialize<'de> for Str<N, CLIP> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        let v = Value::deserialize(d)?;
-        Ok(Loose(serde_json::from_value(v).ok()))
+        Ok(match d.deserialize_any(ScalarVisitor::<N, CLIP>)? {
+            Scalar::Text(s) => Str(Some(s)),
+            _ => Str(None),
+        })
     }
 }
 
-/// A line's top-level fields, without its `message` (never parsed here,
-/// so a huge line costs no allocation beyond these).
+/// A bool field; a value of another type is the same as a missing one.
+#[derive(Default)]
+struct Flag(Option<bool>);
+
+impl<'de> Deserialize<'de> for Flag {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Ok(match d.deserialize_any(ScalarVisitor::<0, false>)? {
+            Scalar::Bool(b) => Flag(Some(b)),
+            _ => Flag(None),
+        })
+    }
+}
+
+/// An id (a line's uuid, a session id): longer than any Claude Code
+/// writes is no id.
+type Id = Str<128>;
+/// A title, clipped.
+type Title = Str<TITLE_CHARS, true>;
+
+/// A line's top-level fields, without its `message` (never parsed here),
+/// each bounded (see [`Str`]), so a huge line costs no allocation beyond
+/// these.
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Head {
     #[serde(rename = "type")]
-    kind: Loose<String>,
-    uuid: Loose<String>,
-    parent_uuid: Loose<String>,
-    is_sidechain: Loose<bool>,
-    is_meta: Loose<bool>,
-    is_compact_summary: Loose<bool>,
-    is_api_error_message: Loose<bool>,
-    timestamp: Loose<String>,
-    cwd: Loose<String>,
-    version: Loose<String>,
-    custom_title: Loose<String>,
-    ai_title: Loose<String>,
-    summary: Loose<String>,
-    continued_in_session_id: Loose<String>,
+    kind: Str<64>,
+    uuid: Id,
+    parent_uuid: Id,
+    is_sidechain: Flag,
+    is_meta: Flag,
+    is_compact_summary: Flag,
+    is_api_error_message: Flag,
+    timestamp: Str<64>,
+    /// A path: longer than any system allows is no folder.
+    cwd: Str<4096>,
+    version: Str<64>,
+    custom_title: Title,
+    ai_title: Title,
+    summary: Title,
+    continued_in_session_id: Id,
 }
 
 fn parse_head(line: &[u8]) -> Option<Head> {
@@ -361,11 +568,7 @@ fn list_root(
             let Ok(meta) = f.metadata() else {
                 continue;
             };
-            let modified = meta
-                .modified()
-                .ok()
-                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_millis() as i64);
+            let modified = modified_ms(&meta);
             found.push(Candidate {
                 id: id.to_string(),
                 path: f.path(),
@@ -514,6 +717,7 @@ fn list_one(c: &Candidate, limits: &Limits) -> Option<SessionRef> {
         bytes: c.bytes,
         // Marks a stub continued elsewhere, for `list_root` to hide.
         parent: meta.continued_in.map(|n| format!("continued-in:{n}")),
+        unopened: false,
     })
 }
 
@@ -555,7 +759,12 @@ fn read_session(session: &SessionRef, limits: &Limits) -> Result<Transcript> {
             *skipped.entry(why).or_default() += 1;
             continue;
         };
-        meta.take(&h);
+        // A line over the limit says nothing of the session (no title,
+        // folder or time): only its place in the chain is kept.
+        let big = l.len() > limits.line_bytes;
+        if !big {
+            meta.take(&h);
+        }
         let kind = h.kind.0.as_deref();
         match kind {
             None => *skipped.entry("malformed").or_default() += 1,
@@ -565,6 +774,9 @@ fn read_session(session: &SessionRef, limits: &Limits) -> Result<Transcript> {
         // Only a line with a uuid can be in the chain: the rest (metadata,
         // and anything without one) costs nothing beyond what it said.
         let Some(uuid) = h.uuid.0 else {
+            if big {
+                *skipped.entry("over the size limit").or_default() += 1;
+            }
             continue;
         };
         if all.len() >= limits.lines {
@@ -574,7 +786,6 @@ fn read_session(session: &SessionRef, limits: &Limits) -> Result<Transcript> {
                 limits.lines
             ));
         }
-        let big = l.len() > limits.line_bytes;
         all.push(Line {
             start,
             end,
@@ -639,6 +850,7 @@ fn read_session(session: &SessionRef, limits: &Limits) -> Result<Transcript> {
     s.updated = meta.updated.unwrap_or(s.updated);
     s.bytes = buf.len() as u64;
     s.parent = None;
+    s.unopened = false;
     Ok(Transcript {
         session: s,
         tool_version: meta.version,

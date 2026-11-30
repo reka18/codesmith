@@ -19,7 +19,8 @@ All notable changes to CodeSmith are listed here. Versions follow
   outside the project does; headless, it needs a configured rule and says
   which. The transcripts are read defensively and never written: unknown,
   malformed and cut-off lines are skipped and counted, oversized files
-  and lines refused, links out of the folder never followed. Thinking,
+  and lines refused, links out of the folder never followed; a transcript
+  a `read` rule asks about is listed unopened, and reading it asks. Thinking,
   Claude Code's own injected text and its settings are left out, and
   everything imported is redacted and wrapped as data; titles and folders
   are shown redacted and printable everywhere. Codex's,

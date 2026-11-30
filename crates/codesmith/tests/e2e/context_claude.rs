@@ -489,9 +489,10 @@ async fn nothing_in_the_store_is_opened_before_the_ask_in_the_ui() {
     unlock(&root);
     ui.send(b"y").await;
     ui.wait_for("Login fix").await;
+    // Esc closes the picker: the command is typed once it has (sent
+    // together, the terminal would read Esc as alt with the next key).
     ui.send(b"\x1b").await;
-    // Esc alone closes the picker (not as the start of a sequence).
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    ui.wait_gone("Login fix").await;
     // The command form, the same way.
     assert!(lock(&root));
     ui.send(b"/context-import claude-code:latest --turns 1\r")
@@ -780,4 +781,287 @@ async fn the_ui_confirms_a_summarys_cost_before_sending() {
     let import = kinds.iter().position(|k| k == "import").unwrap();
     assert!(step < import, "{kinds:?}");
     assert!(list[0].usage.input >= 300, "{:?}", list[0].usage);
+}
+
+/// A summary request from the UI matches so; `nudged` is the second
+/// request of one, after the reminder to use the template.
+fn summariser(nudged: bool) -> M {
+    let m = M::system(SUMMARISER).and(M::tools().not());
+    let nudge = M::last("did not fill in the required summary template");
+    if nudged {
+        m.and(nudge)
+    } else {
+        m.and(nudge.not())
+    }
+}
+
+/// The session the UI made, its row's usage and its record kinds.
+fn the_session(e: &Env) -> (codesmith::core::store::Info, Vec<String>) {
+    let list = e.store().list(None, false).unwrap();
+    assert_eq!(list.len(), 1, "{list:#?}");
+    let kinds = e.record_kinds(&list[0].id);
+    (list[0].clone(), kinds)
+}
+
+/// Regression: a summary's usage from the UI went into a step record but
+/// not into the session's stored total, so quitting with no later turn
+/// left the session at nothing spent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ui_summarys_usage_is_stored_with_no_turn_after_it() {
+    let e = Env::new();
+    let m = Model::start(script()).await;
+    write_session(&e.home.join(".claude"), &e.project);
+    allow_store(&e, &m, &e.home.join(".claude/projects"));
+    let Some(mut ui) = Ui::start(&e, "") else {
+        return;
+    };
+    ui.wait_for("fake/m").await;
+    ui.send(b"/context-import claude-code:latest --mode summary\r")
+        .await;
+    ui.wait_for("Send it").await;
+    ui.send(b"\x1b[B\r").await;
+    ui.wait_for("Imported a summary of 2 turns").await;
+    ui.quit_reading().await;
+    let (info, kinds) = the_session(&e);
+    assert_eq!(kinds, ["step", "snapshot", "import"], "{kinds:?}");
+    assert!(info.usage.input >= 300, "{:?}", info.usage);
+    assert!(info.usage.output >= 30, "{:?}", info.usage);
+}
+
+/// Esc interrupts a summary from the UI as it does `/compact`: nothing is
+/// imported, the request already answered stays counted in the session
+/// (its step and the stored total, also after the next turn saves its
+/// own), and the session goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn esc_stops_a_ui_summary_and_what_was_spent_stays_counted() {
+    let e = Env::new();
+    let m = Model::start(
+        Script::new()
+            .titled("Carry on")
+            .always(
+                "next",
+                M::tools().and(M::prompt("next step")),
+                Reply::text("Carrying on."),
+            )
+            .always(
+                "chatty",
+                summariser(false),
+                Reply::text("I'd rather chat.").usage(300, 30),
+            )
+            .always(
+                "stalled",
+                summariser(true),
+                Reply::text("## Objective").then_stall(),
+            ),
+    )
+    .await;
+    write_session(&e.home.join(".claude"), &e.project);
+    allow_store(&e, &m, &e.home.join(".claude/projects"));
+    let Some(mut ui) = Ui::start(&e, "") else {
+        return;
+    };
+    ui.wait_for("fake/m").await;
+    ui.send(b"/context-import claude-code:latest --mode summary\r")
+        .await;
+    ui.wait_for("Send it").await;
+    ui.send(b"\x1b[B\r").await;
+    asked(&m, "stalled").await;
+    // The first request's usage is stored as it ends, before the second.
+    let (info, kinds) = the_session(&e);
+    assert_eq!(kinds, ["step"], "{kinds:?}");
+    assert!(info.usage.input >= 300, "{:?}", info.usage);
+    // Esc alone: the session reloads, the turn's line gone.
+    ui.send(b"\x1b").await;
+    ui.wait_gone("esc to interrupt").await;
+    ui.wait_for("300 in").await;
+    assert_eq!(m.by("stalled").len(), 1, "a request after the interrupt");
+    ui.send(b"next step\r").await;
+    ui.wait_for("Carrying on.").await;
+    ui.quit_reading().await;
+    let req = m.by("next").pop().unwrap();
+    assert!(!req.to_string().contains("imported-context"), "{req:#}");
+    let (info, kinds) = the_session(&e);
+    assert!(!kinds.contains(&"import".to_string()), "{kinds:?}");
+    assert_eq!(kinds[0], "step", "{kinds:?}");
+    assert!(info.usage.input >= 300, "{:?}", info.usage);
+}
+
+/// A summary that fails (the model never fills in the template) imports
+/// nothing and says so; both requests stay counted in the session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_ui_summary_imports_nothing_and_keeps_its_usage() {
+    let e = Env::new();
+    let m = Model::start(Script::new().titled("Carry on").always(
+        "chatty",
+        M::system(SUMMARISER).and(M::tools().not()),
+        Reply::text("I'd rather chat.").usage(300, 30),
+    ))
+    .await;
+    write_session(&e.home.join(".claude"), &e.project);
+    allow_store(&e, &m, &e.home.join(".claude/projects"));
+    let Some(mut ui) = Ui::start(&e, "") else {
+        return;
+    };
+    ui.wait_for("fake/m").await;
+    ui.send(b"/context-import claude-code:latest --mode summary\r")
+        .await;
+    ui.wait_for("Send it").await;
+    ui.send(b"\x1b[B\r").await;
+    ui.wait_for("The summary wasn't imported").await;
+    ui.quit_reading().await;
+    assert_eq!(m.by("chatty").len(), 2);
+    let (info, kinds) = the_session(&e);
+    assert_eq!(kinds, ["step", "step"], "{kinds:?}");
+    assert!(info.usage.input >= 600, "{:?}", info.usage);
+}
+
+/// Set `path`'s modification time `secs` after a fixed time later than
+/// [`write_session`]'s lines (a file is written after its lines' times).
+fn touch(path: &Path, secs: u64) {
+    let at =
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000 + secs);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+/// Regression: a transcript under a `read` rule that asks was left out of
+/// everything: naming it said "no session", `latest` quietly took an
+/// older one, and with every read asking, `list` said "No sessions.". It
+/// is listed unopened, and reading it (by id or as `latest`) asks; with
+/// no terminal, that is refused naming the rule. A deny still hides it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_ask_rule_lists_sessions_unopened_and_reading_one_asks() {
+    let e = Env::new();
+    let m = Model::start(script()).await;
+    let root = e.home.join(".claude/projects");
+    let newest = write_session(&e.home.join(".claude"), &e.project);
+    // Claude Code writes a file as it goes: the times agree.
+    let older = newest.with_file_name("older.jsonl");
+    std::fs::copy(&newest, &older).unwrap();
+    touch(&older, 10);
+    touch(&newest, 20);
+    let rules = |extra: Value| {
+        let mut p = vec![json!({
+            "action": "external_directory",
+            "resource": format!("{}/*", root.display()),
+            "effect": "allow"
+        })];
+        p.push(extra);
+        e.config(&m.url, json!({ "permissions": p }));
+    };
+    for (label, rule) in [
+        (
+            "one file",
+            json!({"action": "read", "resource": newest.display().to_string(), "effect": "ask"}),
+        ),
+        (
+            "every read",
+            json!({"action": "read", "resource": "*", "effect": "ask"}),
+        ),
+    ] {
+        rules(rule);
+        let list = e.run(&["context", "list", "--store", "claude-code"]).await;
+        list.ok();
+        let row = list
+            .stdout
+            .lines()
+            .find(|l| l.contains(SESSION))
+            .unwrap_or_else(|| panic!("{label}: {}", list.both()));
+        assert!(row.contains("not opened"), "{label}: {row}");
+        assert!(!list.stdout.contains("No sessions"), "{label}");
+        let json = e
+            .run(&["context", "list", "--store", "claude-code", "--json"])
+            .await;
+        json.ok();
+        let v: Value = serde_json::from_str(&json.stdout).unwrap();
+        let s = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == SESSION)
+            .unwrap();
+        assert_eq!(s["unopened"], true, "{label}: {s}");
+        assert!(s["title"].is_null(), "{label}: {s}");
+        let stores = e.run(&["context", "stores"]).await;
+        stores.ok();
+        assert!(
+            stores
+                .stdout
+                .contains("not opened, since a `read` rule asks first"),
+            "{label}: {}",
+            stores.both()
+        );
+        // By id and as `latest`: the newest is read (so asked about), never
+        // an older one in its place.
+        for spec in [
+            format!("claude-code:{SESSION}"),
+            "claude-code:latest".into(),
+        ] {
+            let out = e.run(&["context", "show", &spec]).await;
+            assert_eq!(out.code, Some(1), "{label} {spec}: {}", out.both());
+            assert!(
+                out.stderr.contains("no terminal to ask on")
+                    && out.stderr.contains("\"action\": \"read\""),
+                "{label} {spec}: {}",
+                out.both()
+            );
+            assert!(
+                !out.stdout.contains("older"),
+                "{label} {spec}: {}",
+                out.both()
+            );
+        }
+    }
+    // A deny wins: not listed, not named.
+    rules(json!({"action": "read", "resource": newest.display().to_string(), "effect": "deny"}));
+    let list = e.run(&["context", "list", "--store", "claude-code"]).await;
+    list.ok();
+    assert!(!list.stdout.contains(SESSION), "{}", list.both());
+    let out = e
+        .run(&["context", "show", &format!("claude-code:{SESSION}")])
+        .await;
+    assert_eq!(out.code, Some(1));
+    assert!(out.stderr.contains("no session"), "{}", out.both());
+}
+
+/// Regression: listed titles were redacted of secret shapes only, so a
+/// credential from the config (an MCP server's header) showed in clear in
+/// `context list`; `show` redacted it.
+#[tokio::test(flavor = "multi_thread")]
+async fn listed_titles_redact_credentials_from_the_config() {
+    let e = Env::new();
+    let m = Model::start(script()).await;
+    let token = "MYCUSTOMTOKEN12345";
+    let path = write_session(&e.home.join(".claude"), &e.project);
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(&format!(
+        "{}\n",
+        json!({"type": "custom-title", "customTitle": format!("{token} newest")})
+    ));
+    std::fs::write(&path, text).unwrap();
+    e.config(
+        &m.url,
+        json!({
+            "mcp": {"servers": {"r": {"type": "remote", "url": "http://127.0.0.1:1/", "headers": {"Authorization": format!("Bearer {token}")}}}},
+            "permissions": [{
+                "action": "external_directory",
+                "resource": format!("{}/*", e.home.join(".claude/projects").display()),
+                "effect": "allow"
+            }]
+        }),
+    );
+    for args in [
+        vec!["context", "list", "--store", "claude-code"],
+        vec!["context", "list", "--store", "claude-code", "--json"],
+        vec!["context", "show", "claude-code:latest"],
+    ] {
+        let out = e.run(&args).await;
+        out.ok();
+        assert!(!out.both().contains(token), "{args:?}: {}", out.both());
+        assert!(out.stdout.contains("newest"), "{args:?}: {}", out.both());
+    }
 }

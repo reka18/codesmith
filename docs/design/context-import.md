@@ -744,8 +744,9 @@ No test reads a real home folder: every reader gets an `Env` whose home is
 a temporary directory, and a test helper fails the test if a reader opens
 a path outside it.
 
-**As built (steps 1 and 3).** The plan below is the target; what the
-CodeSmith and Claude Code stores have so far differs in these ways:
+**As built (steps 1 to 3).** The plan below is the target; what the
+CodeSmith and Claude Code stores and summary mode have so far differs in
+these ways:
 
 - **Fixtures are built in the tests**, line by line with `json!`, not kept
   as files under `tests/fixtures/context/`. Each models a version (the
@@ -761,9 +762,11 @@ CodeSmith and Claude Code stores have so far differs in these ways:
   unreadable: a read before the ask would fail before the ask showed.
 - **Deferred:** a file swapped during a read (the open file's own
   metadata is checked, but no test swaps one), a locked or incomplete
-  database, the round trip (step 4), the summary and cost tests (step 2),
-  and the phone's prompts (step 8; there's no watch grant since
-  [D62](../../DECISIONLOG.md#d62)).
+  database, the round trip (step 4), and the phone's prompts (step 8;
+  there's no watch grant since [D62](../../DECISIONLOG.md#d62)). The
+  summary and cost tests (step 2) are built: `summary_tests.rs`, and end
+  to end from the CLI and the UI (the confirmation, Esc during a summary,
+  a failed summary, usage stored as each request ends).
 
 - **Fixtures per format** in `crates/codesmith-core/tests/fixtures/context/<store>/`:
   hand-written sessions in each format and version (Pi v1, v2, v3; Claude

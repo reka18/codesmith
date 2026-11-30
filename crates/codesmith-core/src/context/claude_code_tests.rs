@@ -127,6 +127,7 @@ fn sref(id: &str, path: PathBuf) -> SessionRef {
         updated: 0,
         bytes: 0,
         parent: None,
+        unopened: false,
     }
 }
 
@@ -954,7 +955,7 @@ fn titles_and_folders_are_redacted_and_printable_wherever_they_show() {
         assert!(!title.contains(bad), "{bad:?} in {title:?}");
     }
     assert!(title.contains("[redacted:"), "{title}");
-    let shown = shown_folder(listed[0].cwd.as_deref().unwrap(), &h.home);
+    let shown = shown_folder(listed[0].cwd.as_deref().unwrap(), &h.home, &[]);
     assert_eq!(shown, "/work/a]0;pwnedbc");
     // Read and normalised: the session's own title is the redacted one,
     // and the folder (which the import record keeps) printable.
@@ -1119,7 +1120,7 @@ fn the_store_ask_comes_before_any_read() {
     probe::take();
     let roots = grant(&ClaudeCode, &h.env(), &project(), &g).unwrap();
     assert_eq!(roots, std::slice::from_ref(&h.root));
-    let sessions = list_granted(&ClaudeCode, &roots, &Limits::default(), &g).unwrap();
+    let sessions = list_granted(&ClaudeCode, &roots, &Limits::default(), &g, &[]).unwrap();
     let t = read_granted(&ClaudeCode, &sessions[0], &Limits::default(), &g).unwrap();
     assert_eq!(t.session.title.as_deref(), Some("Login fix"));
     let asked = asker.asked.lock().unwrap();
@@ -1207,7 +1208,7 @@ fn a_read_deny_on_one_file_skips_it_unopened() {
     );
     let roots = grant(&ClaudeCode, &h.env(), &project(), &g).unwrap();
     probe::take();
-    let listed = list_granted(&ClaudeCode, &roots, &Limits::default(), &g).unwrap();
+    let listed = list_granted(&ClaudeCode, &roots, &Limits::default(), &g, &[]).unwrap();
     let (opened, _) = probe::take();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, "allowed");
@@ -1220,7 +1221,7 @@ fn a_read_deny_on_one_file_skips_it_unopened() {
 }
 
 #[test]
-fn a_read_ask_on_one_file_skips_it_unopened_and_unasked() {
+fn a_read_ask_on_one_file_lists_it_unopened_and_unasked() {
     let h = Home::new();
     let convo = [
         user(1, None, "SECRET FIRST PROMPT"),
@@ -1239,10 +1240,14 @@ fn a_read_ask_on_one_file_skips_it_unopened_and_unasked() {
     );
     let roots = grant(&ClaudeCode, &h.env(), &project(), &g).unwrap();
     probe::take();
-    let listed = list_granted(&ClaudeCode, &roots, &Limits::default(), &g).unwrap();
+    let listed = list_granted(&ClaudeCode, &roots, &Limits::default(), &g, &[]).unwrap();
     let (opened, read) = probe::take();
-    let ids: Vec<&str> = listed.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["plain"]);
+    // Listed, but unopened: its id, never its title.
+    let mut ids: Vec<(&str, bool)> = listed.iter().map(|s| (s.id.as_str(), s.unopened)).collect();
+    ids.sort();
+    assert_eq!(ids, [("guarded", true), ("plain", false)]);
+    let guarded = listed.iter().find(|s| s.id == "guarded").unwrap();
+    assert_eq!((&guarded.title, &guarded.cwd), (&None, &None));
     assert!(!opened.contains(&asked_file), "{opened:?}");
     assert!(read <= 2 * Limits::default().slice);
     // Only the store's own ask: listing never asked about the file.
@@ -1471,4 +1476,391 @@ fn property_mangled_jsonl_never_panics_and_stays_wrapped() {
             Err(e) => assert!(!e.to_string().is_empty()),
         }
     }
+}
+
+// ---- review fixes: line limits on metadata, unopened sessions, secrets ----
+
+/// The fixed time the ask tests' files are written at, `secs` after it.
+const BASE_SECS: u64 = 1_790_000_000;
+
+/// Set `path`'s modification time to `secs` after [`BASE_SECS`].
+fn touch(path: &Path, secs: u64) {
+    let base = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(BASE_SECS);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(base + std::time::Duration::from_secs(secs))
+        .unwrap();
+}
+
+/// Regression: a metadata line (a title, a summary) skipped the line
+/// limit, so a line of any size became the session's title, uncounted.
+#[test]
+fn a_metadata_line_over_the_limit_is_skipped_and_counted() {
+    let h = Home::new();
+    let small = Limits {
+        line_bytes: 4_096,
+        ..Limits::default()
+    };
+    let long = "word ".repeat(2_000);
+    h.write(
+        "-work-app",
+        "s",
+        &[
+            user(1, None, "hello"),
+            assistant(2, Some(1), text("hi")),
+            json!({"type": "custom-title", "customTitle": long, "sessionId": "s"}),
+            json!({"type": "summary", "summary": long, "leafUuid": "u2"}),
+            json!({"type": "ai-title", "aiTitle": long}),
+            json!({"type": "mode", "cwd": format!("/{long}")}),
+        ],
+    );
+    let listed = ClaudeCode.list(&h.root, &small).unwrap();
+    assert_eq!(listed[0].title.as_deref(), Some("hello"));
+    let t = ClaudeCode.read(&listed[0], &small).unwrap();
+    assert_eq!(t.session.title.as_deref(), Some("hello"));
+    assert_eq!(t.session.cwd.as_deref(), Some(Path::new(CWD)));
+    assert_eq!(
+        t.skipped.get("over the size limit"),
+        Some(&4),
+        "{:?}",
+        t.skipped
+    );
+    // A small import takes the one short turn, the title no part of it.
+    let n = normal::normalise(&t, "Claude Code", &[], &h.home);
+    let b = normal::build(&n, Mode::Last(1), 2_000).unwrap();
+    assert!(!b.text.contains("word word"), "{}", b.text);
+}
+
+/// The reviewer's case under the default limits: a 20 MiB title line is
+/// skipped and counted, and `--mode last` still fits.
+#[test]
+fn a_twenty_mib_title_line_is_skipped_under_the_default_limits() {
+    let h = Home::new();
+    let huge = "t".repeat(20 * 1024 * 1024);
+    h.write(
+        "-work-app",
+        "s",
+        &[
+            user(1, None, "hello"),
+            assistant(2, Some(1), text("hi")),
+            json!({"type": "custom-title", "customTitle": huge}),
+        ],
+    );
+    let t = h.read_only_session();
+    assert_eq!(t.session.title.as_deref(), Some("hello"));
+    assert_eq!(t.skipped.get("over the size limit"), Some(&1));
+    let n = normal::normalise(&t, "Claude Code", &[], &h.home);
+    let b = normal::build(&n, Mode::Last(10), 50_000).unwrap();
+    assert!(b.tokens < 1_000, "{}", b.tokens);
+}
+
+/// Under the line limit, a title is clipped, and a folder or an id too
+/// long to be one is dropped (an id never kept for the chain).
+#[test]
+fn long_titles_are_clipped_and_overlong_ids_and_folders_dropped() {
+    let h = Home::new();
+    let long_title = "T".repeat(100_000);
+    let long_id = "u".repeat(1_000);
+    let long_cwd = format!("/{}", "d".repeat(10_000));
+    h.write(
+        "-work-app",
+        "s",
+        &[
+            with(user(1, None, "hello"), "cwd", json!(long_cwd)),
+            assistant(2, Some(1), text("hi")),
+            with(
+                assistant(3, Some(2), text("LOST REPLY")),
+                "uuid",
+                json!(long_id),
+            ),
+            with(user(4, None, "ORPHAN"), "parentUuid", json!(long_id)),
+            json!({"type": "custom-title", "customTitle": long_title}),
+        ],
+    );
+    let listed = ClaudeCode.list(&h.root, &Limits::default()).unwrap();
+    for title in [
+        listed[0].title.clone().unwrap(),
+        ClaudeCode
+            .read(&listed[0], &Limits::default())
+            .unwrap()
+            .session
+            .title
+            .unwrap(),
+    ] {
+        assert_eq!(title.chars().count(), 201, "{}", title.len());
+        assert!(title.ends_with('…'));
+    }
+    assert_eq!(listed[0].cwd.as_deref(), Some(Path::new(CWD)));
+    let t = ClaudeCode.read(&listed[0], &Limits::default()).unwrap();
+    // u1, u2 and the orphan, whose parent is too long to be one: it
+    // starts its own chain, the newest.
+    assert_eq!(probe::last_kept(), 3);
+    let all = full_text(&t, &h.home);
+    assert!(!all.contains("LOST REPLY"), "{all}");
+    assert_eq!(t.session.cwd.as_deref(), Some(Path::new(CWD)));
+}
+
+/// A conversation in `cwd` for the ask tests, its lines written `secs`
+/// after [`BASE_SECS`] (as its file's time says, see [`touch`]).
+fn convo_at(cwd: &str, secs: u64) -> Vec<Value> {
+    let at = chrono::DateTime::from_timestamp((BASE_SECS + secs) as i64, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let mut out = vec![
+        with(user(1, None, "SECRET FIRST PROMPT"), "cwd", json!(cwd)),
+        with(assistant(2, Some(1), text("yo")), "cwd", json!(cwd)),
+    ];
+    for l in &mut out {
+        l["timestamp"] = json!(at);
+    }
+    out
+}
+
+/// [`convo_at`] written as session `id` of `folder`, its file's time set.
+fn write_at(h: &Home, folder: &str, id: &str, cwd: &str, secs: u64) -> PathBuf {
+    let p = h.write(folder, id, &convo_at(cwd, secs));
+    touch(&p, secs);
+    p
+}
+
+/// Regression: a transcript a `read` rule asks about was left out of the
+/// list `pick` searches, so naming it said "no session" and `latest`
+/// quietly took an older one. It is listed unopened (its id and time
+/// only), and reading it, by id or as `latest`, asks first.
+#[test]
+fn a_session_under_a_read_ask_is_listed_unopened_and_reading_it_asks() {
+    let h = Home::new();
+    let older = write_at(&h, "-work-app", "older", CWD, 10);
+    let newest = write_at(&h, "-work-app", "newest", CWD, 20);
+    let other = write_at(&h, "-elsewhere", "other", "/elsewhere", 30);
+    let asker = Recorder::new(|| Reply::Once);
+    let ask = |p: &Path| Rule::new("read", &p.display().to_string(), Effect::Ask);
+    let g = gate(asker.clone(), vec![ask(&newest), ask(&other)]);
+    let roots = grant(&ClaudeCode, &h.env(), &project(), &g).unwrap();
+    probe::take();
+    let listed = list_granted(&ClaudeCode, &roots, &Limits::default(), &g, &[]).unwrap();
+    let (opened, _) = probe::take();
+    assert_eq!(
+        opened,
+        std::slice::from_ref(&older),
+        "only the allowed file is opened"
+    );
+    let rows: Vec<(&str, bool)> = listed.iter().map(|s| (s.id.as_str(), s.unopened)).collect();
+    assert_eq!(rows, [("other", true), ("newest", true), ("older", false)]);
+    for s in listed.iter().filter(|s| s.unopened) {
+        assert_eq!((s.title.as_ref(), s.cwd.as_ref()), (None, None), "{s:?}");
+        assert!(s.updated > 0 && s.bytes > 0, "{s:?}");
+    }
+    // Listing asked nothing beyond the store itself.
+    assert_eq!(asker.asked.lock().unwrap().len(), 1);
+    let sessions = ordered(listed, &project(), &h.home);
+    // `latest` is this folder's newest, by Claude Code's folder for it:
+    // never the other project's, and never quietly an older one.
+    let s = pick(&sessions, "latest").unwrap();
+    assert_eq!(s.id, "newest");
+    for spec in ["newest", "newe"] {
+        assert_eq!(pick(&sessions, spec).unwrap().id, "newest");
+    }
+    assert_eq!(pick(&sessions, "other").unwrap().id, "other");
+    // Reading it asks about the file, before opening it.
+    let t = read_granted(&ClaudeCode, &s, &Limits::default(), &g).unwrap();
+    assert_eq!(t.session.title.as_deref(), Some("SECRET FIRST PROMPT"));
+    let asked = asker.asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1].0.action, "read");
+    assert!(
+        asked[1].0.resources.contains(&newest.display().to_string()),
+        "{:?}",
+        asked[1].0.resources
+    );
+    assert_eq!((asked[1].1, asked[1].2), (0, 0), "opened before the ask");
+}
+
+/// A cautious config (every read asks) lists every session unopened
+/// rather than none, and `latest` still finds this folder's newest; a
+/// refusal of that read reads nothing.
+#[test]
+fn every_read_asking_still_lists_and_picks_unopened() {
+    let h = Home::new();
+    write_at(&h, "-work-app", "a", CWD, 1);
+    write_at(&h, "-work-app", "b", CWD, 2);
+    write_at(&h, "-elsewhere", "c", "/elsewhere", 3);
+    let asker = Recorder::new(|| Reply::Reject(None));
+    let g = gate(asker.clone(), vec![Rule::new("read", "*", Effect::Ask)]);
+    let roots = vec![h.root.clone()];
+    probe::take();
+    let listed = list_granted(&ClaudeCode, &roots, &Limits::default(), &g, &[]).unwrap();
+    assert_eq!(probe::take(), (vec![], 0), "a file was opened");
+    assert!(listed.iter().all(|s| s.unopened), "{listed:#?}");
+    assert_eq!(listed.len(), 3);
+    let sessions = ordered(listed, &project(), &h.home);
+    let places: Vec<(&str, Place)> = sessions.iter().map(|(p, s)| (s.id.as_str(), *p)).collect();
+    assert_eq!(
+        places,
+        [("b", Place::Root), ("a", Place::Root), ("c", Place::Other)]
+    );
+    let s = pick(&sessions, "latest").unwrap();
+    assert_eq!(s.id, "b");
+    let e = read_granted(&ClaudeCode, &s, &Limits::default(), &g).unwrap_err();
+    assert!(e.to_string().contains("not read"), "{e}");
+    assert_eq!(probe::take(), (vec![], 0));
+    assert!(asker
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(_, o, r)| (*o, *r) == (0, 0)));
+}
+
+/// A deny still wins: a denied file isn't listed, even unopened, and
+/// can't be named.
+#[test]
+fn a_denied_session_is_neither_listed_nor_named() {
+    let h = Home::new();
+    let denied = write_at(&h, "-work-app", "denied", CWD, 1);
+    write_at(&h, "-work-app", "asked", CWD, 2);
+    let asker = Recorder::new(|| Reply::Once);
+    let g = gate(
+        asker.clone(),
+        vec![
+            Rule::new("read", "*", Effect::Ask),
+            Rule::new("read", &denied.display().to_string(), Effect::Deny),
+        ],
+    );
+    let listed = list_granted(
+        &ClaudeCode,
+        std::slice::from_ref(&h.root),
+        &Limits::default(),
+        &g,
+        &[],
+    )
+    .unwrap();
+    let ids: Vec<&str> = listed.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["asked"]);
+    let sessions = ordered(listed, &project(), &h.home);
+    let e = pick(&sessions, "denied").unwrap_err();
+    assert!(e.to_string().contains("no session denied"), "{e}");
+    assert!(asker.asked.lock().unwrap().is_empty());
+}
+
+/// Claude Code's folder for a project: every character but a letter or
+/// digit becomes `-`.
+#[test]
+fn a_projects_folder_name_places_an_unopened_session() {
+    let home = Path::new("/home/u");
+    let at = |folder: &str| PathBuf::from(format!("/x/projects/{folder}/s.jsonl"));
+    for (folder, project, want) in [
+        ("-work-app", "/work/app", Place::Root),
+        ("-work-app", "/work/app/", Place::Root),
+        ("-home-u-my-app", "~/my.app", Place::Root),
+        ("-work-app", "/work/apps", Place::Other),
+        ("-work-app-sub", "/work/app", Place::Other),
+        ("-work", "/work/app", Place::Other),
+        ("", "/work/app", Place::Other),
+    ] {
+        assert_eq!(
+            claude_code::folder_place(&at(folder), Path::new(project), home),
+            want,
+            "{folder} for {project}"
+        );
+    }
+}
+
+/// Bounded property: for random allow, ask and deny rules over random
+/// files, listing opens only the allowed, lists the asked unopened and
+/// the denied not at all, asks nothing, and `latest` is the newest of
+/// this folder's that isn't denied.
+#[test]
+fn property_listing_follows_the_read_rules() {
+    let mut r = Rng(0x5eed_a5c0_0000_0003);
+    for round in 0..40 {
+        let h = Home::new();
+        let mut rules = Vec::new();
+        let mut want: Vec<(String, Effect, bool, u64)> = Vec::new();
+        let n = 1 + r.below(6);
+        for i in 0..n {
+            let here = r.below(3) != 0;
+            let (folder, cwd) = if here {
+                ("-work-app", CWD)
+            } else {
+                ("-elsewhere", "/elsewhere")
+            };
+            let id = format!("s{round}-{i}");
+            let secs = (r.below(1_000) * 10 + i) as u64;
+            let p = write_at(&h, folder, &id, cwd, secs);
+            let effect = [Effect::Allow, Effect::Ask, Effect::Deny][r.below(3)];
+            if effect != Effect::Allow {
+                rules.push(Rule::new("read", &p.display().to_string(), effect));
+            }
+            want.push((id, effect, here, secs));
+        }
+        let asker = Recorder::new(|| Reply::Once);
+        let g = gate(asker.clone(), rules);
+        probe::take();
+        let listed = list_granted(
+            &ClaudeCode,
+            std::slice::from_ref(&h.root),
+            &Limits::default(),
+            &g,
+            &[],
+        )
+        .unwrap();
+        let (opened, _) = probe::take();
+        assert!(asker.asked.lock().unwrap().is_empty(), "round {round}");
+        for (id, effect, _, _) in &want {
+            let row = listed.iter().find(|s| &s.id == id);
+            let was_opened = opened.iter().any(|p| p.ends_with(format!("{id}.jsonl")));
+            match effect {
+                Effect::Allow => assert!(row.is_some_and(|s| !s.unopened) && was_opened),
+                Effect::Ask => assert!(row.is_some_and(|s| s.unopened) && !was_opened),
+                Effect::Deny => assert!(row.is_none() && !was_opened),
+            }
+        }
+        let sessions = ordered(listed, &project(), &h.home);
+        let latest = want
+            .iter()
+            .filter(|(_, e, here, _)| *here && *e != Effect::Deny)
+            .max_by_key(|(_, _, _, secs)| *secs)
+            .map(|(id, ..)| id.clone());
+        assert_eq!(
+            pick(&sessions, "latest").ok().map(|s| s.id),
+            latest,
+            "round {round}: {want:?}"
+        );
+    }
+}
+
+/// Regression: listing redacted titles by secret shapes only, so a
+/// configured credential (an MCP header token) showed in clear.
+#[test]
+fn listed_titles_redact_configured_secrets() {
+    let h = Home::new();
+    let token = "MYCUSTOMTOKEN12345";
+    h.write(
+        "-work-app",
+        "s",
+        &[
+            user(1, None, "hello"),
+            assistant(2, Some(1), text("hi")),
+            json!({"type": "custom-title", "customTitle": format!("{token} newest")}),
+        ],
+    );
+    let asker = Recorder::new(|| Reply::Once);
+    let g = gate(asker, vec![]);
+    let secrets = vec![token.to_string()];
+    let listed = list_granted(
+        &ClaudeCode,
+        std::slice::from_ref(&h.root),
+        &Limits::default(),
+        &g,
+        &secrets,
+    )
+    .unwrap();
+    let title = listed[0].title.clone().unwrap();
+    assert_eq!(title, "[redacted:credential] newest");
+    // And a folder holding one.
+    let shown = shown_folder(Path::new("/work/MYCUSTOMTOKEN12345/app"), &h.home, &secrets);
+    assert!(!shown.contains(token), "{shown}");
 }

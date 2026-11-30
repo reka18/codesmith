@@ -174,6 +174,15 @@ pub struct SessionRef {
     pub bytes: u64,
     /// A sub-agent's or fork's parent session.
     pub parent: Option<String>,
+    /// Listed without being opened, since a `read` rule asks before the
+    /// file is read: only what its folder says (id, path, time, size),
+    /// no title or folder. Reading it asks.
+    #[serde(skip_serializing_if = "is_false")]
+    pub unopened: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// A reader's result: the tool's conversation, not yet flattened.
@@ -261,6 +270,18 @@ pub trait ContextStore: Send + Sync {
     fn asks(&self) -> bool {
         true
     }
+    /// The session in the file at `path`, found by listing, without
+    /// opening it (a `read` rule asks first): what its name and the
+    /// folder entry say. `None` for a file this store doesn't list.
+    fn unopened(&self, _path: &Path) -> Option<SessionRef> {
+        None
+    }
+    /// Where an [unopened](SessionRef::unopened) session at `path` was
+    /// recorded relative to the project at `project`, from its path alone:
+    /// [`Place::Other`] when the path doesn't tell.
+    fn unopened_place(&self, _path: &Path, _project: &Path, _home: &Path) -> Place {
+        Place::Other
+    }
 }
 
 /// The built-in stores, in the design's order.
@@ -293,15 +314,17 @@ pub fn found_roots(store: &dyn ContextStore, env: &Env) -> Vec<PathBuf> {
 /// Every session in a store's roots, merged by id (the newest copy wins),
 /// newest first, at most `limits.sessions`.
 pub fn list(store: &dyn ContextStore, env: &Env, limits: &Limits) -> Result<Vec<SessionRef>> {
-    list_in(store, &found_roots(store, env), limits, &|_| true)
+    list_in(store, &found_roots(store, env), limits, &|_| true, &[])
 }
 
-/// [`list`] of `roots` only, opening only the files `may_read` allows.
+/// [`list`] of `roots` only, opening only the files `may_read` allows,
+/// titles redacted of `secrets` (the credentials CodeSmith holds) too.
 pub fn list_in(
     store: &dyn ContextStore,
     roots: &[PathBuf],
     limits: &Limits,
     may_read: &dyn Fn(&Path) -> bool,
+    secrets: &[String],
 ) -> Result<Vec<SessionRef>> {
     let mut by_id: BTreeMap<String, SessionRef> = BTreeMap::new();
     for root in roots {
@@ -320,7 +343,7 @@ pub fn list_in(
     // A title is another tool's text (often a first prompt): redacted and
     // made printable here, so every list, picker and JSON shows it so.
     for s in &mut out {
-        s.title = s.title.as_deref().map(|t| shown_title(t, &[]));
+        s.title = s.title.as_deref().map(|t| shown_title(t, secrets));
     }
     Ok(out)
 }
@@ -340,10 +363,10 @@ pub fn shown_title(title: &str, secrets: &[String]) -> String {
         .join(" ")
 }
 
-/// A session's folder as shown: `~` for the home folder, [`printable`],
-/// on one line.
-pub fn shown_folder(cwd: &Path, home: &Path) -> String {
-    shown_title(&normal::tilde(cwd, home), &[])
+/// A session's folder as shown: `~` for the home folder, [`printable`]
+/// (`secrets` redacted), on one line.
+pub fn shown_folder(cwd: &Path, home: &Path, secrets: &[String]) -> String {
+    shown_title(&normal::tilde(cwd, home), secrets)
 }
 
 /// How a session's folder relates to the project.
@@ -394,11 +417,20 @@ pub fn place(cwd: Option<&Path>, root: &Path, home: &Path) -> Place {
 }
 
 /// Sessions in order for the project at `root`: its own, then ones in a
-/// folder under it, then the rest, newest first within each.
+/// folder under it, then the rest, newest first within each. An
+/// [unopened](SessionRef::unopened) one is placed by its path (see
+/// [`ContextStore::unopened_place`]).
 pub fn ordered(sessions: Vec<SessionRef>, root: &Path, home: &Path) -> Vec<(Place, SessionRef)> {
     let mut out: Vec<(Place, SessionRef)> = sessions
         .into_iter()
-        .map(|s| (place(s.cwd.as_deref(), root, home), s))
+        .map(|s| {
+            let p = if s.unopened {
+                store(s.store).map_or(Place::Other, |st| st.unopened_place(&s.path, root, home))
+            } else {
+                place(s.cwd.as_deref(), root, home)
+            };
+            (p, s)
+        })
         .collect();
     out.sort_by(|(pa, a), (pb, b)| {
         pa.cmp(pb)
@@ -616,6 +648,12 @@ pub fn read_allowed(gate: &Gate, path: &Path) -> bool {
     gate.allows("read", &read_names(path))
 }
 
+/// Whether a configured rule denies reading `path` (a deny wins: such a
+/// file isn't even listed).
+fn read_denied(gate: &Gate, path: &Path) -> bool {
+    gate.assert_not_denied("read", &read_names(path)).is_err()
+}
+
 /// A path as `read` rules name it: as written, and resolved.
 fn read_names(path: &Path) -> Vec<String> {
     let mut out = vec![path.display().to_string()];
@@ -628,18 +666,52 @@ fn read_names(path: &Path) -> Vec<String> {
     out
 }
 
-/// [`list_in`] the roots [`grant`] gave, skipping files a `read` rule
-/// denies or asks about (see [`read_allowed`]).
+/// [`list_in`] the roots [`grant`] gave, opening only the files `gate`
+/// lets it read without asking (see [`read_allowed`]). A file a `read`
+/// rule asks about is listed [unopened](SessionRef::unopened), so it can
+/// still be named and picked (reading it then asks); one a rule denies
+/// isn't listed at all. Titles are redacted of `secrets` too.
 pub fn list_granted(
     store: &dyn ContextStore,
     roots: &[PathBuf],
     limits: &Limits,
     gate: &Gate,
+    secrets: &[String],
 ) -> Result<Vec<SessionRef>> {
     if !store.asks() {
-        return list_in(store, roots, limits, &|_| true);
+        return list_in(store, roots, limits, &|_| true, secrets);
     }
-    list_in(store, roots, limits, &|p| read_allowed(gate, p))
+    let asking: std::cell::RefCell<Vec<PathBuf>> = Default::default();
+    let mut out = list_in(
+        store,
+        roots,
+        limits,
+        &|p| {
+            if read_allowed(gate, p) {
+                return true;
+            }
+            if !read_denied(gate, p) {
+                asking.borrow_mut().push(p.to_path_buf());
+            }
+            false
+        },
+        secrets,
+    )?;
+    let mut extra: Vec<SessionRef> = Vec::new();
+    for p in asking.into_inner() {
+        let Some(s) = store.unopened(&p) else {
+            continue;
+        };
+        if out.iter().chain(&extra).any(|o| o.id == s.id) {
+            continue;
+        }
+        extra.push(s);
+    }
+    extra.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
+    extra.truncate(limits.sessions);
+    out.extend(extra);
+    out.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
+    Ok(out)
 }
 
 /// Read `session` after a `read` check of its file through `gate` (which

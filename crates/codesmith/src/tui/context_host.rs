@@ -2,7 +2,7 @@
 //! one (see `docs/design/context-import.md`, decision D40). Pick a store,
 //! then a session (this folder's first, searchable by title and folder),
 //! see its preview, and choose a mode; or give it all at once as
-//! `/context-import STORE:SESSION [--mode last|full] [--turns N]`.
+//! `/context-import STORE:SESSION [--mode summary|last|full] [--turns N]`.
 //!
 //! Reading another tool's store asks first, through the session's own
 //! permission gate (the ask is the usual permission dialog, and "always"
@@ -10,7 +10,7 @@
 //! The reading runs on a blocking thread; the UI goes on drawing and
 //! answers the ask. The import always goes into the current session.
 
-use super::app::{Modal, Pick, PickItem, Picker};
+use super::app::{App, Modal, Pick, PickItem, Picker};
 use super::bridge::Ev;
 use super::Runner;
 use anyhow::{anyhow, Result};
@@ -174,7 +174,7 @@ pub(super) fn parse_args(args: &str) -> Result<Args> {
             }
             f if f.starts_with('-') => {
                 return Err(anyhow!(
-                    "/context-import takes STORE:SESSION, --mode last|full and --turns N, not {f}"
+                    "/context-import takes STORE:SESSION, --mode summary|last|full and --turns N, not {f}"
                 ))
             }
             _ if spec.is_some() => {
@@ -200,7 +200,12 @@ pub(super) fn parse_args(args: &str) -> Result<Args> {
 /// (escapes, bidi overrides, zero-width characters), at most `max`
 /// characters.
 fn one_line(s: &str, max: usize) -> String {
-    let flat = context::shown_title(&s.replace(char::is_control, " "), &[]);
+    one_line_of(s, max, &[])
+}
+
+/// [`one_line`], `secrets` (the credentials CodeSmith holds) redacted too.
+fn one_line_of(s: &str, max: usize, secrets: &[String]) -> String {
+    let flat = context::shown_title(&s.replace(char::is_control, " "), secrets);
     if flat.chars().count() > max {
         let mut t: String = flat.chars().take(max.saturating_sub(1)).collect();
         t.push('…');
@@ -219,35 +224,43 @@ fn size(bytes: u64) -> String {
     }
 }
 
-/// The session picker's rows: this folder's sessions, then the rest.
+/// The session picker's rows: this folder's sessions, then the rest,
+/// titles and folders redacted of `secrets` too. A session a `read` rule
+/// asks about shows unopened: picking it asks.
 pub(super) fn session_items(
     sessions: &[(Place, SessionRef)],
     current: &str,
     home: &std::path::Path,
+    secrets: &[String],
 ) -> Vec<PickItem> {
     sessions
         .iter()
         // Importing a session into itself is never what's meant.
         .filter(|(_, s)| !(s.store == context::codesmith::ID && s.id == current))
         .map(|(place, s)| {
-            let folder = s
-                .cwd
-                .as_deref()
-                .map(|c| normal::tilde(c, home))
-                .unwrap_or_else(|| "(no folder)".into());
+            let folder = match &s.cwd {
+                Some(c) => normal::tilde(c, home),
+                None if s.unopened => "folder not known".into(),
+                None => "(no folder)".into(),
+            };
             let here = match place {
                 Place::Root => "here",
                 Place::Under => "below here",
                 Place::Other => "elsewhere",
             };
+            let label = if s.unopened {
+                format!("{} {}", s.id, crate::contextctl::UNOPENED)
+            } else {
+                s.title.as_deref().unwrap_or("(untitled)").to_string()
+            };
             PickItem {
                 id: s.id.clone(),
-                label: one_line(s.title.as_deref().unwrap_or("(untitled)"), 60),
+                label: one_line_of(&label, 60, secrets),
                 detail: format!(
                     "{} · {} · {} · {here}",
                     super::ago(s.updated),
                     size(s.bytes),
-                    one_line(&folder, 50)
+                    one_line_of(&folder, 50, secrets)
                 ),
                 current: false,
             }
@@ -416,7 +429,15 @@ async fn summarise_into(
         },
     )
     .await;
-    let text = text?;
+    let text = match text {
+        Ok(t) => t,
+        Err(e) => {
+            return Err(match unrecorded {
+                Some(u) => anyhow!("{e:#} (its usage wasn't all stored: {u:#})"),
+                None => e,
+            })
+        }
+    };
     let built = summary::built(&p.n, &sum.plan, &text, secrets);
     let record = summary::record(&p.n, &built, &sum.spec);
     let codesmith_core::store::Record::Import {
@@ -429,9 +450,17 @@ async fn summarise_into(
     };
     let message = codesmith_core::store::import_message(wrapped, media);
     s.import_context(record.clone())?;
+    let dropped = if built.dropped > 0 {
+        format!(
+            " ({} older turns left out, over the 8 MiB a summary reads)",
+            built.dropped
+        )
+    } else {
+        String::new()
+    };
     let mut notice = format!(
-        "Imported a summary of {} turns of {} session {}, written by {}. It goes to the model with your next prompt.",
-        built.total, p.n.store_name, p.n.session.id, sum.spec
+        "Imported a summary of {} turns of {} session {}, written by {}{dropped}. It goes to the model with your next prompt.",
+        built.used, p.n.store_name, p.n.session.id, sum.spec
     );
     if let Some(e) = unrecorded {
         notice.push_str(&format!(" (Its usage wasn't all stored: {e:#}.)"));
@@ -553,7 +582,13 @@ impl Runner {
         let Some(store) = context::store(id) else {
             return Err(anyhow!("no context store {id}"));
         };
-        let Some(Inputs { gate, root, .. }) = self.context_inputs() else {
+        let Some(Inputs {
+            gate,
+            root,
+            secrets,
+            ..
+        }) = self.context_inputs()
+        else {
             return Ok(());
         };
         let seq = self.context_flow.step();
@@ -570,7 +605,9 @@ impl Runner {
             let env = Env::from_process();
             let limits = Limits::default();
             let result = context::grant(store.as_ref(), &env, &root, &gate)
-                .and_then(|roots| context::list_granted(store.as_ref(), &roots, &limits, &gate))
+                .and_then(|roots| {
+                    context::list_granted(store.as_ref(), &roots, &limits, &gate, &secrets)
+                })
                 .map(|list| context::ordered(list, &root, &env.home))
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(Ev::Context(Box::new(Loaded::Sessions {
@@ -605,7 +642,15 @@ impl Runner {
                     ));
                 }
                 let roots = context::grant(store.as_ref(), &env, &inp.root, &inp.gate)?;
-                let list = context::list_granted(store.as_ref(), &roots, &limits, &inp.gate)?;
+                // A session a `read` rule asks about is listed unopened:
+                // named (or `latest`), reading it asks.
+                let list = context::list_granted(
+                    store.as_ref(),
+                    &roots,
+                    &limits,
+                    &inp.gate,
+                    &inp.secrets,
+                )?;
                 let mut sessions = context::ordered(list, &inp.root, &env.home);
                 // `latest` never means the session importing.
                 sessions.retain(|(_, s)| !(s.store == context::codesmith::ID && s.id == current));
@@ -668,69 +713,19 @@ impl Runner {
 
     /// A background read finished.
     pub(super) fn on_context(&mut self, l: Loaded) {
-        match l {
-            Loaded::Sessions { seq, store, result } => {
-                if !self.context_flow.current(seq) {
-                    return;
-                }
-                let name = context::store_name(store);
-                match result {
-                    Err(e) => {
-                        self.close_context_picker();
-                        self.app.error(format!("Couldn't read {name}: {e}"));
-                    }
-                    Ok(list) => {
-                        let home = Env::from_process().home;
-                        let items = session_items(&list, &self.session_id, &home);
-                        self.context_flow.sessions = list.into_iter().map(|(_, s)| s).collect();
-                        let mut p =
-                            Picker::new(Pick::ContextSession, &format!("{name} sessions"), items);
-                        p.empty = Some(format!("No {name} sessions found."));
-                        p.footer = Some(
-                            "This folder's sessions first; type to search titles and folders."
-                                .into(),
-                        );
-                        self.app.modal = Some(Modal::Picker(p));
-                    }
-                }
-            }
-            Loaded::Imported { message, notice } => {
-                self.app
-                    .entries
-                    .extend(super::app::replay(std::slice::from_ref(&*message)));
-                self.app.notice(notice);
-            }
-            Loaded::Preview { seq, result, then } => {
-                if !self.context_flow.current(seq) {
-                    return;
-                }
-                let p = match result {
-                    Err(e) => {
-                        self.close_context_picker();
-                        self.app.error(format!("Couldn't import: {e}"));
-                        return;
-                    }
-                    Ok(p) => p,
-                };
-                if let Some(mode) = then {
-                    self.context_flow.prepared = Some(p);
-                    if let Err(e) = self.context_mode(mode) {
-                        self.app.error(format!("Couldn't import: {e:#}"));
-                    }
-                    return;
-                }
-                let name = p.n.store_name.clone();
-                let items = mode_items(&p);
-                let title = format!(
-                    "Import “{}”",
-                    one_line(p.n.title.as_deref().unwrap_or("(untitled)"), 50)
-                );
-                let mut picker = Picker::new(Pick::ContextMode, &title, items);
-                picker.filterable = false;
-                picker.empty = Some("Nothing to import: the session holds no turns.".into());
-                picker.footer = Some(preview_note(&p, &name));
-                self.context_flow.prepared = Some(p);
-                self.app.modal = Some(Modal::Picker(picker));
+        let secrets = codesmith_core::export::known_secrets(&self.loaded.config);
+        let home = Env::from_process().home;
+        let now = take_loaded(
+            &mut self.context_flow,
+            &mut self.app,
+            &self.session_id,
+            &home,
+            &secrets,
+            l,
+        );
+        if let Some(mode) = now {
+            if let Err(e) = self.context_mode(mode) {
+                self.app.error(format!("Couldn't import: {e:#}"));
             }
         }
     }
@@ -843,14 +838,91 @@ impl Runner {
         ));
         Ok(())
     }
+}
 
-    /// Close a context picker still open (a read failed).
-    fn close_context_picker(&mut self) {
-        if matches!(
-            &self.app.modal,
-            Some(Modal::Picker(p)) if matches!(p.kind, Pick::ContextSession | Pick::ContextMode)
-        ) {
-            self.app.modal = None;
+/// Close a context picker still open (a read failed).
+fn close_context_picker(app: &mut App) {
+    if matches!(
+        &app.modal,
+        Some(Modal::Picker(p)) if matches!(p.kind, Pick::ContextSession | Pick::ContextMode)
+    ) {
+        app.modal = None;
+    }
+}
+
+/// What a background read's answer does to the import in progress and
+/// to the screen: the session or mode picker shown, what was read kept
+/// in `flow`, an error said. An answer of an abandoned step (one `flow`
+/// has moved on from) is dropped and changes nothing. Returns the mode to
+/// import in at once, when the command named one.
+pub(super) fn take_loaded(
+    flow: &mut Flow,
+    app: &mut App,
+    current: &str,
+    home: &std::path::Path,
+    secrets: &[String],
+    l: Loaded,
+) -> Option<Mode> {
+    match l {
+        Loaded::Sessions { seq, store, result } => {
+            if !flow.current(seq) {
+                return None;
+            }
+            let name = context::store_name(store);
+            match result {
+                Err(e) => {
+                    close_context_picker(app);
+                    app.error(format!("Couldn't read {name}: {e}"));
+                }
+                Ok(list) => {
+                    let items = session_items(&list, current, home, secrets);
+                    flow.sessions = list.into_iter().map(|(_, s)| s).collect();
+                    let mut p =
+                        Picker::new(Pick::ContextSession, &format!("{name} sessions"), items);
+                    p.empty = Some(format!("No {name} sessions found."));
+                    p.footer = Some(
+                        "This folder's sessions first; type to search titles and folders.".into(),
+                    );
+                    app.modal = Some(Modal::Picker(p));
+                }
+            }
+            None
+        }
+        Loaded::Imported { message, notice } => {
+            app.entries
+                .extend(super::app::replay(std::slice::from_ref(&*message)));
+            app.notice(notice);
+            None
+        }
+        Loaded::Preview { seq, result, then } => {
+            if !flow.current(seq) {
+                return None;
+            }
+            let p = match result {
+                Err(e) => {
+                    close_context_picker(app);
+                    app.error(format!("Couldn't import: {e}"));
+                    return None;
+                }
+                Ok(p) => p,
+            };
+            if let Some(mode) = then {
+                flow.prepared = Some(p);
+                return Some(mode);
+            }
+            let name = p.n.store_name.clone();
+            let items = mode_items(&p);
+            let title = format!(
+                "Import “{}”",
+                one_line_of(p.n.title.as_deref().unwrap_or("(untitled)"), 50, secrets)
+            );
+            let mut picker = Picker::new(Pick::ContextMode, &title, items);
+            picker.filterable = false;
+            picker.empty = Some("Nothing to import: the session holds no turns.".into());
+            picker.footer = Some(preview_note(&p, &name));
+            flow.prepared = Some(p);
+            app.modal = Some(Modal::Picker(picker));
+            None
         }
     }
 }
@@ -872,6 +944,7 @@ mod tests {
             updated: 0,
             bytes: 2048,
             parent: None,
+            unopened: false,
         }
     }
 
@@ -1037,7 +1110,7 @@ mod tests {
             (Place::Under, sref("claude-code", "ses_me", Some("/w/sub"))),
             (Place::Other, sref("claude-code", "x", None)),
         ];
-        let rows = session_items(&list, "ses_me", Path::new("/home/u"));
+        let rows = session_items(&list, "ses_me", Path::new("/home/u"), &[]);
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         // Another store's session may share an id: only CodeSmith's own is left out.
         assert_eq!(ids, ["ses_other", "ses_me", "x"]);
@@ -1046,6 +1119,124 @@ mod tests {
         assert!(rows[2].detail.contains("(no folder)"));
         assert!(rows[2].detail.ends_with("· elsewhere"));
         assert!(rows[0].detail.contains("2 KiB"));
+    }
+
+    /// Regression (review): titles and folders in the picker were
+    /// redacted of secret shapes only, not of the credentials CodeSmith
+    /// holds; an unopened session (a `read` rule asks) shows as such.
+    #[test]
+    fn session_rows_redact_known_secrets_and_mark_unopened_ones() {
+        let mut held = sref("claude-code", "a", Some("/w/MYCUSTOMTOKEN12345"));
+        held.title = Some("MYCUSTOMTOKEN12345 newest".into());
+        let mut closed = sref("claude-code", "b", None);
+        closed.title = None;
+        closed.unopened = true;
+        let list = vec![(Place::Root, held), (Place::Root, closed)];
+        let secrets = vec!["MYCUSTOMTOKEN12345".to_string()];
+        let rows = session_items(&list, "x", Path::new("/home/u"), &secrets);
+        for r in &rows {
+            assert!(
+                !r.label.contains("MYCUSTOM") && !r.detail.contains("MYCUSTOM"),
+                "{r:?}"
+            );
+        }
+        assert_eq!(rows[0].label, "[redacted:credential] newest");
+        assert!(rows[1].label.contains("not opened"), "{:?}", rows[1]);
+        assert!(rows[1].detail.contains("folder not known"), "{:?}", rows[1]);
+    }
+
+    /// What a test answer carries: a session read, as `prepared` makes it.
+    fn preview(seq: u64, then: Option<Mode>) -> Loaded {
+        Loaded::Preview {
+            seq,
+            result: Ok(Box::new(prepared(2, 1_000_000))),
+            then,
+        }
+    }
+
+    fn modal_title(app: &App) -> Option<String> {
+        match &app.modal {
+            Some(Modal::Picker(p)) => Some(p.title.clone()),
+            _ => None,
+        }
+    }
+
+    /// Regression (review): the UI's drop of a late answer was untested
+    /// where it happens. An abandoned step's answer, whatever it says,
+    /// changes neither the screen nor what the import holds; the latest
+    /// step's is taken.
+    #[test]
+    fn a_late_answer_changes_nothing_on_screen_or_in_the_flow() {
+        let home = Path::new("/home/u");
+        let mut f = Flow::default();
+        f.start("ses", 10);
+        let old = f.step();
+        let new = f.step();
+        let mut app = App::new();
+        app.modal = Some(Modal::Picker(Picker::new(
+            Pick::ContextSession,
+            "Claude Code sessions",
+            vec![],
+        )));
+        let before = app.entries.len();
+        let late: Vec<Loaded> = vec![
+            Loaded::Sessions {
+                seq: old,
+                store: "claude-code",
+                result: Ok(vec![(Place::Root, sref("claude-code", "late", None))]),
+            },
+            Loaded::Sessions {
+                seq: old,
+                store: "claude-code",
+                result: Err("late failure".into()),
+            },
+            preview(old, None),
+            preview(old, Some(Mode::Full)),
+            Loaded::Preview {
+                seq: old,
+                result: Err("late failure".into()),
+                then: None,
+            },
+        ];
+        for l in late {
+            assert_eq!(take_loaded(&mut f, &mut app, "ses", home, &[], l), None);
+            assert_eq!(modal_title(&app).as_deref(), Some("Claude Code sessions"));
+            assert!(f.sessions.is_empty() && f.prepared.is_none());
+            assert_eq!(app.entries.len(), before, "a late answer said something");
+        }
+        // The latest step's answer is taken: listed, then read.
+        let listed = Loaded::Sessions {
+            seq: new,
+            store: "claude-code",
+            result: Ok(vec![(Place::Root, sref("claude-code", "now", None))]),
+        };
+        assert_eq!(
+            take_loaded(&mut f, &mut app, "ses", home, &[], listed),
+            None
+        );
+        assert_eq!(f.sessions.len(), 1);
+        let reading = f.step();
+        assert_eq!(
+            take_loaded(&mut f, &mut app, "ses", home, &[], preview(reading, None)),
+            None
+        );
+        assert!(f.prepared.is_some());
+        assert!(modal_title(&app).unwrap().starts_with("Import"));
+        // A named mode comes back to be imported at once.
+        f.prepared = None;
+        let named = f.step();
+        assert_eq!(
+            take_loaded(
+                &mut f,
+                &mut app,
+                "ses",
+                home,
+                &[],
+                preview(named, Some(Mode::Full))
+            ),
+            Some(Mode::Full)
+        );
+        assert!(f.prepared.is_some());
     }
 
     #[test]
@@ -1086,7 +1277,8 @@ mod tests {
     }
 
     /// Bounded stress: answers of many interleaved steps and restarts land
-    /// in any order; only the latest step's is ever taken.
+    /// in any order through [`take_loaded`]; only the latest step's is
+    /// ever taken, and a late one never touches what was read.
     #[test]
     fn stress_only_the_latest_steps_answer_is_taken() {
         let mut x: u64 = 0x2545_f491_4f6c_dd1d;
@@ -1096,11 +1288,13 @@ mod tests {
             x ^= x << 17;
             x
         };
+        let home = Path::new("/home/u");
+        let mut app = App::new();
         let mut f = Flow::default();
         f.start("ses", 10);
         let mut pending: Vec<u64> = Vec::new();
         let mut taken = 0;
-        for _ in 0..20_000 {
+        for _ in 0..5_000 {
             match next() % 4 {
                 0 => f.start("ses", 10),
                 1 => pending.push(f.step()),
@@ -1108,11 +1302,16 @@ mod tests {
                     let at = (next() % pending.len() as u64) as usize;
                     let seq = pending.swap_remove(at);
                     let latest = f.seq;
-                    if f.current(seq) {
-                        assert_eq!(seq, latest);
+                    f.prepared = None;
+                    let then = (next() % 2 == 0).then_some(Mode::Full);
+                    let got = take_loaded(&mut f, &mut app, "ses", home, &[], preview(seq, then));
+                    if seq == latest {
+                        assert!(f.prepared.is_some());
+                        assert_eq!(got, then);
                         taken += 1;
                     } else {
                         assert!(seq < latest);
+                        assert!(f.prepared.is_none() && got.is_none());
                     }
                 }
                 _ => {}
