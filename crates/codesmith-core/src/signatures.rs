@@ -4,17 +4,22 @@
 //! repository. A worker that couldn't sign the way its brief said once
 //! signed with another key and pushed, and nothing said so.
 //!
-//! - **What the run made.** [`start`] records every ref and each worktree's
-//!   `HEAD`; [`Snapshot::finish`] lists the commits reachable from the
-//!   branches, remote-tracking branches, tags and worktree `HEAD`s at the
-//!   end that weren't reachable from anything at the start (at most
-//!   [`MAX_NEW`], newest first). Of those, a commit counts as the run's
-//!   when its committer date is no earlier than the run's start (less
-//!   [`SLACK_SECS`]), its committer email is one of git's configured
-//!   identities in the repository, and its committer isn't GitHub's
-//!   web-flow. So commits a fetch or a pull brings in, made by someone
-//!   else or before the run, don't count, and a merge or rebase the run
-//!   makes does.
+//! - **What the run made.** [`start`] records every ref and worktree;
+//!   [`Snapshot::finish`] lists the commits reachable at the end from the
+//!   branches, remote-tracking branches and tags, and from the `HEAD` of
+//!   the run's own worktrees, that weren't reachable from anything at the
+//!   start, nor from another worktree (at most [`MAX_NEW`], newest first).
+//!   The run's worktrees are the one its folder is in and any it made
+//!   inside its folder ([`runs_worktrees`]); a commit another worktree's
+//!   `HEAD` or checked-out branch reaches belongs to that worktree
+//!   ([`others`]), so a session working in another worktree of the same
+//!   repository at the same time isn't taken for this run. Of those
+//!   commits, one counts as the run's when its committer date is no
+//!   earlier than the run's start (less [`SLACK_SECS`]), its committer
+//!   email is one of git's configured identities in the repository, and
+//!   its committer isn't GitHub's web-flow. So commits a fetch or a pull
+//!   brings in, made by someone else or before the run, don't count, and
+//!   a merge or rebase the run makes does.
 //! - **The baseline.** Of the newest [`BASELINE_SCAN`] commits reachable
 //!   from those refs at the start, the first [`BASELINE_USE`] committed by
 //!   the same identities (GitHub's web-flow never counts: a merge made on
@@ -29,9 +34,12 @@
 //!
 //! Every git command comes from [`crate::git::command`], so nothing in the
 //! repository's config or hooks runs, with `--no-replace-objects` so a
-//! replace ref can't show another commit in place of the real one. They
+//! replace ref can't show another commit in place of the real one, and
+//! with every transport refused so a partial clone never fetches. They
 //! run on the host, not in the agent's sandbox, and only read. The whole
-//! check is a handful of commands, each stopped at the check's deadline.
+//! check is a handful of commands, each stopped at the check's deadline;
+//! a commit's header is read a line at a time, so no record is kept
+//! whole.
 
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -52,8 +60,6 @@ pub const BASELINE_MIN: usize = 3;
 /// A commit dated this much before the run's start still counts as the
 /// run's (a clock stepped back).
 pub const SLACK_SECS: i64 = 5;
-/// The most of one commit's raw text kept (its header is what matters).
-const MAX_RECORD: usize = 64 * 1024;
 /// How many short ids of each kind the warning names.
 const NAMED: usize = 3;
 /// How many refs the warning names.
@@ -127,31 +133,72 @@ pub struct Commit {
     pub time: Option<i64>,
 }
 
-/// The header of a raw commit object: everything before the first empty
-/// line.
-fn header(raw: &[u8]) -> &[u8] {
-    if raw.first() == Some(&b'\n') {
-        return &[];
+/// The longest header line read; the rest of a longer one is dropped. A
+/// header can be any size (a `mergetag` carries a whole signed tag, message
+/// and all), so it's read line by line, never kept whole.
+const MAX_LINE: usize = 4096;
+
+/// What a commit's header says, read a line at a time: its first `gpgsig`
+/// (or `gpgsig-sha256`) field's armour and its first `committer` line. The
+/// header ends at the first empty line; nothing after it is read.
+#[derive(Debug, Default)]
+struct Scan {
+    kind: Option<Kind>,
+    committer: Option<(Option<String>, Option<i64>)>,
+    done: bool,
+}
+
+impl Scan {
+    /// One header line, without its line feed.
+    fn line(&mut self, l: &[u8]) {
+        if self.done {
+            return;
+        }
+        if l.is_empty() {
+            self.done = true;
+            return;
+        }
+        if self.kind.is_none() {
+            for field in [&b"gpgsig "[..], b"gpgsig-sha256 "] {
+                if let Some(v) = l.strip_prefix(field) {
+                    self.kind = Some(Kind::of_armour(v));
+                }
+            }
+        }
+        if self.committer.is_none() {
+            if let Some(v) = l.strip_prefix(b"committer ") {
+                self.committer = Some(ident(v));
+            }
+        }
     }
-    let end = raw
-        .windows(2)
-        .position(|w| w == b"\n\n")
-        .map_or(raw.len(), |i| i + 1);
-    &raw[..end]
+
+    fn of(raw: &[u8]) -> Scan {
+        let mut s = Scan::default();
+        for l in raw.split(|b| *b == b'\n') {
+            s.line(l);
+            if s.done {
+                break;
+            }
+        }
+        s
+    }
+
+    fn commit(self, id: &str) -> Commit {
+        let (email, time) = self.committer.unwrap_or_default();
+        Commit {
+            id: id.to_string(),
+            kind: self.kind.unwrap_or(Kind::Unsigned),
+            email,
+            time,
+        }
+    }
 }
 
 /// A raw commit object's signature kind, from its header alone: the first
 /// `gpgsig` or `gpgsig-sha256` field, by its armour. A line in the message
 /// that looks like a header is never read.
 pub fn classify(raw: &[u8]) -> Kind {
-    for line in header(raw).split(|b| *b == b'\n') {
-        for field in [&b"gpgsig "[..], b"gpgsig-sha256 "] {
-            if let Some(v) = line.strip_prefix(field) {
-                return Kind::of_armour(v);
-            }
-        }
-    }
-    Kind::Unsigned
+    Scan::of(raw).kind.unwrap_or(Kind::Unsigned)
 }
 
 /// The email and date of an ident (`Name <email> 1700000000 +0000`).
@@ -175,19 +222,7 @@ fn ident(s: &[u8]) -> (Option<String>, Option<i64>) {
 
 /// [`Commit`] from an object id and its raw object.
 pub fn parse(id: &str, raw: &[u8]) -> Commit {
-    let mut c = Commit {
-        id: id.to_string(),
-        kind: classify(raw),
-        email: None,
-        time: None,
-    };
-    if let Some(line) = header(raw)
-        .split(|b| *b == b'\n')
-        .find_map(|l| l.strip_prefix(b"committer "))
-    {
-        (c.email, c.time) = ident(line);
-    }
-    c
+    Scan::of(raw).commit(id)
 }
 
 /// Whether GitHub's web-flow committed it.
@@ -388,12 +423,29 @@ impl Mismatch {
 
 // --- Running git -------------------------------------------------------
 
-/// A hardened git command in `dir` that also ignores replace refs.
+/// A hardened git command in `dir` that also ignores replace refs and
+/// never reaches a remote. In a partial clone git fetches a missing object
+/// from the promisor remote the repository names (an old tip deleted and
+/// pruned during the run is one), which would be network access and a
+/// write from a check that only reads: `GIT_NO_LAZY_FETCH` stops that
+/// (git 2.45 and later), and with no transport allowed an older git's
+/// fetch fails before it connects or starts anything.
 fn git(dir: &Path) -> Command {
     let mut c = crate::git::command(dir);
-    c.arg("--no-replace-objects");
+    c.env("GIT_NO_LAZY_FETCH", "1").arg("--no-replace-objects");
+    // `-c` is read after `GIT_CONFIG_COUNT`, so these win over the
+    // hardening's `protocol.file.allow=user`, and the fetch git would start
+    // inherits them.
+    c.args(["-c", "protocol.allow=never"]);
+    for p in NO_TRANSPORT {
+        c.arg("-c").arg(format!("protocol.{p}.allow=never"));
+    }
     c
 }
+
+/// Git's own transports, each refused by name too (a user's
+/// `protocol.<name>.allow` would win over `protocol.allow`).
+const NO_TRANSPORT: &[&str] = &["file", "git", "ssh", "http", "https", "ext"];
 
 /// Run `c` with `input` on its stdin, reading its stdout with `read`;
 /// `None` when it can't start or isn't done by `deadline` (it's killed).
@@ -459,13 +511,24 @@ fn counted(refname: &str) -> bool {
         .any(|p| refname.starts_with(p))
 }
 
-/// The refs and worktree `HEAD`s at one moment.
+/// A worktree of the repository at one moment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Worktree {
+    /// Its folder, resolved (symlinks followed) when it still exists.
+    pub path: PathBuf,
+    /// Its `HEAD` commit; `None` when unborn or bare.
+    pub head: Option<String>,
+    /// The branch checked out there (full name), if any.
+    pub branch: Option<String>,
+    pub detached: bool,
+}
+
+/// The refs and worktrees at one moment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tips {
     /// Every ref that names a commit (a tag, peeled), by full name.
     pub refs: BTreeMap<String, String>,
-    /// Each worktree's `HEAD` commit, the detached ones marked.
-    pub heads: Vec<(String, bool)>,
+    pub worktrees: Vec<Worktree>,
 }
 
 impl Tips {
@@ -474,7 +537,7 @@ impl Tips {
         self.refs
             .values()
             .map(String::as_str)
-            .chain(self.heads.iter().map(|(h, _)| h.as_str()))
+            .chain(self.worktrees.iter().filter_map(|w| w.head.as_deref()))
             .collect()
     }
 
@@ -484,9 +547,73 @@ impl Tips {
             .iter()
             .filter(|(r, _)| counted(r))
             .map(|(_, c)| c.as_str())
-            .chain(self.heads.iter().map(|(h, _)| h.as_str()))
+            .chain(self.worktrees.iter().filter_map(|w| w.head.as_deref()))
             .collect()
     }
+}
+
+/// `path`, resolved when it exists.
+fn resolved(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Of `worktrees`, the one the run's folder `here` is in: the deepest that
+/// contains it (a worktree in `.worktrees/` lies inside the main one).
+fn home(here: &Path, worktrees: &[Worktree]) -> Option<usize> {
+    worktrees
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| here.starts_with(&w.path))
+        .max_by_key(|(_, w)| w.path.components().count())
+        .map(|(i, _)| i)
+}
+
+/// Which of the worktrees at the end are the run's: the one its folder is
+/// in, and any inside its folder that weren't there at the start (one the
+/// run made, as `.worktrees/<name>`). Every other worktree is another
+/// session's, or the person's own, whatever it holds.
+pub fn runs_worktrees(here: &Path, before: &[Worktree], now: &[Worktree]) -> Vec<bool> {
+    let home = home(here, now);
+    let existed: HashSet<&Path> = before.iter().map(|w| w.path.as_path()).collect();
+    now.iter()
+        .enumerate()
+        .map(|(i, w)| {
+            Some(i) == home
+                || (w.path.starts_with(here)
+                    && w.path != here
+                    && !existed.contains(w.path.as_path()))
+        })
+        .collect()
+}
+
+/// The commits that belong to other worktrees: the `HEAD` of every
+/// worktree at the end that isn't the run's, and the tip at the end of
+/// every branch checked out in a worktree that isn't the run's, at the
+/// start or at the end (a session may push and remove its worktree before
+/// the run ends). Nothing they reach is the run's.
+pub fn others(here: &Path, before: &Tips, now: &Tips) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let ours = runs_worktrees(here, &before.worktrees, &now.worktrees);
+    let mut branches: BTreeSet<&str> = BTreeSet::new();
+    for (w, ours) in now.worktrees.iter().zip(ours) {
+        if !ours {
+            out.extend(w.head.clone());
+            branches.extend(w.branch.as_deref());
+        }
+    }
+    let start_home = home(here, &before.worktrees);
+    for (i, w) in before.worktrees.iter().enumerate() {
+        if Some(i) != start_home {
+            branches.extend(w.branch.as_deref());
+        }
+    }
+    out.extend(
+        branches
+            .into_iter()
+            .filter_map(|b| now.refs.get(b))
+            .cloned(),
+    );
+    out
 }
 
 /// `git for-each-ref` output in [`FOR_EACH_REF`]'s format: the refs that
@@ -517,81 +644,149 @@ pub fn parse_refs(out: &[u8]) -> BTreeMap<String, String> {
 const FOR_EACH_REF: &str =
     "--format=%(objecttype) %(objectname) %(*objecttype) %(*objectname) %(refname)%00";
 
-/// `git worktree list --porcelain` output: each worktree's `HEAD`, and
-/// whether it's detached. Only well-formed `HEAD <id>` lines count; an
-/// unborn `HEAD` (all zeros) is left out.
-pub fn parse_worktrees(out: &[u8]) -> Vec<(String, bool)> {
-    let text = String::from_utf8_lossy(out);
-    let mut heads = Vec::new();
-    let mut head: Option<String> = None;
-    let mut detached = false;
-    let mut flush = |head: &mut Option<String>, detached: &mut bool| {
-        if let Some(h) = head.take() {
-            heads.push((h, *detached));
-        }
-        *detached = false;
-    };
-    for line in text.split('\n') {
-        if line.is_empty() || line.starts_with("worktree ") {
-            flush(&mut head, &mut detached);
-        } else if let Some(h) = line.strip_prefix("HEAD ") {
-            if is_oid(h) && h.bytes().any(|b| b != b'0') {
-                head = Some(h.to_string());
+/// `git worktree list --porcelain` output, with `-z` (fields end in NUL)
+/// or without (fields end in a line feed): each worktree's folder, `HEAD`,
+/// branch and whether it's detached. Only a well-formed `HEAD <id>` counts;
+/// an unborn `HEAD` (all zeros) is none. Folders are as git gives them.
+pub fn parse_worktrees(out: &[u8]) -> Vec<Worktree> {
+    let sep = if out.contains(&0) { 0 } else { b'\n' };
+    let mut all = Vec::new();
+    let mut cur: Option<Worktree> = None;
+    for field in out.split(|b| *b == sep) {
+        if let Some(p) = field.strip_prefix(b"worktree ") {
+            all.extend(cur.take());
+            cur = Some(Worktree {
+                path: path_of(p),
+                ..Worktree::default()
+            });
+        } else if field.is_empty() {
+            all.extend(cur.take());
+        } else if let Some(w) = cur.as_mut() {
+            let f = String::from_utf8_lossy(field);
+            if let Some(h) = f.strip_prefix("HEAD ") {
+                if is_oid(h) && h.bytes().any(|b| b != b'0') {
+                    w.head = Some(h.to_string());
+                }
+            } else if let Some(b) = f.strip_prefix("branch ") {
+                w.branch = Some(b.to_string());
+            } else if f == "detached" {
+                w.detached = true;
             }
-        } else if line == "detached" {
-            detached = true;
         }
     }
-    flush(&mut head, &mut detached);
-    heads
+    all.extend(cur);
+    all
 }
 
-/// Read the refs and worktree `HEAD`s; `None` outside a repository.
+#[cfg(unix)]
+fn path_of(b: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    PathBuf::from(std::ffi::OsStr::from_bytes(b))
+}
+
+#[cfg(not(unix))]
+fn path_of(b: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(b).into_owned())
+}
+
+/// Read the refs and worktrees; `None` outside a repository.
 fn tips(dir: &Path, deadline: Instant) -> Option<Tips> {
     let mut c = git(dir);
     c.args(["for-each-ref", FOR_EACH_REF]);
     let refs = parse_refs(&output(c, Vec::new(), deadline)?);
-    let mut c = git(dir);
-    c.args(["worktree", "list", "--porcelain"]);
-    let heads = output(c, Vec::new(), deadline)
+    // `-z` (git 2.36 and later) keeps a folder with a line feed in its
+    // name whole; an older git refuses it, and gets the plain form.
+    let list = |z: bool| {
+        let mut c = git(dir);
+        c.args(["worktree", "list", "--porcelain"]);
+        if z {
+            c.arg("-z");
+        }
+        output(c, Vec::new(), deadline)
+    };
+    let mut worktrees = list(true)
+        .or_else(|| list(false))
         .map(|o| parse_worktrees(&o))
         .unwrap_or_default();
-    Some(Tips { refs, heads })
+    for w in &mut worktrees {
+        w.path = resolved(&w.path);
+    }
+    Some(Tips { refs, worktrees })
 }
 
-/// Records of `git rev-list --header`: each commit's id and raw object
-/// (its message indented), NUL-terminated, kept to [`MAX_RECORD`] bytes
-/// each.
+/// Records of `git rev-list --header`: each commit's id line and raw
+/// object (its message indented), NUL-terminated. Each is read a line at a
+/// time and only its header is looked at, so a record of any size takes
+/// at most [`MAX_LINE`] bytes; a record cut off at the end is dropped.
 pub fn read_records(r: &mut dyn Read) -> Vec<Commit> {
     let mut r = BufReader::new(r);
     let mut out = Vec::new();
-    let mut rec: Vec<u8> = Vec::new();
-    while let Ok(buf) = r.fill_buf() {
-        if buf.is_empty() {
-            break;
-        }
-        let (chunk, end, used) = match buf.iter().position(|b| *b == 0) {
-            Some(i) => (&buf[..i], true, i + 1),
-            None => (buf, false, buf.len()),
+    let mut rec = Record::default();
+    loop {
+        let buf = match r.fill_buf() {
+            Ok(b) if !b.is_empty() => b,
+            _ => break,
         };
-        let room = MAX_RECORD.saturating_sub(rec.len());
-        rec.extend_from_slice(&chunk[..chunk.len().min(room)]);
-        r.consume(used);
-        if end {
-            if let Some(c) = record(&rec) {
+        let (chunk, end) = match buf.iter().position(|b| *b == 0) {
+            Some(i) => (&buf[..i], Some(i + 1)),
+            None => (buf, None),
+        };
+        rec.feed(chunk);
+        let used = end.unwrap_or(buf.len());
+        if end.is_some() {
+            if let Some(c) = std::mem::take(&mut rec).finish() {
                 out.push(c);
             }
-            rec.clear();
         }
+        r.consume(used);
     }
     out
 }
 
-/// One `rev-list --header` record: `<id>\n<raw commit>`.
-fn record(rec: &[u8]) -> Option<Commit> {
-    let nl = rec.iter().position(|b| *b == b'\n')?;
-    let id = std::str::from_utf8(&rec[..nl]).ok()?;
-    is_oid(id).then(|| parse(id, &rec[nl + 1..]))
+/// One `rev-list --header` record as it's read: `<id>\n<raw commit>`.
+#[derive(Debug, Default)]
+struct Record {
+    id: Option<Vec<u8>>,
+    /// The line being read, at most [`MAX_LINE`] bytes of it.
+    line: Vec<u8>,
+    scan: Scan,
+}
+
+impl Record {
+    fn feed(&mut self, mut data: &[u8]) {
+        while !data.is_empty() && !self.scan.done {
+            let (part, rest) = match data.iter().position(|b| *b == b'\n') {
+                Some(i) => (&data[..i], Some(&data[i + 1..])),
+                None => (data, None),
+            };
+            let room = MAX_LINE.saturating_sub(self.line.len());
+            self.line.extend_from_slice(&part[..part.len().min(room)]);
+            match rest {
+                Some(rest) => {
+                    self.end_line();
+                    data = rest;
+                }
+                None => break,
+            }
+        }
+    }
+
+    fn end_line(&mut self) {
+        let line = std::mem::take(&mut self.line);
+        if self.id.is_none() {
+            self.id = Some(line);
+        } else {
+            self.scan.line(&line);
+        }
+    }
+
+    fn finish(mut self) -> Option<Commit> {
+        if !self.line.is_empty() {
+            self.end_line();
+        }
+        let id = String::from_utf8(self.id?).ok()?;
+        is_oid(&id).then(|| self.scan.commit(&id))
+    }
 }
 
 /// The commits `include` reaches and `exclude` doesn't, newest first, at
@@ -704,6 +899,8 @@ pub fn env_identities(var: impl Fn(&str) -> Option<String>) -> Vec<String> {
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     dir: PathBuf,
+    /// `dir`, resolved, to tell the run's worktrees from others.
+    here: PathBuf,
     /// The run's start, seconds since the epoch.
     pub started: i64,
     pub tips: Tips,
@@ -716,6 +913,7 @@ pub fn start(dir: &Path) -> Option<Snapshot> {
     let tips = tips(dir, Instant::now() + START_DEADLINE)?;
     Some(Snapshot {
         dir: dir.to_path_buf(),
+        here: resolved(dir),
         started,
         tips,
     })
@@ -725,12 +923,34 @@ impl Snapshot {
     /// The warning for the run's commits, if any is signed unlike your
     /// recent ones. Anything that fails or runs out of time gives none.
     pub fn finish(&self) -> Option<Mismatch> {
+        self.finish_with(identities)
+    }
+
+    /// [`Snapshot::finish`] with `who` giving git's configured identities.
+    fn finish_with(
+        &self,
+        who: impl FnOnce(&Path, Instant) -> BTreeSet<String>,
+    ) -> Option<Mismatch> {
         let deadline = Instant::now() + FINISH_DEADLINE;
         let now = tips(&self.dir, deadline)?;
-        let old = self.tips.all();
+        let ours = runs_worktrees(&self.here, &self.tips.worktrees, &now.worktrees);
+        let others = others(&self.here, &self.tips, &now);
+        // Not new: what was there at the start, and what other worktrees
+        // reach.
+        let mut old = self.tips.all();
+        old.extend(others.iter().map(String::as_str));
         let fresh: BTreeSet<&str> = now
-            .counted()
-            .into_iter()
+            .refs
+            .iter()
+            .filter(|(r, _)| counted(r))
+            .map(|(_, c)| c.as_str())
+            .chain(
+                now.worktrees
+                    .iter()
+                    .zip(&ours)
+                    .filter(|(_, o)| **o)
+                    .filter_map(|(w, _)| w.head.as_deref()),
+            )
             .filter(|c| !old.contains(c))
             .collect();
         if fresh.is_empty() {
@@ -739,7 +959,7 @@ impl Snapshot {
         let mut new = rev_list(&self.dir, &fresh, &old, MAX_NEW + 1, deadline)?;
         let capped = new.len() > MAX_NEW;
         new.truncate(MAX_NEW);
-        let ids = identities(&self.dir, deadline);
+        let ids = who(&self.dir, deadline);
         if !new.iter().any(|c| made_in_run(c, &ids, self.started)) {
             return None;
         }
@@ -758,9 +978,12 @@ impl Snapshot {
             .filter(|(r, c)| counted(r) && flagged.contains(c.as_str()))
             .map(|(r, _)| r.clone())
             .chain(
-                now.heads
+                now.worktrees
                     .iter()
-                    .filter(|(h, d)| *d && flagged.contains(h.as_str()))
+                    .zip(&ours)
+                    .filter(|(w, o)| {
+                        **o && w.detached && w.head.as_deref().is_some_and(|h| flagged.contains(h))
+                    })
                     .map(|_| "HEAD".to_string()),
             )
             .collect();

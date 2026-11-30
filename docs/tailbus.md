@@ -238,7 +238,9 @@ drops when the run succeeds, and writes a `type: "warning"` line with
 `kind: "signature_mismatch"` to the usage log. The answer and the exit
 code don't change. The usage settings above count only `type: "step"`
 lines, so the warning doesn't touch the counts; to see it, look for
-`"kind":"signature_mismatch"` in `{SESSION_DIR}/usage.jsonl`. Git under the
+`"kind":"signature_mismatch"` in `{SESSION_DIR}/usage.jsonl`. Workers
+running side by side, each in its own worktree of one repository, report
+only their own commits. Git under the
 bridge's `home` reads the bridge's own git config, so its identity is the
 one the check looks for.
 

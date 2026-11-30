@@ -503,17 +503,30 @@ run or changes its exit code. `signature_warning: false` turns it off. The
 maintainer decided on 2026-11-30 that it lives in `codesmith run`; the UI
 doesn't run it yet.
 
-- **The run's commits:** the refs and worktree `HEAD`s are recorded at the
+- **The run's commits:** the refs and worktrees are recorded at the
   start; new commits are those reachable at the end from branches,
-  remote-tracking branches, tags and worktree `HEAD`s and not from anything
-  at the start, at most 200 (the warning says when there were more). Of
-  those, only commits dated during the run (less 5 seconds) whose
-  committer is git's configured identity count, so a fetch or pull that
-  brings in someone else's work, or yours from before, doesn't warn. A
-  commit whose committer can't be read counts, so a malformed one can't
-  hide. Not covered: a commit nothing points at by the end, a commit made
-  under another identity or with `GIT_COMMITTER_DATE` set to before the
-  run, and repositories nested in the project or submodules.
+  remote-tracking branches, tags and the `HEAD` of the run's own
+  worktrees, and not from anything at the start, at most 200 (the warning
+  says when there were more). The run's worktrees are the one its folder
+  is in and any made inside its folder during the run (`.worktrees/<name>`
+  that the agent adds). A commit the `HEAD` or checked-out branch of any
+  other worktree reaches, at the start or the end, is that worktree's, so
+  parallel sessions in their own worktrees of one repository, under one
+  identity, never report each other's commits. Of the new commits, only
+  those dated during the run (less 5 seconds) whose committer is git's
+  configured identity count, so a fetch or pull that brings in someone
+  else's work, or yours from before, doesn't warn. A commit whose
+  committer can't be read counts, so a malformed one can't hide. Not
+  covered: a commit nothing points at by the end, a commit made under
+  another identity or with `GIT_COMMITTER_DATE` set to before the run, a
+  commit the run makes in a worktree outside its folder or in one inside
+  it that was there before the run, a commit of the run's that another
+  worktree also reaches by the end (another session merged it), and
+  repositories nested in the project or submodules. Still taken for the
+  run's: another session's commit on a branch no worktree has checked out
+  (made, then switched away from), or in a worktree that session made
+  inside this run's folder during the run (a `codesmith run --worktree`
+  started from the same folder while this one runs).
 - **What's expected:** of the newest 300 commits on those refs at the
   start, the first 20 by the same identity, never GitHub's web-flow
   committer (merges made on github.com are signed by GitHub with GPG). A
@@ -527,9 +540,12 @@ doesn't run it yet.
   fails where the keys aren't reachable, as in a bridge.
 - **Cost and safety:** a handful of read-only git commands from
   CodeSmith's hardened git (no hooks or repository-named programs, and
-  `--no-replace-objects`), on the host and not in the agent's sandbox,
-  stopped after 20 seconds. Ref names in the warning have control and
-  bidi characters escaped.
+  `--no-replace-objects`), with every transport refused and
+  `GIT_NO_LAZY_FETCH` set so a partial clone never fetches a missing
+  object, on the host and not in the agent's sandbox, stopped after 20
+  seconds. A commit's header is read a line at a time (a signed tag
+  merged into it can make it any size), never kept whole. Ref names in
+  the warning have control and bidi characters escaped.
 
 Code: [`crates/codesmith-core/src/signatures.rs`](crates/codesmith-core/src/signatures.rs).
 Docs: [`docs/cli.md`](docs/cli.md#commits-signed-unlike-yours).

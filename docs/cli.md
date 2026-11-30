@@ -120,14 +120,23 @@ warning: commits from this run aren't signed like your recent commits in this re
 ```
 
 - **Which commits are the run's:** commits on a branch, remote-tracking
-  branch, tag or worktree `HEAD` at the end that weren't there at the
-  start, committed during the run by git's configured identity in the
-  repository (`git var GIT_COMMITTER_IDENT`, or a `user.email` set in
-  `GIT_CONFIG_COUNT` variables). Commits a fetch or a pull brings in,
-  made by someone else or before the run, don't count; a merge or rebase
-  the run makes does. Linked worktrees, `.worktrees/` included, are
-  covered; a separate repository inside the project, or a submodule,
-  isn't.
+  branch, tag or the run's own worktree `HEAD` at the end that weren't
+  there at the start, committed during the run by git's configured
+  identity in the repository (`git var GIT_COMMITTER_IDENT`, or a
+  `user.email` set in `GIT_CONFIG_COUNT` variables). Commits a fetch or a
+  pull brings in, made by someone else or before the run, don't count; a
+  merge or rebase the run makes does.
+- **Worktrees:** the run's own are the worktree its folder is in and any
+  it makes inside its folder (`.worktrees/<name>`). Commits that another
+  worktree's `HEAD` or checked-out branch reaches belong to that
+  worktree, so sessions running side by side in their own worktrees of
+  one repository don't report each other's commits, even after one
+  pushes or removes its worktree. Not covered: a commit the run makes in
+  a worktree outside its folder, or in one inside it that was there
+  before the run; a separate repository inside the project; a submodule.
+  Another session's commit can still be taken for the run's when no
+  worktree has its branch checked out by the end, or when that session's
+  worktree was made inside this run's folder while this run was going.
 - **Your recent commits:** of the newest 300 commits on those refs as the
   run starts, the first 20 committed by the same identity. Commits made on
   github.com (committed by GitHub, signed by GitHub with GPG) never count.
@@ -140,8 +149,9 @@ warning: commits from this run aren't signed like your recent commits in this re
 - **Bounds:** at most 200 new commits are read, and the warning says when
   there were more. The check is a few read-only git commands, outside the
   sandbox, with the repository's hooks and program settings turned off
-  (see [CodeSmith's own git](configuration.md#codesmiths-own-git)), and
-  it gives up after 20 seconds.
+  (see [CodeSmith's own git](configuration.md#codesmiths-own-git)) and
+  no remote reached (a partial clone never fetches), and it gives up
+  after 20 seconds.
 - **Where it shows:** a `warning:` line on stderr in every format; with
   `--format json` also an event before `done`, and with `--usage-log` a
   line in the log:

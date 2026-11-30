@@ -4,7 +4,7 @@
 //! the usage log, with its exit code unchanged. The signatures are dummy
 //! armour in hand-written commit objects; nothing verifies them.
 
-use crate::harness::Env;
+use crate::harness::{finish, Env};
 use crate::model::{Model, Reply, Script, M};
 use crate::need_git;
 use serde_json::{json, Value};
@@ -12,13 +12,18 @@ use serde_json::{json, Value};
 /// Give the project a history of four GPG-signed commits (dummy armour)
 /// by the test's git identity, dated well before the run.
 fn gpg_history(e: &Env) {
+    gpg_history_by(e, "tester@example.com");
+}
+
+/// [`gpg_history`] committed by `email`.
+fn gpg_history_by(e: &Env, email: &str) {
     let tree = e.git(&["write-tree"]);
     for i in 0..4 {
         let parent = e.git(&["rev-parse", "HEAD"]);
         let t = 1_700_000_000 + i;
         let text = format!(
-            "tree {tree}\nparent {parent}\nauthor Tester <tester@example.com> {t} +0000\n\
-             committer Tester <tester@example.com> {t} +0000\n\
+            "tree {tree}\nparent {parent}\nauthor Tester <{email}> {t} +0000\n\
+             committer Tester <{email}> {t} +0000\n\
              gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAd\n -----END PGP SIGNATURE-----\n\n\
              history {i}\n"
         );
@@ -239,4 +244,64 @@ async fn a_failed_run_keeps_its_exit_code() {
     assert_eq!(on.code, off.code, "{}\n{}", on.both(), off.both());
     assert!(on.stderr.contains("signed like"), "{}", on.both());
     assert!(!off.stderr.contains("signed like"), "{}", off.both());
+}
+
+/// What the agent runs when its identity comes from git's environment: an
+/// SSH-signed commit whose author and committer are what its git says.
+const SSH_COMMIT_AS_GIT_SAYS: &str = r#"t=$(git write-tree) && p=$(git rev-parse HEAD) && id=$(printf 'tree %s\nparent %s\nauthor %s\ncommitter %s\ngpgsig -----BEGIN SSH SIGNATURE-----\n U1NIU0lHAAAAAQ==\n -----END SSH SIGNATURE-----\n\nagent work\n' "$t" "$p" "$(git var GIT_AUTHOR_IDENT)" "$(git var GIT_COMMITTER_IDENT)" | git hash-object -t commit -w --stdin) && git update-ref HEAD "$id" && echo "made $id" && git cat-file commit "$id" | grep '^committer'"#;
+
+/// A harness that sets the worker's identity in `GIT_CONFIG_COUNT` (as the
+/// incident's did): the repository's own `user.email` is another, and the
+/// agent's commands commit as the one in the environment. The check counts
+/// that identity as yours, though CodeSmith's own git ignores the variables.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_identity_set_through_git_config_count_is_yours() {
+    need_git!();
+    let e = Env::new();
+    gpg_history_by(&e, "worker@example.com");
+    e.git(&["config", "user.email", "repo@example.com"]);
+    let script = Script::new()
+        .then(
+            "commit",
+            M::prompt("commit it").and(M::step(0)),
+            Reply::call(
+                "shell",
+                json!({"command": SSH_COMMIT_AS_GIT_SAYS, "description": "Commit"}),
+            ),
+        )
+        .then(
+            "answer",
+            M::prompt("commit it").and(M::step(1)),
+            Reply::text("Committed."),
+        );
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({}));
+    let mut c = e.command(&["run", "--auto", "--format", "json", "commit it"]);
+    c.env_remove("GIT_COMMITTER_EMAIL")
+        .env_remove("GIT_AUTHOR_EMAIL")
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "user.name")
+        .env("GIT_CONFIG_VALUE_0", "Worker")
+        .env("GIT_CONFIG_KEY_1", "user.email")
+        .env("GIT_CONFIG_VALUE_1", "Worker@Example.com");
+    let out = finish(c.spawn().unwrap()).await;
+    out.ok();
+    let result = out
+        .events()
+        .into_iter()
+        .find(|v| v["type"] == "tool_result")
+        .unwrap_or_else(|| panic!("{}", out.both()));
+    let text = result["output"].as_str().unwrap().to_string();
+    assert!(
+        text.contains("<Worker@Example.com>"),
+        "the agent's git used the environment's identity: {text}"
+    );
+    let id = e.git(&["rev-parse", "HEAD"]);
+    let w = out
+        .events()
+        .into_iter()
+        .find(|v| v["type"] == "warning")
+        .unwrap_or_else(|| panic!("no warning event:\n{}", out.both()));
+    assert_eq!(w["commits"], json!([{"id": id, "signature": "ssh"}]));
+    assert_eq!(w["baseline"], "gpg");
 }

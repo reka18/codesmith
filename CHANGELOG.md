@@ -14,9 +14,10 @@ All notable changes to CodeSmith are listed here. Versions follow
   them, adds a `warning` event with `--format json`, and writes a
   `{"type": "warning", "kind": "signature_mismatch", ...}` line to the
   `--usage-log`, since a bridge drops stderr. Commits a fetch or pull
-  brings in don't count, nor do GitHub's own merges in what's expected.
-  Nothing is verified and nothing in the repository runs; at most 200 new
-  commits are read. It never fails the run. `"signature_warning": false`
+  brings in don't count, nor do commits another session makes in its own
+  worktree of the repository, nor GitHub's own merges in what's expected.
+  Nothing is verified, nothing in the repository runs and no remote is
+  reached; at most 200 new commits are read. It never fails the run. `"signature_warning": false`
   turns it off. See [commits signed unlike
   yours](docs/cli.md#commits-signed-unlike-yours). ([D72](DECISIONLOG.md#d72))
 - **`codesmith context import` summarises by default.** `--mode summary`,

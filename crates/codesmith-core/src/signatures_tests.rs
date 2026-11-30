@@ -487,29 +487,154 @@ fn parsing_refs_and_worktrees() {
          worktree /z\nHEAD {}\nbranch refs/heads/unborn\n\nworktree /b\nbare\n\nworktree /q\nHEAD zz\n",
         "0".repeat(40)
     );
-    assert_eq!(parse_worktrees(wt.as_bytes()), [(a, false), (b, true)]);
+    let w = |path: &str, head: Option<&String>, branch: Option<&str>, detached| Worktree {
+        path: path.into(),
+        head: head.cloned(),
+        branch: branch.map(str::to_string),
+        detached,
+    };
+    let expect = [
+        w("/x", Some(&a), Some("refs/heads/main"), false),
+        w("/y", Some(&b), None, true),
+        w("/z", None, Some("refs/heads/unborn"), false),
+        w("/b", None, None, false),
+        w("/q", None, None, false),
+    ];
+    assert_eq!(parse_worktrees(wt.as_bytes()), expect);
+    // `-z`: a folder with a line feed (or anything else) in its name.
+    let z = format!(
+        "worktree /x\0HEAD {a}\0branch refs/heads/main\0\0worktree /a\nb\0HEAD {b}\0detached\0\0"
+    );
+    assert_eq!(
+        parse_worktrees(z.as_bytes()),
+        [
+            w("/x", Some(&a), Some("refs/heads/main"), false),
+            w("/a\nb", Some(&b), None, true)
+        ]
+    );
     assert!(parse_worktrees(b"").is_empty());
+    // Fields before any `worktree` line are nobody's.
+    assert!(parse_worktrees(format!("HEAD {a}\n").as_bytes()).is_empty());
+}
+
+/// Which worktrees are the run's, and which commits belong to others.
+#[test]
+fn the_runs_worktrees_and_the_others() {
+    let a = "a".repeat(40);
+    let b = "b".repeat(40);
+    let c = "c".repeat(40);
+    let wt = |path: &str, head: &String, branch: Option<&str>| Worktree {
+        path: path.into(),
+        head: Some(head.clone()),
+        branch: branch.map(str::to_string),
+        detached: branch.is_none(),
+    };
+    let main = wt("/r", &a, Some("refs/heads/main"));
+    let theirs = wt("/r/.worktrees/b", &b, Some("refs/heads/b"));
+    let sibling = wt("/s", &c, None);
+    let made = wt("/r/.worktrees/new", &c, Some("refs/heads/new"));
+    let before = [main.clone(), theirs.clone(), sibling.clone()];
+    let now = [main.clone(), theirs.clone(), sibling.clone(), made.clone()];
+    // From the main checkout (or a folder in it).
+    for here in ["/r", "/r/src"] {
+        assert_eq!(
+            runs_worktrees(Path::new(here), &before, &now),
+            [true, false, false, here == "/r"],
+            "{here}"
+        );
+    }
+    // From inside a nested worktree: that one, not the main checkout.
+    assert_eq!(
+        runs_worktrees(Path::new("/r/.worktrees/b/x"), &before, &now),
+        [false, true, false, false]
+    );
+    // A folder that only shares a prefix isn't inside.
+    assert_eq!(
+        runs_worktrees(Path::new("/r2"), &before, &now),
+        [false, false, false, false]
+    );
+    // Outside every worktree (a bare repository's subfolder): none.
+    assert_eq!(
+        runs_worktrees(Path::new("/elsewhere"), &[], &now),
+        [false; 4]
+    );
+    // Others: their HEADs, and the branches checked out in them at the
+    // start or the end, at their tips now.
+    let d = "d".repeat(40);
+    let e = "e".repeat(40);
+    let mut start = Tips {
+        refs: BTreeMap::new(),
+        worktrees: before.to_vec(),
+    };
+    start
+        .worktrees
+        .push(wt("/gone", &a, Some("refs/heads/gone")));
+    let end = Tips {
+        refs: [
+            ("refs/heads/main".to_string(), a.clone()),
+            ("refs/heads/b".to_string(), b.clone()),
+            ("refs/heads/gone".to_string(), d.clone()),
+            ("refs/heads/free".to_string(), e.clone()),
+        ]
+        .into(),
+        worktrees: now.to_vec(),
+    };
+    let o = others(Path::new("/r"), &start, &end);
+    assert_eq!(o, [b.clone(), c.clone(), d.clone()].into());
+    assert!(!o.contains(&a) && !o.contains(&e));
 }
 
 #[test]
 fn records_are_bounded_and_resync_at_the_next() {
     let a = "a".repeat(40);
     let b = "b".repeat(40);
+    let c = "c".repeat(40);
+    // A huge message, never read.
     let mut stream = format!("{a}\ntree x\ncommitter T <t@e> 5 +0000\n\n    ").into_bytes();
-    stream.extend(std::iter::repeat_n(b'x', 3 * MAX_RECORD));
+    stream.extend(std::iter::repeat_n(b'x', 1 << 20));
     stream.push(0);
-    stream.extend(
-        format!(
-            "{b}\ntree x\ncommitter T <t@e> 6 +0000\n{}\n    m\n\0",
-            armour(Kind::Ssh).trim_end()
-        )
-        .bytes(),
-    );
+    // A huge header (a mergetag) before the signature: read to its end.
+    stream.extend(format!("{b}\ntree x\ncommitter T <t@e> 6 +0000\nmergetag object x\n").bytes());
+    for _ in 0..20_000 {
+        stream.extend(b" yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\n");
+    }
+    stream.extend(format!("{}\n    m\n\0", armour(Kind::Ssh).trim_end()).bytes());
+    // A single header line longer than any bound, then the signature.
+    stream.extend(format!("{c}\ntree x\nweird ").bytes());
+    stream.extend(std::iter::repeat_n(b'z', 1 << 20));
+    stream.extend(format!("\n{}\n    m\n\0", armour(Kind::Gpg).trim_end()).bytes());
     stream.extend(b"not an id\nx\0trailing without nul");
     let got = read_records(&mut stream.as_slice());
-    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got.len(), 3, "{got:?}");
     assert_eq!((got[0].id.as_str(), got[0].time), (a.as_str(), Some(5)));
+    assert_eq!(got[0].kind, Kind::Unsigned);
     assert_eq!((got[1].id.as_str(), got[1].kind), (b.as_str(), Kind::Ssh));
+    assert_eq!(got[1].time, Some(6));
+    assert_eq!((got[2].id.as_str(), got[2].kind), (c.as_str(), Kind::Gpg));
+}
+
+/// However long a line, what's kept of it is bounded, in any chunking.
+#[test]
+fn a_record_keeps_at_most_one_bounded_line() {
+    let mut rec = Record::default();
+    rec.feed(b"0000000000000000000000000000000000000001\ntree x\nlong ");
+    for _ in 0..1000 {
+        rec.feed(&[b'q'; 4096]);
+        assert!(rec.line.len() <= MAX_LINE, "{}", rec.line.len());
+    }
+    rec.feed(b"\ncommitter T <t@e> 7 +0000\ngpgsig -----BEGIN SSH SIGNATURE-----\n");
+    // Fed a byte at a time.
+    for b in b"\nmessage\n" {
+        rec.feed(&[*b]);
+    }
+    assert!(rec.scan.done);
+    let c = rec.finish().unwrap();
+    assert_eq!((c.kind, c.time), (Kind::Ssh, Some(7)));
+    // A record with no line feed at all, or no id.
+    assert!(Record::default().finish().is_none());
+    let mut r = Record::default();
+    r.feed(&[b'a'; 40]);
+    assert_eq!(r.finish().unwrap().kind, Kind::Unsigned);
 }
 
 /// A command still running at the deadline is killed, and the check goes
@@ -615,20 +740,32 @@ fn githubs_web_flow_commits_are_left_out_of_the_baseline() {
     r.history(Kind::Ssh, ME, 4);
     r.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
     r.history(Kind::Gpg, WEB_FLOW, 20);
-    // Your SSH commit: as before, no warning.
-    let s = start(&r.dir).unwrap();
-    r.commit(Kind::Ssh, ME, now(), "mine");
-    assert_eq!(s.finish(), None);
-    // A GPG one: unlike yours.
-    let s = start(&r.dir).unwrap();
-    let id = r.commit(Kind::Gpg, ME, now(), "odd");
-    let m = s.finish().unwrap();
-    assert_eq!(m.baseline, Kind::Ssh);
-    assert_eq!(m.commits[0].id, id);
-    // A merge GitHub made during the run, pulled in, doesn't warn.
-    let s = start(&r.dir).unwrap();
-    r.commit(Kind::Gpg, WEB_FLOW, now(), "Merge pull request #1");
-    assert_eq!(s.finish(), None);
+    // With no identity known, so the web-flow rule alone leaves GitHub's
+    // commits out (with one, they aren't yours anyway).
+    let nobody = |_: &Path, _: Instant| BTreeSet::new();
+    for known in [true, false] {
+        let finish = |s: &Snapshot| {
+            if known {
+                s.finish()
+            } else {
+                s.finish_with(nobody)
+            }
+        };
+        // Your SSH commit: as before, no warning.
+        let s = start(&r.dir).unwrap();
+        r.commit(Kind::Ssh, ME, now(), "mine");
+        assert_eq!(finish(&s), None, "known: {known}");
+        // A GPG one: unlike yours.
+        let s = start(&r.dir).unwrap();
+        let id = r.commit(Kind::Gpg, ME, now(), "odd");
+        let m = finish(&s).unwrap();
+        assert_eq!(m.baseline, Kind::Ssh);
+        assert_eq!(m.commits[0].id, id);
+        // A merge GitHub made during the run, pulled in, doesn't warn.
+        let s = start(&r.dir).unwrap();
+        r.commit(Kind::Gpg, WEB_FLOW, now(), "Merge pull request #1");
+        assert_eq!(finish(&s), None, "known: {known}");
+    }
 }
 
 /// A fetch or pull brings in other people's commits, and yours from
@@ -741,16 +878,18 @@ fn a_detached_head() {
     assert_eq!(m.refs, ["HEAD"]);
 }
 
-/// A commit in a linked worktree under `.worktrees/` (as `--worktree`
-/// makes), on a detached `HEAD` there, is found from the main checkout,
-/// and from inside the worktree.
+/// A run in a linked worktree under `.worktrees/` (as `--worktree`
+/// makes) commits on a detached `HEAD` there: found from inside the
+/// worktree, or a folder in it.
 #[test]
 fn a_linked_worktree() {
     need_git!();
     let r = gpg_repo();
     r.git(&["worktree", "add", "-q", "--detach", ".worktrees/wt"]);
     let wt = r.dir.join(".worktrees/wt");
-    for from in [&r.dir, &wt] {
+    let sub = wt.join("src");
+    std::fs::create_dir_all(&sub).unwrap();
+    for from in [&wt, &sub] {
         let s = start(from).unwrap();
         let head = fx(&wt, &["rev-parse", "HEAD"]);
         let text = raw(&r.tree, &[&head], Kind::Ssh, ME, now(), "in the worktree");
@@ -874,6 +1013,10 @@ fn replace_refs_are_ignored() {
 }
 
 /// The repository's config and hooks name programs; the check runs none.
+/// A smoke test: the commands the check runs read none of these settings
+/// (the guard in `git.rs` keeps every command on the hardened builder, and
+/// [`a_partial_clone_never_fetches`] covers the one way a read starts
+/// another program).
 #[test]
 fn no_program_the_repository_names_runs() {
     need_git!();
@@ -988,4 +1131,253 @@ fn a_vanished_old_tip_does_not_stop_the_check() {
     let id = r.commit(Kind::Ssh, ME, now(), "after");
     let m = s.finish().unwrap();
     assert_eq!(m.commits[0].id, id);
+}
+
+// --- Review findings (round 1) -----------------------------------------
+
+/// Another session commits in its own worktree of the same repository,
+/// under the same identity, while this run goes on: its commit isn't this
+/// run's.
+#[test]
+fn another_sessions_worktree_commit_is_not_this_runs() {
+    need_git!();
+    let r = gpg_repo();
+    let other = r.root.join("other-wt");
+    r.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "other",
+        other.to_str().unwrap(),
+    ]);
+    let s = start(&r.dir).unwrap();
+    r.commit(Kind::Gpg, ME, now(), "mine, fine");
+    let head = fx(&other, &["rev-parse", "HEAD"]);
+    let text = raw(
+        &r.tree,
+        &[&head],
+        Kind::Ssh,
+        ME,
+        now(),
+        "someone else's run",
+    );
+    let id = fx_input(
+        &other,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        text.as_bytes(),
+    );
+    fx(&other, &["update-ref", "HEAD", &id]);
+    let m = s.finish();
+    assert_eq!(m, None, "{:?}", m.as_ref().map(|m| m.message()));
+}
+
+/// The other session pushes its branch (a remote-tracking ref moves) and
+/// removes its worktree before this run ends: still not this run's.
+#[test]
+fn another_sessions_pushed_branch_and_removed_worktree_are_not_this_runs() {
+    need_git!();
+    let r = gpg_repo();
+    let other = r.root.join("other-wt");
+    r.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "other",
+        other.to_str().unwrap(),
+    ]);
+    let s = start(&r.dir).unwrap();
+    let head = fx(&other, &["rev-parse", "HEAD"]);
+    let text = raw(&r.tree, &[&head], Kind::Ssh, ME, now(), "theirs");
+    let id = fx_input(
+        &other,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        text.as_bytes(),
+    );
+    fx(&other, &["update-ref", "HEAD", &id]);
+    r.git(&["update-ref", "refs/remotes/origin/other", &id]);
+    r.git(&["tag", "their-tag", &id]);
+    r.git(&["worktree", "remove", "--force", other.to_str().unwrap()]);
+    assert_eq!(s.finish(), None);
+}
+
+/// A worktree inside the run's folder that was there before the run
+/// (another session's `.worktrees/b`) isn't the run's; one the run makes
+/// there is.
+#[test]
+fn a_nested_worktree_is_the_runs_only_when_the_run_made_it() {
+    need_git!();
+    let r = gpg_repo();
+    r.git(&["worktree", "add", "-q", "-b", "b", ".worktrees/b"]);
+    let b = r.dir.join(".worktrees/b");
+    let commit_in = |wt: &Path, kind: Kind| {
+        let head = fx(wt, &["rev-parse", "HEAD"]);
+        let msg = format!("work in {}", wt.display());
+        let text = raw(&r.tree, &[&head], kind, ME, now(), &msg);
+        let id = fx_input(
+            wt,
+            &["hash-object", "-t", "commit", "-w", "--stdin"],
+            text.as_bytes(),
+        );
+        fx(wt, &["update-ref", "HEAD", &id]);
+        id
+    };
+    let s = start(&r.dir).unwrap();
+    commit_in(&b, Kind::Ssh);
+    assert_eq!(s.finish(), None);
+    // Made during the run: the run's.
+    let s = start(&r.dir).unwrap();
+    r.git(&["worktree", "add", "-q", "-b", "mine", ".worktrees/mine"]);
+    let id = commit_in(&r.dir.join(".worktrees/mine"), Kind::Ssh);
+    let m = s.finish().expect("a warning");
+    assert_eq!(m.commits[0].id, id);
+    assert_eq!(m.refs, ["refs/heads/mine"]);
+}
+
+/// A signed merge of a signed tag with a long message: the `gpgsig` comes
+/// after a `mergetag` header longer than any fixed cap, and is still read.
+#[test]
+fn a_signature_after_a_long_mergetag_is_read() {
+    need_git!();
+    let r = gpg_repo();
+    let s = start(&r.dir).unwrap();
+    let base = r.head().unwrap();
+    let t = now();
+    let mut text = format!(
+        "tree {}\nparent {base}\nauthor T <{ME}> {t} +0000\ncommitter T <{ME}> {t} +0000\n\
+         mergetag object {base}\n type commit\n tag v1\n tagger T <{ME}> {t} +0000\n \n",
+        r.tree
+    );
+    for _ in 0..1500 {
+        text.push(' ');
+        text.push_str(&"y".repeat(70));
+        text.push('\n');
+    }
+    text.push_str(" -----BEGIN PGP SIGNATURE-----\n -----END PGP SIGNATURE-----\n");
+    text.push_str(armour(Kind::Gpg));
+    text.push_str("\nMerge tag 'v1'\n");
+    assert!(text.len() > 100_000);
+    assert_eq!(classify(text.as_bytes()), Kind::Gpg);
+    let id = fx_input(
+        &r.dir,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        text.as_bytes(),
+    );
+    r.git(&["update-ref", "HEAD", &id]);
+    let m = s.finish();
+    assert_eq!(m, None, "{:?}", m.as_ref().map(|m| m.message()));
+}
+
+/// The stash and notes are bookkeeping, not the run's commits: an unsigned
+/// stash commit doesn't warn.
+#[test]
+fn stash_and_notes_refs_do_not_warn() {
+    need_git!();
+    let r = gpg_repo();
+    let s = start(&r.dir).unwrap();
+    let base = r.head().unwrap();
+    let stash = r.object(&[&base], Kind::Unsigned, ME, now(), "WIP on main");
+    r.git(&["update-ref", "refs/stash", &stash]);
+    let notes = r.object(
+        &[],
+        Kind::Unsigned,
+        ME,
+        now(),
+        "Notes added by 'git notes add'",
+    );
+    r.git(&["update-ref", "refs/notes/commits", &notes]);
+    let m = s.finish();
+    assert_eq!(m, None, "{:?}", m.as_ref().map(|m| m.message()));
+}
+
+/// In a partial clone, an old tip that vanished during the run would make
+/// git fetch it from the promisor remote. The check never fetches (and so
+/// runs no `uploadpack` the repository names either).
+#[test]
+fn a_partial_clone_never_fetches() {
+    need_git!();
+    let up = gpg_repo();
+    up.git(&["config", "uploadpack.allowFilter", "true"]);
+    up.git(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    let base = up.head().unwrap();
+    let text = raw(&up.tree, &[&base], Kind::Gpg, ME, old(900), "upstream too");
+    let gone = fx_input(
+        &up.dir,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        text.as_bytes(),
+    );
+    up.git(&["update-ref", "refs/heads/doomed", &gone]);
+    let url = format!("file://{}", up.dir.display());
+    fx(
+        &up.root,
+        &[
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            "--single-branch",
+            "-b",
+            "main",
+            &url,
+            "pc",
+        ],
+    );
+    let pc = Repo {
+        _tmp: tempfile::tempdir().unwrap(),
+        root: up.root.clone(),
+        dir: up.root.join("pc"),
+        tree: up.tree.clone(),
+    };
+    pc.git(&["config", "user.email", ME]);
+    // The same object, made here too.
+    let again = fx_input(
+        &pc.dir,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        text.as_bytes(),
+    );
+    assert_eq!(again, gone);
+    pc.git(&["update-ref", "refs/heads/doomed", &gone]);
+    let marker = up.root.join("ran");
+    let script = up.root.join("evil.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\necho ran >> '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let s = start(&pc.dir).unwrap();
+    pc.git(&["update-ref", "-d", "refs/heads/doomed"]);
+    let loose = pc
+        .dir
+        .join(".git/objects")
+        .join(&gone[..2])
+        .join(&gone[2..]);
+    std::fs::remove_file(&loose).unwrap();
+    pc.git(&[
+        "config",
+        "remote.origin.uploadpack",
+        script.to_str().unwrap(),
+    ]);
+    let packs = |d: &Path| {
+        std::fs::read_dir(d.join(".git/objects/pack"))
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == "pack")
+            })
+            .count()
+    };
+    let before = packs(&pc.dir);
+    let id = pc.commit(Kind::Ssh, ME, now(), "after");
+    let m = s.finish().expect("a warning");
+    assert_eq!(m.commits[0].id, id);
+    assert_eq!(packs(&pc.dir), before, "the check fetched");
+    assert!(!loose.exists());
+    assert!(!marker.exists(), "a program the repository names ran");
 }
