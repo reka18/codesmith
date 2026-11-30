@@ -94,6 +94,8 @@ pub struct Ctx {
     pub grace: std::time::Duration,
     /// The photos devices uploaded and haven't sent yet.
     pub uploads: Arc<Uploads>,
+    /// The gateway's places to send media from.
+    pub places: super::light::Places,
     /// Where the snapshot repositories are (`<data>/snapshot`).
     pub snapshots: PathBuf,
     /// Mark the device's read state of a session (D53): the mark kept.
@@ -1118,7 +1120,7 @@ async fn media(ctx: Arc<Ctx>, id: &str, r: &[&str]) -> Reply {
         return not_found();
     }
     // A place to hold the bytes in, before they're read.
-    let Some(place) = super::light::place().await else {
+    let Some(place) = ctx.places.take().await else {
         return Reply::Json(Response::error(
             503,
             "unavailable",
@@ -1204,6 +1206,7 @@ mod tests {
             uploads: Arc::new(
                 Uploads::open(&tmp.path().join(uploads::DIR), Default::default()).unwrap(),
             ),
+            places: Default::default(),
             node_id: "n".into(),
             machine: "m".into(),
             version: "v".into(),

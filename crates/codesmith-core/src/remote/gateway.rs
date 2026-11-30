@@ -233,6 +233,8 @@ pub struct Ready {
     pub node_id: String,
     pub addrs: Vec<std::net::SocketAddr>,
     pub stop: watch::Sender<bool>,
+    /// Its places to send media from.
+    pub places: super::light::Places,
 }
 
 /// The relays `relay` names, as iroh takes them.
@@ -314,6 +316,8 @@ struct State {
     control_grants: Option<(bool, Vec<String>)>,
     /// Photos devices uploaded and haven't sent yet.
     uploads: Arc<super::uploads::Uploads>,
+    /// Where media fetches are sent from, [`super::light::AT_ONCE`] at once.
+    places: super::light::Places,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -375,6 +379,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
         &serde_json::to_vec(&reg).map_err(io::Error::other)?,
     )?;
     let (stop_tx, mut stop) = watch::channel(false);
+    let places = super::light::Places::default();
     let state: Shared = Arc::new(Mutex::new(State {
         opts: opts.clone(),
         store,
@@ -389,6 +394,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
         owners: Default::default(),
         control_grants: None,
         uploads: uploads.clone(),
+        places: places.clone(),
     }));
     {
         // A session no process holds any more takes its photos with it.
@@ -413,6 +419,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
             node_id: node_id.clone(),
             addrs: endpoint.bound_sockets(),
             stop: stop_tx.clone(),
+            places,
         });
     }
     let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -1521,6 +1528,7 @@ async fn route(
             deadline: st.opts.control_deadline,
             grace: st.opts.control_grace,
             uploads: st.uploads.clone(),
+            places: st.places.clone(),
             snapshots: st.opts.snapshots.clone().unwrap_or_else(|| {
                 st.opts
                     .db
