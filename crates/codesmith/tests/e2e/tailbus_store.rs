@@ -67,9 +67,10 @@ fn steps(calls: Vec<(&'static str, Value)>) -> Script {
 async fn a_bridge_run_cant_read_the_bus_store_but_keeps_its_own_folder() {
     let e = Env::new();
     // Nowhere a variable or HOME would say: only the run's TMPDIR finds it.
-    // (No blank in the name: the refusal's message reads the path from
-    // `cat`'s unquoted error, which a blank would cut short.)
-    let store = e.root.join("tb-störe-✓");
+    // (Plain ASCII: the refusal's message reads the path from `cat`'s
+    // error, which GNU `cat` shell-quotes when it has a blank or a
+    // non-ASCII letter. Odd names are in the core crate's tests.)
+    let store = e.root.join("tb-store");
     let run = stand_in_store(&store);
     let tmp = run.join("tmp");
     e.write("p", &store.join("bus.db-wal").display().to_string());
