@@ -176,7 +176,7 @@ pub fn run(cwd: PathBuf, what: ContextCmd) -> Result<()> {
 
 fn stores(cwd: &Path, env: &Env, limits: &Limits, json: bool) -> Result<()> {
     let root = codesmith_core::config::project_root(cwd);
-    let loaded = codesmith_core::config::load(cwd).ok();
+    let loaded = Some(codesmith_core::config::load(cwd)?);
     let gate = gate(loaded.as_ref(), cwd);
     let mut rows = Vec::new();
     for s in context::stores() {
@@ -268,7 +268,7 @@ fn list(
     json: bool,
 ) -> Result<()> {
     let root = codesmith_core::config::project_root(cwd);
-    let loaded = codesmith_core::config::load(cwd).ok();
+    let loaded = Some(codesmith_core::config::load(cwd)?);
     let gate = gate(loaded.as_ref(), cwd);
     let mut rows = Vec::new();
     for s in chosen_stores(store.as_deref())? {
@@ -291,7 +291,7 @@ fn list(
         let v: Vec<serde_json::Value> = rows
             .iter()
             .map(|(p, r)| {
-                let mut v = serde_json::to_value(r).unwrap_or_default();
+                let mut v = json_ref(r);
                 v["place"] = serde_json::to_value(p).unwrap_or_default();
                 v
             })
@@ -318,7 +318,7 @@ fn list(
         let folder = r
             .cwd
             .as_deref()
-            .map(|c| normal::tilde(c, &env.home))
+            .map(|c| context::shown_folder(c, &env.home))
             .unwrap_or_default();
         println!(
             "{}:{}  {}  {title}  \x1b[2m{folder}\x1b[0m",
@@ -361,7 +361,9 @@ fn read(
         ));
     }
     let root = codesmith_core::config::project_root(cwd);
-    let gate = gate(codesmith_core::config::load(cwd).ok().as_ref(), cwd);
+    // A config that doesn't load is an error, never the built-in rules
+    // alone: they'd drop every `read` deny you configured.
+    let gate = gate(Some(&codesmith_core::config::load(cwd)?), cwd);
     let roots = context::grant(store.as_ref(), env, &root, &gate)?;
     let sessions = context::ordered(
         context::list_granted(store.as_ref(), &roots, limits, &gate)?,
@@ -403,7 +405,7 @@ fn show(
     turns: Option<usize>,
     json: bool,
 ) -> Result<()> {
-    let loaded = codesmith_core::config::load(cwd).ok();
+    let loaded = Some(codesmith_core::config::load(cwd)?);
     let (store, t) = read(cwd, env, limits, spec, file)?;
     let n = normal::normalise(&t, store.name(), &secrets(loaded.as_ref()), &env.home);
     let model = loaded.as_ref().and_then(|l| l.config.default_model());
@@ -411,7 +413,7 @@ fn show(
     let last = turns.unwrap_or(normal::DEFAULT_TURNS);
     let p = normal::preview(&n, last, budget);
     if json {
-        let v = serde_json::json!({"session": n.session, "title": n.title, "folder": n.folder, "preview": p});
+        let v = serde_json::json!({"session": json_ref(&n.session), "title": n.title, "folder": n.folder, "preview": p});
         println!("{}", serde_json::to_string_pretty(&v)?);
         return Ok(());
     }
@@ -471,7 +473,7 @@ fn import(
     session: Option<String>,
     dry_run: bool,
 ) -> Result<()> {
-    let loaded = codesmith_core::config::load(cwd).ok();
+    let loaded = Some(codesmith_core::config::load(cwd)?);
     let db = crate::cli::open_store()?;
     let target = match &session {
         Some(id) => Some(db.get(id)?.ok_or_else(|| anyhow!("no session {id}"))?),
@@ -571,11 +573,17 @@ fn summary_line(n: &normal::Normalised, b: &normal::Built, into: Option<&str>) -
     )
 }
 
+/// A session as JSON, its folder as shown (printable), not as recorded.
+fn json_ref(r: &context::SessionRef) -> serde_json::Value {
+    let mut v = serde_json::to_value(r).unwrap_or_default();
+    if let Some(c) = &r.cwd {
+        v["cwd"] = serde_json::Value::String(context::printable(&c.to_string_lossy(), &[]));
+    }
+    v
+}
+
 fn one_line(s: &str) -> String {
-    codesmith_core::export::redact_text(s, &[])
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
+    context::shown_title(s, &[])
 }
 
 fn indent(s: &str) -> String {

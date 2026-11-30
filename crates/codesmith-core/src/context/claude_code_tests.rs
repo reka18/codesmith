@@ -851,13 +851,29 @@ fn ten_thousand_sessions_list_only_the_newest_five_hundred() {
         user(1, None, "hi"),
         assistant(2, Some(1), text("yo"))
     );
-    for p in 0..20 {
+    // Each file a second apart, in an order unrelated to the names and
+    // folders, so only sorting by time picks the newest.
+    let base = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let mut newest = std::collections::BTreeSet::new();
+    for p in 0..20u64 {
         let dir = h.root.join(format!("-p{p}"));
         std::fs::create_dir_all(&dir).unwrap();
-        for i in 0..500 {
-            std::fs::write(dir.join(format!("s{p}-{i}.jsonl")), &one).unwrap();
+        for i in 0..500u64 {
+            let rank = (i * 20 + p) * 7_919 % 10_000;
+            let path = dir.join(format!("s{p}-{i}.jsonl"));
+            std::fs::write(&path, &one).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(base + std::time::Duration::from_secs(rank))
+                .unwrap();
+            if rank >= 9_500 {
+                newest.insert(format!("s{p}-{i}"));
+            }
         }
     }
+    assert_eq!(newest.len(), 500);
     let limits = Limits::default();
     probe::take();
     let listed = ClaudeCode.list(&h.root, &limits).unwrap();
@@ -865,6 +881,95 @@ fn ten_thousand_sessions_list_only_the_newest_five_hundred() {
     assert_eq!(listed.len(), 500);
     assert_eq!(opened.len(), 500);
     assert!(read <= 500 * 2 * limits.slice);
+    let ids: std::collections::BTreeSet<String> = listed.into_iter().map(|s| s.id).collect();
+    assert_eq!(ids, newest, "the 500 listed aren't the newest");
+}
+
+#[test]
+fn only_lines_with_a_uuid_are_kept_and_their_number_is_bounded() {
+    let h = Home::new();
+    // A store-sized file of lines that say nothing keeps nothing.
+    let mut bytes = Vec::new();
+    bytes.extend(format!("{}\n", user(1, None, "hi")).as_bytes());
+    for _ in 0..1_000_000 {
+        bytes.extend(b"{}\n");
+    }
+    for _ in 0..100_000 {
+        bytes.extend(b"{\"type\":\"summary\",\"summary\":\"s\"}\n");
+    }
+    bytes.extend(format!("{}\n", assistant(2, Some(1), text("yo"))).as_bytes());
+    let p = h.write_raw("-p", "s", &bytes);
+    let s = sref("s", p);
+    let t = ClaudeCode.read(&s, &Limits::default()).unwrap();
+    assert_eq!(probe::last_kept(), 2);
+    assert_eq!(t.turns.len(), 2);
+    assert_eq!(t.skipped.get("malformed"), Some(&1_000_000));
+    // Lines that could be in the chain are capped: a session with more is
+    // refused, saying so.
+    let few = Limits {
+        lines: 1_000,
+        ..Limits::default()
+    };
+    let mut lines = vec![user(0, None, "p")];
+    for n in 1..=1_000 {
+        lines.push(assistant(n, Some(n - 1), text("r")));
+    }
+    let p = h.write("-p", "many", &lines);
+    let e = ClaudeCode.read(&sref("many", p.clone()), &few).unwrap_err();
+    assert!(e.to_string().contains("more than 1000 lines"), "{e}");
+    lines.pop();
+    std::fs::write(
+        &p,
+        lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+    )
+    .unwrap();
+    assert!(ClaudeCode.read(&sref("many", p), &few).is_ok());
+    assert_eq!(probe::last_kept(), 1_000);
+}
+
+#[test]
+fn titles_and_folders_are_redacted_and_printable_wherever_they_show() {
+    let h = Home::new();
+    let key = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789";
+    let cwd = "/work/a\u{1b}]0;pwned\u{7}b\u{202e}c";
+    h.write(
+        "-p",
+        "s",
+        &[
+            with(
+                user(
+                    1,
+                    None,
+                    &format!("use {key} \u{202e}now\u{200b} \u{1b}[31mred"),
+                ),
+                "cwd",
+                json!(cwd),
+            ),
+            assistant(2, Some(1), text("ok")),
+        ],
+    );
+    let listed = list(&ClaudeCode, &h.env(), &Limits::default()).unwrap();
+    let title = listed[0].title.clone().unwrap();
+    for bad in [key, "\u{202e}", "\u{200b}", "\u{1b}"] {
+        assert!(!title.contains(bad), "{bad:?} in {title:?}");
+    }
+    assert!(title.contains("[redacted:"), "{title}");
+    let shown = shown_folder(listed[0].cwd.as_deref().unwrap(), &h.home);
+    assert_eq!(shown, "/work/a]0;pwnedbc");
+    // Read and normalised: the session's own title is the redacted one,
+    // and the folder (which the import record keeps) printable.
+    let t = ClaudeCode.read(&listed[0], &Limits::default()).unwrap();
+    let n = normal::normalise(&t, "Claude Code", &[], &h.home);
+    assert_eq!(n.session.title, n.title);
+    assert!(!n.session.title.as_deref().unwrap().contains(key));
+    assert_eq!(n.folder.as_deref(), Some("/work/a]0;pwnedbc"));
+    let b = normal::build(&n, Mode::Full, u64::MAX).unwrap();
+    let crate::store::Record::Import { folder, title, .. } = normal::record(&n, &b) else {
+        panic!()
+    };
+    assert_eq!(folder.as_deref(), Some("/work/a]0;pwnedbc"));
+    assert!(!title.unwrap().contains(key));
+    assert!(!b.text.contains('\u{1b}') && !b.text.contains('\u{202e}'));
 }
 
 #[test]
@@ -1112,6 +1217,43 @@ fn a_read_deny_on_one_file_skips_it_unopened() {
     let e = read_granted(&ClaudeCode, &s, &Limits::default(), &g).unwrap_err();
     assert!(e.to_string().contains("not read"), "{e}");
     assert_eq!(probe::take(), (vec![], 0));
+}
+
+#[test]
+fn a_read_ask_on_one_file_skips_it_unopened_and_unasked() {
+    let h = Home::new();
+    let convo = [
+        user(1, None, "SECRET FIRST PROMPT"),
+        assistant(2, Some(1), text("yo")),
+    ];
+    let asked_file = h.write("-p", "guarded", &convo);
+    h.write("-p", "plain", &convo);
+    let asker = Recorder::new(|| Reply::Once);
+    let g = gate(
+        asker.clone(),
+        vec![Rule::new(
+            "read",
+            &asked_file.display().to_string(),
+            Effect::Ask,
+        )],
+    );
+    let roots = grant(&ClaudeCode, &h.env(), &project(), &g).unwrap();
+    probe::take();
+    let listed = list_granted(&ClaudeCode, &roots, &Limits::default(), &g).unwrap();
+    let (opened, read) = probe::take();
+    let ids: Vec<&str> = listed.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["plain"]);
+    assert!(!opened.contains(&asked_file), "{opened:?}");
+    assert!(read <= 2 * Limits::default().slice);
+    // Only the store's own ask: listing never asked about the file.
+    assert_eq!(asker.asked.lock().unwrap().len(), 1);
+    // Named directly, reading it asks, before it is opened.
+    let s = sref("guarded", asked_file.clone());
+    read_granted(&ClaudeCode, &s, &Limits::default(), &g).unwrap();
+    let asked = asker.asked.lock().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1].0.action, "read");
+    assert_eq!((asked[1].1, asked[1].2), (0, 0));
 }
 
 #[test]

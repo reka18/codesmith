@@ -743,6 +743,27 @@ No test reads a real home folder: every reader gets an `Env` whose home is
 a temporary directory, and a test helper fails the test if a reader opens
 a path outside it.
 
+**As built (steps 1 and 3).** The plan below is the target; what the
+CodeSmith and Claude Code stores have so far differs in these ways:
+
+- **Fixtures are built in the tests**, line by line with `json!`, not kept
+  as files under `tests/fixtures/context/`. Each models a version (the
+  Claude Code ones carry `version: 2.0.50`). Fixture files come with the
+  stores whose formats need a script or a database (OpenCode).
+- **No golden files.** Tests assert the parts that matter (what's kept,
+  what's dropped, the wrapper, the counts) instead of whole outputs.
+- **The open probe** (`context::probe`, tests only) records every file a
+  reader opens, the bytes it reads and the lines it keeps, on the test's
+  thread. The tests use it for the ask coming before any read, a refusal
+  reading nothing, listings read in slices, and memory kept per line.
+  The UI and CLI call sites are checked end to end with the store made
+  unreadable: a read before the ask would fail before the ask showed.
+- **Deferred:** a file swapped during a read (the open file's own
+  metadata is checked, but no test swaps one), a locked or incomplete
+  database, the round trip (step 4), the summary and cost tests (step 2),
+  and the phone's prompts (step 8; there's no watch grant since
+  [D62](../../DECISIONLOG.md#d62)).
+
 - **Fixtures per format** in `crates/codesmith-core/tests/fixtures/context/<store>/`:
   hand-written sessions in each format and version (Pi v1, v2, v3; Claude
   Code with and without compaction and sub-agents; Codex with compaction;

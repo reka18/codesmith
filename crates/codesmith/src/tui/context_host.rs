@@ -41,6 +41,7 @@ pub enum Loaded {
 }
 
 /// A session read and ready to import.
+#[derive(Debug)]
 pub struct Prepared {
     pub n: normal::Normalised,
     pub preview: normal::Preview,
@@ -62,6 +63,50 @@ pub(super) struct Flow {
     sessions: Vec<SessionRef>,
     prepared: Option<Box<Prepared>>,
     turns: usize,
+}
+
+impl Flow {
+    /// A new import into `session`: whatever an earlier one read is gone,
+    /// and its late answers are dropped.
+    fn start(&mut self, session: &str, turns: usize) {
+        *self = Flow {
+            seq: self.seq + 1,
+            session: session.to_string(),
+            turns,
+            ..Flow::default()
+        };
+    }
+
+    /// A step started: its number, which only its own answer carries.
+    fn step(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq
+    }
+
+    /// Whether an answer numbered `seq` is for the latest step.
+    fn current(&self, seq: u64) -> bool {
+        seq == self.seq
+    }
+
+    /// What was read, to import into `session` now: nothing when nothing
+    /// was read; an error when the session shown changed since, or when
+    /// it isn't `idle` (a turn holds it). Either way it is read again.
+    fn take_for(&mut self, session: &str, idle: bool) -> Result<Option<Box<Prepared>>> {
+        let Some(p) = self.prepared.take() else {
+            return Ok(None);
+        };
+        if self.session != session {
+            return Err(anyhow!(
+                "the session changed since the import started; run /context-import again"
+            ));
+        }
+        if !idle {
+            return Err(anyhow!(
+                "wait for the current turn to finish, then run /context-import again"
+            ));
+        }
+        Ok(Some(p))
+    }
 }
 
 /// `/context-import`'s arguments: `STORE:SESSION`, `--mode`, `--turns`.
@@ -125,13 +170,11 @@ pub(super) fn parse_args(args: &str) -> Result<Args> {
     Ok(Args { spec, mode, turns })
 }
 
-/// A one-line, control-free version of `s`, at most `max` characters.
+/// `s` on one line, redacted and without control or format characters
+/// (escapes, bidi overrides, zero-width characters), at most `max`
+/// characters.
 fn one_line(s: &str, max: usize) -> String {
-    let flat: String = s
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = context::shown_title(&s.replace(char::is_control, " "), &[]);
     if flat.chars().count() > max {
         let mut t: String = flat.chars().take(max.saturating_sub(1)).collect();
         t.push('…');
@@ -306,14 +349,8 @@ impl Runner {
         let Some(s) = &self.session else {
             return Ok(());
         };
-        self.context_flow = Flow {
-            seq: self.context_flow.seq + 1,
-            session: s.id.clone(),
-            store: None,
-            sessions: Vec::new(),
-            prepared: None,
-            turns: args.turns.unwrap_or(normal::DEFAULT_TURNS),
-        };
+        self.context_flow
+            .start(&s.id, args.turns.unwrap_or(normal::DEFAULT_TURNS));
         if let Some(spec) = args.spec {
             return self.context_read_named(&spec, args.mode);
         }
@@ -371,9 +408,8 @@ impl Runner {
         let Some((gate, _, _, root)) = self.context_inputs() else {
             return Ok(());
         };
-        self.context_flow.seq += 1;
+        let seq = self.context_flow.step();
         self.context_flow.store = Some(store.id());
-        let seq = self.context_flow.seq;
         let mut p = Picker::new(
             Pick::ContextSession,
             &format!("{} sessions", store.name()),
@@ -466,8 +502,7 @@ impl Runner {
         let Some((gate, budget, secrets, _)) = self.context_inputs() else {
             return Ok(());
         };
-        self.context_flow.seq += 1;
-        let seq = self.context_flow.seq;
+        let seq = self.context_flow.step();
         let turns = self.context_flow.turns;
         let mut p = Picker::new(
             Pick::ContextMode,
@@ -505,7 +540,7 @@ impl Runner {
     pub(super) fn on_context(&mut self, l: Loaded) {
         match l {
             Loaded::Sessions { seq, store, result } => {
-                if seq != self.context_flow.seq {
+                if !self.context_flow.current(seq) {
                     return;
                 }
                 let name = context::store_name(store);
@@ -530,7 +565,7 @@ impl Runner {
                 }
             }
             Loaded::Preview { seq, result, then } => {
-                if seq != self.context_flow.seq {
+                if !self.context_flow.current(seq) {
                     return;
                 }
                 let p = match result {
@@ -572,20 +607,12 @@ impl Runner {
 
     /// Add the prepared session to the current one, in `mode`.
     fn context_finish(&mut self, mode: Mode) -> Result<()> {
-        let Some(p) = self.context_flow.prepared.take() else {
+        let idle = self.session.is_some() && !self.app.busy;
+        let Some(p) = self.context_flow.take_for(&self.session_id, idle)? else {
             return Ok(());
         };
-        if self.context_flow.session != self.session_id {
-            return Err(anyhow!(
-                "the session changed since the import started; run /context-import again"
-            ));
-        }
         let Some(s) = self.session.as_mut() else {
-            // A turn started meanwhile: keep what was read for a retry.
-            self.context_flow.prepared = Some(p);
-            return Err(anyhow!(
-                "wait for the current turn to finish, then run /context-import again"
-            ));
+            return Ok(());
         };
         let built = normal::build(&p.n, mode, p.budget)?;
         let record = normal::record(&p.n, &built);
@@ -760,7 +787,82 @@ mod tests {
     }
 
     #[test]
+    fn a_late_answer_of_an_earlier_step_is_dropped() {
+        let mut f = Flow::default();
+        f.start("ses_a", 10);
+        let listing = f.step();
+        assert!(f.current(listing));
+        // The user picks again, or starts over, before the answer lands.
+        let reading = f.step();
+        assert!(!f.current(listing) && f.current(reading));
+        f.start("ses_a", 3);
+        assert!(!f.current(reading));
+        assert_eq!(f.turns, 3);
+        assert!(f.sessions.is_empty() && f.prepared.is_none() && f.store.is_none());
+    }
+
+    #[test]
+    fn importing_waits_for_the_turn_and_refuses_another_session() {
+        let mut f = Flow::default();
+        f.start("ses_a", 10);
+        // Nothing read: nothing to do.
+        assert!(f.take_for("ses_a", true).unwrap().is_none());
+        f.prepared = Some(Box::new(prepared(2, 1_000_000)));
+        let e = f.take_for("ses_a", false).unwrap_err().to_string();
+        assert!(e.contains("wait for the current turn"), "{e}");
+        assert!(f.prepared.is_none(), "a refused import is read again");
+        f.prepared = Some(Box::new(prepared(2, 1_000_000)));
+        let e = f.take_for("ses_b", true).unwrap_err().to_string();
+        assert!(e.contains("the session changed"), "{e}");
+        f.prepared = Some(Box::new(prepared(2, 1_000_000)));
+        let p = f.take_for("ses_a", true).unwrap().unwrap();
+        assert_eq!(p.n.turns.len(), 2);
+        assert!(
+            f.take_for("ses_a", true).unwrap().is_none(),
+            "imported once"
+        );
+    }
+
+    /// Bounded stress: answers of many interleaved steps and restarts land
+    /// in any order; only the latest step's is ever taken.
+    #[test]
+    fn stress_only_the_latest_steps_answer_is_taken() {
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut f = Flow::default();
+        f.start("ses", 10);
+        let mut pending: Vec<u64> = Vec::new();
+        let mut taken = 0;
+        for _ in 0..20_000 {
+            match next() % 4 {
+                0 => f.start("ses", 10),
+                1 => pending.push(f.step()),
+                _ if !pending.is_empty() => {
+                    let at = (next() % pending.len() as u64) as usize;
+                    let seq = pending.swap_remove(at);
+                    let latest = f.seq;
+                    if f.current(seq) {
+                        assert_eq!(seq, latest);
+                        taken += 1;
+                    } else {
+                        assert!(seq < latest);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(taken > 0);
+    }
+
+    #[test]
     fn rows_are_one_line_and_clipped() {
+        // Bidi overrides and zero-width characters are dropped too.
+        assert_eq!(one_line("ab\u{202e}cd\u{200b}e\u{2066}f", 80), "abcdef");
         assert_eq!(one_line("a\nb\t\u{1b}[31mc", 80), "a b [31mc");
         let long = one_line(&"x".repeat(200), 10);
         assert_eq!(long.chars().count(), 10);

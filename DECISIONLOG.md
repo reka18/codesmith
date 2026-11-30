@@ -852,6 +852,16 @@ the UI:
   from the list doesn't ask again, and a `read` rule on a transcript is
   checked when it's opened. "Always" saves it for the project. Headless,
   only a configured rule allows it, and the refusal names the rule;
+- listing opens only transcripts the rules (and saved approvals) let it
+  read without asking: one a `read` rule denies or asks about is left out
+  unopened, and reading it by id asks;
+- a config that doesn't load stops `codesmith context`, never falling back
+  to the built-in rules (which would drop your `read` denies);
+- titles and folders are another tool's text: redacted and stripped of
+  control and format characters where they're listed, so every picker,
+  list and JSON output shows them so;
+- a reader keeps only lines that can be in the chain, at most 500,000 per
+  session; a session with more is refused, saying so;
 - `codesmith context stores` doesn't count a store it would have to ask
   for;
 - a session is listed when its first and last 64 KiB hold a

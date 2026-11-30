@@ -132,6 +132,9 @@ pub struct Limits {
     /// Images sent with `--images`, and their total size.
     pub images: usize,
     pub image_bytes: u64,
+    /// Lines of one session a reader keeps for its chain (each costs
+    /// memory beyond the file): a session with more is refused.
+    pub lines: usize,
 }
 
 impl Default for Limits {
@@ -145,6 +148,7 @@ impl Default for Limits {
             window_share: 0.5,
             images: 10,
             image_bytes: 20 * 1024 * 1024,
+            lines: 500_000,
         }
     }
 }
@@ -308,7 +312,33 @@ pub fn list_in(
     let mut out: Vec<SessionRef> = by_id.into_values().collect();
     out.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
     out.truncate(limits.sessions);
+    // A title is another tool's text (often a first prompt): redacted and
+    // made printable here, so every list, picker and JSON shows it so.
+    for s in &mut out {
+        s.title = s.title.as_deref().map(|t| shown_title(t, &[]));
+    }
     Ok(out)
+}
+
+/// `text` as anything of another session is shown: secrets and secret
+/// shapes redacted, control and format characters (escapes, bidi
+/// overrides, zero-width characters) dropped.
+pub fn printable(text: &str, secrets: &[String]) -> String {
+    crate::export::printable(&crate::export::redact_text(text, secrets))
+}
+
+/// A session title as shown: [`printable`], on one line.
+pub fn shown_title(title: &str, secrets: &[String]) -> String {
+    printable(title, secrets)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A session's folder as shown: `~` for the home folder, [`printable`],
+/// on one line.
+pub fn shown_folder(cwd: &Path, home: &Path) -> String {
+    shown_title(&normal::tilde(cwd, home), &[])
 }
 
 /// How a session's folder relates to the project.
@@ -574,10 +604,11 @@ pub fn grant(
     Ok(roots)
 }
 
-/// Whether `gate`'s rules deny reading `path` outright (never asks): what
-/// listing a store skips.
-pub fn read_denied(gate: &Gate, path: &Path) -> bool {
-    gate.assert_not_denied("read", &read_names(path)).is_err()
+/// Whether `gate`'s rules (and saved approvals) allow reading `path`
+/// without asking: listing opens only such files, and skips one that a
+/// rule denies or would ask about, unopened.
+pub fn read_allowed(gate: &Gate, path: &Path) -> bool {
+    gate.allows("read", &read_names(path))
 }
 
 /// A path as `read` rules name it: as written, and resolved.
@@ -593,7 +624,7 @@ fn read_names(path: &Path) -> Vec<String> {
 }
 
 /// [`list_in`] the roots [`grant`] gave, skipping files a `read` rule
-/// denies.
+/// denies or asks about (see [`read_allowed`]).
 pub fn list_granted(
     store: &dyn ContextStore,
     roots: &[PathBuf],
@@ -603,7 +634,7 @@ pub fn list_granted(
     if !store.asks() {
         return list_in(store, roots, limits, &|_| true);
     }
-    list_in(store, roots, limits, &|p| !read_denied(gate, p))
+    list_in(store, roots, limits, &|p| read_allowed(gate, p))
 }
 
 /// Read `session` after a `read` check of its file through `gate` (which
@@ -647,6 +678,20 @@ pub(crate) mod probe {
 
     pub fn read(n: u64) {
         READ.with(|r| *r.borrow_mut() += n);
+    }
+
+    thread_local! {
+        static KEPT: RefCell<usize> = const { RefCell::new(0) };
+    }
+
+    /// A reader kept `n` lines of a session for its chain.
+    pub fn kept(n: usize) {
+        KEPT.with(|k| *k.borrow_mut() = n);
+    }
+
+    /// The lines the last read kept.
+    pub fn last_kept() -> usize {
+        KEPT.with(|k| *k.borrow())
     }
 
     /// The files opened and bytes read since the last call, cleared.

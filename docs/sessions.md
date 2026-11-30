@@ -240,15 +240,20 @@ one go (`claude-code:latest` is this folder's newest Claude Code session).
   anything in it is opened: "Read Claude Code's saved sessions in
   ~/.claude/projects". In the UI that's the usual permission dialog, and
   **always** saves it for this project. On the command line it asks on the
-  terminal; with no terminal (a script) it needs a configured rule and
-  otherwise is refused, naming the rule to add:
+  terminal. With no terminal (a script), it's allowed by an approval saved
+  with **always** for this project, or by a rule in the `permissions`
+  array of your config; otherwise it's refused, naming the rule to add:
   `{"action": "external_directory", "resource": "/Users/you/.claude/projects/*", "effect": "allow"}`.
-  A `read` rule that denies a transcript skips it. `codesmith context
+  A config that doesn't load stops the command rather than being skipped.
+  A `read` rule that denies or asks about a transcript leaves it out of the
+  list unopened (reading it by its id then asks). `codesmith context
   stores` doesn't count sessions it would have to ask for.
 - **Which sessions.** Matched to this folder by the folder each session
   recorded, not by Claude Code's folder name. Listing reads only the
-  newest 500 transcripts, at most 64 KiB from each end; the title is the
-  one you gave it, else Claude Code's own, else the first prompt.
+  newest 500 transcripts, at most 64 KiB from each end. The title is the
+  one you gave it, else Claude Code's own, else its latest summary line,
+  else the first prompt. Titles and folders are shown redacted, without
+  control or invisible characters.
 - **What's read.** The conversation as `claude --resume` rebuilds it, from
   the newest message back; a rewound branch is left out. A compacted
   session is read from Claude Code's own summary on. Prompts, replies,
@@ -260,8 +265,9 @@ one go (`claude-code:latest` is this folder's newest Claude Code session).
 - **Read defensively.** The line format is Claude Code's own and changes
   between releases. A line that isn't JSON, of a kind not known, or cut
   off (Claude Code still writing) is skipped and counted, never fatal;
-  `show` says how many. A transcript over 512 MiB is refused with its size;
-  a line over 16 MiB (a pasted image) is skipped. Links out of the folder
+  `show` says how many. A transcript over 512 MiB, or with more than
+  500,000 message lines, is refused, saying so; a line over 16 MiB (a
+  pasted image) is skipped. Links out of the folder
   and paths a line names are never followed.
 
 ## Long sessions: compaction

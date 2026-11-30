@@ -20,7 +20,8 @@ All notable changes to CodeSmith are listed here. Versions follow
   malformed and cut-off lines are skipped and counted, oversized files
   and lines refused, links out of the folder never followed. Thinking,
   Claude Code's own injected text and its settings are left out, and
-  everything imported is redacted and wrapped as data. Codex's,
+  everything imported is redacted and wrapped as data; titles and folders
+  are shown redacted and printable everywhere. Codex's,
   OpenCode's and Pi's `auth.json` are now secret-guarded reads. See
   [importing context](docs/sessions.md#importing-context).
   ([D40](DECISIONLOG.md#d40))

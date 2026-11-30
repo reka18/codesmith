@@ -221,9 +221,10 @@ fn injected(text: &str) -> bool {
 struct Line {
     start: usize,
     end: usize,
-    kind: Option<String>,
-    uuid: Option<String>,
-    parent: Option<String>,
+    /// For a `user` or `assistant` line.
+    who: Option<Who>,
+    uuid: Box<str>,
+    parent: Option<Box<str>>,
     sidechain: bool,
     /// Left out by design: Claude Code's own text.
     own: bool,
@@ -235,9 +236,7 @@ struct Line {
 
 impl Line {
     fn conversational(&self) -> bool {
-        matches!(self.kind.as_deref(), Some("user" | "assistant"))
-            && self.uuid.is_some()
-            && !self.sidechain
+        self.who.is_some() && !self.sidechain
     }
 }
 
@@ -557,11 +556,23 @@ fn read_session(session: &SessionRef, limits: &Limits) -> Result<Transcript> {
             continue;
         };
         meta.take(&h);
-        let kind = h.kind.0.clone();
-        match kind.as_deref() {
+        let kind = h.kind.0.as_deref();
+        match kind {
             None => *skipped.entry("malformed").or_default() += 1,
             Some(k) if !KNOWN.contains(&k) => *skipped.entry("unknown kind").or_default() += 1,
             _ => {}
+        }
+        // Only a line with a uuid can be in the chain: the rest (metadata,
+        // and anything without one) costs nothing beyond what it said.
+        let Some(uuid) = h.uuid.0 else {
+            continue;
+        };
+        if all.len() >= limits.lines {
+            return Err(anyhow!(
+                "{} has more than {} lines, over what an import reads",
+                path.display(),
+                limits.lines
+            ));
         }
         let big = l.len() > limits.line_bytes;
         all.push(Line {
@@ -571,12 +582,18 @@ fn read_session(session: &SessionRef, limits: &Limits) -> Result<Transcript> {
             compact_summary: h.is_compact_summary.0 == Some(true),
             sidechain: h.is_sidechain.0 == Some(true),
             time: h.timestamp.0.as_deref().and_then(millis),
-            kind,
-            uuid: h.uuid.0,
-            parent: h.parent_uuid.0,
+            who: match kind {
+                Some("user") => Some(Who::User),
+                Some("assistant") => Some(Who::Assistant),
+                _ => None,
+            },
+            uuid: uuid.into_boxed_str(),
+            parent: h.parent_uuid.0.map(String::into_boxed_str),
             big,
         });
     }
+    #[cfg(test)]
+    super::probe::kept(all.len());
     let chain = chain(&all, &mut skipped);
     let mut b = Builder::default();
     let mut first_prompt = None;
@@ -593,7 +610,7 @@ fn read_session(session: &SessionRef, limits: &Limits) -> Result<Transcript> {
             *skipped.entry("malformed").or_default() += 1;
             continue;
         };
-        if line.kind.as_deref() == Some("user") {
+        if line.who == Some(Who::User) {
             if line.compact_summary {
                 if let Some(s) = content_text(v.get("message").and_then(|m| m.get("content"))) {
                     b.entries.push(Entry {
@@ -643,9 +660,7 @@ fn offset_of(buf: &[u8], part: &[u8]) -> usize {
 fn chain(all: &[Line], skipped: &mut BTreeMap<&'static str, usize>) -> Vec<usize> {
     let mut by_id: HashMap<&str, usize> = HashMap::new();
     for (i, l) in all.iter().enumerate() {
-        if let Some(u) = &l.uuid {
-            by_id.insert(u.as_str(), i);
-        }
+        by_id.insert(&l.uuid, i);
     }
     let Some(mut at) = all.iter().rposition(Line::conversational) else {
         return Vec::new();

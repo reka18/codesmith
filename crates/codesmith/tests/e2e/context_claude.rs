@@ -391,3 +391,268 @@ async fn context_import_named_in_the_ui_imports_at_once() {
     ui.quit_reading().await;
     assert_import_sent(&m, &["second:"]);
 }
+
+/// Make `dir` unreadable, so listing it before the ask fails loudly;
+/// `false` where that can't work (running as root).
+#[cfg(unix)]
+fn lock(dir: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(dir).is_ok() {
+        unlock(dir);
+        eprintln!("skipped: a folder without permissions is still readable here");
+        return false;
+    }
+    true
+}
+
+#[cfg(unix)]
+fn unlock(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The CLI asks (here: refuses, with no terminal) before anything in the
+/// store is opened: with the store unreadable, a listing or read before
+/// the ask would fail with the filesystem's error instead.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_in_the_store_is_opened_before_the_ask_from_the_cli() {
+    let e = Env::new();
+    let m = Model::start(script()).await;
+    write_session(&e.home.join(".claude"), &e.project);
+    e.config(&m.url, json!({}));
+    let root = e.home.join(".claude/projects");
+    if !lock(&root) {
+        return;
+    }
+    for args in [
+        vec!["context", "list", "--store", "claude-code"],
+        vec!["context", "show", "claude-code:latest"],
+        vec!["context", "import", "claude-code:latest", "--turns", "1"],
+    ] {
+        let out = e.run(&args).await;
+        assert_eq!(out.code, Some(1), "{args:?}: {}", out.both());
+        assert!(
+            out.stderr.contains("no terminal to ask on")
+                && !out.stderr.contains("ermission denied"),
+            "{args:?}: {}",
+            out.both()
+        );
+    }
+    unlock(&root);
+}
+
+/// The UI asks before anything in the store is opened, from the picker and
+/// from the command form: the ask shows while the store is unreadable,
+/// and the import works once it is readable and allowed.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_in_the_store_is_opened_before_the_ask_in_the_ui() {
+    let e = Env::new();
+    let m = Model::start(script()).await;
+    write_session(&e.home.join(".claude"), &e.project);
+    e.config(&m.url, json!({}));
+    let root = e.home.join(".claude/projects");
+    if !lock(&root) {
+        return;
+    }
+    let Some(mut ui) = Ui::start(&e, "") else {
+        unlock(&root);
+        return;
+    };
+    ui.wait_for("fake/m").await;
+    ui.send(b"/context-import\r").await;
+    ui.wait_for("Import context from").await;
+    ui.send(b"claude").await;
+    ui.wait_for("> claude").await;
+    ui.send(b"\r").await;
+    ui.wait_for("Permission required").await;
+    assert!(!ui.screen.contains("Couldn't"), "read before the ask");
+    unlock(&root);
+    ui.send(b"y").await;
+    ui.wait_for("Login fix").await;
+    ui.send(b"\x1b").await;
+    // The command form, the same way.
+    assert!(lock(&root));
+    ui.send(b"/context-import claude-code:latest --turns 1\r")
+        .await;
+    ui.wait_for("Permission required").await;
+    assert!(!ui.screen.contains("Couldn't"), "read before the ask");
+    unlock(&root);
+    ui.send(b"y").await;
+    ui.wait_for("Imported the last 1 of 2 turns").await;
+    ui.quit_reading().await;
+}
+
+/// A turn that resumes for a finished background command and then holds
+/// the session, for a picker left open across it.
+fn resuming_script() -> Script {
+    let ask = M::tools().and(M::prompt("build it"));
+    let notified = M::last("<shell id=\"shell_1\"");
+    Script::new()
+        .titled("Build")
+        .then(
+            "start",
+            ask.clone().and(M::step(0)),
+            Reply::call(
+                "shell",
+                json!({"command": "sleep 4; echo built-ok", "description": "build", "background": true}),
+            ),
+        )
+        .then(
+            "answer",
+            ask.clone().and(M::step(1)).and(notified.clone().not()),
+            Reply::text("The build is running."),
+        )
+        .then(
+            "resumed",
+            M::tools().and(notified),
+            Reply::text("Resumed now.").then_stall(),
+        )
+}
+
+/// Wait until the model has been asked `name` (the resumed turn runs).
+async fn asked(m: &Model, name: &str) {
+    let ok = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while m.by(name).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(ok.is_ok(), "the model was never asked {name}");
+}
+
+/// A pick in a context picker left open while a turn started says to wait
+/// instead of reading the store (regression: the store and session picks
+/// once went ahead while a turn held the session).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_context_pick_while_a_turn_runs_says_to_wait() {
+    for at_session in [false, true] {
+        let e = Env::new();
+        let m = Model::start(resuming_script()).await;
+        write_session(&e.home.join(".claude"), &e.project);
+        e.config(&m.url, json!({}));
+        let Some(mut ui) = Ui::start(&e, "--auto --prompt 'build it'") else {
+            return;
+        };
+        ui.wait_for("The build is running.").await;
+        ui.wait_for("tab → Plan").await;
+        ui.send(b"/context-import\r").await;
+        ui.wait_for("Import context from").await;
+        ui.send(b"claude").await;
+        ui.wait_for("> claude").await;
+        if at_session {
+            // Picked while idle: the sessions are listed.
+            ui.send(b"\r").await;
+            ui.wait_for("Login fix").await;
+        }
+        asked(&m, "resumed").await;
+        ui.send(b"\r").await;
+        ui.wait_for("Wait for the current turn to finish").await;
+        // The resumed turn stalls by design: the UI is killed with it.
+        drop(ui);
+        for s in e.store().list(None, false).unwrap() {
+            assert!(!e.record_kinds(&s.id).contains(&"import".to_string()));
+        }
+    }
+}
+
+/// "Always" in the UI saves the store's read for the project: a later
+/// headless run reads it without a configured rule. A config that doesn't
+/// load is refused, never replaced by the built-in rules (which, with the
+/// saved approval, would read on and drop every configured deny).
+#[tokio::test(flavor = "multi_thread")]
+async fn always_carries_to_headless_runs_and_a_broken_config_refuses() {
+    let e = Env::new();
+    let m = Model::start(script()).await;
+    write_session(&e.home.join(".claude"), &e.project);
+    e.config(&m.url, json!({}));
+    let Some(mut ui) = Ui::start(&e, "") else {
+        return;
+    };
+    ui.wait_for("fake/m").await;
+    ui.send(b"/context-import claude-code:latest --turns 1\r")
+        .await;
+    ui.wait_for("Permission required").await;
+    ui.send(b"a").await;
+    ui.wait_for("Imported the last 1 of 2 turns").await;
+    ui.quit_reading().await;
+
+    let list = e.run(&["context", "list", "--store", "claude-code"]).await;
+    list.ok();
+    assert!(list.stdout.contains(SESSION), "{}", list.both());
+    e.run(&["context", "show", "claude-code:latest"]).await.ok();
+
+    std::fs::write(e.config_dir.join("codesmith.json"), "{ not json").unwrap();
+    for args in [
+        vec!["context", "stores"],
+        vec!["context", "list", "--store", "claude-code"],
+        vec!["context", "show", "claude-code:latest"],
+        vec!["context", "import", "claude-code:latest"],
+    ] {
+        let out = e.run(&args).await;
+        assert_eq!(out.code, Some(1), "{args:?}: {}", out.both());
+        assert!(
+            !out.stdout.contains("Login fix") && !out.stdout.contains("first:"),
+            "{args:?}: {}",
+            out.both()
+        );
+    }
+}
+
+/// Titles (a first prompt with a key in it) and folders (with a terminal
+/// title sequence) show redacted and printable in every CLI output.
+#[tokio::test(flavor = "multi_thread")]
+async fn titles_and_folders_print_redacted_and_printable() {
+    let e = Env::new();
+    let m = Model::start(script()).await;
+    let config = e.home.join(".claude");
+    let cwd = "/elsewhere/a\u{1b}]0;pwned\u{7}b";
+    let dir = config.join("projects/-elsewhere");
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |kind: &str, n: u32, parent: Option<u32>, content: Value| {
+        json!({"type": kind, "uuid": format!("u{n}"), "parentUuid": parent.map(|p| format!("u{p}")),
+               "timestamp": "2026-11-01T10:00:00.000Z", "cwd": cwd, "message": {"content": content}})
+    };
+    let lines = [
+        line(
+            "user",
+            1,
+            None,
+            json!(format!("deploy with {KEY} \u{202e}now")),
+        ),
+        line(
+            "assistant",
+            2,
+            Some(1),
+            json!([{"type": "text", "text": "ok"}]),
+        ),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(dir.join("titled.jsonl"), text).unwrap();
+    allow_store(&e, &m, &config.join("projects"));
+    for args in [
+        vec!["context", "list", "--store", "claude-code", "--all"],
+        vec![
+            "context",
+            "list",
+            "--store",
+            "claude-code",
+            "--all",
+            "--json",
+        ],
+        vec!["context", "show", "claude-code:titled"],
+        vec!["context", "show", "claude-code:titled", "--json"],
+        vec!["context", "import", "claude-code:titled", "--dry-run"],
+    ] {
+        let out = e.run(&args).await;
+        out.ok();
+        let all = out.both();
+        assert!(all.contains("deploy with [redacted:"), "{args:?}: {all}");
+        for bad in [KEY, "\u{202e}", "\u{1b}]0", "\\u001b", "\\u202e"] {
+            assert!(!all.contains(bad), "{args:?}: {bad:?} in {all}");
+        }
+        assert!(all.contains("a]0;pwnedb"), "{args:?}: {all}");
+    }
+}
