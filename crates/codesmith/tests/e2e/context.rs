@@ -473,16 +473,51 @@ async fn context_import_summary_is_confirmed_then_sent_without_tools() {
     assert!(!system(&req).contains("imported-context"));
 }
 
+/// The scripted model as `fake/m` (priced), `fake/other` and
+/// `fake/small` (a 16,000-token window).
+fn small_config(e: &Env, m: &Model) {
+    e.config(
+        &m.url,
+        json!({"model": "fake/m", "providers": {"fake": {
+            "protocol": "openai-chat",
+            "settings": {"baseURL": m.url, "apiKey": "test-key"},
+            "models": {
+                "m": {"limit": {"context": 100000}, "cost": {"input": 1.0, "output": 2.0}},
+                "other": {"limit": {"context": 100000}},
+                "small": {"limit": {"context": 16000, "output": 2000}}
+            }
+        }}}),
+    );
+}
+
+/// A session too long for one request to `fake/small`; its id. The
+/// script needs the `first` and `long` rules.
+async fn long_source(e: &Env, m: &Model) -> String {
+    small_config(e, m);
+    e.run(&["run", "first: the login check is broken"])
+        .await
+        .ok();
+    let src = e.store().list(None, false).unwrap()[0].id.clone();
+    for i in 0..4 {
+        let long = format!("long {i} {}", "word ".repeat(4_000));
+        e.run(&["run", "--session", &src, &long]).await.ok();
+    }
+    src
+}
+
+fn long_script() -> Script {
+    script().always(
+        "long",
+        M::tools().and(M::prompt("long ")),
+        Reply::text("ok"),
+    )
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn context_import_summary_in_chunks_with_a_nudge() {
     let e = Env::new();
     let m = Model::start(
-        script()
-            .always(
-                "long",
-                M::tools().and(M::prompt("long ")),
-                Reply::text("ok"),
-            )
+        long_script()
             // The first summary request gets an answer that isn't one,
             // then the nudge gets the template.
             .then(
@@ -494,25 +529,30 @@ async fn context_import_summary_in_chunks_with_a_nudge() {
             .always("summary", summariser(), Reply::text(SUMMARY).usage(500, 40)),
     )
     .await;
-    e.config(
-        &m.url,
-        json!({"providers": {"fake": {
-            "protocol": "openai-chat",
-            "settings": {"baseURL": m.url, "apiKey": "test-key"},
-            "models": {
-                "m": {"limit": {"context": 100000}, "cost": {"input": 1.0, "output": 2.0}},
-                "small": {"limit": {"context": 16000, "output": 2000}}
-            }
-        }}}),
+    let src = long_source(&e, &m).await;
+    // A dry run prints each request and sends none.
+    let sent = m.seen().len();
+    let dry = e
+        .run(&[
+            "context",
+            "import",
+            &format!("codesmith:{src}"),
+            "--model",
+            "fake/small",
+            "--dry-run",
+        ])
+        .await;
+    dry.ok();
+    assert!(dry.stdout.contains("--- request 1 of "), "{}", dry.both());
+    assert!(dry.stdout.contains("--- request 2 of "), "{}", dry.both());
+    assert!(dry
+        .stdout
+        .contains("(the summary of the requests before this one)"));
+    assert_eq!(
+        dry.stdout.matches("<imported-context store=").count(),
+        dry.stdout.matches("--- request ").count()
     );
-    e.run(&["run", "first: the login check is broken"])
-        .await
-        .ok();
-    let src = e.store().list(None, false).unwrap()[0].id.clone();
-    for i in 0..4 {
-        let long = format!("long {i} {}", "word ".repeat(4_000));
-        e.run(&["run", "--session", &src, &long]).await.ok();
-    }
+    assert_eq!(m.seen().len(), sent, "a dry run sends nothing");
     let out = e
         .run(&[
             "context",
@@ -654,4 +694,186 @@ async fn context_import_summary_asks_at_a_terminal() {
     ui.status().await;
     assert_eq!(m.by("summary").len(), 1);
     assert_eq!(e.store().list(None, false).unwrap().len(), sessions + 1);
+}
+
+/// Into a named session, the summary is written by THAT session's model,
+/// not the default, and its usage is stored there under that model.
+#[tokio::test(flavor = "multi_thread")]
+async fn context_import_summary_into_a_session_uses_its_model() {
+    let e = Env::new();
+    let m = Model::start(
+        script()
+            .always(
+                "hello",
+                M::tools().and(M::prompt("hello")),
+                Reply::text("Hi."),
+            )
+            .always("summary", summariser(), Reply::text(SUMMARY).usage(200, 20)),
+    )
+    .await;
+    small_config(&e, &m);
+    let src = source(&e, &m).await;
+    e.run(&["run", "--model", "fake/other", "hello"]).await.ok();
+    let target = e
+        .store()
+        .list(None, false)
+        .unwrap()
+        .into_iter()
+        .find(|i| i.id != src)
+        .unwrap();
+    assert_eq!(target.model, "fake/other");
+    let out = e
+        .run(&[
+            "context",
+            "import",
+            &format!("codesmith:{src}"),
+            "--session",
+            &target.id,
+            "--yes",
+        ])
+        .await;
+    out.ok();
+    assert!(
+        out.stderr.contains("in 1 request to fake/other"),
+        "{}",
+        out.both()
+    );
+    assert!(
+        out.stdout.contains("a summary by fake/other"),
+        "{}",
+        out.both()
+    );
+    let req = m.by("summary").pop().unwrap();
+    assert_eq!(req["model"], "other", "{req:#}");
+    let s = e.store();
+    let steps: Vec<String> = s
+        .entries(&target.id)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.record {
+            codesmith::core::store::Record::Step { model, usage } if usage.input == 200 => {
+                Some(model)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps, ["fake/other"]);
+}
+
+/// A summary cut off at the output limit, or blocked by a content filter,
+/// is never imported; what it used is still counted.
+#[tokio::test(flavor = "multi_thread")]
+async fn context_import_summary_cut_off_or_blocked_imports_nothing() {
+    for (finish, says) in [
+        ("length", "cut off at the model's output limit"),
+        ("content_filter", "the provider blocked the summary"),
+    ] {
+        let e = Env::new();
+        let m = Model::start(script().always(
+            "summary",
+            summariser(),
+            Reply::text(SUMMARY).usage(300, 30).finish(finish),
+        ))
+        .await;
+        let src = source(&e, &m).await;
+        let steps = |e: &Env| e.record_kinds(&src).iter().filter(|k| *k == "step").count();
+        let before = steps(&e);
+        let out = e
+            .run(&[
+                "context",
+                "import",
+                "codesmith:latest",
+                "--session",
+                &src,
+                "--yes",
+            ])
+            .await;
+        assert_eq!(out.code, Some(1), "{finish}: {}", out.both());
+        assert!(out.stderr.contains(says), "{finish}: {}", out.both());
+        assert!(
+            out.stderr.contains("nothing was imported"),
+            "{}",
+            out.both()
+        );
+        assert_eq!(m.by("summary").len(), 1, "no nudge after a cut-off");
+        let kinds = e.record_kinds(&src);
+        assert!(
+            !kinds.contains(&"import".to_string()),
+            "{finish}: {kinds:?}"
+        );
+        assert_eq!(steps(&e), before + 1, "{finish}");
+        // Into a new session: none is made.
+        let count = e.store().list(None, false).unwrap().len();
+        let out = e
+            .run(&["context", "import", "codesmith:latest", "--yes"])
+            .await;
+        assert_eq!(out.code, Some(1), "{}", out.both());
+        assert_eq!(e.store().list(None, false).unwrap().len(), count);
+    }
+}
+
+/// What a summary has spent is stored as each call ends: a run killed
+/// in the middle of its second request leaves the first one's usage in
+/// the named session, and imports nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn context_import_summary_cut_short_keeps_what_was_spent() {
+    let e = Env::new();
+    let m = Model::start(
+        long_script()
+            .then(
+                "first chunk",
+                summariser(),
+                Reply::text(SUMMARY).usage(700, 30),
+            )
+            .always(
+                "stalled",
+                summariser(),
+                Reply::text("## Objective").then_stall(),
+            ),
+    )
+    .await;
+    let src = long_source(&e, &m).await;
+    let kinds_before = e.record_kinds(&src);
+    let mut child = e
+        .command(&[
+            "context",
+            "import",
+            &format!("codesmith:{src}"),
+            "--model",
+            "fake/small",
+            "--session",
+            &src,
+            "--yes",
+        ])
+        .spawn()
+        .unwrap();
+    // Wait (with a deadline) for the second request to be under way.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while m.by("stalled").is_empty() {
+        assert!(std::time::Instant::now() < deadline, "no second request");
+        if let Ok(Some(status)) = child.try_wait() {
+            panic!("the import ended early: {status:?}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    child.start_kill().unwrap();
+    child.wait().await.unwrap();
+    let kinds = e.record_kinds(&src);
+    assert!(!kinds.contains(&"import".to_string()), "{kinds:?}");
+    let new: Vec<_> = e
+        .store()
+        .entries(&src)
+        .unwrap()
+        .into_iter()
+        .skip(kinds_before.len())
+        .map(|e| e.record)
+        .collect();
+    assert_eq!(new.len(), 1, "{new:?}");
+    let codesmith::core::store::Record::Step { model, usage } = &new[0] else {
+        panic!("{new:?}")
+    };
+    assert_eq!(
+        (model.as_str(), usage.input, usage.output),
+        ("fake/small", 700, 30)
+    );
 }

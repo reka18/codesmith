@@ -239,10 +239,13 @@ codesmith context import --file session.json --dry-run            # print exactl
 - **Long conversations** are summarised in several requests, cut at turn
   starts: the first summarises its turns, each later one updates the
   summary so far with the next turns. A single turn too long for one
-  request is clipped, keeping its start and end. At most 8 MiB of the
-  newest conversation is read, and at most 40 requests are made; over
-  that, the import is refused before anything is sent (use `--mode last`
-  or a model with a larger window).
+  request is clipped, keeping its start and end (with very many tool
+  calls, the ones in the middle are left out, and the gap is marked); so
+  is the other session's own summary of what came before. At most 8 MiB
+  of the newest conversation is read, and at most 40 requests are made;
+  over that, or when a request still wouldn't fit the model's window, the
+  import is refused before anything is sent (use `--mode last` or a model
+  with a larger window).
 - **The request offers no tools,** and has a fixed system prompt of
   CodeSmith's own. The conversation goes in a user-role message, redacted
   and escaped inside the same `<imported-context>` block, so a session
@@ -255,8 +258,10 @@ codesmith context import --file session.json --dry-run            # print exactl
   marked as written by a model.
 - **Its usage is counted** as the session's: each request's tokens are
   stored as a step, so the session's usage and `codesmith stats` include
-  them, also when the summary fails (when it fails with no `--session`,
-  no session is made, and the tokens used are printed).
+  them. With `--session`, each is stored as soon as its request ends, so
+  it stays counted when the summary fails or you stop it. Without
+  `--session`, the new session is made once the summary is in; if the
+  summary fails, no session is made, and the tokens used are printed.
 
 ## Long sessions: compaction
 

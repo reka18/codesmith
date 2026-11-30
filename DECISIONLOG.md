@@ -840,20 +840,31 @@ Answered on 2026-11-29:
 
 Built in steps, in the design's order. Step 1 (2026-11-29) is the core:
 the CodeSmith store, last-N and full modes, the `import` record and
-`codesmith context`. Until summary mode is built, last N is the default
-mode and `--mode summary` says it isn't built yet. Imported turns are
+`codesmith context`. Until summary mode was built (step 2), last N was
+the default mode and `--mode summary` said it wasn't built yet. Imported
+turns are
 marked with `<user>` and `<assistant>` tags inside the wrapper, escaped
 like the rest, so no text in them can pass as a role marker.
 
 Step 2 (2026-11-30) is summary mode, now the default (`--turns N` alone
 means last N). The summary request offers no tools and has a fixed system
 prompt of our own; the redacted, escaped transcript goes in one user-role
-message inside the wrapper, under compaction's template. Long sessions go
-in chunks cut at turn starts (at most 40 requests, 8 MiB read); a reply
-not in the template's shape gets one nudge, then the import fails. The
-cost estimate is printed and confirmed before any request; without a
-terminal only `--yes` sends it. Each request's usage is stored as a `Step`
-in the session it goes into, also when the summary fails.
+message inside the wrapper, under compaction's template, and nothing the
+source controls (its folder, title or id) is written outside the wrapper.
+Long sessions go in chunks cut at turn starts (at most 40 requests,
+8 MiB read); a turn or a source summary too long for one request is
+clipped, and a request that still can't fit the window is refused before
+anything is sent. A reply not in the template's shape gets one nudge,
+then the import fails. The cost estimate is printed and confirmed before
+any request; without a terminal only `--yes` sends it.
+
+Usage: with `--session`, each request's usage is stored as a `Step` in
+that session as soon as the request ends, so it stays counted when the
+summary fails or the run is cut short. Without `--session`, the new
+session is made only once the summary is in, and its usage is stored
+then; a summary that fails makes no session and records nothing: its
+tokens are only printed. (Open question for the maintainer: whether a
+failed summary should still make a session to record its spend.)
 
 Design: [`docs/design/context-import.md`](docs/design/context-import.md).
 

@@ -255,6 +255,12 @@ fn stored_unbilled(st: &Store, id: &str, usage: &Usage) -> Usage {
 /// usage (and its unbilled part), and kept as a [`Record::Step`] so
 /// `codesmith stats` counts it for `model`. A live session counts its own
 /// side calls as it makes them.
+///
+/// Known limit: the session row's total is read, added to and written
+/// back, so a live session that has this session open (the UI) keeps its
+/// own total in memory and can write over this addition at its next
+/// save. The `Step` record stays, and `codesmith stats` counts from the
+/// records.
 pub fn record_side_call(
     st: &Store,
     id: &str,
@@ -5709,6 +5715,139 @@ pub fn new_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A store in a temp folder with one empty session `ses_side`.
+    fn side_store(dir: &std::path::Path) -> Store {
+        let st = Store::open(&dir.join("db.sqlite")).unwrap();
+        st.create(&Info {
+            id: "ses_side".into(),
+            directory: dir.display().to_string(),
+            title: None,
+            agent: "build".into(),
+            model: "fake/priced".into(),
+            parent_id: None,
+            created: 1,
+            updated: 1,
+            usage: Default::default(),
+        })
+        .unwrap();
+        st
+    }
+
+    /// `fake/priced` has a configured price; `cat/tiered` has a catalog
+    /// price with a context tier over 1,000 tokens.
+    fn side_config() -> crate::config::Config {
+        let mut c: crate::config::Config = serde_json::from_value(serde_json::json!({
+            "providers": {
+                "fake": {"protocol": "openai-chat",
+                    "settings": {"baseURL": "http://127.0.0.1:9/v1", "apiKey": "x"},
+                    "models": {"priced": {"cost": {"input": 1.0, "output": 2.0}}, "free": {}}},
+            }
+        }))
+        .unwrap();
+        let catalog = crate::catalog::Json::parse(
+            r#"{"cat": {"id": "cat", "name": "Cat", "env": [], "npm": "@ai-sdk/openai-compatible",
+                "api": "https://api.test.invalid/v1",
+                "models": {"tiered": {"id": "tiered", "name": "Tiered", "release_date": "2026-01-01",
+                    "tool_call": true, "limit": {"context": 100000, "output": 8000},
+                    "cost": {"input": 1, "output": 2, "tiers": [{"tier": {"type": "context", "size": 1000}, "input": 10, "output": 20}]}}}}}"#,
+        )
+        .unwrap();
+        c.models_dev = Some(Arc::new(crate::catalog::ModelsDev::fixed(
+            crate::catalog::normalize(&catalog),
+        )));
+        c
+    }
+
+    fn steps(st: &Store, id: &str) -> Vec<(String, Usage)> {
+        st.entries(id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e.record {
+                Record::Step { model, usage } => Some((model, usage)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn unbilled(st: &Store, id: &str) -> Usage {
+        st.meta(id, UNBILLED_META)
+            .unwrap()
+            .map(|j| serde_json::from_str(&j).unwrap())
+            .unwrap_or_default()
+    }
+
+    fn used(input: u64, output: u64) -> Usage {
+        Usage {
+            input,
+            output,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_side_call_is_a_step_in_the_stored_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = side_store(dir.path());
+        let c = side_config();
+        // A configured price: stored unpriced (stats prices it), and
+        // counted as unbilled.
+        record_side_call(&st, "ses_side", &c, "fake/priced", used(100, 10)).unwrap();
+        let s = steps(&st, "ses_side");
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].0, "fake/priced");
+        assert_eq!((s[0].1.input, s[0].1.output, s[0].1.cost), (100, 10, None));
+        let info = st.get("ses_side").unwrap().unwrap();
+        assert_eq!((info.usage.input, info.usage.output), (100, 10));
+        assert_eq!(info.usage.cost, None);
+        assert_eq!(unbilled(&st, "ses_side").input, 100);
+        // A model with no price at all: unbilled too, never priced as zero.
+        record_side_call(&st, "ses_side", &c, "fake/free", used(50, 5)).unwrap();
+        assert_eq!(unbilled(&st, "ses_side").input, 150);
+        assert_eq!(steps(&st, "ses_side")[1].1.cost, None);
+        // Usage the provider billed: its cost kept, not unbilled.
+        let billed = Usage {
+            cost: Some(0.25),
+            ..used(7, 3)
+        };
+        record_side_call(&st, "ses_side", &c, "fake/priced", billed).unwrap();
+        let info = st.get("ses_side").unwrap().unwrap();
+        assert_eq!(info.usage.input, 157);
+        assert_eq!(info.usage.cost, Some(0.25));
+        assert_eq!(unbilled(&st, "ses_side").input, 150);
+    }
+
+    #[test]
+    fn a_side_call_over_a_context_tier_is_stored_at_that_tier() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = side_store(dir.path());
+        let c = side_config();
+        // Over the 1,000-token tier: $10 and $20 a million.
+        record_side_call(&st, "ses_side", &c, "cat/tiered", used(2_000, 100)).unwrap();
+        let want = (2_000.0 * 10.0 + 100.0 * 20.0) / 1e6;
+        let s = steps(&st, "ses_side");
+        assert!((s[0].1.cost.unwrap() - want).abs() < 1e-12, "{:?}", s[0].1);
+        let info = st.get("ses_side").unwrap().unwrap();
+        assert!((info.usage.cost.unwrap() - want).abs() < 1e-12);
+        assert_eq!(unbilled(&st, "ses_side"), Usage::default());
+        // Under it: left to the default price, so unpriced here.
+        record_side_call(&st, "ses_side", &c, "cat/tiered", used(500, 10)).unwrap();
+        assert_eq!(steps(&st, "ses_side")[1].1.cost, None);
+    }
+
+    #[test]
+    fn an_empty_side_call_records_nothing_and_a_missing_session_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = side_store(dir.path());
+        let c = side_config();
+        let before = st.entries("ses_side").unwrap().len();
+        record_side_call(&st, "ses_side", &c, "fake/priced", Usage::default()).unwrap();
+        assert_eq!(st.entries("ses_side").unwrap().len(), before);
+        assert_eq!(st.get("ses_side").unwrap().unwrap().usage, Usage::default());
+        let e = record_side_call(&st, "ses_gone", &c, "fake/priced", used(1, 1)).unwrap_err();
+        assert!(e.to_string().contains("no session ses_gone"), "{e}");
+        assert!(st.entries("ses_gone").unwrap_or_default().is_empty());
+    }
 
     #[test]
     fn a_renamed_session_reaches_its_own_tool_output() {

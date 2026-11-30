@@ -498,29 +498,44 @@ async fn import(
         let client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(30))
             .build()?;
-        let (summary, usages) = summary::summarise(&client, &m, &n, &plan, &mut |i, of| {
-            if of > 1 {
-                eprintln!("Request {} of {of}…", i + 1);
-            }
-        })
+        // Into a named session, each call's usage is stored the moment it
+        // ends, so what was spent stays counted even if the run is cut
+        // short (Ctrl+C, a failure). A new session is made only once the
+        // summary is in, so its usage is stored then.
+        let mut unrecorded: Option<anyhow::Error> = None;
+        let (summary, usages) = summary::summarise(
+            &client,
+            &m,
+            &n,
+            &plan,
+            &mut |i, of| {
+                if of > 1 {
+                    eprintln!("Request {} of {of}…", i + 1);
+                }
+            },
+            &mut |u| {
+                if let Some(info) = &target {
+                    if let Err(e) = codesmith_core::session::record_side_call(
+                        &db,
+                        &info.id,
+                        &loaded.config,
+                        &spec,
+                        *u,
+                    ) {
+                        unrecorded.get_or_insert(e);
+                    }
+                }
+            },
+        )
         .await;
+        if let Some(e) = unrecorded {
+            eprintln!("warning: the summary's usage wasn't all stored: {e:#}");
+        }
         let summary = match summary {
             Ok(s) => s,
             Err(e) => {
-                // What was spent is still counted where it can be.
                 let spent = match &target {
-                    Some(info) => {
-                        for u in &usages {
-                            codesmith_core::session::record_side_call(
-                                &db,
-                                &info.id,
-                                &loaded.config,
-                                &spec,
-                                *u,
-                            )?;
-                        }
-                        format!("\nIts usage is counted in session {}.", info.id)
-                    }
+                    Some(info) => format!("\nIts usage is counted in session {}.", info.id),
                     None => spent(&usages),
                 };
                 return Err(anyhow!("{e:#}{spent}"));
@@ -528,6 +543,8 @@ async fn import(
         };
         let built = summary::built(&n, &plan, &summary, &secrets);
         let record = summary::record(&n, &built, &spec);
+        // Already stored for a named session.
+        let usages = if target.is_some() { Vec::new() } else { usages };
         (built, record, Some((spec, loaded, usages)))
     } else {
         let built = normal::build(&n, how.mode, budget)?;
@@ -565,8 +582,8 @@ async fn import(
             (id, codesmith_core::config::project_root(cwd))
         }
     };
-    // The summary's usage first: it was spent whatever happens to the
-    // import, so undoing the import leaves it counted.
+    // A new session's summary usage first: it was spent whatever happens
+    // to the import, so undoing the import leaves it counted.
     if let Some((spec, loaded, usages)) = &usages {
         for u in usages {
             codesmith_core::session::record_side_call(&db, &id, &loaded.config, spec, *u)?;
@@ -610,6 +627,11 @@ fn plan_notes(plan: &summary::Plan) -> String {
             plan.clipped
         ));
     }
+    if plan.summary_clipped {
+        out.push_str(
+            " That session's own summary is too long for one request: it is clipped, keeping its start and end.",
+        );
+    }
     out
 }
 
@@ -617,13 +639,28 @@ fn plan_notes(plan: &summary::Plan) -> String {
 /// refused: only `--yes` sends it unasked.
 fn confirm() -> Result<()> {
     use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+    confirm_with(
+        std::io::stdin().is_terminal(),
+        std::io::stderr().is_terminal(),
+        || crate::cli::read_line("Send it? [y/N] "),
+    )
+}
+
+/// [`confirm`] with the terminals and the answer given: asked only when
+/// both stdin and stderr are terminals; only "y" or "yes" (any case)
+/// sends. An empty answer or end of input sends nothing.
+fn confirm_with(
+    stdin_tty: bool,
+    stderr_tty: bool,
+    ask: impl FnOnce() -> Result<Option<String>>,
+) -> Result<()> {
+    if !stdin_tty || !stderr_tty {
         return Err(anyhow!(
             "a summary's cost is confirmed before it is sent, and there's no terminal to ask at: pass --yes to send it, or use --mode last"
         ));
     }
-    let answer = crate::cli::read_line("Send it? [y/N] ")?.unwrap_or_default();
-    if matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes") {
+    let answer = ask()?.unwrap_or_default();
+    if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
         Ok(())
     } else {
         Err(anyhow!("not sent: nothing was imported"))
@@ -718,4 +755,57 @@ fn when(ms: i64) -> String {
         .single()
         .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_else(|| ms.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(a: Option<&str>) -> Result<()> {
+        let a = a.map(str::to_string);
+        confirm_with(true, true, move || Ok(a))
+    }
+
+    #[test]
+    fn without_both_terminals_nothing_is_asked() {
+        for (stdin, stderr) in [(false, false), (true, false), (false, true)] {
+            let mut asked = false;
+            let e = confirm_with(stdin, stderr, || {
+                asked = true;
+                Ok(Some("y".into()))
+            })
+            .unwrap_err();
+            assert!(!asked, "({stdin}, {stderr}) asked");
+            assert!(e.to_string().contains("pass --yes"), "{e}");
+        }
+    }
+
+    #[test]
+    fn only_yes_sends() {
+        for yes in ["y", "Y", "yes", "YES", "Yes", " y ", "y\n"] {
+            assert!(answer(Some(yes)).is_ok(), "{yes:?}");
+        }
+        for no in [
+            "",
+            " ",
+            "n",
+            "no",
+            "N",
+            "yess",
+            "ye",
+            "yes please",
+            "1",
+            "\u{1b}[A",
+        ] {
+            let e = answer(Some(no)).unwrap_err();
+            assert!(e.to_string().contains("not sent"), "{no:?}: {e}");
+        }
+        // End of input (no answer at all) sends nothing.
+        assert!(answer(None).is_err());
+    }
+
+    #[test]
+    fn a_read_error_sends_nothing() {
+        assert!(confirm_with(true, true, || Err(anyhow!("closed"))).is_err());
+    }
 }
