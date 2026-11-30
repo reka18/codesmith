@@ -919,14 +919,14 @@ mod tests {
         };
         let d = Asking {
             id: "f8820d751e90d88eca3b848440efc98ae226f1552a6fb5c76c7ad09c96832dc6".into(),
-            name: "Ray's iPhone".into(),
+            name: "My iPhone".into(),
             platform: "ios".into(),
             paired: false,
         };
         let l = prompt_lines(&o, &d, "779 852 318 371");
         assert_eq!(
             l[0],
-            "Allow \"Ray's iPhone\" (ios, f8820d751e) to control \"fix-the-login-page\"?"
+            "Allow \"My iPhone\" (ios, f8820d751e) to control \"fix-the-login-page\"?"
         );
         assert_eq!(l[1], "Check code on the phone: 779 852 318 371");
         assert_eq!(l[2], "[y] yes   [a] all sessions on this machine   [n] no");

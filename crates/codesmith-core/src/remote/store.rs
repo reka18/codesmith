@@ -607,7 +607,7 @@ mod tests {
         let s = Store::memory().unwrap();
         s.pair(
             &format!("ab{}", "1".repeat(62)),
-            "Ray's iPhone",
+            "Team's iPhone",
             "ios",
             None,
             None,
@@ -623,8 +623,8 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(s.find("ab11").unwrap().name, "Ray's iPhone");
-        assert_eq!(s.find("AB11").unwrap().name, "Ray's iPhone");
+        assert_eq!(s.find("ab11").unwrap().name, "Team's iPhone");
+        assert_eq!(s.find("AB11").unwrap().name, "Team's iPhone");
         assert_eq!(s.find("Pixel").unwrap().platform, "android");
         assert!(s.find("a").is_err(), "too short");
         assert!(s.find("nobody").is_err());

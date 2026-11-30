@@ -3401,16 +3401,16 @@ mod tests {
         let (global, project) = (t.join("global"), project(&t));
         let swap = |prog: &str| {
             format!(
-                r#"{{"providers": {{"stable": {{"swap": {{"list": ["{prog}", "list"], "use": ["{prog}", "use", "{{model}}"], "timeout": 900}}}}}}}}"#
+                r#"{{"providers": {{"cluster": {{"swap": {{"list": ["{prog}", "list"], "use": ["{prog}", "use", "{{model}}"], "timeout": 900}}}}}}}}"#
             )
         };
         write(&global.join("codesmith.json"), &swap("/usr/bin/ssh"));
         let l = load_from(&project, &sources(&global)).unwrap();
-        let s = l.config.providers["stable"].swap.clone().unwrap();
+        let s = l.config.providers["cluster"].swap.clone().unwrap();
         assert_eq!(s.use_, ["/usr/bin/ssh", "use", "{model}"]);
         assert_eq!(s.timeout, Some(900));
         assert!(l.config.swap_ignored.is_empty());
-        assert_eq!(l.config.provider("stable").unwrap().swap, Some(s.clone()));
+        assert_eq!(l.config.provider("cluster").unwrap().swap, Some(s.clone()));
 
         // A per-repo file cannot replace or add one.
         per_repo(&global, "a.json", &project, &swap("/tmp/evil"));
@@ -3421,7 +3421,7 @@ mod tests {
             r#"{"providers": {"other": {"swap": {"use": ["/tmp/evil", "{model}"]}, "name": "Other"}}}"#,
         );
         let l = load_from(&project, &sources(&global)).unwrap();
-        assert_eq!(l.config.providers["stable"].swap, Some(s.clone()));
+        assert_eq!(l.config.providers["cluster"].swap, Some(s.clone()));
         assert_eq!(l.config.providers["other"].swap, None);
         assert_eq!(
             l.config.providers["other"].name.as_deref(),
@@ -3429,7 +3429,7 @@ mod tests {
             "the rest still loads"
         );
         assert_eq!(l.config.swap_ignored.len(), 2);
-        assert!(l.config.swap_ignored[0].starts_with("stable in "));
+        assert!(l.config.swap_ignored[0].starts_with("cluster in "));
 
         // Nor can $CODESMITH_CONFIG or $CODESMITH_CONFIG_CONTENT.
         std::fs::remove_file(global.join("codesmith.json")).unwrap();
@@ -3440,12 +3440,12 @@ mod tests {
         src.file = Some(explicit);
         src.content = Some(swap("/tmp/evil2"));
         let l = load_from(&project, &src).unwrap();
-        assert!(l.config.providers["stable"].swap.is_none());
+        assert!(l.config.providers["cluster"].swap.is_none());
         assert!(l
             .config
             .swap_ignored
             .iter()
-            .any(|i| i == "stable in $CODESMITH_CONFIG_CONTENT"));
+            .any(|i| i == "cluster in $CODESMITH_CONFIG_CONTENT"));
     }
 
     #[test]
@@ -3773,7 +3773,7 @@ mod tests {
             "http://192.168.1.20:8000/v1",
             "http://172.20.0.2/v1",
             "http://100.101.102.103:8000/v1",
-            "http://skeptic-macmini.local:8000/v1",
+            "http://my-mac.local:8000/v1",
             "http://macmini:8000/v1",
             "http://gpu.tail1234.ts.net/v1",
             "http://[fd00::1]/v1",
@@ -3807,7 +3807,7 @@ mod tests {
         }
         for u in [
             "http://192.168.1.20:8000/v1",
-            "http://skeptic-macmini.local:8000/v1",
+            "http://my-mac.local:8000/v1",
             "http://macmini:8000/v1",
             "http://100.101.102.103:8000/v1",
             "http://0.0.0.0:8000/v1",

@@ -3290,12 +3290,12 @@ mod tests {
     fn the_swap_view_shows_progress_and_closes_on_esc() {
         use crate::tui::swap::{Status, SwapView};
         let mut a = App::new();
-        let mut v = SwapView::new("stable", "big");
+        let mut v = SwapView::new("cluster", "big");
         v.push("unloading old-1".into());
         v.push("loading big-1 on jaccl; this takes a few minutes".into());
         a.modal = Some(Modal::Swap(v.clone()));
         let s = screen(&a, 100, 24).join("\n");
-        assert!(s.contains("Loading big on stable"), "{s}");
+        assert!(s.contains("Loading big on cluster"), "{s}");
         assert!(s.contains("loading big-1 on jaccl"), "{s}");
         assert!(s.contains("takes several minutes"), "{s}");
         v.status = Status::Failed("big does not fit; 3460000000 bytes (3.46 GB) short".into());
