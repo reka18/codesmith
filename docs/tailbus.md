@@ -217,7 +217,10 @@ model = "model"
 plugin tools included, past any rule in the bridge home's config. A run with
 nobody at a terminal refuses whatever a rule would ask about, so give the
 bridge home's `codesmith.json` the rules the agent needs (`{"permissions":
-[...]}`), or run with `--auto` to approve what no rule denies.
+[...]}`), or run with `--auto` to approve what no rule denies. The same goes
+for a write the [sandbox](sandbox.md#when-the-sandbox-refuses-a-write)
+refuses: without `--auto` the command isn't run again, and its output names
+the folder to add to `sandbox.write` in the bridge home's config.
 
 The bridge's `home` is CodeSmith's home for these runs: its config, keys and
 sessions are the bridge's, not yours.

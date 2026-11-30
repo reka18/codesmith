@@ -362,6 +362,38 @@ pub fn cache_dirs() -> Vec<PathBuf> {
     out
 }
 
+/// Rustup's folder, where its toolchains live: `RUSTUP_HOME`, else
+/// `~/.rustup`, canonical. It is never among the write folders (see
+/// [`cache_dirs`]); `None` without a home folder.
+pub fn rustup_home() -> Option<PathBuf> {
+    let dir = std::env::var_os("RUSTUP_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| dirs::home_dir().map(|h| h.join(".rustup")))?;
+    Some(canonical(&dir))
+}
+
+/// What to do about a write the sandbox refused when the command isn't run
+/// again with the folder added (nobody could be asked, the answer was no,
+/// a rule refuses it, or a second folder was refused after a rerun): add
+/// `folder` to `sandbox.write`. A write under `rustup` (rustup's folder,
+/// see [`rustup_home`]) names that folder instead, and says to run rustup
+/// yourself first: it is kept out of the write folders on purpose.
+pub fn write_advice(path: &Path, folder: &Path, rustup: Option<&Path>) -> String {
+    match rustup.filter(|r| path.starts_with(r)) {
+        Some(r) => format!(
+            "Commands can't change rustup's toolchains in {} on purpose, since a toolchain runs outside the sandbox later: run that rustup step yourself (for example `rustup toolchain install`), or add {} to \"sandbox\": {{\"write\": [...]}} in your config.",
+            r.display(),
+            r.display()
+        ),
+        None => format!(
+            "To let commands write to {} from the start, add it to \"sandbox\": {{\"write\": [...]}} in your config.",
+            folder.display()
+        ),
+    }
+}
+
 /// What the protected list is made from besides the rules: CodeSmith's own
 /// key and runtime files (the remote-access key and database, the shell
 /// daemon's and the bus's runtime folders, which hold their tokens) and,

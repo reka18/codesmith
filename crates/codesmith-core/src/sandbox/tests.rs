@@ -433,6 +433,100 @@ fn the_cover_is_exact_over_random_trees() {
     }
 }
 
+// ---------- what to do about a refusal ----------
+
+#[test]
+fn write_advice_names_the_folder_or_rustups() {
+    let d = tempfile::tempdir().unwrap();
+    let b = d.path().canonicalize().unwrap();
+    let rustup = b.join(".rustup");
+    let out = b.join("out");
+    let general = write_advice(&out.join("f"), &out, Some(&rustup));
+    assert_eq!(
+        general,
+        format!(
+            "To let commands write to {} from the start, add it to \"sandbox\": {{\"write\": [...]}} in your config.",
+            out.display()
+        )
+    );
+    // Under rustup's folder: that folder, and rustup run yourself.
+    for p in [
+        rustup.clone(),
+        rustup.join("tmp/x_file"),
+        rustup.join("toolchains/1.70.0-x/lib"),
+    ] {
+        let a = write_advice(&p, &rustup.join("tmp"), Some(&rustup));
+        assert!(a.contains("rustup's toolchains"), "{a}");
+        assert!(a.contains("run that rustup step yourself"), "{a}");
+        assert!(
+            a.contains(&format!("add {} to \"sandbox\"", rustup.display())),
+            "{a}"
+        );
+        assert!(
+            !a.contains("/tmp to"),
+            "names rustup's folder, not tmp: {a}"
+        );
+    }
+    // A name that only starts like it isn't rustup's folder.
+    for p in [b.join(".rustup-other/f"), b.join(".rustupx")] {
+        let a = write_advice(&p, &b, Some(&rustup));
+        assert!(!a.contains("rustup"), "{a}");
+    }
+    // Without a rustup folder, the general advice.
+    assert_eq!(
+        write_advice(&rustup.join("tmp/f"), &rustup.join("tmp"), None),
+        {
+            format!(
+            "To let commands write to {} from the start, add it to \"sandbox\": {{\"write\": [...]}} in your config.",
+            rustup.join("tmp").display()
+        )
+        }
+    );
+}
+
+/// Over random paths: the advice names rustup's folder exactly when the
+/// path is in it (by component, never by text), and otherwise the folder
+/// offered; it always names `sandbox.write`, and is one line.
+#[test]
+fn write_advice_over_random_paths() {
+    let mut g = Gen(0x5eed_ad71);
+    let rustup = PathBuf::from("/h/.rustup");
+    const PARTS: &[&str] = &[
+        "h",
+        ".rustup",
+        ".rustup2",
+        "rustup",
+        "tmp",
+        "toolchains",
+        "x y",
+        "é",
+        "..r",
+        "a",
+    ];
+    for _ in 0..2000 {
+        let mut p = PathBuf::from("/");
+        for _ in 0..(1 + g.next() % 5) {
+            p.push(g.pick(PARTS));
+        }
+        let folder = p.parent().unwrap_or(Path::new("/")).to_path_buf();
+        let a = write_advice(&p, &folder, Some(&rustup));
+        assert!(a.contains("\"sandbox\": {\"write\": [...]}"), "{a}");
+        assert!(!a.contains('\n'), "{a}");
+        if p.starts_with(&rustup) {
+            assert!(
+                a.contains(&format!("add {} to", rustup.display())),
+                "{p:?}: {a}"
+            );
+        } else {
+            assert!(!a.contains("rustup's toolchains"), "{p:?}: {a}");
+            assert!(
+                a.contains(&format!("write to {} from", folder.display())),
+                "{a}"
+            );
+        }
+    }
+}
+
 // ---------- reading a refusal ----------
 
 #[test]
@@ -995,6 +1089,18 @@ async fn a_refused_write_offers_that_folder_and_reruns_with_only_it() {
     assert_eq!(std::fs::read_to_string(one.join("f")).unwrap(), "a\n");
     assert!(!two.join("g").exists(), "{o}");
     assert!(o.contains("ran again"), "{o}");
+    // The second folder isn't offered; the output says what would let it.
+    assert!(
+        o.contains("CodeSmith offers one folder per command."),
+        "{o}"
+    );
+    assert!(
+        o.contains(&format!(
+            "To let commands write to {} from the start",
+            two.display()
+        )),
+        "{o}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1007,8 +1113,98 @@ async fn with_nobody_to_ask_a_refused_write_is_reported() {
     };
     assert!(o.contains("The sandbox refused a write to"), "{o}");
     assert!(o.contains(&out.join("f").display().to_string()), "{o}");
+    // It says what would let the write: the folder, in `sandbox.write`.
+    assert!(
+        o.contains(&format!(
+            "To let commands write to {} from the start, add it to \"sandbox\": {{\"write\": [...]}}",
+            out.display()
+        )),
+        "{o}"
+    );
     assert!(!out.join("f").exists());
     assert_eq!(rec.actions(), vec!["external_directory".to_string()]);
+}
+
+/// A rule that refuses the folder: the rerun isn't asked about, and the
+/// output still says what would let the write.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_refusing_the_folder_still_says_what_would_let_the_write() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().canonicalize().unwrap();
+    // Anyone asked would allow it: only the rule refuses.
+    let env = Env {
+        dir: tempfile::tempdir().unwrap(),
+        gate: crate::permission::Gate::new(
+            vec![
+                Rule::new("*", "*", Effect::Allow),
+                Rule::new(
+                    "external_directory",
+                    &format!("{}/*", out.display()),
+                    Effect::Deny,
+                ),
+            ],
+            Arc::new(crate::permission::Fixed(Reply::Once)),
+        ),
+    };
+    let ctx = env.ctx();
+    // In a script, where the command's checks can't see the path.
+    std::fs::write(
+        env.root().join("w.sh"),
+        format!("echo a > '{}/f'\n", out.display()),
+    )
+    .unwrap();
+    let Some(o) = sandboxed(&ctx, "sh w.sh").await else {
+        return;
+    };
+    assert!(o.contains("Permission denied: a rule blocks"), "{o}");
+    assert!(
+        o.contains(&format!(
+            "To let commands write to {} from the start",
+            out.display()
+        )),
+        "{o}"
+    );
+    assert!(!out.join("f").exists());
+}
+
+/// Many commands refused at once with nobody to ask: each returns, with
+/// its own folder's advice, and nothing is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_refused_writes_at_once_each_say_what_to_add() {
+    if !supported() {
+        return;
+    }
+    let (env, rec) = allow_all();
+    let env = Arc::new(env);
+    let dirs: Vec<tempfile::TempDir> = (0..16).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut tasks = Vec::new();
+    for (i, d) in dirs.iter().enumerate() {
+        let dir = d.path().canonicalize().unwrap();
+        std::fs::write(env.root().join(format!("p{i}")), dir.display().to_string()).unwrap();
+        let env = env.clone();
+        tasks.push(tokio::spawn(async move {
+            let ctx = env.ctx();
+            let o = tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                sh(&ctx, &format!(r#"echo pwn > "$(cat p{i})/f""#)),
+            )
+            .await
+            .expect("a refused command returns")
+            .unwrap_or_else(|e| e);
+            assert!(
+                o.contains(&format!(
+                    "To let commands write to {} from the start",
+                    dir.display()
+                )),
+                "{o}"
+            );
+            assert!(!dir.join("f").exists());
+        }));
+    }
+    for t in tasks {
+        t.await.unwrap();
+    }
+    assert_eq!(rec.actions().len(), 16);
 }
 
 #[tokio::test(flavor = "multi_thread")]

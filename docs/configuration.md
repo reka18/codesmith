@@ -2128,8 +2128,8 @@ Shift-drag while CodeSmith has the mouse (see
 
 ### Session tabs: `tui.tabs`
 
-The [session tabs](interactive-ui.md#session-tabs), as OpenCode's `tabs`
-settings:
+The [session tabs](interactive-ui.md#session-tabs). The keys are those of
+OpenCode's `tabs` settings, so its config is read as is:
 
 ```jsonc
 { "tui": { "tabs": { "mode": "on", "scope": "global", "layout": "vertical", "indicators": "numbers" } } }
@@ -2169,7 +2169,7 @@ session's.
 OpenCode's first TUI format (its `tui.json`) works here too and is read as
 the current one: `"theme": "name"`, `leader_timeout`, and keybind names
 like `session_list`. A name set both ways takes the command id's value.
-Settings OpenCode has for features CodeSmith lacks (`scroll`,
+Its settings for features CodeSmith doesn't have (`scroll`,
 `attention.sound_pack`, `mini`, …) are ignored. A value that does not fit,
 an unknown command or key, and two configured bindings that clash are
 reported when the UI opens; the default is used instead.

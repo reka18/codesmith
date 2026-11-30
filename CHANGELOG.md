@@ -7,6 +7,15 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **A refused write says what would allow it.** When the sandbox refuses a
+  write and the command isn't run again (nobody to ask, as in
+  `codesmith run` without a terminal, a bridge or an automation; the answer
+  was no; a rule refuses the folder; or a second folder in one command),
+  the output the model sees names the folder to add to `sandbox.write`. A
+  write under rustup's folder says to run that `rustup` step yourself
+  instead, since toolchains stay unwritable on purpose. See
+  [docs/sandbox.md](docs/sandbox.md#when-the-sandbox-refuses-a-write).
+  ([D15](DECISIONLOG.md#d15))
 - **Remote access: no watch-only grant.** A paired phone controls the
   sessions it's granted. The pairing prompt is `[y] yes  [a] all sessions
   on this machine  [n] no`, and `w` refuses. `codesmith remote pair

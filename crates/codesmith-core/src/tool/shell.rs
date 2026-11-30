@@ -2149,10 +2149,15 @@ pub async fn run(ctx: &Ctx<'_>, input: &Value) -> Outcome {
                     }
                 }
             }
-            Some(crate::sandbox::Refusal::Write { path, .. }) => {
+            Some(crate::sandbox::Refusal::Write { path, folder }) => {
                 return Ok(with(format!(
-                    "\n\nThe sandbox refused a write to {}, outside the folders commands may write.",
-                    path.display()
+                    "\n\nThe sandbox refused a write to {}, outside the folders commands may write. CodeSmith offers one folder per command. {}",
+                    path.display(),
+                    crate::sandbox::write_advice(
+                        &path,
+                        &folder,
+                        crate::sandbox::rustup_home().as_deref()
+                    )
                 )))
             }
             None => return Ok(with(sudo_hint(&raw, true))),
@@ -2351,7 +2356,15 @@ fn offer_write(ctx: &Ctx<'_>, command: &str, path: &Path, folder: &Path) -> Resu
             .cloned()
             .collect(),
     );
-    tokio::task::block_in_place(|| gate.assert(&req)).map_err(|e| e.to_string())
+    // Not allowed (nobody could be asked, as in a headless run or an
+    // automation; the answer was no; or a rule refuses it): say what
+    // would let it, so the error isn't the end of the road.
+    tokio::task::block_in_place(|| gate.assert(&req)).map_err(|e| {
+        format!(
+            "{e} {}",
+            crate::sandbox::write_advice(path, folder, crate::sandbox::rustup_home().as_deref())
+        )
+    })
 }
 
 /// The note for a failed command whose output shows `sudo` refusing to

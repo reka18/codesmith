@@ -62,6 +62,32 @@ fn write_outside(e: &Env) -> std::path::PathBuf {
     out
 }
 
+/// What a refused write's output says to add, for `folder`.
+fn advice(folder: &std::path::Path) -> String {
+    format!(
+        "To let commands write to {} from the start, add it to \"sandbox\": {{\"write\": [...]}} in your config.",
+        folder.display()
+    )
+}
+
+/// The model runs `command` with `shell`, then says "Done.".
+fn running(command: &str) -> Script {
+    let go = M::tools().and(M::prompt("write it"));
+    Script::new()
+        .titled("Write")
+        .then(
+            "write",
+            go.clone().and(M::step(0)),
+            Reply::call("shell", json!({"command": command, "description": "write"})),
+        )
+        .then("done", go.and(M::step(1)), Reply::text("Done."))
+}
+
+/// What the shell call returned to the model.
+fn shell_result(m: &Model) -> String {
+    model::results(&m.by("done")[0])[0].clone()
+}
+
 fn script() -> Script {
     let go = M::tools().and(M::prompt("write it"));
     Script::new()
@@ -96,6 +122,8 @@ async fn a_headless_run_reports_a_write_the_sandbox_refused() {
     let text = result["output"].as_str().unwrap();
     if supported() {
         assert!(text.contains("The sandbox refused a write to"), "{text}");
+        // Nobody could allow it, so it says what would.
+        assert!(text.contains(&advice(&out_dir)), "{text}");
         assert!(model::results(&m.by("done")[0])[0].contains("sandbox"));
     } else {
         assert_eq!(result["is_error"], true);
@@ -132,4 +160,127 @@ async fn turned_off_the_run_says_so_once() {
         })
         .collect();
     assert_eq!(notices.len(), 1, "{}", out.both());
+}
+
+fn allow_all() -> Value {
+    json!({"permissions": [{"action": "*", "resource": "*", "effect": "allow"}]})
+}
+
+/// As a tailbus bridge runs it (`--output final`, no terminal): stdout is
+/// only the answer, the run ends, and the model was told what to add.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bridge_run_ends_and_the_model_is_told_what_to_add() {
+    if !supported() {
+        return;
+    }
+    let e = Env::new();
+    let out_dir = write_outside(&e);
+    let m = Model::start(running(r#"echo pwn > "$(cat p)/f""#)).await;
+    e.config(&m.url, allow_all());
+    let out = e.run(&["run", "--output", "final", "write it"]).await;
+    out.ok();
+    assert_eq!(out.stdout.trim(), "Done.", "{}", out.both());
+    assert!(!out_dir.join("f").exists());
+    let r = shell_result(&m);
+    assert!(r.contains("The sandbox refused a write to"), "{r}");
+    assert!(r.contains(&advice(&out_dir)), "{r}");
+}
+
+/// A build step writing rustup's folder (a toolchain to install): the
+/// advice names rustup's folder and says to run rustup yourself, not the
+/// temp folder inside it that was offered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_to_rustups_folder_says_to_run_rustup_yourself() {
+    if !supported() {
+        return;
+    }
+    let e = Env::new();
+    let rustup = e.home.join(".rustup");
+    std::fs::create_dir_all(rustup.join("tmp")).unwrap();
+    // In a script, as rustup's own writes are: the checks can't see them.
+    e.write("w.sh", "echo x > \"$HOME/.rustup/tmp/f\"\n");
+    let m = Model::start(running("sh w.sh")).await;
+    e.config(&m.url, allow_all());
+    e.run(&["run", "write it"]).await.ok();
+    assert!(!rustup.join("tmp/f").exists());
+    let r = shell_result(&m);
+    assert!(r.contains("rustup's toolchains"), "{r}");
+    assert!(r.contains("run that rustup step yourself"), "{r}");
+    assert!(
+        r.contains(&format!("add {} to \"sandbox\"", rustup.display())),
+        "{r}"
+    );
+}
+
+/// `--auto` approves the folder for that run: the command runs again
+/// with it, and the folder isn't saved.
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_allows_a_refused_folder_for_that_run_only() {
+    if !supported() {
+        return;
+    }
+    let e = Env::new();
+    let out_dir = write_outside(&e);
+    let m = Model::start(running(r#"echo pwn > "$(cat p)/f""#)).await;
+    e.config(&m.url, allow_all());
+    e.run(&["run", "--auto", "write it"]).await.ok();
+    assert_eq!(std::fs::read_to_string(out_dir.join("f")).unwrap(), "pwn\n");
+    let r = shell_result(&m);
+    assert!(r.contains("so the command ran again"), "{r}");
+    let saved = e.run(&["permissions", "list", "--all"]).await;
+    saved.ok();
+    assert!(
+        !saved.stdout.contains(&out_dir.display().to_string()),
+        "{}",
+        saved.both()
+    );
+}
+
+/// An automation that may run shell commands: a write the sandbox refuses
+/// can't be approved there (nobody is asked and the unattended denies
+/// refuse it), the run still ends, and the model is told what to add.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_automation_reports_a_refused_write_and_ends() {
+    if !supported() {
+        return;
+    }
+    let e = Env::new();
+    let out_dir = e.root.join("outside");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    e.write("w.sh", &format!("echo x > '{}/f'\n", out_dir.display()));
+    let m = Model::start(running("sh w.sh")).await;
+    e.config(
+        &m.url,
+        json!({"automation": {"permissions": [
+            {"action": "shell", "resource": "*", "effect": "allow"},
+            {"action": "external_directory", "resource": "*", "effect": "allow"}
+        ]}}),
+    );
+    let out = e
+        .run(&[
+            "automation",
+            "add",
+            "--name",
+            "w",
+            "--every",
+            "10 minutes",
+            "--prompt",
+            "write it",
+        ])
+        .await;
+    out.ok();
+    let id = out.stdout.split_whitespace().nth(1).unwrap().to_string();
+    let c = rusqlite::Connection::open(&e.db).unwrap();
+    c.execute(
+        "UPDATE automation SET next_due = ?2 WHERE id = ?1",
+        rusqlite::params![id, codesmith::core::store::now() - 1_000],
+    )
+    .unwrap();
+    let out = e.run(&["automation", "run-due"]).await;
+    out.ok();
+    assert_eq!(out.stdout.trim(), "1 fired", "{}", out.both());
+    assert!(!out_dir.join("f").exists());
+    let r = shell_result(&m);
+    assert!(r.contains("The sandbox refused a write to"), "{r}");
+    assert!(r.contains(&advice(&out_dir)), "{r}");
 }

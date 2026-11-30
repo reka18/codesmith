@@ -95,7 +95,7 @@ terminal (`OSC 52`, NUL characters dropped), and it stays selected; typing
 or a paste replaces it, **backspace** or **delete** deletes it, **esc**
 drops it, and any other key drops it before doing what it does.
 
-The prompt history is kept across restarts, as OpenCode keeps it: the
+The prompt history is kept across restarts: the
 newest 50 prompts, shared by every tab and folder, in
 `~/.local/share/codesmith/prompt-history.jsonl` (one JSON entry a line, in
 OpenCode's shape). A recalled prompt brings back the images and files it
@@ -173,7 +173,7 @@ printing escape codes when the mouse moves: run `reset`.
 
 | Key | Action |
 |---|---|
-| **tab** / **shift+tab** | Next or previous primary agent (`build`, `plan`, your own). CodeSmith's: OpenCode has shift+tab for the next one. |
+| **tab** / **shift+tab** | Next or previous primary agent (`build`, `plan`, your own). |
 | **esc** | Interrupt the running turn; when idle, clear the prompt. |
 | **ctrl+c** | Interrupt a running turn; on an empty prompt, quit; otherwise clear the prompt. |
 | **ctrl+d** on an empty prompt, **ctrl+x q** | Quit. |
@@ -462,9 +462,9 @@ row says so.
 
 The layout chosen in the viewer (tree, single file, split or unified, full
 screen) is remembered across runs until `tui.diffs` changes; see
-[`tui.diffs`](configuration.md#the-terminal-ui-tui). OpenCode's mouse
-actions (clicking folders and the source label, the right-click file menu,
-image previews) have no counterpart.
+[`tui.diffs`](configuration.md#the-terminal-ui-tui). The wheel scrolls the
+viewer; clicking in it (folders, the source label, a file menu) and image
+previews are not built.
 
 ## Themes
 
@@ -823,11 +823,11 @@ strip.
 
 ## Projects, worktrees and other folders
 
-As OpenCode's open menu does, `/open` (**ctrl+x o**, `open.menu`) lists
+`/open` (**ctrl+x o**, `open.menu`) lists
 the recent sessions from every folder, then the projects they belong to:
 a project is a Git repository's main checkout, and the UI's own folder is
 always one (marked `●`). Each session shows its project (with the
-worktree or subfolder it is in, `OpenCode · dashboard`) and how long ago
+worktree or subfolder it is in, `myapp · dashboard`) and how long ago
 it was used. Sessions waiting for you come first, marked `?` (a question)
 or `!` (a permission request); `⋯` marks one with a turn running and `▪`
 one open in a tab. Up to eight recent sessions show with nothing typed;

@@ -151,8 +151,13 @@ This is asked even where a rule allows the folder, so a rule allowing
 everything can't turn a refused write into a silent second run. A deny rule
 still refuses. CodeSmith offers one folder per command, and never `/`, your
 home folder or above it: add a narrower folder to `sandbox.write` instead.
-A headless run with nobody to ask reports the error. A background command
-isn't run again: its notification shows the error.
+A run with nobody to ask (`codesmith run` without a terminal, as a bridge
+runs it, or an automation) doesn't run the command again: the command's
+output, which the model sees, says what the sandbox refused and which folder
+to add to `sandbox.write` so commands may write there from the start. A
+write under rustup's folder says to run that `rustup` step yourself instead.
+`codesmith run --auto` allows the folder for that run, without saving it. A
+background command isn't run again: its notification shows the error.
 
 A command that reads a protected path fails the same way, and the output
 says the sandbox protects that path.
