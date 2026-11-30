@@ -955,7 +955,9 @@ pub fn base_rules() -> Vec<Rule> {
 /// `~/.gnupg`, `~/.minisign`, `~/.netrc`, GitHub CLI, Docker and
 /// Kubernetes credentials, `~/.npmrc` and `~/.pypirc`, Claude Code's
 /// login file (`~/.claude/.credentials.json`, or under
-/// `$CLAUDE_CONFIG_DIR`); CodeSmith's own saved keys (`auth.json`,
+/// `$CLAUDE_CONFIG_DIR`), Codex's, OpenCode's and Pi's (`auth.json`, also
+/// where `$CODEX_HOME`, `$XDG_DATA_HOME`, `%LOCALAPPDATA%` or
+/// `$PI_CODING_AGENT_DIR` puts it); CodeSmith's own saved keys (`auth.json`,
 /// `mcp-auth.json`, where a Claude Code token is kept) and global config
 /// file; remote access's machine key, `remote.db`, its waiting photos and the gateway's
 /// folder (edits to them ask too); shell commands that read secrets out
@@ -1009,6 +1011,31 @@ pub fn secret_guards() -> Vec<Rule> {
             }
         }
     }
+    // Codex's, OpenCode's and Pi's logins in a folder a variable names.
+    for (var, file) in OTHER_TOOL_LOGIN_VARS {
+        let dirs: Vec<std::path::PathBuf> = std::env::var_os(var)
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .into_iter()
+            .collect();
+        for d in resolved(dirs) {
+            let r = Rule::new(
+                "read",
+                &format!(
+                    "{}/{file}*",
+                    d.display()
+                        .to_string()
+                        .replace('\\', "/")
+                        .trim_end_matches('/')
+                ),
+                Effect::Ask,
+            )
+            .into_guard();
+            if !rules.contains(&r) {
+                rules.push(r);
+            }
+        }
+    }
     // Claude Code's login file in another config folder.
     let claude: Vec<std::path::PathBuf> = std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|v| !v.is_empty())
@@ -1031,6 +1058,24 @@ pub fn secret_guards() -> Vec<Rule> {
     }
     rules
 }
+
+/// Other coding tools' login files under the home folder (see
+/// [`secret_guards_for`]); [`secret_guards`] adds them under each tool's
+/// own folder variable too.
+pub const OTHER_TOOL_LOGINS: &[&str] = &[
+    ".codex/auth.json",
+    ".local/share/opencode/auth.json",
+    ".pi/agent/auth.json",
+];
+
+/// Where the other tools' login files are when a variable moves them:
+/// (variable, file under its folder).
+pub const OTHER_TOOL_LOGIN_VARS: &[(&str, &str)] = &[
+    ("CODEX_HOME", "auth.json"),
+    ("XDG_DATA_HOME", "opencode/auth.json"),
+    ("LOCALAPPDATA", "opencode/auth.json"),
+    ("PI_CODING_AGENT_DIR", "auth.json"),
+];
 
 /// `security` subcommands that print secrets or whole keychains.
 pub const KEYCHAIN_READS: &[&str] = &[
@@ -1075,6 +1120,13 @@ pub fn secret_guards_for(
             ".claude/.credentials.json",
         ] {
             rules.push(ask(&format!("{h}/{file}")));
+        }
+        // Other coding tools' saved logins, whose session folders context
+        // import reads (decision 11 of the context import design): Codex,
+        // OpenCode (its XDG data folder) and Pi. `*` after the name: their
+        // backups too.
+        for file in OTHER_TOOL_LOGINS {
+            rules.push(ask(&format!("{h}/{file}*")));
         }
     }
     // The macOS keychain holds Claude Code's login and much else; `security`

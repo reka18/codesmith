@@ -4746,6 +4746,25 @@ impl Session {
         self.count_side_call_for(self.model_spec.clone(), usage)
     }
 
+    /// Count a call `model` made for this session outside its steps, such
+    /// as an import's summary from the UI (see [`crate::context::summary`]):
+    /// priced, added to the session's usage and stored at once, as a step
+    /// and in the session's total, so it stays counted whatever happens
+    /// next (an interrupt that reloads the session, a failed summary, a
+    /// quit with no turn after it).
+    pub fn count_import_call(&mut self, model: &str, usage: Usage) -> Result<()> {
+        self.count_side_call_for(model.to_string(), usage)?;
+        if let (Some(st), true) = (&self.store, self.stored) {
+            st.set_usage(&self.id, &self.usage)?;
+            st.set_meta(
+                &self.id,
+                UNBILLED_META,
+                Some(&serde_json::to_string(&self.unbilled)?),
+            )?;
+        }
+        Ok(())
+    }
+
     /// [`Session::count_side_call`] for a call another model made.
     fn count_side_call_for(&mut self, model: String, usage: Usage) -> Result<()> {
         if usage == Usage::default() {

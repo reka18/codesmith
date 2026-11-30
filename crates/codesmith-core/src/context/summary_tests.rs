@@ -23,6 +23,7 @@ fn sref() -> SessionRef {
         updated: 2,
         bytes: 3,
         parent: None,
+        unopened: false,
     }
 }
 

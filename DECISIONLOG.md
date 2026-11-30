@@ -596,6 +596,9 @@ Requirements S17–S26.
 [D63](#d63) makes one exception: a phone that asks for low detail rebuilds
 the low transcript, not the full one.
 
+[D71](#d71) corrects the cursor rule for prompts sent again when a stream
+opens: they apply without moving the cursor.
+
 - **Why:** a phone that loses its connection mid-turn must not lose the turn.
 
 <a id="d41"></a>
@@ -882,6 +885,41 @@ Requirements L19–L23.
   it, even opt-in. A fixed dictionary of the protocol's own shapes can
   win back what small events lose, without anything from a session in it.
 
+<a id="d71"></a>
+### D71. A re-sent prompt applies without moving the cursor (2026-11-30)
+
+When a stream opens, the machine sends every open permission request and
+question again (S6), as first sent but without an SSE id. The shared
+cursor rule placed an event without an id by its envelope's epoch and
+seq; a re-sent prompt's seq is at or below the client's cursor, so a
+client skipped it. A phone that resumed from a partial snapshot, which has
+no prompt cards, never showed the request the turn was waiting on.
+
+The machine is right and the rule was wrong. As the app team implemented
+it, and as [`remote_events.json`](crates/codesmith-core/src/remote/testdata/README.md)
+pins it from their commit `3fbf13c`:
+
+- **A `question` or `permission` without a usable id** (none, or one that
+  isn't `<epoch>:<seq>`) applies without moving the cursor. If its
+  envelope names another epoch than the cursor's, the client reloads, as
+  for `reset` `epoch`.
+- **Any other event without a usable id** is placed by its envelope's
+  epoch and seq, as before. `reset` is still handled first.
+- **Applying a prompt is idempotent by its id:** one already shown isn't
+  shown twice, and one already answered stays answered.
+- **"Without an id" means none of its own.** An EventSource-style parser
+  carries the last id over to an event without an `id:` line; a client
+  doesn't take that as the prompt's position.
+
+Narrower than first discussed: only prompts leave the envelope fallback,
+because only prompts are sent again. The machine's side doesn't change.
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#events)
+(Prompts). Requirement S6. Agreed with the app team (their #97, #99).
+
+- **Why:** a permission request a phone can't see holds the turn until
+  someone answers it at the terminal, or it times out.
+
 ## Planned
 
 <a id="d40"></a>
@@ -929,6 +967,38 @@ session is made only once the summary is in, and its usage is stored
 then; a summary that fails makes no session and records nothing: its
 tokens are only printed. (Open question for the maintainer: whether a
 failed summary should still make a session to record its spend.)
+
+Step 3 (2026-11-30) adds the Claude Code store and `/context-import` in
+the UI:
+- the store's read is asked through the session's own permission gate
+  before anything in it is opened, once per import: picking a session
+  from the list doesn't ask again, and a `read` rule on a transcript is
+  checked when it's opened. "Always" saves it for the project. Headless,
+  only a configured rule allows it, and the refusal names the rule;
+- listing opens only transcripts the rules (and saved approvals) let it
+  read without asking: one a `read` rule asks about is listed unopened
+  (its id and time from the folder, placed by Claude Code's folder name),
+  and reading it, by id, as `latest` or from the picker, asks; one a rule
+  denies isn't listed;
+- a config that doesn't load stops `codesmith context`, never falling back
+  to the built-in rules (which would drop your `read` denies);
+- titles and folders are another tool's text: redacted (the credentials
+  CodeSmith holds too) and stripped of control and format characters
+  where they're listed, so every picker, list and JSON output shows them
+  so; a title is clipped to 200 characters, and a line over 16 MiB gives
+  no title or folder;
+- a reader keeps only lines that can be in the chain, at most 500,000 per
+  session; a session with more is refused, saying so;
+- `codesmith context stores` doesn't count a store it would have to ask
+  for;
+- a session is listed when its first and last 64 KiB hold a
+  conversation, or when they're cut through one huge line (reading it
+  tells), so a session whose ends are a giant paste isn't hidden;
+- the UI's mode picker offers summary (selected), last N, and full when
+  it fits. Summary shows its estimated cost and asks before any request,
+  every time, and each request's usage is stored in the current session
+  (its step and the session's total) as it ends, so Esc, a failed
+  summary or quitting keeps it counted.
 
 Design: [`docs/design/context-import.md`](docs/design/context-import.md).
 

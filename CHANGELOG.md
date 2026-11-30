@@ -17,9 +17,29 @@ All notable changes to CodeSmith are listed here. Versions follow
   brings in don't count, nor do commits another session makes in its own
   worktree of the repository, nor GitHub's own merges in what's expected.
   Nothing is verified, nothing in the repository runs and no remote is
-  reached; at most 200 new commits are read. It never fails the run. `"signature_warning": false`
-  turns it off. See [commits signed unlike
+  reached; at most 200 new commits are read. It never fails the run.
+  `"signature_warning": false` turns it off. See [commits signed unlike
   yours](docs/cli.md#commits-signed-unlike-yours). ([D72](DECISIONLOG.md#d72))
+- **Import a Claude Code session.** `/context-import` brings another
+  session's conversation into the current one: pick Claude Code or
+  CodeSmith, then a session (this folder's first; type to search titles
+  and folders), see a preview, and choose a summary (its estimated cost
+  confirmed first), the last N turns or, when it fits, the full
+  conversation. `/context-import claude-code:latest [--mode
+  summary|last|full] [--turns N]` does it in one go, and `codesmith
+  context list|show|import` read `claude-code:` sessions too. Reading
+  `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR`) asks first, as any read
+  outside the project does; headless, it needs a configured rule and says
+  which. The transcripts are read defensively and never written: unknown,
+  malformed and cut-off lines are skipped and counted, oversized files
+  and lines refused, links out of the folder never followed; a transcript
+  a `read` rule asks about is listed unopened, and reading it asks. Thinking,
+  Claude Code's own injected text and its settings are left out, and
+  everything imported is redacted and wrapped as data; titles and folders
+  are shown redacted and printable everywhere. Codex's,
+  OpenCode's and Pi's `auth.json` are now secret-guarded reads. See
+  [importing context](docs/sessions.md#importing-context).
+  ([D40](DECISIONLOG.md#d40))
 - **`codesmith context import` summarises by default.** `--mode summary`,
   now the default, has the model write a summary of the conversation
   (compaction's template) with the session's model, or `--model` for one

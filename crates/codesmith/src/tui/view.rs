@@ -2361,6 +2361,11 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
     }
 }
 
+/// A picker's footer, wrapped to the widest picker.
+fn footer_lines(note: &str) -> Vec<String> {
+    wrap(note, MODAL_WIDTH as usize - 4)
+}
+
 fn picker_lines(pk: &Picker, rows: usize, k: &super::keymap::Keymap) -> Vec<Line<'static>> {
     let p = theme::current();
     let mut lines = if !pk.filterable {
@@ -2419,7 +2424,9 @@ fn picker_lines(pk: &Picker, rows: usize, k: &super::keymap::Keymap) -> Vec<Line
     }
     lines.push(Line::default());
     if let Some(note) = &pk.footer {
-        lines.push(Line::from(Span::styled(note.clone(), fg(p.dialog_muted))));
+        for l in footer_lines(note) {
+            lines.push(Line::from(Span::styled(l, fg(p.dialog_muted))));
+        }
     }
     let (prev, next) = (k.hint("dialog.select.prev"), k.hint("dialog.select.next"));
     let choose = match (prev.is_empty(), next.is_empty()) {
@@ -2565,7 +2572,13 @@ fn draw_modal(f: &mut Frame, area: Rect, m: &Modal, app: &App) {
             (format!("Shell output · {}", v.status), lines, p.primary)
         }
         Modal::Picker(pk) => {
-            let rows = room.saturating_sub(5).clamp(1, 20);
+            // A footer of several lines (the `/context-import` preview)
+            // takes rows from the list.
+            let extra = pk
+                .footer
+                .as_deref()
+                .map_or(0, |f| footer_lines(f).len().saturating_sub(1));
+            let rows = room.saturating_sub(5 + extra).clamp(1, 20);
             (
                 pk.title.clone(),
                 picker_lines(pk, rows, &app.keymap),
