@@ -7,6 +7,20 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **`codesmith context import` summarises by default.** `--mode summary`,
+  now the default, has the model write a summary of the conversation
+  (compaction's template) with the session's model, or `--model` for one
+  import. The estimated cost (requests, tokens, and the price from the
+  model's rates, labelled as an estimate) is printed and confirmed with
+  `Send it? [y/N]` before anything is sent; without a terminal the import
+  is refused unless `--yes` is given. The request offers no tools and
+  holds the redacted, escaped conversation as data inside the
+  `<imported-context>` block; the summary goes into the same block. Long
+  conversations are summarised in several requests, cut at turn starts.
+  Each request's tokens are stored as a step, so the session's usage and
+  `codesmith stats` count them. `--turns N` alone still means the last N
+  turns; `--dry-run` prints the request and sends nothing. See
+  [summary mode](docs/sessions.md#summary-mode). ([D40](DECISIONLOG.md#d40))
 - **Remote access: no watch-only grant.** A paired phone controls the
   sessions it's granted. The pairing prompt is `[y] yes  [a] all sessions
   on this machine  [n] no`, and `w` refuses. `codesmith remote pair
@@ -102,8 +116,8 @@ All notable changes to CodeSmith are listed here. Versions follow
   named, reasoning is left out. The import reaches the model as one
   user-role message inside an escaped `<imported-context>` block that says
   it is data, not instructions; the UI shows it as an **Imported from …**
-  block, never as your message, and `session undo` removes it. Summary
-  mode and other tools' sessions come later. See
+  block, never as your message, and `session undo` removes it. Other
+  tools' sessions come later. See
   [docs/sessions.md](docs/sessions.md#importing-context). ([D40](DECISIONLOG.md#d40))
 - **Exports redact secret-shaped text.** `/export` (Markdown and raw JSON)
   and `codesmith session export` now also replace private key blocks,

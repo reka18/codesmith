@@ -249,6 +249,44 @@ fn stored_unbilled(st: &Store, id: &str, usage: &Usage) -> Usage {
         .unwrap_or_else(|| crate::stats::Spend::of_total(usage).unbilled)
 }
 
+/// Count a model call made for stored session `id` while no [`Session`]
+/// has it open, such as an import's summary from `codesmith context
+/// import`: priced at its context tier as a step is, added to the session's
+/// usage (and its unbilled part), and kept as a [`Record::Step`] so
+/// `codesmith stats` counts it for `model`. A live session counts its own
+/// side calls as it makes them.
+pub fn record_side_call(
+    st: &Store,
+    id: &str,
+    config: &crate::config::Config,
+    model: &str,
+    mut usage: Usage,
+) -> Result<()> {
+    if usage == Usage::default() {
+        return Ok(());
+    }
+    let info = st.get(id)?.ok_or_else(|| anyhow!("no session {id}"))?;
+    if usage.cost.is_none() {
+        usage.cost = config.tier_price(model, &usage);
+    }
+    let mut total = info.usage;
+    let mut unbilled = stored_unbilled(st, id, &total);
+    add(&mut total, &usage);
+    if usage.cost.is_none() {
+        add(&mut unbilled, &usage);
+    }
+    st.append(
+        id,
+        &Record::Step {
+            model: model.to_string(),
+            usage,
+        },
+    )?;
+    st.set_usage(id, &total)?;
+    st.set_meta(id, UNBILLED_META, Some(&serde_json::to_string(&unbilled)?))?;
+    Ok(())
+}
+
 /// A stored session being continued: its row and its history with sequence numbers.
 type Resumed = (Info, Vec<(Option<i64>, Message)>);
 
@@ -5437,7 +5475,7 @@ async fn complete_streaming(
 }
 
 /// Send `req`, retrying under `policy`, and collect its text.
-async fn stream_text(
+pub(crate) async fn stream_text(
     client: &reqwest::Client,
     model: &ModelRef,
     req: &Request,

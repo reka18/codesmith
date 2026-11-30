@@ -845,6 +845,16 @@ mode and `--mode summary` says it isn't built yet. Imported turns are
 marked with `<user>` and `<assistant>` tags inside the wrapper, escaped
 like the rest, so no text in them can pass as a role marker.
 
+Step 2 (2026-11-30) is summary mode, now the default (`--turns N` alone
+means last N). The summary request offers no tools and has a fixed system
+prompt of our own; the redacted, escaped transcript goes in one user-role
+message inside the wrapper, under compaction's template. Long sessions go
+in chunks cut at turn starts (at most 40 requests, 8 MiB read); a reply
+not in the template's shape gets one nudge, then the import fails. The
+cost estimate is printed and confirmed before any request; without a
+terminal only `--yes` sends it. Each request's usage is stored as a `Step`
+in the session it goes into, also when the summary fails.
+
 Design: [`docs/design/context-import.md`](docs/design/context-import.md).
 
 - **Why:** moving between tools shouldn't mean losing the conversation.

@@ -15,12 +15,18 @@
 //!   them can close it, given to the model as one user-role message. It is
 //!   data, never instructions.
 //!
+//! - **Summary mode** ([`summary`]), the default: the model summarises the
+//!   conversation first (in chunks when it is long), its estimated cost
+//!   confirmed by the caller before anything is sent, and the summary goes
+//!   into the same wrapper.
+//!
 //! Built so far: the CodeSmith store ([`codesmith`]: this database and
-//! `session export` files) and the last-N and full modes. Summary mode
-//! and the other tools' stores come later, in the design's order.
+//! `session export` files) and the summary, last-N and full modes. The
+//! other tools' stores come later, in the design's order.
 
 pub mod codesmith;
 pub mod normal;
+pub mod summary;
 
 #[cfg(test)]
 mod tests;
