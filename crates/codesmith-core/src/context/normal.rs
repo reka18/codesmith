@@ -188,7 +188,11 @@ pub fn normalise(t: &Transcript, store_name: &str, secrets: &[String], home: &Pa
         .map(|x| clean(x, secrets, &mut title_counts).replace(['\n', '\r'], " "))
         .map(|x| x.trim().to_string())
         .filter(|x| !x.is_empty());
-    let folder = t.session.cwd.as_deref().map(|c| tilde(c, home));
+    let folder = t
+        .session
+        .cwd
+        .as_deref()
+        .map(|c| super::shown_folder(c, home, secrets));
     let mut summary: Option<String> = None;
     let mut summary_redactions = Redactions::default();
     let mut turns: Vec<Turn> = Vec::new();
@@ -232,7 +236,11 @@ pub fn normalise(t: &Transcript, store_name: &str, secrets: &[String], home: &Pa
     summary_redactions.add(&title_counts);
     Normalised {
         store_name: store_name.to_string(),
-        session: t.session.clone(),
+        // The title as redacted, so no path shows the raw one.
+        session: SessionRef {
+            title: title.clone(),
+            ..t.session.clone()
+        },
         title,
         folder,
         summary,

@@ -248,6 +248,33 @@ impl Ui {
         assert_eq!(seen, Ok(true), "{what}:\n{screen:?}");
     }
 
+    /// Read until `text` is no longer on the screen as drawn (a picker
+    /// closed), so keys sent next can't arrive with the ones before.
+    pub(crate) async fn wait_gone(&mut self, text: &str) {
+        let mut buf = [0u8; 8192];
+        let (stdout, term, screen) = (&mut self.stdout, &mut self.term, &mut self.screen);
+        let gone = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if !term.screen().contents().contains(text) {
+                    return true;
+                }
+                let n = stdout.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    return false;
+                }
+                term.process(&buf[..n]);
+                screen.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        })
+        .await;
+        assert_eq!(
+            gone,
+            Ok(true),
+            "{text:?} stayed on the screen:\n{}",
+            self.term.screen().contents()
+        );
+    }
+
     /// How the UI exited, after `read_to_end`.
     pub(crate) async fn status(&mut self) -> std::process::ExitStatus {
         tokio::time::timeout(Duration::from_secs(20), self.child.wait())

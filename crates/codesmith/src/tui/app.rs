@@ -190,6 +190,12 @@ pub enum Pick {
     DiffBase,
     /// The command palette (`command.palette.show`, ctrl+p).
     Command,
+    /// `/context-import`: the store, then its session, then the mode.
+    ContextStore,
+    ContextSession,
+    ContextMode,
+    /// A summary's estimated cost, confirmed before it is sent.
+    ContextConfirm,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -641,6 +647,7 @@ const HELP_COMMANDS: &str = "/new            start a new session
 /open           open a recent session or project (→ its worktrees); /projects too
 /worktrees      open, make or remove a worktree, or move the session to one
 /fork           fork the session (all of it, or before a prompt you pick)
+/context-import bring in another session's conversation (Claude Code, CodeSmith)
 /undo, /redo    undo or redo the latest turn's file changes
 /agent [id]     switch agent (build, plan, …)
 /model [p/m]    switch model (p/m#variant picks a variant)
@@ -804,6 +811,10 @@ pub const BUILTIN_COMMANDS: &[(&str, &str)] = &[
         "open, make, remove or move the session to a worktree",
     ),
     ("fork", "fork the session, all of it or before a prompt"),
+    (
+        "context-import",
+        "bring in another session's conversation, from Claude Code or CodeSmith",
+    ),
     ("undo", "undo the latest turn's file changes"),
     ("redo", "redo the latest undone turn"),
     ("agent", "switch agent"),
@@ -1564,7 +1575,8 @@ impl App {
             | Ev::Tab(..)
             | Ev::Remote(_)
             | Ev::Bus(_)
-            | Ev::BusStatus(_) => {}
+            | Ev::BusStatus(_)
+            | Ev::Context(_) => {}
         }
     }
 

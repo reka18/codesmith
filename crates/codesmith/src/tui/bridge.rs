@@ -143,6 +143,8 @@ pub enum Ev {
     },
     /// This UI's place on the bus changed.
     BusStatus(codesmith_core::bus::Joined),
+    /// A `/context-import` read finished.
+    Context(Box<super::context_host::Loaded>),
 }
 
 pub struct ChanSink {

@@ -150,7 +150,12 @@ usually holds credentials:
   `$XDG_CONFIG_HOME/gh/hosts.yml`), `~/.docker/config.json`,
   `~/.kube/config`, `~/.npmrc` and `~/.pypirc`, and Claude Code's login
   file `~/.claude/.credentials.json` (or the one under
-  `$CLAUDE_CONFIG_DIR`);
+  `$CLAUDE_CONFIG_DIR`), and Codex's, OpenCode's and Pi's `auth.json`
+  (`~/.codex/auth.json`, `~/.local/share/opencode/auth.json`,
+  `~/.pi/agent/auth.json`, and their backups; also where `$CODEX_HOME`,
+  `$XDG_DATA_HOME`, `%LOCALAPPDATA%` or `$PI_CODING_AGENT_DIR` puts them),
+  whose session folders [context import](sessions.md#importing-context)
+  reads;
 - CodeSmith's own saved keys, `auth.json` and `mcp-auth.json` (and their
   backups) in the data folder, where a Claude Code token is kept too, the
   global `codesmith.json` or `codesmith.jsonc`, and the per-repo files in
