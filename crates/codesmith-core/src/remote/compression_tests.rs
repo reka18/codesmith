@@ -54,6 +54,9 @@ async fn a_framed_stream_is_the_sse_stream_in_fewer_bytes() {
         (200, MEDIA_TYPE)
     );
     assert_eq!(frames_low.content_type, MEDIA_TYPE);
+    // All four attached at the hub before the turn: each gets it live, so
+    // the two full streams have the same events (none merged in a replay).
+    assert!(w.hub.sync().await);
     turn(&tap);
     let a = until(&mut sse_full, "done").await;
     let b = until(&mut frames_full, "done").await;

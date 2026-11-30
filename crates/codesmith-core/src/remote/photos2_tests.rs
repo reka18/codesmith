@@ -8,6 +8,7 @@ use super::control_tests::{code, post, until, Owner};
 use super::http::{Response, MAX_BODY, MAX_UPLOAD};
 use super::phone::{self, Raw};
 use super::photo::tests::{jpeg, png};
+use super::photo_tests::eventually;
 use super::uploads::Limits;
 use super::watch_tests::{get, instant, subscribe, W, WAIT};
 use codesmith_ai::{Media, Message, Part, Role};
@@ -407,18 +408,32 @@ async fn only_a_granted_device_fetches_and_bad_refs_are_404() {
 }
 
 /// A big item streams whole, many at once; a device that stops reading
-/// part way doesn't hold the machine's places; one over the most the
-/// machine sends is 413.
+/// part way gives its place back; the machine sends at most
+/// [`super::light::AT_ONCE`] at once and the rest wait their turn; one
+/// over the most the machine sends is 413. The waits are on the places'
+/// counts and on progress, not on how long a fetch takes from when it
+/// was asked: a fetch's time in the queue isn't charged to it.
 #[tokio::test(flavor = "multi_thread")]
 async fn big_items_stream_and_are_bounded() {
+    use super::light::AT_ONCE;
     use rand::{RngCore, SeedableRng};
     let w = W::start(instant()).await;
+    let places = w.ready.places.clone();
     w.stored("ses_b");
+    let mut rng = rand::rngs::StdRng::seed_from_u64(7);
     let mut big = vec![0u8; 12 * 1024 * 1024];
-    rand::rngs::StdRng::seed_from_u64(7).fill_bytes(&mut big);
+    rng.fill_bytes(&mut big);
     let seq = w.append(
         "ses_b",
         user(vec![Part::Media(image("image/png", &big, "big.png"))]),
+    );
+    // Bigger than a stream's receive window, so a send of it can't end
+    // before the device reads.
+    let mut mid = vec![0u8; 2 * 1024 * 1024];
+    rng.fill_bytes(&mut mid);
+    let mseq = w.append(
+        "ses_b",
+        user(vec![Part::Media(image("image/png", &mid, "mid.png"))]),
     );
     let (_p, c) = w.phone(&["ses_b"]).await;
     let meta = get(&c, "/v1/sessions/ses_b?media=meta").await.body;
@@ -429,30 +444,94 @@ async fn big_items_stream_and_are_bounded() {
     );
     assert!(meta.to_string().len() < 4096, "light");
     let path = format!("/v1/sessions/ses_b/media/{seq}/0");
-    // Readers that stop part way: their places come back.
-    for _ in 0..(super::light::AT_ONCE * 3) {
+    // A device reading the first bytes of the big item, then nothing more.
+    let reader = || async {
         let (mut send, mut recv) = c.open_bi().await.unwrap();
         send.write_all(&super::http::request_bytes("GET", &path, &[], b""))
             .await
             .unwrap();
         send.finish().unwrap();
         let mut buf = [0u8; 1024];
-        let _ = tokio::time::timeout(WAIT, recv.read(&mut buf))
+        let got = tokio::time::timeout(WAIT, recv.read(&mut buf))
             .await
+            .unwrap()
             .unwrap();
+        assert!(got.is_some_and(|n| n > 0), "the answer began");
+        (send, recv)
+    };
+    // Readers that stop part way: their places come back.
+    for _ in 0..(AT_ONCE * 3) {
+        let (_send, mut recv) = reader().await;
         recv.stop(0u32.into()).unwrap();
     }
-    // Many at once: each whole.
-    let mut tasks = tokio::task::JoinSet::new();
-    for _ in 0..10 {
-        let (c, path) = (c.clone(), path.clone());
-        tasks.spawn(async move { fetch(&c, &path).await });
+    eventually("the stopped readers' places come back", || {
+        places.taken() == 0
+    })
+    .await;
+    // Devices that read nothing more hold every place for as long as the
+    // bytes are on their way; a fetch beyond them waits for a place, and
+    // gets the whole item once one is given back.
+    let mut held = vec![];
+    for _ in 0..AT_ONCE {
+        held.push(reader().await);
     }
-    while let Some(r) = tasks.join_next().await {
+    assert_eq!(places.taken(), AT_ONCE, "a place for each send under way");
+    let fifth = {
+        let (c, path) = (c.clone(), path.clone());
+        tokio::spawn(async move { phone::fetch(&c, &path).await.unwrap() })
+    };
+    eventually("the fifth fetch waits or takes a place", || {
+        places.waiting() == 1 || places.taken() > AT_ONCE
+    })
+    .await;
+    assert_eq!(
+        (places.taken(), places.waiting()),
+        (AT_ONCE, 1),
+        "no more than {AT_ONCE} at once"
+    );
+    held.pop().unwrap().1.stop(0u32.into()).unwrap();
+    let r = tokio::time::timeout(WAIT, fifth).await.unwrap().unwrap();
+    assert_eq!(r.status, 200);
+    assert!(r.body == big, "whole");
+    for (_send, mut recv) in held {
+        recv.stop(0u32.into()).unwrap();
+    }
+    eventually("every place is given back", || places.taken() == 0).await;
+    // Many at once: ten ask together and none reads until AT_ONCE sends
+    // are under way and the rest wait, however slow the machine. Then all
+    // read, and each gets the whole item. A fetch can wait behind the
+    // others for a place, so the deadline is on progress: one finishes
+    // within WAIT of the last.
+    let mpath = format!("/v1/sessions/ses_b/media/{mseq}/0");
+    let mut asked = vec![];
+    for _ in 0..10 {
+        let (mut send, recv) = c.open_bi().await.unwrap();
+        send.write_all(&super::http::request_bytes("GET", &mpath, &[], b""))
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        asked.push((send, recv));
+    }
+    eventually("AT_ONCE sends under way and the rest waiting", || {
+        (places.taken(), places.waiting()) == (AT_ONCE, 10 - AT_ONCE)
+    })
+    .await;
+    let mut tasks = tokio::task::JoinSet::new();
+    for (send, recv) in asked {
+        tasks.spawn(async move {
+            let _send = send;
+            phone::answer(recv).await.unwrap()
+        });
+    }
+    while let Some(r) = tokio::time::timeout(WAIT, tasks.join_next())
+        .await
+        .expect("a fetch finished in time")
+    {
         let r = r.unwrap();
         assert_eq!(r.status, 200);
-        assert!(r.body == big, "whole");
+        assert!(r.body == mid, "whole");
     }
+    eventually("every place is given back", || places.taken() == 0).await;
     // Over the most one fetch sends (kept inline: too big for a blob).
     let st = w.sessions();
     st.set_media_blob(false);
