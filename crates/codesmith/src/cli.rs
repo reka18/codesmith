@@ -1558,7 +1558,7 @@ async fn run(cli: Cli) -> Result<()> {
             serve::run(st, &host, port).await
         }
         Some(Command::Session { what }) => session_cmd(cwd, what),
-        Some(Command::Context { what }) => crate::contextctl::run(cwd, what),
+        Some(Command::Context { what }) => crate::contextctl::run(cwd, what).await,
         Some(Command::Permissions { what }) => permissions_cmd(
             &cwd,
             what.unwrap_or(PermissionsCmd::List {

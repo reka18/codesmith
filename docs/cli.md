@@ -165,14 +165,21 @@ codesmith session migrate-media [ID]      # move inline media into the blob stor
 codesmith context stores [--json]                       # each context store: found or not, where it looked, session count
 codesmith context list [--store S] [--all] [--search TEXT] [--json]   # this folder's sessions first (--all: every folder's)
 codesmith context show STORE:SESSION [--turns N] [--json]             # the preview, redacted; or --file FILE
-codesmith context import STORE:SESSION [--mode last|full] [--turns N] [--session ID] [--dry-run]
+codesmith context import STORE:SESSION [--mode summary|last|full] [--turns N] [--model M]
+        [--session ID] [--yes] [--dry-run]
 ```
 
 `SESSION` is an id, a unique id prefix, or `latest` (the newest for this
 folder); `--file FILE` names a `codesmith session export` file instead.
 `import` makes a new session unless `--session` names one. The only store
-so far is `codesmith`; `--mode summary` isn't built yet. See
-[importing context](sessions.md#importing-context).
+so far is `codesmith`.
+
+`--mode summary` is the default (`--turns N` alone means `--mode last`):
+the model writes a summary now, with the session's model or `--model`. Its
+estimated cost is shown and confirmed at the terminal before anything is
+sent; without a terminal the import is refused unless `--yes` is given,
+the only way to skip the question. `--dry-run` prints what would be sent
+and sends nothing. See [importing context](sessions.md#importing-context).
 
 ## `codesmith permissions`
 
