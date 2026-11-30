@@ -1633,6 +1633,7 @@ fn debug_sandbox(cwd: &std::path::Path, profile: bool) -> Result<String> {
         grants: &[],
         rules: &rules,
         env: None,
+        gpg_homes: &[],
     })?;
     out.push_str(&sandbox::describe(&policy));
     if profile {

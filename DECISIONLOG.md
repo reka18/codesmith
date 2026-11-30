@@ -233,6 +233,27 @@ Design: [`docs/design/sandbox.md`](docs/design/sandbox.md).
   - the network starts at `all`;
   - package caches are writable;
   - an unsupported machine refuses, unless `unsupported: "run"`.
+- **GPG homes** (2026-11-30): a `GNUPGHOME` set on the command line
+  (`GNUPGHOME=… git commit -S`, `export GNUPGHOME=…`, `env GNUPGHOME=…`)
+  gets what the environment's home gets: `trustdb.gpg` and `random_seed`
+  writable, its agent's sockets reachable, and its private keys and
+  revocation certificates protected, which the environment's own
+  `GNUPGHOME` now gets too. A value that would widen anything (`/`, the
+  home folder or above it, a shared temp folder, a protected path, a link
+  to one, a folder that isn't a GPG home, a linked `trustdb.gpg`) refuses
+  the command with the reason. A command can't start `gpg-agent`: when
+  GPG fails to, the output says to start the agent outside CodeSmith,
+  and the folder is never offered. Every agent with the shell is told to
+  stop and say so when a commit can't be signed as configured, never to
+  sign another way or turn signing off.
+  - **Why:** a headless run set `GNUPGHOME` inline. The sandbox only read
+    it from the environment, so verifying failed on `trustdb.gpg` and the
+    custom home's keys weren't protected; with no agent running, GPG
+    couldn't start one in the sandbox, and the agent signed two commits
+    with an SSH key and pushed them. An agent started in the sandbox
+    can't read the protected keys and keeps running that way after the
+    command, which breaks signing outside CodeSmith too, so starting one
+    stays refused.
 
 <a id="d16"></a>
 ### D16. Passwords for commands never reach the model (2026-11-26)

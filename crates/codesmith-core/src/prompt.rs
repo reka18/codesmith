@@ -10,11 +10,25 @@ const KIMI: &str = include_str!("prompt/kimi.txt");
 const TRINITY: &str = include_str!("prompt/trinity.txt");
 const META: &str = include_str!("prompt/meta.txt");
 const WORKTREES: &str = include_str!("prompt/worktrees.txt");
+const SIGNING: &str = include_str!("prompt/signing.txt");
 
 /// Guidance on separate checkouts (nested git worktrees), for every agent
 /// that has the shell, its own prompt or not.
 pub fn checkouts(tools: &[&str]) -> Option<&'static str> {
     tools.contains(&"shell").then(|| WORKTREES.trim_end())
+}
+
+/// Guidance on signed commits: sign as configured, or stop and say why;
+/// never sign another way or not at all. For every agent that has the
+/// shell, its own prompt or not.
+pub fn signing(tools: &[&str]) -> Option<&'static str> {
+    tools.contains(&"shell").then(|| SIGNING.trim_end())
+}
+
+/// Everything every agent with the shell gets after its prompt:
+/// [`checkouts`] and [`signing`].
+pub fn shell_guidance(tools: &[&str]) -> Option<String> {
+    Some(format!("{}\n\n{}", checkouts(tools)?, signing(tools)?))
 }
 
 /// An agent's own system prompt, followed by the guidance every agent
@@ -26,7 +40,7 @@ pub fn own(system: &str, tools: &[&str]) -> String {
 
 /// `base` followed by the guidance for `tools` that every agent gets.
 fn with_guidance(base: String, tools: &[&str]) -> String {
-    match checkouts(tools) {
+    match shell_guidance(tools) {
         Some(g) => format!("{}\n\n{g}", base.trim_end()),
         None => base,
     }
@@ -253,7 +267,7 @@ mod tests {
 
     #[test]
     fn no_upstream_branding() {
-        for p in [SYSTEM, GPT, ANTHROPIC, WORKTREES] {
+        for p in [SYSTEM, GPT, ANTHROPIC, WORKTREES, SIGNING] {
             assert!(!p.to_lowercase().contains("opencode"));
         }
     }
@@ -319,11 +333,53 @@ mod tests {
             );
         }
         assert!(checkouts(&["shell"]).is_some() && checkouts(&[]).is_none());
+        assert!(signing(&["shell"]).is_some() && signing(&["read"]).is_none());
         // An agent's own prompt replaces the base, but not the guidance.
         let s = assemble(Some("You only search."), "gpt-5", &["shell"], "ENV", "");
         assert_eq!(s.matches("# Separate checkouts").count(), 1);
         assert!(!assemble(Some("x"), "m", &["read"], "ENV", "").contains("Separate checkouts"));
         assert!(assemble(None, "m", &["shell"], "ENV", "").contains("Separate checkouts"));
+    }
+
+    /// A field run's agent couldn't reach the GPG agent, signed two
+    /// commits with an SSH key instead, pushed them, and only said so
+    /// afterwards. Every agent with the shell is told not to.
+    #[test]
+    fn every_prompt_with_the_shell_says_never_to_sign_another_way() {
+        for id in [
+            "gpt-5",
+            "kimi-k2",
+            "trinity",
+            "muse-spark",
+            "claude-sonnet-4",
+            "test-model",
+        ] {
+            let p = base_named(id, id, &["shell"]);
+            assert_eq!(p.matches("# Signed commits").count(), 1, "{id}");
+            for must in [
+                "stop and tell the user what failed",
+                "Never switch to another signing method, key or format",
+                "`-c gpg.format=ssh`",
+                "`--no-gpg-sign`",
+                "`-c commit.gpgsign=false`",
+                "never push commits that are unsigned or signed another way",
+                "`GNUPGHOME`",
+            ] {
+                assert!(p.contains(must), "{id}: {must}");
+            }
+            // After the checkouts, at the end of the base prompt.
+            assert!(
+                p.find("# Separate checkouts") < p.find("# Signed commits"),
+                "{id}"
+            );
+            assert!(
+                !base_named(id, id, &["read"]).contains("Signed commits"),
+                "{id}"
+            );
+        }
+        let own_prompt = assemble(Some("You stack branches."), "m", &["shell"], "ENV", "");
+        assert_eq!(own_prompt.matches("# Signed commits").count(), 1);
+        assert!(!assemble(Some("x"), "m", &["read"], "ENV", "").contains("Signed commits"));
     }
 
     #[test]

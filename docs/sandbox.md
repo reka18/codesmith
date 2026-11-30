@@ -59,8 +59,8 @@ Only to:
   toolchain runs outside the sandbox later, so a command mustn't be able to
   change one. When a project's `rust-toolchain.toml` needs a new toolchain,
   run `rustup` yourself, or add `~/.rustup` to `sandbox.write`;
-- GPG's `trustdb.gpg` and `random_seed`, which `gpg` opens for writing even
-  to sign;
+- GPG's `trustdb.gpg` and `random_seed`, which `gpg` opens for writing to
+  check a signature or a key, in its home folder (see [Agents](#agents));
 - the folders in `sandbox.write`;
 - folders outside the project you approved for writing: a folder the
   command names that you allowed (`external_directory`), a folder an
@@ -85,8 +85,9 @@ protected list, which is never read or written:
   `~/.docker/config.json`, `~/.kube/config`, `~/.npmrc`, `~/.pypirc`, Claude
   Code's `~/.claude/.credentials.json`;
 - GPG's private keys and revocation certificates
-  (`~/.gnupg/private-keys-v1.d`, `secring.gpg`, `openpgp-revocs.d`); the
-  public keyring and trust database stay readable;
+  (`~/.gnupg/private-keys-v1.d`, `secring.gpg`, `openpgp-revocs.d`), and
+  the same files in a home folder `GNUPGHOME` names (see
+  [Agents](#agents)); the public keyring and trust database stay readable;
 - on macOS, the keychain files (`~/Library/Keychains`,
   `/Library/Keychains`);
 - CodeSmith's own keys and runtime files: `auth.json`, `mcp-auth.json`, the
@@ -108,6 +109,37 @@ than their key files. A command may connect to `SSH_AUTH_SOCK` and to GPG's
 agent socket, whatever the network setting. A key must be in the agent: an
 agent the command would start itself runs in the sandbox too, and can't read
 the key files.
+
+GPG's home folder is `GNUPGHOME` from the session's environment, else
+`~/.gnupg`, and also any `GNUPGHOME` the command line sets:
+`GNUPGHOME=~/work-gnupg git commit -S`, `export GNUPGHOME=…; git …`, `env
+GNUPGHOME=… git …`, written as a plain path (`~` and `$HOME` count; a
+relative one only before any `cd`). Each such home gets the same: its agent's
+sockets, `trustdb.gpg` and `random_seed` (never through a symlink), with its
+private keys and revocation certificates protected. Nothing else there is
+writable: a writable `gpg-agent.conf` could make the agent run a program
+outside the sandbox. A `GNUPGHOME` that would let a command write more is
+refused before the command runs, with the reason: `/`, your home folder or
+above it, a shared temp folder, a protected path, a symlink to any of these,
+or, outside the folders the command may write, a folder that isn't a GPG home
+(no keyring or `trustdb.gpg`) or whose `trustdb.gpg` or `random_seed` is a
+symlink. A value only known when the command runs (`GNUPGHOME=$(mktemp -d)`)
+gets nothing; a home in the project or the session's temp folder needs
+nothing more.
+
+A command can't start `gpg-agent`: the agent's lock file and socket would go
+in the home folder, which isn't writable, and an agent started in the
+sandbox couldn't read the keys and would keep running that way after the
+command, for your own `gpg` too. So the agent must already be running. When
+it isn't, the command fails with a note saying so; start it in your own
+terminal with `GNUPGHOME=<home> gpg-connect-agent /bye` (a key with a
+passphrase also needs it unlocked, as with `ssh-add`) and run the command
+again. CodeSmith doesn't offer the GPG folder for writing.
+
+A GPG home's private keys are protected only when it's the environment's or
+the command line names it. To keep a home's keys out of reach of every
+command, add a `read` deny rule for it (`{"action": "read", "resource":
+"/path/to/gnupg/private-keys-v1.d", "effect": "deny"}`).
 
 ### Network
 
@@ -328,6 +360,9 @@ parameters too. Folders an approval adds for one command aren't shown.
 - **`git commit -S` or `ssh` asks for a passphrase or can't find the key.**
   The key must be in the agent (`ssh-add`, or a GPG agent already running
   with the key unlocked). The sandbox protects the key files themselves.
+  `gpg: can't connect to the gpg-agent` or `No agent running` means no agent
+  is running for that GPG home: start one outside CodeSmith (see
+  [Agents](#agents)).
 - **A tool needs a keychain item.** Keychain files are protected; access
   through the macOS security service follows the keychain's own access
   rules, and `security find-generic-password` and the like ask first (see

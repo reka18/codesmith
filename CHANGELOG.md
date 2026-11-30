@@ -7,6 +7,22 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **The sandbox honours a `GNUPGHOME` set on the command line.**
+  `GNUPGHOME=~/work-gnupg git commit -S`, `export GNUPGHOME=…` and `env
+  GNUPGHOME=…` now get what the environment's GPG home gets: its
+  `trustdb.gpg` and `random_seed` are writable (so verifying a signature
+  no longer stops on `trustdb.gpg`), and its private keys and revocation
+  certificates are protected, as are those of a `GNUPGHOME` in the
+  session's environment. A value that would let a command write more
+  (`/`, the home folder, a shared temp folder, a protected path, a link
+  to one, a folder that isn't a GPG home) refuses the command and says
+  why. When GPG can't start its agent in the sandbox, the output says to
+  start it outside CodeSmith (`gpg-connect-agent /bye`) instead of
+  offering the GPG folder for writing. Every agent with the shell is
+  told to stop and report a commit it can't sign as configured, never to
+  sign with another key or method, turn signing off, or push such
+  commits. See [Agents](docs/sandbox.md#agents).
+  ([D15](DECISIONLOG.md#d15))
 - **`codesmith context import` summarises by default.** `--mode summary`,
   now the default, has the model write a summary of the conversation
   (compaction's template) with the session's model, or `--model` for one
