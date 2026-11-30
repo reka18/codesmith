@@ -2143,11 +2143,10 @@ pub async fn run(ctx: &Ctx<'_>, input: &Value) -> Outcome {
                     p.display()
                 )))
             }
-            Some(crate::sandbox::Refusal::Gpg(home)) => {
-                return Ok(with(format!(
-                    "\n\n{}",
-                    crate::sandbox::gpg_note(&home)
-                )))
+            Some(crate::sandbox::Refusal::Gpg(f)) => {
+                return Ok(with(format!("
+
+{}", f.note())))
             }
             Some(crate::sandbox::Refusal::Write { path, folder }) if extra.is_empty() => {
                 match offer_write(ctx, command, &path, &folder) {
@@ -2370,9 +2369,7 @@ pub fn template_refusal(t: &Template, output: &str, cwd: &Path) -> Option<String
             "(The sandbox refused a write to {}, outside the folders commands may write. A command template's commands aren't run again with more access; run it with the shell tool to be asked about the folder.)",
             path.display()
         )),
-        crate::sandbox::Refusal::Gpg(home) => {
-            Some(format!("({})", crate::sandbox::gpg_note(&home)))
-        }
+        crate::sandbox::Refusal::Gpg(f) => Some(format!("({})", f.note())),
     }
 }
 

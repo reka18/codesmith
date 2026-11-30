@@ -363,6 +363,14 @@ parameters too. Folders an approval adds for one command aren't shown.
   `gpg: can't connect to the gpg-agent` or `No agent running` means no agent
   is running for that GPG home: start one outside CodeSmith (see
   [Agents](#agents)).
+- **`gpg: can't allocate lock for '…/pubring.kbx'`** (GnuPG 2.4 on Linux,
+  for one). That GnuPG makes lock files next to its keyring even to sign,
+  and a command may only write `trustdb.gpg` and `random_seed` in the GPG
+  home (a writable GPG folder would let a command change the agent's
+  configuration). Keep the keyring in keyboxd (`use-keyboxd` in the home's
+  `common.conf`, GnuPG 2.4.1 or later, with keyboxd running), or add
+  `lock-never` to the home's `gpg.conf` if nothing else writes that keyring
+  at the same time. macOS's GnuPG 2.5 doesn't lock to sign.
 - **A tool needs a keychain item.** Keychain files are protected; access
   through the macOS security service follows the keychain's own access
   rules, and `security find-generic-password` and the like ask first (see

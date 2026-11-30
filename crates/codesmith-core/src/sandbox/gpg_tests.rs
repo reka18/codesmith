@@ -269,13 +269,30 @@ fn gpgs_failure_to_start_its_agent_is_never_a_folder_to_offer() {
          gpg: can't connect to the gpg-agent: Operation not permitted\n\
          gpg: keydb_search failed: No agent running\n"
     );
-    assert_eq!(refused_write(&mac, cwd, &p), Some(Refusal::Gpg(h.clone())));
+    let agent = Some(Refusal::Gpg(GpgFailure {
+        home: h.clone(),
+        lock: false,
+    }));
+    assert_eq!(refused_write(&mac, cwd, &p), agent);
     // Linux: Landlock says "Permission denied"; the socket's folder.
     let linux = format!("gpg: error binding socket to '{hs}/S.gpg-agent': Permission denied\n");
-    assert_eq!(
-        refused_write(&linux, cwd, &p),
-        Some(Refusal::Gpg(h.clone()))
+    assert_eq!(refused_write(&linux, cwd, &p), agent);
+    // GnuPG 2.4 on Linux: the keyring's lock, taken even to sign.
+    let lock = format!(
+        "gpg: failed to create temporary file '{hs}/.#lk0x0000aaf5c0722090.runner.30358': Permission denied\n\
+         gpg: can't allocate lock for '{hs}/pubring.kbx'\n"
     );
+    let locked = Some(Refusal::Gpg(GpgFailure {
+        home: h.clone(),
+        lock: true,
+    }));
+    assert_eq!(refused_write(&lock, cwd, &p), locked);
+    let note = gpg_lock_note(&h);
+    assert!(
+        note.contains("use-keyboxd") && note.contains("lock-never"),
+        "{note}"
+    );
+    assert!(note.contains("Don't sign another way instead"), "{note}");
     // No path at all: the first home.
     for out in [
         "gpg: signing failed: No agent running\nerror: gpg failed to sign the data\n",
@@ -283,11 +300,7 @@ fn gpgs_failure_to_start_its_agent_is_never_a_folder_to_offer() {
         "gpg: error opening key DB: No Keybox daemon running\n",
         "gpg: can't connect to the keyboxd: IPC connect call failed\n",
     ] {
-        assert_eq!(
-            refused_write(out, cwd, &p),
-            Some(Refusal::Gpg(h.clone())),
-            "{out}"
-        );
+        assert_eq!(refused_write(out, cwd, &p), agent, "{out}");
     }
     // A protected file in the home is still reported as protected.
     let prot = format!("cat: {hs}/private-keys-v1.d/K.key: Operation not permitted\n");
@@ -318,7 +331,14 @@ struct Home {
 }
 
 impl Home {
+    /// On Linux, with `lock-never` in its `gpg.conf`: GnuPG 2.4 there
+    /// locks the keyring even to sign, which the sandbox refuses (see
+    /// [`a_keyring_lock_failure_is_explained`]).
     fn new() -> Option<Home> {
+        Home::made(cfg!(target_os = "linux"))
+    }
+
+    fn made(lock_never: bool) -> Option<Home> {
         let gpg = crate::shell_select::executable("gpg")?;
         crate::shell_select::executable("gpgconf")?;
         let dir = tempfile::Builder::new()
@@ -329,6 +349,9 @@ impl Home {
         std::fs::create_dir(&home).ok()?;
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).ok()?;
+        if lock_never {
+            std::fs::write(home.join("gpg.conf"), "lock-never\n").ok()?;
+        }
         let mut h = Home {
             _dir: dir,
             home,
@@ -508,6 +531,32 @@ async fn with_no_agent_running_the_output_says_to_start_one() {
             rec.actions()
         );
         assert!(!g.agent_running(), "no agent was started in the sandbox");
+        assert_eq!(g.entries(), before, "nothing written in the home");
+    }
+}
+
+/// A keyring GnuPG locks even to sign (2.4 on Linux): the output says
+/// why the sandbox refuses the lock and what to do, and offers nothing.
+/// Where GnuPG doesn't lock to sign (macOS's 2.5), it signs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keyring_lock_failure_is_explained() {
+    let Some(g) = Home::made(false) else { return };
+    let (env, rec) = allow_all();
+    let ctx = env.ctx();
+    g.start();
+    let before = g.entries();
+    if let Some(o) = sandboxed(&ctx, &g.sign("inline")).await {
+        if o.contains("can't allocate lock") {
+            assert!(o.contains(&gpg_lock_note(&g.home)), "{o}");
+            assert!(!o.contains("The sandbox refused a write"), "{o}");
+        } else {
+            assert!(o.contains("SIGNED"), "{o}");
+        }
+        assert!(
+            rec.actions().is_empty(),
+            "nothing offered: {:?}",
+            rec.actions()
+        );
         assert_eq!(g.entries(), before, "nothing written in the home");
     }
 }

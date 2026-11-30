@@ -554,10 +554,7 @@ fn start_refusal(err: &str, dir: &Path, policy: &crate::sandbox::Policy) -> Stri
             ": the sandbox protects {}, which commands can't read or write. {rerun}",
             p.display()
         ),
-        Some(crate::sandbox::Refusal::Gpg(home)) => format!(
-            ": {} {rerun}",
-            crate::sandbox::gpg_note(&home)
-        ),
+        Some(crate::sandbox::Refusal::Gpg(f)) => format!(": {} {rerun}", f.note()),
         None if policy.network == crate::sandbox::Network::None => format!(
             " in the sandbox, with \"sandbox\": {{\"network\": \"none\"}} in your config, so it couldn't reach the network. {rerun}"
         ),

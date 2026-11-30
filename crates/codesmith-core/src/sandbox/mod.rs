@@ -542,16 +542,16 @@ pub fn gpg_home_problem(home: &Path, write: &[PathBuf], protected: &[String]) ->
             "Not run: GNUPGHOME={shown} is your home folder or a folder above it, and {what}. {fix}"
         ));
     }
-    if crate::permission::shared_dir(&real) && !write.iter().any(|w| real.starts_with(w)) {
-        return Some(format!(
-            "Not run: GNUPGHOME={shown} is a shared folder other users can write, and {what}. {fix}"
-        ));
-    }
     if protected.iter().any(|p| covers(p, &real_s)) {
         return Some(format!(
             "Not run: GNUPGHOME={shown} is a path the sandbox protects ({}), so commands \
              can't use it. {fix}",
             real.display()
+        ));
+    }
+    if crate::permission::shared_dir(&real) && !write.iter().any(|w| real.starts_with(w)) {
+        return Some(format!(
+            "Not run: GNUPGHOME={shown} is a shared folder other users can write, and {what}. {fix}"
         ));
     }
     if write.iter().any(|w| real.starts_with(w)) {
@@ -582,6 +582,50 @@ pub fn gpg_home_problem(home: &Path, write: &[PathBuf], protected: &[String]) ->
     None
 }
 
+/// What GPG couldn't do in the sandbox, read from a failed command's
+/// output (see [`Refusal::Gpg`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpgFailure {
+    /// The GPG home it was working in.
+    pub home: PathBuf,
+    /// It couldn't take a lock on its keyring ("can't allocate lock"),
+    /// rather than start or reach its agent.
+    pub lock: bool,
+}
+
+impl GpgFailure {
+    /// The note for the command's result: [`gpg_lock_note`] or
+    /// [`gpg_note`].
+    pub fn note(&self) -> String {
+        if self.lock {
+            gpg_lock_note(&self.home)
+        } else {
+            gpg_note(&self.home)
+        }
+    }
+}
+
+/// What the notes end with: the model must not swap signing methods.
+const GPG_DONT_SWAP: &str = "Don't sign another way instead (another key, SSH signing, or no \
+signature): stop and say what failed.";
+
+/// The note added when GPG couldn't take a lock in its home folder. Some
+/// GnuPG builds (2.4 on Linux, for one) lock the keyring file even to
+/// sign, with a lock file made next to it; the sandbox only lets a
+/// command write `trustdb.gpg` and `random_seed` there.
+pub fn gpg_lock_note(home: &Path) -> String {
+    format!(
+        "GPG couldn't take a lock on its keyring in {home}: this GnuPG makes lock files next to \
+         the keyring even to sign, and CodeSmith's sandbox only lets a command write \
+         trustdb.gpg and random_seed there (a writable GPG folder would let a command change \
+         the agent's configuration). To sign in the sandbox, keep the keyring in keyboxd \
+         (`use-keyboxd` in {home}/common.conf, GnuPG 2.4.1 or later, with keyboxd running), or \
+         add `lock-never` to {home}/gpg.conf if nothing else writes that keyring at the same \
+         time; or run the command outside CodeSmith. {GPG_DONT_SWAP}",
+        home = home.display()
+    )
+}
+
 /// The note added when GPG couldn't start or reach its agent in the
 /// sandbox (see [`Refusal::Gpg`]).
 pub fn gpg_note(home: &Path) -> String {
@@ -590,8 +634,7 @@ pub fn gpg_note(home: &Path) -> String {
          gpg-agent (an agent started there couldn't read the private keys, and would go on \
          running that way), so the agent must already be running. Start it outside CodeSmith, \
          for example with `GNUPGHOME={home} gpg-connect-agent /bye` in your own terminal, and \
-         run the command again. Don't sign another way instead (another key, SSH signing, or \
-         no signature): stop and say what failed.",
+         run the command again. {GPG_DONT_SWAP}",
         home = home.display()
     )
 }
@@ -942,8 +985,8 @@ fn reaches_any(protected: &[String], dir: &str) -> bool {
 /// own when it is a folder, else the folder it is in (or the nearest one
 /// that exists).
 pub fn refused_write(output: &str, cwd: &Path, policy: &Policy) -> Option<Refusal> {
-    if let Some(home) = gpg_refusal(output, cwd, policy) {
-        return Some(Refusal::Gpg(home));
+    if let Some(f) = gpg_refusal(output, cwd, policy) {
+        return Some(Refusal::Gpg(f));
     }
     for line in output.lines() {
         let lower = line.to_ascii_lowercase();
@@ -994,7 +1037,19 @@ pub fn refused_write(output: &str, cwd: &Path, policy: &Policy) -> Option<Refusa
 /// or GPG saying it has no agent (or no `keyboxd`). Offering the folder would be wrong: an
 /// agent started in the sandbox can't read the private keys, and keeps
 /// running that way after the command.
-fn gpg_refusal(output: &str, cwd: &Path, policy: &Policy) -> Option<PathBuf> {
+fn gpg_refusal(output: &str, cwd: &Path, policy: &Policy) -> Option<GpgFailure> {
+    let home = gpg_refusal_home(output, cwd, policy)?;
+    // `gpg: can't allocate lock for '…/pubring.kbx'`: the keyring lock,
+    // before any agent.
+    let lock = output.lines().any(|l| {
+        let l = l.trim_start().to_ascii_lowercase();
+        l.starts_with("gpg:") && l.contains("can't allocate lock for")
+    });
+    Some(GpgFailure { home, lock })
+}
+
+/// The home of [`gpg_refusal`].
+fn gpg_refusal_home(output: &str, cwd: &Path, policy: &Policy) -> Option<PathBuf> {
     let first = policy.gpg_homes.first()?;
     for line in output.lines() {
         let lower = line.to_ascii_lowercase();
@@ -1021,6 +1076,7 @@ fn gpg_refusal(output: &str, cwd: &Path, policy: &Policy) -> Option<PathBuf> {
         // new home) starts the same way.
         let gpg = lower.trim_start().starts_with("gpg:");
         let no_daemon = [
+            "can't allocate lock for",
             "no agent running",
             "connect to the gpg-agent",
             "no keybox daemon running",
@@ -1054,9 +1110,9 @@ pub enum Refusal {
     Write { path: PathBuf, folder: PathBuf },
     /// A protected path.
     Protected(PathBuf),
-    /// GPG couldn't start or reach its agent for this home (see
-    /// [`gpg_note`]).
-    Gpg(PathBuf),
+    /// GPG couldn't start or reach its agent, or lock its keyring, in a
+    /// GPG home (see [`GpgFailure::note`]).
+    Gpg(GpgFailure),
 }
 
 /// Whether this process (outside any sandbox) could write `path`: it, or

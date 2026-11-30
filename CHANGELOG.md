@@ -18,7 +18,8 @@ All notable changes to CodeSmith are listed here. Versions follow
   to one, a folder that isn't a GPG home) refuses the command and says
   why. When GPG can't start its agent in the sandbox, the output says to
   start it outside CodeSmith (`gpg-connect-agent /bye`) instead of
-  offering the GPG folder for writing. Every agent with the shell is
+  offering the GPG folder for writing; when it can't lock its keyring (GnuPG
+  2.4 on Linux locks it even to sign), it says how to avoid the lock. Every agent with the shell is
   told to stop and report a commit it can't sign as configured, never to
   sign with another key or method, turn signing off, or push such
   commits. See [Agents](docs/sandbox.md#agents).
