@@ -782,6 +782,9 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#low-detail).
 Requirements L1–L18. Asked for by the app team and confirmed by them
 choice by choice.
 
+[D75](#d75) makes the pages of `/messages` join up to the full snapshot,
+the summary checkpoint included.
+
 - **Why:** nearly all of what a phone downloads in a turn is output and
   reasoning it rarely shows. Leaving that out, with a way to fetch it on
   a tap, makes a session usable where the full stream isn't. Trimming at
@@ -855,6 +858,32 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#events)
 
 - **Why:** a permission request a phone can't see holds the turn until
   someone answers it at the terminal, or it times out.
+
+<a id="d75"></a>
+### D75. Pages of a session's history join up to its full snapshot (2026-11-30)
+
+A compacted history opens with messages that have no seq: the summary
+checkpoint, or the messages a provider's own compaction stands for.
+`/messages?before=` left them out, so a phone that opened a session with
+`?limit=` ([D63](#d63)) and paged back to the start never showed the
+summary, and showed less than a full load.
+
+- **The page that reaches the start carries them,** at its front with
+  `null` in `seqs`, and says `more: false`. No other page has a `null`.
+- **They come together:** a page or a limited snapshot that would cut
+  them leaves them for the next page, and the page with only them has
+  them all, even past `limit`.
+- **Pages are the full snapshot, paged:** the same messages and seqs, in
+  the same shapes for each `media` and `detail`. Nothing the newest
+  compaction replaced, or an undo hid, comes back for any `before`.
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#paging).
+Asked for by the app team, whose page reader already takes leading
+`null`s on a page with `more: false`.
+
+- **Why:** a phone that pages should show what a full load shows. The
+  leading messages can't be split, because a page's first seq is where
+  the next page starts.
 
 ## Planned
 
