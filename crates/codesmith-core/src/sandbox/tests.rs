@@ -1681,8 +1681,13 @@ fn sandboxed_commands_cant_read_the_store_by_any_route() {
     assert!(o.contains(&format!("REAL={st}\n")), "{o}");
     assert!(o.contains(&format!("IN={attachments}\n")), "{o}");
     assert!(!o.contains("Not a directory"), "{o}");
-    // The only refusal is the write beside the session's folder.
-    assert_eq!(o.matches("not permitted").count(), 1, "{o}");
+    // The only refusal is the write beside the session's folder
+    // ("Operation not permitted" on macOS, "Permission denied" on Linux).
+    let refusals = o
+        .lines()
+        .filter(|l| l.contains("not permitted") || l.contains("Permission denied"))
+        .count();
+    assert_eq!(refusals, 1, "{o}");
     assert!(o.contains("REFUSED"), "{o}");
     assert!(!r.run.join("tmp/y").exists(), "{o}");
 }
