@@ -209,6 +209,12 @@ watch-only grant. In a session that's open somewhere, the phone can:
   described (type, size, name) instead of carried, and fetch each one
   when it shows it: photos, images pasted at the terminal, and tools'
   images alike.
+- **Use less data.** On a poor or metered connection the app can ask
+  for less: no command output or reasoning as it streams, text twice a
+  second instead of ten times, long results cut to their start and end,
+  and only the newest messages when it opens a session. A result's whole
+  output is fetched when you open it. Permission requests, their diffs
+  and questions are never cut.
 - **Undo and redo the latest turn,** as `/undo` and `/redo` do, while the
   session is idle. The terminal says the phone did it. An editor's session
   (ACP) is undone in the editor, not from a phone.

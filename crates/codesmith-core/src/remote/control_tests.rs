@@ -832,6 +832,10 @@ async fn watch_grants_from_an_older_build_are_gone_and_give_404() {
         ("GET", "/v1/sessions/ses_a?media=meta", Value::Null),
         ("GET", "/v1/sessions/ses_a/messages?media=meta", Value::Null),
         ("GET", "/v1/sessions/ses_a/media/1/0", Value::Null),
+        // Low data mode's routes and parameters (D63) are too.
+        ("GET", "/v1/sessions/ses_a?detail=low&limit=1", Value::Null),
+        ("GET", "/v1/sessions/ses_a/events?detail=low", Value::Null),
+        ("GET", "/v1/sessions/ses_a/tools/c1/output", Value::Null),
         ("POST", "/v1/sessions/ses_a/messages", json!({"text": "x"})),
         ("POST", "/v1/sessions/ses_a/abort", Value::Null),
         ("PUT", "/v1/sessions/ses_a/config", json!({"agent": "plan"})),

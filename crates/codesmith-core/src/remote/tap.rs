@@ -80,6 +80,15 @@ pub enum Command {
     CancelJob(String),
     /// Move the running turn's commands to the background.
     Background,
+    /// Up to [`JOB_PAGE`] bytes, from `offset`, of what call `id` of the
+    /// running turn has put out (D63): a subagent's call with `child` its
+    /// session. The hub answers it itself, from the session's
+    /// [`Mirror`]; 404 when the running turn has no such call.
+    ToolOutput {
+        id: String,
+        child: Option<String>,
+        offset: u64,
+    },
 }
 
 /// The most of a command's output one `jobs/{jid}/output` page has.
@@ -513,8 +522,8 @@ impl Hub {
                 "no process holds this session; open it on the machine first",
             ));
         }
-        if command.is_jobs() {
-            return h.jobs_command(session, &command);
+        if let Some(r) = h.own_answer(session, &command) {
+            return r;
         }
         let c = h.controller.lock().unwrap().clone();
         match c {
@@ -589,6 +598,25 @@ impl HubInner {
             .cloned()
             .unwrap_or_default();
         jobs_answer(&jobs, command)
+    }
+
+    /// The answer to a command the hub answers itself, with no owner
+    /// involved: the session's jobs, and a running call's output from its
+    /// events. `None` for a command that's the owner's.
+    fn own_answer(&self, session: &str, command: &Command) -> Option<Result<Value, Refusal>> {
+        if command.is_jobs() {
+            return Some(self.jobs_command(session, command));
+        }
+        let Command::ToolOutput { id, child, offset } = command else {
+            return None;
+        };
+        let out = self
+            .mirror(session)
+            .and_then(|m| m.call_output(id, child.as_deref()));
+        Some(match out {
+            Some(o) => Ok(text_page(&o.text, o.gone, *offset, o.running, o.error)),
+            None => Err(Refusal::not_found("the running turn has no such call")),
+        })
     }
 
     fn mirror(&self, id: &str) -> Option<Arc<Mirror>> {
@@ -670,6 +698,9 @@ impl Command {
             }
             Command::CancelJob(id) => json!({"kind": "cancel_job", "id": id}),
             Command::Background => json!({"kind": "background"}),
+            Command::ToolOutput { id, child, offset } => {
+                json!({"kind": "tool_output", "id": id, "child": child, "offset": offset})
+            }
         }
     }
 
@@ -705,6 +736,11 @@ impl Command {
             },
             "cancel_job" => Command::CancelJob(s("id")?),
             "background" => Command::Background,
+            "tool_output" => Command::ToolOutput {
+                id: s("id")?,
+                child: s("child"),
+                offset: v["offset"].as_u64()?,
+            },
             _ => return None,
         })
     }
@@ -798,6 +834,32 @@ pub fn jobs_answer(jobs: &crate::tool::shell::Jobs, command: &Command) -> Result
         }
         _ => Err(Refusal::bad("not a jobs command")),
     }
+}
+
+/// One page of a call's output (D63): up to [`JOB_PAGE`] bytes of `text`
+/// from byte `offset`, at whole UTF-8 characters, as the tool output route
+/// answers. `gone` bytes came before `text` and are no longer kept, so
+/// offsets count from before them, and the page's `offset` says where its
+/// text really starts: at the next whole character, and never before
+/// what's kept.
+pub fn text_page(
+    text: &str,
+    gone: usize,
+    offset: u64,
+    running: bool,
+    error: Option<bool>,
+) -> Value {
+    let total = (gone + text.len()) as u64;
+    let mut at = (offset.min(total) as usize).max(gone) - gone;
+    while !text.is_char_boundary(at) {
+        at += 1;
+    }
+    let mut end = (at + JOB_PAGE).min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    json!({"output": &text[at..end], "offset": gone + at, "next": gone + end,
+           "more": end < text.len(), "running": running, "error": error})
 }
 
 /// Up to [`JOB_PAGE`] bytes of `file` from `offset`, cut back to a whole
@@ -1683,8 +1745,8 @@ mod link {
         let Some(cmd) = Command::from_json(&v["command"]) else {
             return send(Err(Refusal::bad("an unknown command")), 200);
         };
-        if cmd.is_jobs() {
-            return send(h.jobs_command(session, &cmd), 200);
+        if let Some(r) = h.own_answer(session, &cmd) {
+            return send(r, 200);
         }
         let Some(c) = h.controller.lock().unwrap().clone() else {
             return send(
@@ -1844,6 +1906,91 @@ mod tests {
     // A command's output, a page at a time: whole characters only, the
     // offset after each page, past the end nothing; never through a
     // symlink.
+    /// D63: a page of a call's output starts and ends at whole characters,
+    /// never repeats or skips text across pages, and counts offsets from
+    /// before what's no longer kept.
+    #[test]
+    fn a_text_page_is_whole_characters_from_where_it_says() {
+        let p = |text: &str, gone: usize, offset: u64| text_page(text, gone, offset, true, None);
+        assert_eq!(
+            p("héllo", 0, 0),
+            json!({"output": "héllo", "offset": 0, "next": 6, "more": false, "running": true, "error": null})
+        );
+        // Inside the é: from the next character.
+        assert_eq!(p("héllo", 0, 2)["output"], "llo");
+        assert_eq!(p("héllo", 0, 2)["offset"], 3);
+        // At and past the end.
+        for offset in [6, 7, u64::MAX] {
+            let v = p("héllo", 0, offset);
+            assert_eq!(
+                (v["output"].clone(), v["offset"].clone(), v["next"].clone()),
+                (json!(""), json!(6), json!(6))
+            );
+        }
+        assert_eq!(p("", 0, 0)["output"], "");
+        // With its start gone: offsets count from before it.
+        let v = p("héllo", 100, 0);
+        assert_eq!(
+            (v["output"].clone(), v["offset"].clone(), v["next"].clone()),
+            (json!("héllo"), json!(100), json!(106))
+        );
+        assert_eq!(p("héllo", 100, 104)["output"], "lo");
+        assert_eq!(p("héllo", 100, 500)["offset"], 106);
+        // A finished call's flag.
+        assert_eq!(
+            text_page("x", 0, 0, false, Some(true))["error"],
+            json!(true)
+        );
+        // Every page of a long text of mixed widths: whole, in order, all.
+        let text: String = (0..40_000).map(|i| ["a", "é", "€", "🦀"][i % 4]).collect();
+        let (mut out, mut offset, mut pages) = (String::new(), 0u64, 0);
+        loop {
+            let v = p(&text, 7, offset);
+            let page = v["output"].as_str().unwrap();
+            assert!(
+                page.len() <= JOB_PAGE && (page.len() > JOB_PAGE - 4 || v["more"] == json!(false))
+            );
+            out.push_str(page);
+            offset = v["next"].as_u64().unwrap();
+            pages += 1;
+            if v["more"] == json!(false) {
+                break;
+            }
+        }
+        assert_eq!(out, text);
+        assert_eq!(
+            (offset as usize, pages),
+            (7 + text.len(), text.len().div_ceil(JOB_PAGE - 3).max(2))
+        );
+    }
+
+    #[test]
+    fn the_tool_output_command_goes_over_the_owner_line() {
+        for c in [
+            Command::ToolOutput {
+                id: "c 1/é".into(),
+                child: None,
+                offset: 0,
+            },
+            Command::ToolOutput {
+                id: "c1".into(),
+                child: Some("ses_sub".into()),
+                offset: u64::MAX,
+            },
+        ] {
+            assert_eq!(Command::from_json(&c.json()), Some(c.clone()));
+            assert!(!c.is_jobs());
+        }
+        for bad in [
+            json!({"kind": "tool_output"}),
+            json!({"kind": "tool_output", "id": "c1"}),
+            json!({"kind": "tool_output", "id": "c1", "offset": -1}),
+            json!({"kind": "tool_output", "id": 7, "offset": 0}),
+        ] {
+            assert_eq!(Command::from_json(&bad), None, "{bad}");
+        }
+    }
+
     #[test]
     fn job_output_pages_keep_characters_whole() {
         let t = tempfile::tempdir().unwrap();

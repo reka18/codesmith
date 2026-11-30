@@ -195,7 +195,7 @@
       }
     },
     "message": {
-      "description": "A message in serve's record format: a role, then parts with a type and data. With ?media=meta, a media part's data, and each item of a tool_result's media (or a hosted tool's result.media), is a mediaMeta instead.",
+      "description": "A message in serve's record format: a role, then parts with a type and data. With ?media=meta, a media part's data, and each item of a tool_result's media (or a hosted tool's result.media), is a mediaMeta instead. With ?detail=low, a tool_result whose content is over 40 lines or 4 KiB has it cut to its first and last 20 lines (at most 2 KiB a side, a marker line between), with \"truncated\": true and \"full_bytes\"; and a reasoning part's data is {\"bytes\": N}, without its text.",
       "type": "object",
       "required": [
         "role",
@@ -303,7 +303,7 @@
           "const": 1
         },
         "features": {
-          "description": "What this machine supports; a client hides what isn't listed. \"watch\": the read routes and event streams (a feature, not a grant: every grant may use every feature listed); \"control\": abort, prompt answers and config; \"session_reply\": sending messages and slash commands; \"attachments\": photos with a message. \"undo\", \"diff\", \"jobs\", \"read_state\": undo and redo, a session's changes, its commands, and the device's read state. \"media_meta\": ?media=meta on the snapshot and messages routes, and GET /v1/sessions/{id}/media/{ref}. Later ones include terminal and push.",
+          "description": "What this machine supports; a client hides what isn't listed. \"watch\": the read routes and event streams (a feature, not a grant: every grant may use every feature listed); \"control\": abort, prompt answers and config; \"session_reply\": sending messages and slash commands; \"attachments\": photos with a message. \"undo\", \"diff\", \"jobs\", \"read_state\": undo and redo, a session's changes, its commands, and the device's read state. \"media_meta\": ?media=meta on the snapshot and messages routes, and GET /v1/sessions/{id}/media/{ref}. \"detail_low\": ?detail=low on the event streams, the snapshot and the messages route; \"tool_output\": GET /v1/sessions/{id}/tools/{call_id}/output; \"snapshot_limit\": ?limit=N on the snapshot. Later ones include terminal and push.",
           "type": "array",
           "items": {
             "type": "string"
@@ -414,7 +414,7 @@
       }
     },
     "snapshot": {
-      "description": "200 to GET /v1/sessions/{id}: a snapshot.",
+      "description": "200 to GET /v1/sessions/{id}: a snapshot. With ?limit=N (0 to 500), the newest N messages and more; with ?detail=low, its messages and turn.partial as low detail gives them; with ?media=meta, media described instead of carried. In any combination.",
       "allOf": [
         {
           "$ref": "#/$defs/sessionItem"
@@ -465,11 +465,15 @@
             "string",
             "null"
           ]
+        },
+        "more": {
+          "description": "Only with ?limit=N: whether messages older than the ones here were left out. Page them with the messages route's before.",
+          "type": "boolean"
         }
       }
     },
     "messagesPage": {
-      "description": "200 to GET /v1/sessions/{id}/messages.",
+      "description": "200 to GET /v1/sessions/{id}/messages. Takes ?detail=low and ?media=meta as the snapshot does.",
       "type": "object",
       "required": [
         "messages",
@@ -810,6 +814,49 @@
         },
         "running": {
           "type": "boolean"
+        }
+      }
+    },
+    "toolOutput": {
+      "description": "200 to GET /v1/sessions/{id}/tools/{call_id}/output?offset=N[&child=ID]: one page of a tool call's whole output.",
+      "type": "object",
+      "required": [
+        "output",
+        "offset",
+        "next",
+        "more",
+        "running",
+        "error"
+      ],
+      "properties": {
+        "output": {
+          "description": "Up to 64 KiB, at whole UTF-8 characters.",
+          "type": "string"
+        },
+        "offset": {
+          "description": "Where output starts, in bytes: the offset asked for, moved to the next whole character, and never before what the machine still has of a running call's output.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "next": {
+          "description": "The offset to ask for next.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "more": {
+          "description": "Whether there's more past next now.",
+          "type": "boolean"
+        },
+        "running": {
+          "description": "true: output is what the call has streamed so far, and offsets don't carry over to its result. false: output is its result.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "A finished call's error flag; null while it runs.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       }
     },
@@ -1232,6 +1279,23 @@
             }
           }
         },
+        "reasoning_start": {
+          "description": "Low detail only, in place of a block's reasoning events: the model began to think. It has the seq of the block's first reasoning event and no delta. The block ends at the session's own next text, tool_start or done; there's no end event, and a stream that starts inside a block sends it again.",
+          "type": "object",
+          "properties": {}
+        },
+        "child_reasoning_start": {
+          "description": "Low detail only: reasoning_start for a subagent, named in child.",
+          "type": "object",
+          "required": [
+            "child"
+          ],
+          "properties": {
+            "child": {
+              "type": "string"
+            }
+          }
+        },
         "tool_start": {
           "type": "object",
           "required": [
@@ -1284,6 +1348,15 @@
             },
             "error": {
               "type": "boolean"
+            },
+            "truncated": {
+              "description": "With full_bytes, in a low detail stream: output is its first and last 20 lines (at most 2 KiB a side) around a marker line. Alone, in any stream: the event was over 1 MiB and its output lost its end.",
+              "type": "boolean"
+            },
+            "full_bytes": {
+              "description": "In a low detail stream, when output was cut: the whole output's size in bytes. Fetch it with the tool output route.",
+              "type": "integer",
+              "minimum": 0
             }
           }
         },

@@ -6,8 +6,10 @@ parts are built: the machine key, the gateway and pairing; watching (the
 owners' registration, the read routes, events and resuming); and control
 (messages, abort, prompt answers, config and slash commands), and photos
 with a message ([D51](../../DECISIONLOG.md#d51)), undo and redo, diffs,
-running commands ([D52](../../DECISIONLOG.md#d52)) and read state
-([D53](../../DECISIONLOG.md#d53)); see
+running commands ([D52](../../DECISIONLOG.md#d52)), read state
+([D53](../../DECISIONLOG.md#d53)) and low data mode
+([D63](../../DECISIONLOG.md#d63), designed in
+[remote-low-data.md](remote-low-data.md)); see
 [the user guide](../remote.md) and [the protocol](../remote-protocol.md).
 
 Remote access lets you pair a phone with a CodeSmith session by scanning a QR

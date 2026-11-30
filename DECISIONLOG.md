@@ -519,6 +519,9 @@ Events carry an epoch and a sequence number:
 
 Requirements S17–S26.
 
+[D63](#d63) makes one exception: a phone that asks for low detail rebuilds
+the low transcript, not the full one.
+
 - **Why:** a phone that loses its connection mid-turn must not lose the turn.
 
 <a id="d41"></a>
@@ -730,6 +733,66 @@ P1, P8, E2, C8 and T1 of [D30](#d30)'s design.
 
 - **Why:** the maintainer never chose a view-only grant. With one kind of
   grant, pairing, the routes and the apps have one case to get right.
+
+<a id="d63"></a>
+### D63. Low data mode: a trimmed stream, a tool's output on demand, a recent snapshot (2026-11-29)
+
+For a phone on a poor or metered connection. Each part is asked for per
+request and listed in `features` (`detail_low`, `tool_output`,
+`snapshot_limit`), so other clients get what they got before.
+
+- **`?detail=low` on the event streams.** The gateway trims each stream
+  on its way out and renumbers nothing: an event keeps its epoch, seq and
+  id, so a low stream has holes, resuming works the same, and a cursor is
+  good in either detail. It leaves out `tool_output`, `tool_progress`,
+  `reasoning` and `child_reasoning`; sends `reasoning_start` (or
+  `child_reasoning_start`) where a block of reasoning begins; holds text
+  up to 500 ms and sends it as one event with `merged_from`; and cuts a
+  `tool_end`'s `output` over 40 lines or 4 KiB to its first and last 20
+  lines, at most 2 KiB a side, with `truncated` and `full_bytes`.
+  Permission requests, their diffs, questions and a call's `input` are
+  never trimmed.
+- **`GET /v1/sessions/{id}/tools/{call_id}/output`** gives a call's whole
+  output in 64 KiB pages: a finished call's from the stored history, a
+  running one's as streamed so far. `?child=` names a subagent's call,
+  and the machine checks the child belongs to the granted session.
+- **`?limit=N` on the snapshot** gives the newest N messages with `more`
+  (`limit=0`: the session's state alone). `?detail=low` there and on
+  `/messages` cuts tool results the same way and gives reasoning as its
+  size only.
+- **An exception to [D31](#d31).** A low client that resumes ends with
+  the transcript of a low client that watched live, not the full one.
+  Full detail keeps D31 as it was.
+
+Design: [`docs/design/remote-low-data.md`](docs/design/remote-low-data.md).
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#low-detail).
+Requirements L1–L18. Asked for by the app team and confirmed by them
+choice by choice.
+
+- **Why:** nearly all of what a phone downloads in a turn is output and
+  reasoning it rarely shows. Leaving that out, with a way to fetch it on
+  a tap, makes a session usable where the full stream isn't. Trimming at
+  the gateway keeps one numbering, so nothing about resuming changes.
+
+<a id="d64"></a>
+### D64. Remote compression never spans events (2026-11-29)
+
+When answers to a phone are compressed, one compression unit holds one
+event, or what one event would carry (one call's output), never a whole
+stream or an answer that mixes sources. So an event stream is compressed
+event by event, and the snapshot, `/messages`, the session list and the
+diff aren't compressed at all for now.
+
+Nothing is built yet. The wire format is proposed in
+[`docs/design/remote-low-data.md`](docs/design/remote-low-data.md#compression)
+and waits for the app team's review. Requirements L19 and L20.
+
+- **Why:** one compressed stream mixes what a session shows with text
+  someone else may have written (a web page, a file in a repository), and
+  the sizes of what's sent are visible to the relay and the network. That
+  is the CRIME and BREACH kind of leak, and the maintainer doesn't accept
+  it, even opt-in. A fixed dictionary of the protocol's own shapes can
+  win back what small events lose, without anything from a session in it.
 
 ## Planned
 

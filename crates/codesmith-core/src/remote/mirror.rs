@@ -32,7 +32,7 @@
 
 use super::rebuild::Rebuild;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -212,7 +212,29 @@ struct Turn {
     bytes: usize,
     /// The newest seq dropped to stay under the cap.
     dropped: Option<u64>,
+    /// The bytes of each call's streamed output dropped with them, by
+    /// [`call_key`].
+    gone: HashMap<String, usize>,
     rebuild: Rebuild,
+}
+
+/// What a call of the running turn has put out ([`Mirror::call_output`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallOutput {
+    /// Whether it's still running: `text` is what it has streamed so far.
+    /// Otherwise `text` is its result.
+    pub running: bool,
+    /// A finished call's error flag.
+    pub error: Option<bool>,
+    pub text: String,
+    /// The bytes streamed before `text` that are no longer kept (a turn
+    /// over the buffer's limit); 0 for a finished call.
+    pub gone: usize,
+}
+
+/// A call within a turn: its id, and the subagent whose call it is.
+fn call_key(id: &str, child: Option<&str>) -> String {
+    format!("{}\u{0}{id}", child.unwrap_or(""))
 }
 
 /// A delta held for merging (S8), not numbered yet.
@@ -522,6 +544,7 @@ impl Mirror {
                 events: VecDeque::new(),
                 bytes: 0,
                 dropped: None,
+                gone: HashMap::new(),
                 rebuild: Rebuild::default(),
             });
             if !st.busy {
@@ -576,6 +599,7 @@ impl Mirror {
                 events: VecDeque::new(),
                 bytes: 0,
                 dropped: None,
+                gone: HashMap::new(),
                 rebuild: Rebuild::default(),
             });
         }
@@ -774,6 +798,13 @@ impl Mirror {
             };
             t.bytes -= cost(&old);
             t.dropped = Some(old.seq);
+            if old.body["type"] == "tool_output" {
+                let key = call_key(
+                    old.body["id"].as_str().unwrap_or(""),
+                    old.body["child"].as_str(),
+                );
+                *t.gone.entry(key).or_default() += old.body["delta"].as_str().map_or(0, str::len);
+            }
         }
     }
 
@@ -911,6 +942,51 @@ impl Mirror {
             events,
             resend: resend(c),
         }
+    }
+
+    /// What call `id` of the running turn has put out (D63): a subagent's
+    /// call with `child` its session, the session's own without. `None`
+    /// when the running turn has no such call, when no turn runs, and for
+    /// a finished call whose result was cut to fit an event (the stored
+    /// history has it whole).
+    pub fn call_output(&self, id: &str, child: Option<&str>) -> Option<CallOutput> {
+        let mut st = self.state.lock().unwrap();
+        self.flush_locked(&mut st);
+        let t = st.turn.as_ref()?;
+        let gone = t.gone.get(&call_key(id, child)).copied().unwrap_or(0);
+        let mut seen = gone > 0;
+        let mut text = String::new();
+        for e in &t.events {
+            let ev = &e.body;
+            if ev["id"].as_str() != Some(id) || ev["child"].as_str() != child {
+                continue;
+            }
+            match ev["type"].as_str() {
+                Some("tool_start") => seen = true,
+                Some("tool_output") => {
+                    seen = true;
+                    text.push_str(ev["delta"].as_str().unwrap_or(""));
+                }
+                Some("tool_end") => {
+                    if ev["truncated"].as_bool() == Some(true) {
+                        return None;
+                    }
+                    return Some(CallOutput {
+                        running: false,
+                        error: Some(ev["error"].as_bool().unwrap_or(false)),
+                        text: ev["output"].as_str().unwrap_or("").to_string(),
+                        gone: 0,
+                    });
+                }
+                _ => {}
+            }
+        }
+        seen.then_some(CallOutput {
+            running: true,
+            error: None,
+            text,
+            gone,
+        })
     }
 
     /// The last seq given out (tests).
