@@ -866,6 +866,38 @@ then; a summary that fails makes no session and records nothing: its
 tokens are only printed. (Open question for the maintainer: whether a
 failed summary should still make a session to record its spend.)
 
+Step 3 (2026-11-30) adds the Claude Code store and `/context-import` in
+the UI:
+- the store's read is asked through the session's own permission gate
+  before anything in it is opened, once per import: picking a session
+  from the list doesn't ask again, and a `read` rule on a transcript is
+  checked when it's opened. "Always" saves it for the project. Headless,
+  only a configured rule allows it, and the refusal names the rule;
+- listing opens only transcripts the rules (and saved approvals) let it
+  read without asking: one a `read` rule asks about is listed unopened
+  (its id and time from the folder, placed by Claude Code's folder name),
+  and reading it, by id, as `latest` or from the picker, asks; one a rule
+  denies isn't listed;
+- a config that doesn't load stops `codesmith context`, never falling back
+  to the built-in rules (which would drop your `read` denies);
+- titles and folders are another tool's text: redacted (the credentials
+  CodeSmith holds too) and stripped of control and format characters
+  where they're listed, so every picker, list and JSON output shows them
+  so; a title is clipped to 200 characters, and a line over 16 MiB gives
+  no title or folder;
+- a reader keeps only lines that can be in the chain, at most 500,000 per
+  session; a session with more is refused, saying so;
+- `codesmith context stores` doesn't count a store it would have to ask
+  for;
+- a session is listed when its first and last 64 KiB hold a
+  conversation, or when they're cut through one huge line (reading it
+  tells), so a session whose ends are a giant paste isn't hidden;
+- the UI's mode picker offers summary (selected), last N, and full when
+  it fits. Summary shows its estimated cost and asks before any request,
+  every time, and each request's usage is stored in the current session
+  (its step and the session's total) as it ends, so Esc, a failed
+  summary or quitting keeps it counted.
+
 Design: [`docs/design/context-import.md`](docs/design/context-import.md).
 
 - **Why:** moving between tools shouldn't mean losing the conversation.

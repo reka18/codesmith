@@ -53,6 +53,9 @@
 //!   at a terminal, the refusal in the home folder or `/` without one.
 //! - `context`: `context stores`, `list`, `show` and `import` of a CodeSmith
 //!   session, then a prompt carrying the import as user data.
+//! - `context_claude`: the same for a Claude Code transcript, refused
+//!   headless without a rule, and `/context-import` in the UI: the ask
+//!   first, the pickers, the preview, a refusal importing nothing.
 //! - `oc_cli`: OpenCode's CLI tests that need the binary (see PARITY.md).
 //! - `remote`: `codesmith remote pair` at a pseudo-terminal with a fake
 //!   phone claiming its code, every answer, and nothing on the network
@@ -69,6 +72,7 @@ mod bifrost;
 mod bridge;
 mod catalog;
 mod context;
+mod context_claude;
 mod delegation;
 mod folder;
 mod limits;

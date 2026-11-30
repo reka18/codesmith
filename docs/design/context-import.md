@@ -1,12 +1,14 @@
 # Design: importing and exporting session context
 
-Status: **approved; steps 1 and 2 of the [order](#order) (the core and
-summary mode) built.**
+Status: **approved; steps 1 to 3 of the [order](#order) built.**
 Built: the `context/` module, the CodeSmith store, the normalised form,
 the redaction detector (on for `/export` and `session export` too), the
 `import` record, and `codesmith context stores|list|show|import` in
 summary (the default), last-N and full modes, with the summary's cost
-estimate, confirmation (`--yes` headless), chunking and `Step` usage.
+estimate, confirmation (`--yes` headless), chunking and `Step` usage
+(steps 1 and 2); the Claude Code store with its permission ask, the guard
+additions, and `/context-import` in the UI, whose summary asks to confirm
+its estimated cost before any request (step 3).
 Decision: [D40](../../DECISIONLOG.md#d40).
 
 `/context-import` brings the conversation from another tool's session, or
@@ -214,8 +216,11 @@ Anthropic documents where transcripts live but calls the line format
 internal, liable to change in any release ([sessions docs][cc-sessions]).
 The reader is therefore tolerant, and pinned by fixtures to the versions it
 was checked against. CodeSmith already reads and writes these files for the
-`claude-agent` provider (`codesmith-ai/src/claude_agent/store.rs`), and
-the reader reuses that code's root, project-folder and chain logic.
+`claude-agent` provider (`codesmith-ai/src/claude_agent/store.rs`). The
+reader (`context/claude_code.rs`) has its own listing and chain code: the
+provider's store resumes sessions CodeSmith wrote, while the reader must
+take any session, bounded, and keep a line over the size limit in the
+chain without parsing it.
 
 - **Location:** `~/.claude/projects/<project>/<session id>.jsonl`
   (`%USERPROFILE%\.claude` on Windows); `$CLAUDE_CONFIG_DIR` moves the
@@ -738,6 +743,30 @@ Each step is one pull request with its tests and docs.
 No test reads a real home folder: every reader gets an `Env` whose home is
 a temporary directory, and a test helper fails the test if a reader opens
 a path outside it.
+
+**As built (steps 1 to 3).** The plan below is the target; what the
+CodeSmith and Claude Code stores and summary mode have so far differs in
+these ways:
+
+- **Fixtures are built in the tests**, line by line with `json!`, not kept
+  as files under `tests/fixtures/context/`. Each models a version (the
+  Claude Code ones carry `version: 2.0.50`). Fixture files come with the
+  stores whose formats need a script or a database (OpenCode).
+- **No golden files.** Tests assert the parts that matter (what's kept,
+  what's dropped, the wrapper, the counts) instead of whole outputs.
+- **The open probe** (`context::probe`, tests only) records every file a
+  reader opens, the bytes it reads and the lines it keeps, on the test's
+  thread. The tests use it for the ask coming before any read, a refusal
+  reading nothing, listings read in slices, and memory kept per line.
+  The UI and CLI call sites are checked end to end with the store made
+  unreadable: a read before the ask would fail before the ask showed.
+- **Deferred:** a file swapped during a read (the open file's own
+  metadata is checked, but no test swaps one), a locked or incomplete
+  database, the round trip (step 4), and the phone's prompts (step 8;
+  there's no watch grant since [D62](../../DECISIONLOG.md#d62)). The
+  summary and cost tests (step 2) are built: `summary_tests.rs`, and end
+  to end from the CLI and the UI (the confirmation, Esc during a summary,
+  a failed summary, usage stored as each request ends).
 
 - **Fixtures per format** in `crates/codesmith-core/tests/fixtures/context/<store>/`:
   hand-written sessions in each format and version (Pi v1, v2, v3; Claude
