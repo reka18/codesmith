@@ -142,7 +142,9 @@ async fn a_piped_yes_with_no_terminal_refuses() {
     {
         use tokio::io::AsyncWriteExt;
         let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(b"y\ny\nyes\n").await.unwrap();
+        // It refuses without reading its input, so it may have exited
+        // already: a broken pipe here is fine.
+        let _ = stdin.write_all(b"y\ny\nyes\n").await;
     }
     let out = crate::harness::finish(child).await;
     assert_ne!(out.code, Some(0));
