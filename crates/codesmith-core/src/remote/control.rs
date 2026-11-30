@@ -11,7 +11,7 @@
 //! or ACP registers its sessions and sends their events on it, and the
 //! gateway asks it for snapshots and resumes.
 
-use super::store::Scope;
+use super::store::Control;
 use crate::daemon::fs;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -94,7 +94,20 @@ pub struct Answer {
 pub struct GrantAnswer {
     /// The dialog's session, or `*` for every session.
     pub session: String,
-    pub scope: Scope,
+    /// Always `control` (D62), and sent, so an older gateway still reads
+    /// the answer. An older dialog's `watch` doesn't parse, and the gateway
+    /// refuses the claim.
+    #[serde(default)]
+    pub scope: Control,
+}
+
+impl GrantAnswer {
+    pub fn new(session: impl Into<String>) -> GrantAnswer {
+        GrantAnswer {
+            session: session.into(),
+            scope: Control,
+        }
+    }
 }
 
 /// The device asking, as the confirmation shows it.

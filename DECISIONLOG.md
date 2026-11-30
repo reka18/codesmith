@@ -505,8 +505,10 @@ agreed with the app team. The main decisions:
   doesn't ship until they exist (one region is enough: [D50](#d50)).
 - **Pairing:** a QR code, then your `y` at a real terminal, comparing a
   12-digit check code.
-- **What a phone may do:** answer prompts once or for the session, switch
-  agent, model or effort, approve secret reads, and run slash commands.
+- **What a phone may do:** a paired phone controls the sessions it's
+  granted, with no watch-only grant ([D62](#d62)): it may send messages,
+  answer prompts once or for the session, switch agent, model or effort,
+  approve secret reads, and run slash commands.
 - **The remote terminal:** a plain terminal that needs a passkey or
   password every time it opens. That's on by default; you can opt out.
 - **Lockout:** 10 failed unlocks lock that phone out for 5 minutes.
@@ -643,7 +645,7 @@ is read by the gateway from the store and the snapshots (closed sessions
 too), withholds secret-guarded files and is cut at 1 MiB. The session's
 commands (`jobs`, a background one's `output` 64 KiB at a time, `cancel`,
 `background`) are answered by the owner's hub from the session's own
-jobs. A `watch` grant gets 403 on all of them. Nothing is queued: a
+jobs. Nothing is queued: a
 message during a turn is still 409 `busy`. Protocol:
 [`docs/remote-protocol.md`](docs/remote-protocol.md#undo-and-redo).
 Requirement C1. The details are proposed to the app team, not yet
@@ -708,6 +710,39 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#light-loading).
   shouldn't download every one before it can draw the first message. And
   a client that keeps writing a body the machine won't read needs to know
   the answer is whole when its write fails.
+
+<a id="d62"></a>
+### D62. A paired phone controls its sessions; there's no watch-only grant (2026-11-29)
+
+There's one kind of grant: a paired phone controls the sessions it's
+granted (one session, or every session with `all`). The pairing prompt is
+`[y] yes  [a] all sessions on this machine  [n] no`, and `w` refuses like
+any other answer. `codesmith remote pair --watch` and `/mobile watch` say
+they're gone and do nothing. No route answers 403 `forbidden_scope` any
+more; a session the device has no grant for is still 404.
+
+The watch-only grant came from the app team's brief, through
+[`docs/design/remote.md`](docs/design/remote.md), and was built into
+pairing, watching and every control route without a maintainer decision.
+The maintainer decided on 2026-11-29 to remove it. It changes requirements
+P1, P8, E2, C8 and T1 of [D30](#d30)'s design.
+
+- **remote.db:** a `watch` grant, which only development builds made, is
+  deleted when the file opens, with a `grant_removed` audit entry (`watch
+  grants are no longer supported`). It's never turned into control, which
+  would grant more than the person allowed. The schema doesn't change, so
+  an older build still opens the file; a watch grant it writes is ignored
+  and deleted at the next open.
+- **The wire:** `scope` stays where it was (a claim's grants, the session
+  list and snapshot, `codesmith remote devices --json`) and is always
+  `control`, so the apps needn't change what they parse. The `watch`
+  feature in `GET /v1/machine` stays: it means the read routes and event
+  streams, not a grant.
+- **The control socket:** a dialog's answer still says `"scope":
+  "control"`; an older dialog's `watch` answer refuses the claim.
+
+- **Why:** the maintainer never chose a view-only grant. With one kind of
+  grant, pairing, the routes and the apps have one case to get right.
 
 <a id="d63"></a>
 ### D63. Low data mode: a trimmed stream, a tool's output on demand, a recent snapshot (2026-11-29)

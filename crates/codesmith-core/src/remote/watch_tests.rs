@@ -9,7 +9,7 @@ use super::gateway::{self, Options, Ready};
 use super::http::Response;
 use super::phone::{self, Events, Phone, Sse};
 use super::settings::Relay;
-use super::store::{Scope, Store};
+use super::store::Store;
 use super::tap::{kind, Hub, Info, Limits, Origin, Tap};
 use super::REMOTE_ALPN;
 use codesmith_ai::{Message, Part, Role};
@@ -120,15 +120,12 @@ impl W {
     }
 
     /// A paired phone with these grants.
-    pub(super) async fn phone(
-        &self,
-        grants: &[(&str, Scope)],
-    ) -> (Phone, iroh::endpoint::Connection) {
+    pub(super) async fn phone(&self, grants: &[&str]) -> (Phone, iroh::endpoint::Connection) {
         let p = Phone::new().await.unwrap();
         let s = self.store();
         s.pair(&p.id(), "Phone", "ios", None, None, None).unwrap();
-        for (session, scope) in grants {
-            s.pair(&p.id(), "Phone", "ios", None, None, Some((session, *scope)))
+        for session in grants {
+            s.pair(&p.id(), "Phone", "ios", None, None, Some(session))
                 .unwrap();
         }
         let c = tokio::time::timeout(
@@ -206,9 +203,7 @@ async fn the_machine_and_the_granted_sessions() {
         w.stored(id);
     }
     let _a = w.tap("ses_a").await;
-    let (_p, c) = w
-        .phone(&[("ses_a", Scope::Control), ("ses_c", Scope::Watch)])
-        .await;
+    let (_p, c) = w.phone(&["ses_a", "ses_c"]).await;
     let m = get(&c, "/v1/machine").await;
     assert_eq!(m.status, 200);
     assert_eq!(m.body["id"], w.ready.node_id);
@@ -242,7 +237,8 @@ async fn the_machine_and_the_granted_sessions() {
         assert!(items[1].get(k).is_some(), "S12: {k}");
     }
     assert_eq!(items[1]["owner"], "closed", "S3");
-    assert_eq!(items[1]["scope"], "watch");
+    // Every grant is control (D62); `scope` stays for the apps.
+    assert!(items.iter().all(|i| i["scope"] == "control"), "{items:?}");
     // No grant: 404 on every route of it, never 403.
     for path in [
         "/v1/sessions/ses_b",
@@ -255,14 +251,15 @@ async fn the_machine_and_the_granted_sessions() {
     }
     let e = stream(&c, "/v1/sessions/ses_b/events", None).await;
     assert_eq!(e.status, 404);
-    // Control: watch gets 403; control is let through (to a 400 here,
-    // for a message without text); see control_tests.
-    let r = phone::request(&c, "POST", "/v1/sessions/ses_c/messages", &[], b"{}")
+    // Control: a grant is let through (to a 400 here, for a message
+    // without text, and a 409 for a session nobody holds); never 403
+    // (D62). See control_tests.
+    let r = phone::request(&c, "POST", "/v1/sessions/ses_c/abort", &[], b"")
         .await
         .unwrap();
     assert_eq!(
         (r.status, r.body["error"]["code"].as_str()),
-        (403, Some("forbidden_scope"))
+        (409, Some("closed"))
     );
     let r = phone::request(&c, "POST", "/v1/sessions/ses_a/messages", &[], b"{}")
         .await
@@ -280,7 +277,7 @@ async fn an_all_sessions_grant_lists_held_and_stored_sessions() {
     let w = W::start(instant()).await;
     w.stored("ses_old");
     let _t = w.tap("ses_new").await;
-    let (_p, c) = w.phone(&[("*", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["*"]).await;
     let l = get(&c, "/v1/sessions").await;
     let ids: Vec<&str> = l
         .body
@@ -330,7 +327,7 @@ async fn snapshot_user_messages_show_what_was_typed() {
             }],
         },
     );
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     for path in ["/v1/sessions/ses_a", "/v1/sessions/ses_a/messages"] {
         let s = get(&c, path).await;
         let m = &s.body["messages"];
@@ -368,7 +365,7 @@ async fn a_closed_session_is_read_only_from_the_store() {
             parts: vec![Part::text("hi")],
         },
     );
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let s = get(&c, "/v1/sessions/ses_a").await;
     assert_eq!(s.status, 200, "{}", s.body);
     assert_eq!(s.body["owner"], "closed");
@@ -494,7 +491,7 @@ async fn the_cut_points() {
         w.stored("ses_a");
         w.append("ses_a", Message::user("earlier"));
         let tap = w.tap("ses_a").await;
-        let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+        let (_p, c) = w.phone(&["ses_a"]).await;
         let mut live = Transcript::default();
         let plan = live.load(&get(&c, "/v1/sessions/ses_a").await.body);
         let mut le = stream(
@@ -582,7 +579,7 @@ async fn resuming_mid_turn_leaves_no_gap_and_a_new_epoch_resets() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = subscribe(&c, "ses_a").await;
     step(&tap, 0);
     step(&tap, 1);
@@ -643,7 +640,7 @@ async fn a_gap_older_than_the_ring_resets() {
     })
     .await;
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     for i in 0..20 {
         tap.config("build", &format!("m/{i}"), None);
     }
@@ -680,7 +677,7 @@ async fn an_oversized_turn_gives_a_partial_to_resume_from() {
     })
     .await;
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     tap.turn_start(&Origin::terminal(), Some("big"));
     for i in 0..100 {
         tap.push(json!({"type": "tool_start", "id": format!("c{i}"), "name": "read", "input": {"p": "x".repeat(400)}}));
@@ -715,8 +712,8 @@ async fn grants_keep_sessions_and_events_apart() {
     let w = W::start(instant()).await;
     let a = w.tap("ses_a").await;
     let b = w.tap("ses_b").await;
-    let (_pa, ca) = w.phone(&[("ses_a", Scope::Watch)]).await;
-    let (_pb, cb) = w.phone(&[("ses_b", Scope::Control)]).await;
+    let (_pa, ca) = w.phone(&["ses_a"]).await;
+    let (_pb, cb) = w.phone(&["ses_b"]).await;
     let mut ea = stream(&ca, "/v1/events", None).await;
     let mut eb = stream(&cb, "/v1/events", None).await;
     assert_eq!(
@@ -746,7 +743,7 @@ async fn grants_keep_sessions_and_events_apart() {
 async fn streams_ping_and_events_are_at_most_a_mebibyte() {
     let w = W::start_with(instant(), |o| o.ping = Duration::from_millis(100)).await;
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = subscribe(&c, "ses_a").await;
     assert_eq!(
         tokio::time::timeout(WAIT, e.next()).await.unwrap(),
@@ -767,7 +764,7 @@ async fn streams_ping_and_events_are_at_most_a_mebibyte() {
 async fn a_burst_of_deltas_arrives_merged() {
     let w = W::start(Limits::default()).await;
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = subscribe(&c, "ses_a").await;
     tap.turn_start(&Origin::terminal(), None);
     for _ in 0..200 {
@@ -823,7 +820,7 @@ async fn owner_registration_needs_the_token_and_the_uid() {
         1,
         "only the hub"
     );
-    let (_p, c) = w.phone(&[("*", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["*"]).await;
     assert_eq!(get(&c, "/v1/sessions").await.body, json!([]));
     w.stop().await;
     // A gateway expecting another uid closes an owner's connection unanswered.
@@ -866,7 +863,7 @@ async fn the_first_holder_keeps_a_session() {
     let b = other.tap_for("ses_a", Info::default(), 0);
     assert!(other.sync().await);
     b.push(json!({"type": "notice", "message": "not mine"}));
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let s = get(&c, "/v1/sessions/ses_a").await.body;
     assert_eq!(s["owner"], "tui");
     assert_eq!(s["epoch"], w.hub.epoch());
@@ -902,14 +899,7 @@ async fn a_restarted_gateway_gets_the_sessions_again() {
     let p = Phone::new().await.unwrap();
     Store::open(&w.db)
         .unwrap()
-        .pair(
-            &p.id(),
-            "P",
-            "ios",
-            None,
-            None,
-            Some(("ses_a", Scope::Watch)),
-        )
+        .pair(&p.id(), "P", "ios", None, None, Some("ses_a"))
         .unwrap();
     let c = p
         .connect(&ready.node_id, &ready.addrs, REMOTE_ALPN)
@@ -944,7 +934,7 @@ async fn many_followers_get_every_event_in_order() {
     let tap = w.tap("ses_a").await;
     let mut followers = vec![];
     for _ in 0..8 {
-        let (p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+        let (p, c) = w.phone(&["ses_a"]).await;
         let e = stream(
             &c,
             "/v1/sessions/ses_a/events",
@@ -999,7 +989,7 @@ async fn the_bodies_and_events_match_the_published_schema() {
     w.stored("ses_a");
     w.append("ses_a", Message::user("earlier"));
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     has(
         &defs["machine"],
         &get(&c, "/v1/machine").await.body,

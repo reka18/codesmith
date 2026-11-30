@@ -142,7 +142,9 @@ async fn a_piped_yes_with_no_terminal_refuses() {
     {
         use tokio::io::AsyncWriteExt;
         let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(b"y\ny\nyes\n").await.unwrap();
+        // It refuses without reading its input, so it may have exited
+        // already: a broken pipe here is fine.
+        let _ = stdin.write_all(b"y\ny\nyes\n").await;
     }
     let out = crate::harness::finish(child).await;
     assert_ne!(out.code, Some(0));
@@ -418,8 +420,10 @@ fn newest_link(p: &Pairing) -> Link {
     Link::parse(rest[..end].trim()).unwrap()
 }
 
+/// D62: `w`, once watch only, refuses like any other answer; `y` then
+/// gives control, and pairing again with `a` + "all" adds every session.
 #[tokio::test(flavor = "multi_thread")]
-async fn watch_only_and_all_sessions_with_its_second_confirmation() {
+async fn w_grants_nothing_and_all_sessions_needs_its_second_confirmation() {
     if !have_pty() {
         eprintln!("skipped: no pseudo-terminals");
         return;
@@ -430,11 +434,27 @@ async fn watch_only_and_all_sessions_with_its_second_confirmation() {
     let args = ["remote", "pair", "--session", "ses_w", "--title", "t"];
     let mut p = Pairing::start(&e, &args, &[]);
     let (l, at) = p.link(0).await;
-    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["w\r"]).await;
+    let (status, body, next) = claim_and_answer(&mut p, &phone, &l, at, &["w\r"]).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"]["code"], "pairing_refused");
+    let at = p.until(next, "Not paired: refused at the terminal").await;
+    // The confirmation has been drawn and answered by now.
+    {
+        let screen = p.screen.lock().unwrap();
+        assert!(screen.contains("[a] all sessions"), "the choices showed");
+        assert!(
+            !screen.to_lowercase().contains("watch"),
+            "no watch choice is offered"
+        );
+    }
+    let devs = run(&e, &["remote", "devices", "--json"]).await;
+    assert_eq!(devs.stdout.trim(), "[]", "w paired nothing");
+    let l = newest_link(&p);
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["y\r"]).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         body["grants"],
-        json!([{"session": "ses_w", "scope": "watch"}])
+        json!([{"session": "ses_w", "scope": "control"}])
     );
     tokio::time::timeout(WAIT, p.child.wait())
         .await
@@ -452,19 +472,58 @@ async fn watch_only_and_all_sessions_with_its_second_confirmation() {
     let _ = at;
     assert!(p.screen.lock().unwrap().contains("(paired device)"));
     let grants = body["grants"].as_array().unwrap();
-    assert!(
-        grants.contains(&json!({"session": "*", "scope": "control"})),
-        "{body}"
-    );
-    assert!(
-        grants.contains(&json!({"session": "ses_w", "scope": "watch"})),
+    assert_eq!(
+        grants,
+        &[
+            json!({"session": "*", "scope": "control"}),
+            json!({"session": "ses_w", "scope": "control"}),
+        ],
         "{body}"
     );
     tokio::time::timeout(WAIT, p.child.wait())
         .await
         .unwrap()
         .unwrap();
+    let out = run(&e, &["remote", "devices"]).await;
+    assert!(
+        out.stdout.contains("control: every session"),
+        "{}",
+        out.stdout
+    );
+    assert!(out.stdout.contains("control: ses_w"), "{}", out.stdout);
+    assert!(!out.stdout.contains("watch"), "{}", out.stdout);
     let _ = run(&e, &["remote", "stop"]).await;
+}
+
+/// D62: `--watch` is gone, and says so, before anything starts: no
+/// terminal is needed to hear it, nothing is turned on, no relay is
+/// reached. It's hidden from the help.
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_watch_says_it_was_removed_and_starts_nothing() {
+    let e = Env::new();
+    let relay = recorder().await;
+    remote_config(&e, false, &relay.url);
+    for args in [
+        &["remote", "pair", "--watch"][..],
+        &["remote", "pair", "--session", "ses_1", "--watch"],
+        &["remote", "pair", "--all", "--watch"],
+    ] {
+        let out = run(&e, args).await;
+        assert_ne!(out.code, Some(0), "{args:?}");
+        assert!(
+            out.stderr.contains("--watch is gone")
+                && out.stderr.contains("controls the sessions it's granted"),
+            "{args:?}: {}",
+            out.both()
+        );
+    }
+    assert_eq!(*relay.hits.lock().unwrap(), 0);
+    assert!(!e.root.join("rm").join("remote.json").exists());
+    let cfg = std::fs::read_to_string(e.config_dir.join("codesmith.json")).unwrap();
+    let cfg: Value = serde_json::from_str(&cfg).unwrap();
+    assert_eq!(cfg["remote"]["enabled"], json!(false));
+    let help = run(&e, &["remote", "pair", "--help"]).await;
+    assert!(!help.stdout.contains("--watch"), "{}", help.stdout);
 }
 
 /// A GET through the phone's connection to the gateway.

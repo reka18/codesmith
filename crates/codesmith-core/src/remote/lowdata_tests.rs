@@ -7,7 +7,6 @@ use super::client::{Transcript, Verdict};
 use super::low::tests::shown;
 use super::low::{cut, CUT_SIDE};
 use super::phone::Events;
-use super::store::Scope;
 use super::tap::{Limits, Origin, Tap, JOB_PAGE};
 use super::watch_tests::{get, instant, next, stream, subscribe, W, WAIT};
 use codesmith_ai::{Message, Part, Reasoning, Role};
@@ -118,7 +117,7 @@ async fn a_low_stream_is_the_full_one_trimmed_and_resumes_the_same() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let snap = get(&c, "/v1/sessions/ses_a").await.body;
     let start = format!("{}:{}", snap["epoch"].as_str().unwrap(), snap["events_seq"]);
     let mut full = subscribe(&c, "ses_a").await;
@@ -313,7 +312,7 @@ async fn held_text_comes_in_time_and_open_prompts_are_sent_again() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = stream(&c, "/v1/sessions/ses_a/events?detail=low", None).await;
     assert!(w.hub.sync().await);
     tap.turn_start(&Origin::terminal(), None);
@@ -360,9 +359,7 @@ async fn the_machines_stream_is_trimmed_per_session() {
         w.tap("ses_b").await,
         w.tap("ses_c").await,
     );
-    let (_p, c) = w
-        .phone(&[("ses_a", Scope::Watch), ("ses_b", Scope::Control)])
-        .await;
+    let (_p, c) = w.phone(&["ses_a", "ses_b"]).await;
     let mut low = stream(&c, "/v1/events?detail=low", None).await;
     let mut full = stream(&c, "/v1/events", None).await;
     assert_eq!((low.status, full.status), (200, 200));
@@ -428,7 +425,7 @@ async fn a_bad_detail_is_refused_and_no_grant_is_not_found() {
     w.stored("ses_b");
     w.append("ses_b", result("c1", "secret", false));
     let _tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     for path in [
         "/v1/events?detail=high",
         "/v1/sessions/ses_a?detail=",
@@ -487,7 +484,7 @@ async fn a_stored_result_comes_in_pages() {
     w.append("ses_a", result("c1", &text, false));
     w.append("ses_a", result("call/with space", "odd id", true));
     w.append("ses_a", result("empty", "", false));
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let read_all = |path: String| {
         let c = c.clone();
         async move {
@@ -601,7 +598,7 @@ async fn a_running_calls_output_then_its_result() {
     w.stored("ses_a");
     w.append("ses_a", result("c1", "an older call with this id", false));
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let path = "/v1/sessions/ses_a/tools/c1/output";
     assert_eq!(
         get(&c, path).await.body["output"],
@@ -705,7 +702,7 @@ async fn a_very_large_turn_keeps_the_end_of_what_streamed() {
     .await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     tap.turn_start(&Origin::terminal(), None);
     tap.push(json!({"type": "tool_start", "id": "c1", "name": "shell", "input": {}}));
     let mut streamed = String::new();
@@ -759,7 +756,7 @@ async fn a_subagents_call_is_named_by_its_session_and_checked() {
         "ses_theirs",
         result("c1", "another subagent's secret", false),
     );
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let at = |q: &str| format!("/v1/sessions/ses_a/tools/c1/output{q}");
     assert_eq!(get(&c, &at("")).await.body["output"], "the parent's own");
     assert_eq!(
@@ -783,7 +780,7 @@ async fn a_subagents_call_is_named_by_its_session_and_checked() {
         assert!(!r.body.to_string().contains("secret"), "{q}");
     }
     // The other way round, a child's grant doesn't reach its parent's.
-    let (_q, sub) = w.phone(&[("ses_sub", Scope::Control)]).await;
+    let (_q, sub) = w.phone(&["ses_sub"]).await;
     assert_eq!(
         get(&sub, "/v1/sessions/ses_sub/tools/c1/output").await.body["output"],
         "the subagent's"
@@ -842,7 +839,7 @@ async fn a_subagents_call_is_named_by_its_session_and_checked() {
         },
     )
     .unwrap();
-    let (_r, o) = w.phone(&[("ses_other", Scope::Control)]).await;
+    let (_r, o) = w.phone(&["ses_other"]).await;
     assert_eq!(
         get(&o, "/v1/sessions/ses_other/tools/gone/output")
             .await
@@ -916,7 +913,7 @@ async fn a_snapshot_takes_a_limit_and_low_detail() {
     seqs.push(w.append("ses_a", assistant(vec![Part::text("Done.")])));
     seqs.push(w.append("ses_a", Message::user("two")));
     seqs.push(w.append("ses_a", assistant(vec![Part::text("Yes.")])));
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let all = get(&c, "/v1/sessions/ses_a").await.body;
     assert_eq!(all["messages"].as_array().unwrap().len(), 6);
     assert!(all.get("more").is_none(), "only with a limit");
@@ -1100,7 +1097,7 @@ async fn a_partial_turn_is_trimmed_in_low_detail() {
     .await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     tap.turn_start(&Origin::terminal(), Some("big"));
     tap.push(json!({"type": "reasoning", "delta": "x".repeat(900)}));
     let out = lines(1500);
@@ -1149,7 +1146,7 @@ async fn many_followers_of_a_long_turn_in_both_details() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut lows = vec![];
     for _ in 0..4 {
         lows.push(stream(&c, "/v1/sessions/ses_a/events?detail=low", None).await);
@@ -1229,7 +1226,7 @@ async fn low_detail_matches_the_published_schema() {
     w.append("ses_a", Message::user("earlier"));
     w.append("ses_a", result("c0", &lines(100), false));
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = stream(&c, "/v1/sessions/ses_a/events?detail=low", None).await;
     assert!(w.hub.sync().await);
     turn(&tap);

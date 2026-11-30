@@ -23,8 +23,9 @@ pub enum RemoteCmd {
         /// Offer every session on this machine, now and future.
         #[arg(long)]
         all: bool,
-        /// Offer watching only.
-        #[arg(long)]
+        /// Removed (D62): a paired phone controls the sessions it's
+        /// granted. Kept, hidden, only to say so.
+        #[arg(long, hide = true)]
         watch: bool,
         /// The session's title to show (as `/mobile` passes it), instead
         /// of reading it from the session store.
@@ -67,7 +68,12 @@ pub async fn run(what: RemoteCmd) -> Result<()> {
             all,
             watch,
             title,
-        } => pair(session, title, all, watch).await,
+        } => {
+            if watch {
+                return Err(anyhow!(WATCH_REMOVED));
+            }
+            pair(session, title, all).await
+        }
         RemoteCmd::Devices { all, json } => devices(all, json),
         RemoteCmd::Revoke { device } => revoke(&device).await,
         RemoteCmd::Start => start().await,
@@ -80,6 +86,9 @@ pub async fn run(what: RemoteCmd) -> Result<()> {
         RemoteCmd::Status { json } => status(json).await,
     }
 }
+
+/// What `codesmith remote pair --watch` says now.
+pub const WATCH_REMOVED: &str = "--watch is gone: remote access has no watch-only pairing any more, and a paired phone controls the sessions it's granted. Run `codesmith remote pair` without --watch, or don't pair the phone";
 
 fn launch() -> Result<control::Launch> {
     Ok(control::Launch {
@@ -231,7 +240,7 @@ fn devices(all: bool, json: bool) -> Result<()> {
             } else {
                 g.session
             };
-            println!("    {}: {what}", g.scope.as_str());
+            println!("    control: {what}");
         }
         if d.unlock_key.is_some() {
             println!("    unlock passkey registered");
@@ -281,12 +290,7 @@ fn session_title(id: &str) -> Result<Option<String>> {
     }
 }
 
-async fn pair(
-    session: Option<String>,
-    title: Option<String>,
-    all: bool,
-    watch: bool,
-) -> Result<()> {
+async fn pair(session: Option<String>, title: Option<String>, all: bool) -> Result<()> {
     // The terminal first: with none, nothing starts (P10).
     let mut tty = Tty::open().map_err(|_| {
         anyhow!(
@@ -318,7 +322,6 @@ async fn pair(
         session,
         title,
         all,
-        watch,
     };
     let r = pair_tty::run(&mut conn, &offer, &mut keys, &mut out, cols).await;
     stop.store(true, Ordering::SeqCst);
@@ -331,10 +334,8 @@ async fn pair(
     match r? {
         Outcome::Paired { name, grant } => {
             let what = match grant {
-                Some(g) if g.session == store::ALL_SESSIONS => {
-                    format!("{} every session", g.scope.as_str())
-                }
-                Some(g) => format!("{} {}", g.scope.as_str(), g.session),
+                Some(g) if g.session == store::ALL_SESSIONS => "control every session".into(),
+                Some(g) => format!("control {}", g.session),
                 None => "no session yet".into(),
             };
             let msg = format!("Paired \"{}\": {what}.", remote::link::printable(&name));

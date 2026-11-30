@@ -12,32 +12,39 @@ use std::sync::Mutex;
 
 const SCHEMA_VERSION: i32 = 1;
 
-/// What a grant lets a device do with a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Scope {
-    /// Follow the session.
-    Watch,
-    /// Follow and drive it.
-    Control,
+/// What a grant gives: control of the session, always (D62). There's no
+/// watch-only grant. It's still written as `"scope": "control"` (in
+/// remote.db, on the control socket and to phones) so older readers keep
+/// working, and it reads only `"control"`: anything else is refused,
+/// never taken as control.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Control;
+
+impl Control {
+    pub const NAME: &'static str = "control";
 }
 
-impl Scope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Scope::Watch => "watch",
-            Scope::Control => "control",
-        }
+impl Serialize for Control {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(Control::NAME)
     }
+}
 
-    fn parse(s: &str) -> Option<Scope> {
-        match s {
-            "watch" => Some(Scope::Watch),
-            "control" => Some(Scope::Control),
-            _ => None,
+impl<'de> Deserialize<'de> for Control {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Control, D::Error> {
+        let s = String::deserialize(d)?;
+        if s == Control::NAME {
+            Ok(Control)
+        } else {
+            Err(serde::de::Error::custom(format!(
+                "a grant's scope is \"control\", not {s:?}: watch-only grants are no longer supported"
+            )))
         }
     }
 }
+
+/// The audit detail of a watch grant deleted as remote.db opens.
+pub const WATCH_REMOVED: &str = "watch grants are no longer supported";
 
 /// The session a grant covers: one, or every session on this machine,
 /// now and future.
@@ -47,7 +54,9 @@ pub const ALL_SESSIONS: &str = "*";
 pub struct Grant {
     /// A session id, or [`ALL_SESSIONS`].
     pub session: String,
-    pub scope: Scope,
+    /// Always `control`; written for older readers.
+    #[serde(default)]
+    pub scope: Control,
     pub granted: i64,
 }
 
@@ -178,14 +187,44 @@ impl Store {
              PRAGMA user_version = 1;
              COMMIT;",
         )?;
+        Store::drop_watch_grants(&conn)?;
         Ok(Store {
             conn: Mutex::new(conn),
         })
     }
 
+    /// Delete every grant that isn't `control`, each with a
+    /// `grant_removed` audit entry (D62). Only development builds made
+    /// `watch` grants; one is never turned into control, which would grant
+    /// more than the person allowed. The schema is unchanged, so an older
+    /// CodeSmith still opens the file.
+    fn drop_watch_grants(conn: &Connection) -> Result<()> {
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let r = (|| -> Result<()> {
+            let now = now_ms();
+            conn.execute(
+                "INSERT INTO audit (ts, device, action, session, detail)
+                 SELECT ?1, device, 'grant_removed', session, ?2 FROM grants
+                 WHERE scope IS NOT 'control' ORDER BY device, session",
+                params![now, WATCH_REMOVED],
+            )?;
+            conn.execute("DELETE FROM grants WHERE scope IS NOT 'control'", [])?;
+            Ok(())
+        })();
+        match r {
+            Ok(()) => conn.execute_batch("COMMIT;")?,
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
     /// Record a pairing the terminal allowed: the device (new, or paired
     /// again after a revoke), and `grant`, which replaces any grant it had
-    /// on the same session. Its unlock key and push token are replaced
+    /// on the same session (`grant` is its session: a grant is always
+    /// control). Its unlock key and push token are replaced
     /// when the claim carried new ones.
     pub fn pair(
         &self,
@@ -194,7 +233,7 @@ impl Store {
         platform: &str,
         unlock_key: Option<&UnlockKey>,
         push: Option<&Push>,
-        grant: Option<(&str, Scope)>,
+        grant: Option<&str>,
     ) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -235,11 +274,11 @@ impl Store {
                 params![id, p.kind, p.token, now],
             )?;
         }
-        if let Some((session, scope)) = grant {
+        if let Some(session) = grant {
             tx.execute(
                 "INSERT INTO grants (device, session, scope, granted) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(device, session) DO UPDATE SET scope = ?3, granted = ?4",
-                params![id, session, scope.as_str(), now],
+                params![id, session, Control::NAME, now],
             )?;
         }
         tx.commit()?;
@@ -339,17 +378,20 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
+        // Only control grants: one an older CodeSmith writes while this one
+        // runs (a `watch` grant) is never read as control. It's deleted the
+        // next time remote.db opens.
         let mut g = conn.prepare(
-            "SELECT session, scope, granted FROM grants WHERE device = ?1 ORDER BY session",
+            "SELECT session, granted FROM grants WHERE device = ?1 AND scope = 'control'
+             ORDER BY session",
         )?;
         for d in &mut out {
             d.grants = g
                 .query_map([&d.id], |r| {
-                    let scope: String = r.get(1)?;
                     Ok(Grant {
                         session: r.get(0)?,
-                        scope: Scope::parse(&scope).unwrap_or(Scope::Watch),
-                        granted: r.get(2)?,
+                        scope: Control,
+                        granted: r.get(1)?,
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
@@ -493,14 +535,7 @@ mod tests {
                     for i in 0..15 {
                         let s = Store::open(&path)?;
                         let dev = format!("{t:02}{i:02}").repeat(16);
-                        s.pair(
-                            &dev,
-                            "Phone",
-                            "ios",
-                            None,
-                            None,
-                            Some(("ses_1", Scope::Watch)),
-                        )?;
+                        s.pair(&dev, "Phone", "ios", None, None, Some("ses_1"))?;
                         s.revoke(&dev)?;
                     }
                     Ok(())
@@ -519,46 +554,22 @@ mod tests {
             alg: "ES256".into(),
             spki: "AAAA".into(),
         };
-        s.pair(
-            &id('a'),
-            "Phone",
-            "ios",
-            Some(&k),
-            None,
-            Some(("ses_1", Scope::Control)),
-        )
-        .unwrap();
+        s.pair(&id('a'), "Phone", "ios", Some(&k), None, Some("ses_1"))
+            .unwrap();
         assert!(s.is_paired(&id('a')).unwrap());
         assert!(!s.is_paired(&id('b')).unwrap());
-        s.pair(
-            &id('a'),
-            "Phone",
-            "ios",
-            None,
-            None,
-            Some(("ses_2", Scope::Watch)),
-        )
-        .unwrap();
+        s.pair(&id('a'), "Phone", "ios", None, None, Some("ses_2"))
+            .unwrap();
         let d = s.device(&id('a')).unwrap().unwrap();
         assert_eq!(d.unlock_key, Some(k), "kept when the claim carries none");
-        let g: Vec<(&str, Scope)> = d
-            .grants
-            .iter()
-            .map(|g| (g.session.as_str(), g.scope))
-            .collect();
-        assert_eq!(g, [("ses_1", Scope::Control), ("ses_2", Scope::Watch)]);
+        let g: Vec<&str> = d.grants.iter().map(|g| g.session.as_str()).collect();
+        assert_eq!(g, ["ses_1", "ses_2"]);
         // The same session again replaces its grant.
-        s.pair(
-            &id('a'),
-            "Phone",
-            "ios",
-            None,
-            None,
-            Some(("ses_1", Scope::Watch)),
-        )
-        .unwrap();
+        s.pair(&id('a'), "Phone", "ios", None, None, Some("ses_1"))
+            .unwrap();
         let d = s.device(&id('a')).unwrap().unwrap();
-        assert_eq!(d.grants[0].scope, Scope::Watch);
+        assert_eq!(d.grants.len(), 2);
+        assert_eq!(d.grants[0].scope, Control);
     }
 
     #[test]
@@ -572,15 +583,8 @@ mod tests {
             alg: "ES256".into(),
             spki: "AAAA".into(),
         };
-        s.pair(
-            &id('a'),
-            "P",
-            "android",
-            Some(&k),
-            Some(&push),
-            Some(("*", Scope::Control)),
-        )
-        .unwrap();
+        s.pair(&id('a'), "P", "android", Some(&k), Some(&push), Some("*"))
+            .unwrap();
         assert_eq!(s.push(&id('a')).unwrap(), Some(push));
         assert!(s.revoke(&id('a')).unwrap());
         assert!(!s.revoke(&id('a')).unwrap(), "already revoked");
@@ -590,15 +594,8 @@ mod tests {
         assert!(d.revoked.is_some() && d.grants.is_empty());
         assert_eq!(s.push(&id('a')).unwrap(), None);
         // Paired again, it starts afresh: the old unlock key is not revived.
-        s.pair(
-            &id('a'),
-            "P",
-            "android",
-            None,
-            None,
-            Some(("ses_9", Scope::Watch)),
-        )
-        .unwrap();
+        s.pair(&id('a'), "P", "android", None, None, Some("ses_9"))
+            .unwrap();
         let d = s.device(&id('a')).unwrap().unwrap();
         assert_eq!(d.revoked, None);
         assert_eq!(d.unlock_key, None);
@@ -657,6 +654,217 @@ mod tests {
         );
         assert_eq!(s.log(Some(&id('a')), 10).unwrap().len(), 1);
         assert_eq!(s.log(None, 2).unwrap()[0].action, "revoked");
+    }
+
+    /// A remote.db as a development build before D62 left it: the same
+    /// schema, with `watch` grants beside `control` ones.
+    fn old_db(path: &Path, grants: &[(&str, &str, &str)]) {
+        drop(Store::open(path).unwrap());
+        let c = Connection::open(path).unwrap();
+        for (dev, session, scope) in grants {
+            c.execute(
+                "INSERT OR IGNORE INTO devices (id, name, platform, paired) VALUES (?1, 'P', 'ios', 1)",
+                [dev],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO grants (device, session, scope, granted) VALUES (?1, ?2, ?3, 1)",
+                params![dev, session, scope],
+            )
+            .unwrap();
+        }
+    }
+
+    // D62: a watch grant is deleted as remote.db opens, with an audit entry
+    // for each, and never becomes control. Control grants and the devices
+    // stay.
+    #[test]
+    fn watch_grants_are_deleted_and_audited_on_open_never_promoted() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("remote.db");
+        let (a, b) = (id('a'), id('b'));
+        old_db(
+            &p,
+            &[
+                (&a, "ses_1", "watch"),
+                (&a, "ses_2", "control"),
+                (&b, "*", "watch"),
+            ],
+        );
+        let s = Store::open(&p).unwrap();
+        let da = s.device(&a).unwrap().unwrap();
+        assert_eq!(
+            da.grants
+                .iter()
+                .map(|g| g.session.as_str())
+                .collect::<Vec<_>>(),
+            ["ses_2"]
+        );
+        let db = s.device(&b).unwrap().unwrap();
+        assert!(db.grants.is_empty(), "not promoted: {:?}", db.grants);
+        assert!(s.is_paired(&b).unwrap(), "the device stays paired");
+        let log = s.log(None, 10).unwrap();
+        let removed: Vec<(Option<&str>, Option<&str>, Option<&str>)> = log
+            .iter()
+            .filter(|e| e.action == "grant_removed")
+            .map(|e| {
+                (
+                    e.device.as_deref(),
+                    e.session.as_deref(),
+                    e.detail.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            removed,
+            [
+                (Some(a.as_str()), Some("ses_1"), Some(WATCH_REMOVED)),
+                (Some(b.as_str()), Some("*"), Some(WATCH_REMOVED)),
+            ]
+        );
+        assert_eq!(WATCH_REMOVED, "watch grants are no longer supported");
+        // The rows are gone, not hidden: opening again audits nothing more.
+        drop(s);
+        let s = Store::open(&p).unwrap();
+        assert_eq!(
+            s.log(None, 10)
+                .unwrap()
+                .iter()
+                .filter(|e| e.action == "grant_removed")
+                .count(),
+            2
+        );
+        let c = Connection::open(&p).unwrap();
+        let left: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM grants WHERE scope != 'control'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    // Older CodeSmiths still open the file: the schema version and the
+    // scope column are as they were, and every grant written says
+    // `control`. A watch grant an older one writes while this one has the
+    // file open is never read as control.
+    #[test]
+    fn older_binaries_still_open_it_and_their_watch_grants_are_ignored() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("remote.db");
+        let s = Store::open(&p).unwrap();
+        s.pair(&id('a'), "P", "ios", None, None, Some("ses_1"))
+            .unwrap();
+        let c = Connection::open(&p).unwrap();
+        let v: i32 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 1);
+        let scope: String = c
+            .query_row("SELECT scope FROM grants", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(scope, "control");
+        // An older binary adds a watch grant meanwhile.
+        c.execute(
+            "INSERT INTO grants (device, session, scope, granted) VALUES (?1, 'ses_2', 'watch', 1)",
+            [id('a')],
+        )
+        .unwrap();
+        let g = s.device(&id('a')).unwrap().unwrap().grants;
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].session, "ses_1");
+    }
+
+    // Bounded property: whatever an older or damaged file holds in
+    // `scope` (empty, odd case, unicode, huge), only exactly `control`
+    // survives an open, and each other row is audited once.
+    #[test]
+    fn only_exactly_control_survives_any_scope_value() {
+        let odd = [
+            "watch",
+            "Watch",
+            "CONTROL",
+            "control ",
+            " control",
+            "",
+            "controlled",
+            "contrôl",
+            "control\0",
+            "null",
+            "*",
+        ];
+        let huge = "w".repeat(100_000);
+        let mut seed: u64 = 0x5eed;
+        for round in 0..20 {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("remote.db");
+            let mut rows: Vec<(String, String, String)> = Vec::new();
+            for i in 0..8u8 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let scope = match seed % 14 {
+                    0..=2 => "control".to_string(),
+                    13 => huge.clone(),
+                    n => odd[(n as usize) % odd.len()].to_string(),
+                };
+                rows.push((
+                    id(char::from(b'a' + i % 3)),
+                    format!("ses_{round}_{i}"),
+                    scope,
+                ));
+            }
+            let refs: Vec<(&str, &str, &str)> = rows
+                .iter()
+                .map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str()))
+                .collect();
+            old_db(&p, &refs);
+            let s = Store::open(&p).unwrap();
+            let mut kept: Vec<String> = s
+                .devices(true)
+                .unwrap()
+                .into_iter()
+                .flat_map(|d| d.grants.into_iter().map(|g| g.session))
+                .collect();
+            kept.sort();
+            let mut want: Vec<String> = rows
+                .iter()
+                .filter(|r| r.2 == "control")
+                .map(|r| r.1.clone())
+                .collect();
+            want.sort();
+            assert_eq!(kept, want, "round {round}");
+            let removed = s
+                .log(None, 100)
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.action == "grant_removed")
+                .count();
+            assert_eq!(removed, rows.len() - want.len(), "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_grant_reads_and_writes_only_control() {
+        assert_eq!(serde_json::to_value(Control).unwrap(), "control");
+        assert_eq!(
+            serde_json::from_str::<Control>("\"control\"").unwrap(),
+            Control
+        );
+        for bad in ["\"watch\"", "\"Control\"", "\"\"", "null", "1", "{}"] {
+            assert!(serde_json::from_str::<Control>(bad).is_err(), "{bad}");
+        }
+        let g: Grant = serde_json::from_str(r#"{"session": "s", "granted": 1}"#).unwrap();
+        assert_eq!(g.scope, Control);
+        assert!(serde_json::from_str::<Grant>(
+            r#"{"session": "s", "scope": "watch", "granted": 1}"#
+        )
+        .is_err());
+        assert_eq!(
+            serde_json::to_value(&g).unwrap(),
+            serde_json::json!({"session": "s", "scope": "control", "granted": 1})
+        );
     }
 
     #[test]

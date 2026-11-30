@@ -6,7 +6,6 @@
 
 use super::control::{self, Frame, Request};
 use super::control_tests::{code, post, send, until, Owner};
-use super::store::Scope;
 use super::tap::Refusal;
 use super::watch_tests::{get, instant, subscribe, W, WAIT};
 use crate::snapshot::Snapshots;
@@ -24,7 +23,7 @@ async fn undo_and_redo_go_through_the_owner() {
     let tap = w.tap("ses_a").await;
     let (owner, _turns) = Owner::new(&[&tap]);
     w.hub.set_controller(owner.clone());
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = subscribe(&c, "ses_a").await;
     let r = post(&c, "/v1/sessions/ses_a/undo", Value::Null).await;
     assert_eq!(r.status, 200, "{}", r.body);
@@ -57,21 +56,27 @@ async fn undo_and_redo_go_through_the_owner() {
     w.stop().await;
 }
 
-/// A watch grant can't undo (403) and the owner is never asked; a revoked
-/// device gets 404 before the owner is asked.
+/// A device with no grant on the session can't undo: 404, never 403
+/// (D62), and the owner is never asked; a revoked device gets 404 before
+/// the owner is asked.
 #[tokio::test(flavor = "multi_thread")]
-async fn watch_and_revoked_devices_never_reach_the_owner() {
+async fn ungranted_and_revoked_devices_never_reach_the_owner() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
     let (owner, _turns) = Owner::new(&[&tap]);
     w.hub.set_controller(owner.clone());
-    let (_p, watch) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, elsewhere) = w.phone(&["ses_other"]).await;
     for path in ["undo", "redo", "background", "jobs/job_1/cancel"] {
-        let r = post(&watch, &format!("/v1/sessions/ses_a/{path}"), Value::Null).await;
-        assert_eq!(code(&r), (403, Some("forbidden_scope")), "{path}");
+        let r = post(
+            &elsewhere,
+            &format!("/v1/sessions/ses_a/{path}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(code(&r), (404, Some("not_found")), "{path}");
     }
-    let (q, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (q, c) = w.phone(&["ses_a"]).await;
     // Accepted first: a revoke before the gateway took the connection
     // closes it instead.
     assert_eq!(get(&c, "/v1/machine").await.status, 200);
@@ -103,7 +108,7 @@ async fn the_sessions_commands_are_listed_and_stopped() {
     });
     w.hub.set_jobs("ses_a", jobs.clone());
     w.hub.set_jobs("ses_b", other.clone());
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let r = get(&c, "/v1/sessions/ses_a/jobs").await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.body[0]["id"], "job_1");
@@ -162,7 +167,7 @@ async fn the_sessions_commands_are_listed_and_stopped() {
 /// D52: the latest turn's changes and the whole session's, from the store
 /// and the snapshots; an undone turn doesn't count; a secret-guarded file
 /// is listed as withheld and never diffed; a closed session works too;
-/// watch is 403, a bad scope 400.
+/// no grant is 404 (never 403, D62), a bad scope 400.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_sessions_changes_come_from_its_snapshots() {
     let w = W::start(instant()).await;
@@ -200,9 +205,7 @@ async fn the_sessions_changes_come_from_its_snapshots() {
     rec(Record::TurnEnd { tree: t1.clone() });
     rec(Record::Snapshot { tree: t1.clone() });
     rec(Record::TurnEnd { tree: t2.clone() });
-    let (_p, c) = w
-        .phone(&[("ses_d", Scope::Control), ("ses_w", Scope::Watch)])
-        .await;
+    let (_p, c) = w.phone(&["ses_d"]).await;
     let r = get(&c, "/v1/sessions/ses_d/diff").await;
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.body["scope"], "turn");
@@ -251,7 +254,7 @@ async fn the_sessions_changes_come_from_its_snapshots() {
     );
     assert_eq!(
         code(&get(&c, "/v1/sessions/ses_w/diff").await),
-        (403, Some("forbidden_scope"))
+        (404, Some("not_found"))
     );
     assert_eq!(
         code(&get(&c, "/v1/sessions/ses_x/diff").await),
@@ -259,7 +262,7 @@ async fn the_sessions_changes_come_from_its_snapshots() {
     );
     // A session with no turns: nothing.
     w.stored("ses_e");
-    let (_q, c2) = w.phone(&[("ses_e", Scope::Control)]).await;
+    let (_q, c2) = w.phone(&["ses_e"]).await;
     let r = get(&c2, "/v1/sessions/ses_e/diff").await;
     assert_eq!(
         r.body,
@@ -269,7 +272,7 @@ async fn the_sessions_changes_come_from_its_snapshots() {
 }
 
 /// D53: each device's read state, kept on the machine: it only goes
-/// forward, a watch device may set it, the list shows it beside
+/// forward, any grant may set it, the list shows it beside
 /// `last_seq`, another device has its own, and revoking deletes it.
 #[tokio::test(flavor = "multi_thread")]
 async fn read_state_is_each_devices_own() {
@@ -279,10 +282,8 @@ async fn read_state_is_each_devices_own() {
     let m = codesmith_ai::Message::user("hello");
     w.append("ses_a", m.clone());
     let last = w.append("ses_a", m);
-    let (p, c) = w
-        .phone(&[("ses_a", Scope::Watch), ("ses_b", Scope::Control)])
-        .await;
-    let (_q, other) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (p, c) = w.phone(&["ses_a", "ses_b"]).await;
+    let (_q, other) = w.phone(&["ses_a"]).await;
     let list = get(&c, "/v1/sessions").await.body;
     let a = list
         .as_array()
@@ -352,7 +353,7 @@ async fn read_state_is_each_devices_own() {
 async fn concurrent_read_marks_keep_the_highest() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
-    let (p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (p, c) = w.phone(&["ses_a"]).await;
     let mut tasks = tokio::task::JoinSet::new();
     for i in 0..40 {
         let c = c.clone();
@@ -390,7 +391,7 @@ async fn the_answers_match_the_published_schema() {
         String::new()
     });
     w.hub.set_jobs("ses_a", jobs.clone());
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     has(
         "undoResponse",
         &post(&c, "/v1/sessions/ses_a/undo", Value::Null).await.body,

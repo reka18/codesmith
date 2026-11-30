@@ -7,7 +7,7 @@ use super::gateway::{self, Options, Ready};
 use super::http::Response;
 use super::phone::{self, Phone};
 use super::settings::Relay;
-use super::store::{Scope, Store};
+use super::store::{Control, Store};
 use super::{close, PAIR_ALPN, REMOTE_ALPN};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -114,14 +114,11 @@ fn body(code: &str) -> Value {
     json!({"code": code, "device": {"name": "Ray's iPhone", "platform": "ios"}})
 }
 
-fn allow(id: u64, session: &str, scope: Scope) -> Answer {
+fn allow(id: u64, session: &str) -> Answer {
     Answer {
         id,
         allow: true,
-        grant: Some(GrantAnswer {
-            session: session.into(),
-            scope,
-        }),
+        grant: Some(GrantAnswer::new(session)),
     }
 }
 
@@ -155,10 +152,7 @@ async fn the_right_code_and_yes_pair_the_device_with_a_grant() {
     let gw = Gw::start(|_| {}).await;
     let (mut d, code) = gw.dialog(Some("ses_1")).await;
     let p = Phone::new().await.unwrap();
-    let (r, confirm) = claim_answered(&gw, &p, &mut d, &code, |id| {
-        Some(allow(id, "ses_1", Scope::Control))
-    })
-    .await;
+    let (r, confirm) = claim_answered(&gw, &p, &mut d, &code, |id| Some(allow(id, "ses_1"))).await;
     assert_eq!(r.status, 200, "{:?}", r.body);
     assert_eq!(r.body["machine"]["id"], gw.id());
     assert_eq!(r.body["device"]["id"], p.id());
@@ -175,7 +169,7 @@ async fn the_right_code_and_yes_pair_the_device_with_a_grant() {
     assert_eq!(check, super::link::check_code(&code, gw.id(), &p.id()));
     assert!(matches!(next(&mut d).await, Frame::Paired { .. }));
     let dev = gw.store().device(&p.id()).unwrap().unwrap();
-    assert_eq!(dev.grants[0].scope, Scope::Control);
+    assert_eq!(dev.grants[0].scope, Control);
     // The same code again is spent: 410, even with a new code live.
     let (_d2, _) = gw.dialog(Some("ses_1")).await;
     let c = gw.dial(&p, PAIR_ALPN).await;
@@ -196,10 +190,7 @@ async fn a_wrong_code_gets_410_and_leaves_the_live_one() {
         .unwrap();
     assert_eq!(r.status, 410);
     // The live code still works.
-    let (r, _) = claim_answered(&gw, &p, &mut d, &code, |id| {
-        Some(allow(id, "ses_1", Scope::Watch))
-    })
-    .await;
+    let (r, _) = claim_answered(&gw, &p, &mut d, &code, |id| Some(allow(id, "ses_1"))).await;
     assert_eq!(r.status, 200);
     gw.stop().await;
 }
@@ -226,10 +217,7 @@ async fn six_bad_claims_lock_that_key_out_without_burning_the_code() {
     assert_eq!(r.body["error"]["code"], "rate_limited");
     // Another key, with the live code, gets the confirmation.
     let good = Phone::new().await.unwrap();
-    let (r, _) = claim_answered(&gw, &good, &mut d, &code, |id| {
-        Some(allow(id, "ses_1", Scope::Control))
-    })
-    .await;
+    let (r, _) = claim_answered(&gw, &good, &mut d, &code, |id| Some(allow(id, "ses_1"))).await;
     assert_eq!(r.status, 200);
     let log = gw.store().log(None, 50).unwrap();
     assert!(log.iter().any(|a| a.action == "claim_locked"));
@@ -295,10 +283,7 @@ async fn an_answer_for_a_grant_not_offered_refuses() {
     let gw = Gw::start(|_| {}).await;
     let (mut d, code) = gw.dialog(Some("ses_1")).await;
     let p = Phone::new().await.unwrap();
-    let (r, _) = claim_answered(&gw, &p, &mut d, &code, |id| {
-        Some(allow(id, "ses_other", Scope::Control))
-    })
-    .await;
+    let (r, _) = claim_answered(&gw, &p, &mut d, &code, |id| Some(allow(id, "ses_other"))).await;
     assert_eq!(r.status, 403);
     assert!(!gw.store().is_paired(&p.id()).unwrap());
     // An answer to an id that isn't pending is ignored.
@@ -309,9 +294,7 @@ async fn an_answer_for_a_grant_not_offered_refuses() {
     let Frame::Confirm { id, .. } = next(&mut d).await else {
         panic!()
     };
-    d.send(&allow(id + 1000, "ses_1", Scope::Control))
-        .await
-        .unwrap();
+    d.send(&allow(id + 1000, "ses_1")).await.unwrap();
     d.send(&Answer {
         id,
         allow: false,
@@ -324,32 +307,77 @@ async fn an_answer_for_a_grant_not_offered_refuses() {
     gw.stop().await;
 }
 
+/// D62: an older dialog's `watch` answer (or any answer to the pending
+/// confirm that doesn't parse) refuses the claim at once: never paired,
+/// never read as control, and no waiting for the answer's time to run out.
+/// An answer with no `scope` is control.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watch_answer_from_an_older_dialog_refuses_at_once() {
+    let gw = Gw::start(|o| o.confirm_timeout = Duration::from_secs(600)).await;
+    let p = Phone::new().await.unwrap();
+    let lines = |id: u64| {
+        [
+            json!({"id": id, "allow": true, "grant": {"session": "ses_1", "scope": "watch"}}),
+            json!({"id": id, "allow": true, "grant": {"session": "*", "scope": "watch"}}),
+            json!({"id": id, "allow": true, "grant": {"session": "ses_1", "scope": "Control"}}),
+            json!({"id": id, "allow": true, "grant": {"session": "ses_1", "scope": ""}}),
+            json!({"id": id, "allow": true, "grant": {"session": "ses_1", "scope": null}}),
+            json!({"id": id, "allow": true, "grant": {"session": "ses_1", "scope": ["control"]}}),
+            json!({"id": id, "allow": "yes"}),
+        ]
+    };
+    for i in 0..lines(0).len() {
+        let (mut d, code) = gw.dialog(Some("ses_1")).await;
+        let conn = gw.dial(&p, PAIR_ALPN).await;
+        let b = body(&code);
+        let claim = tokio::spawn(async move { phone::claim(&conn, &b).await.unwrap() });
+        let Frame::Confirm { id, .. } = next(&mut d).await else {
+            panic!()
+        };
+        d.send(&lines(id)[i]).await.unwrap();
+        let r = tokio::time::timeout(WAIT, claim).await.unwrap().unwrap();
+        assert_eq!(r.status, 403, "{}", lines(id)[i]);
+        assert_eq!(r.body["error"]["code"], "pairing_refused");
+        assert!(matches!(next(&mut d).await, Frame::Refused { .. }));
+        assert!(!gw.store().is_paired(&p.id()).unwrap(), "{}", lines(id)[i]);
+    }
+    // No `scope` at all: a grant, which is control.
+    let (mut d, code) = gw.dialog(Some("ses_1")).await;
+    let conn = gw.dial(&p, PAIR_ALPN).await;
+    let b = body(&code);
+    let claim = tokio::spawn(async move { phone::claim(&conn, &b).await.unwrap() });
+    let Frame::Confirm { id, .. } = next(&mut d).await else {
+        panic!()
+    };
+    d.send(&json!({"id": id, "allow": true, "grant": {"session": "ses_1"}}))
+        .await
+        .unwrap();
+    let r = tokio::time::timeout(WAIT, claim).await.unwrap().unwrap();
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        r.body["grants"],
+        json!([{"session": "ses_1", "scope": "control"}])
+    );
+    gw.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn all_sessions_and_a_paired_device_getting_only_the_new_grant() {
     let gw = Gw::start(|_| {}).await;
     let p = Phone::new().await.unwrap();
     let (mut d, code) = gw.dialog(Some("ses_1")).await;
-    let (r, _) = claim_answered(&gw, &p, &mut d, &code, |id| {
-        Some(allow(id, "ses_1", Scope::Watch))
-    })
-    .await;
+    let (r, _) = claim_answered(&gw, &p, &mut d, &code, |id| Some(allow(id, "ses_1"))).await;
     assert_eq!(r.status, 200);
     let (mut d, code) = gw.dialog(Some("ses_2")).await;
-    let (r, confirm) = claim_answered(&gw, &p, &mut d, &code, |id| {
-        Some(allow(id, "*", Scope::Control))
-    })
-    .await;
+    let (r, confirm) = claim_answered(&gw, &p, &mut d, &code, |id| Some(allow(id, "*"))).await;
     assert_eq!(r.status, 200);
     let Frame::Confirm { device, .. } = confirm else {
         unreachable!()
     };
     assert!(device.paired, "the prompt says (paired device)");
     let grants = gw.store().device(&p.id()).unwrap().unwrap().grants;
-    let g: Vec<(&str, Scope)> = grants
-        .iter()
-        .map(|g| (g.session.as_str(), g.scope))
-        .collect();
-    assert_eq!(g, [("*", Scope::Control), ("ses_1", Scope::Watch)]);
+    let g: Vec<&str> = grants.iter().map(|g| g.session.as_str()).collect();
+    assert_eq!(g, ["*", "ses_1"]);
     let log = gw.store().log(None, 50).unwrap();
     assert!(log.iter().any(|a| a.action == "grant_added"));
     gw.stop().await;
@@ -459,10 +487,7 @@ async fn other_alpns_are_refused() {
 /// Pair `p` with control of `session`.
 async fn paired(gw: &Gw, p: &Phone, session: &str) {
     let (mut d, code) = gw.dialog(Some(session)).await;
-    let (r, _) = claim_answered(gw, p, &mut d, &code, |id| {
-        Some(allow(id, session, Scope::Control))
-    })
-    .await;
+    let (r, _) = claim_answered(gw, p, &mut d, &code, |id| Some(allow(id, session))).await;
     assert_eq!(r.status, 200);
 }
 
@@ -733,10 +758,7 @@ async fn many_guessers_at_once_dont_burn_the_code() {
         assert!(statuses[5..].iter().all(|s| *s == 429), "{statuses:?}");
     }
     let p = Phone::new().await.unwrap();
-    let (r, _) = claim_answered(&gw, &p, &mut d, &code, |id| {
-        Some(allow(id, "ses_1", Scope::Control))
-    })
-    .await;
+    let (r, _) = claim_answered(&gw, &p, &mut d, &code, |id| Some(allow(id, "ses_1"))).await;
     assert_eq!(r.status, 200);
     gw.stop().await;
 }
@@ -821,7 +843,7 @@ async fn a_gateway_on_every_interface_serves_a_local_phone() {
     let Frame::Confirm { id, .. } = next(&mut d).await else {
         panic!()
     };
-    d.send(&allow(id, "ses_1", Scope::Control)).await.unwrap();
+    d.send(&allow(id, "ses_1")).await.unwrap();
     assert_eq!(claim.await.unwrap().status, 200);
     gw.stop().await;
 }
@@ -854,10 +876,7 @@ async fn the_bodies_match_the_published_schema() {
     for k in ["code", "message"] {
         assert!(wrong.body["error"][k].is_string(), "{k}");
     }
-    let (r, _) = claim_answered(&gw, &p, &mut d, &code, |id| {
-        Some(allow(id, "ses_1", Scope::Control))
-    })
-    .await;
+    let (r, _) = claim_answered(&gw, &p, &mut d, &code, |id| Some(allow(id, "ses_1"))).await;
     for k in required("claimResponse") {
         assert!(r.body.get(&k).is_some(), "{k}: {}", r.body);
     }

@@ -111,7 +111,7 @@ unlock. CodeSmith warns if a project config contains a `remote` key.
 }
 ```
 
-`remote.prompt_timeout` applies to sessions with a `control` grant. It
+`remote.prompt_timeout` applies to sessions some device has a grant on. It
 replaces the fixed 30 s refusal of prompts nobody can see, which would
 otherwise refuse prompts while the phone is asleep.
 
@@ -194,10 +194,12 @@ trillion, which can't be done in that window.
 ```
 Allow "Ray's iPhone" (ios) to control "fix-the-login-page"?
 Check code on the phone: 123 456 789 012
-[y] yes   [w] watch only   [a] all sessions on this machine   [n] no
+[y] yes   [a] all sessions on this machine   [n] no
 ```
 
-- `y` grants `control` on this session, and `w` grants `watch`.
+- `y` grants control of this session. There's no watch-only grant
+  (changed 2026-11-29, [D62](../../DECISIONLOG.md#d62)): a grant is always control, and `w` refuses
+  like any other answer.
 - `a` grants `control` on every session, now and future, and asks a second
   time: `Type "all" to confirm`.
 - Enter alone, `n`, Esc, or no answer within 90 s refuses. Only `y` or `yes`
@@ -224,8 +226,7 @@ for answers 404, never 403, so devices can't probe which sessions exist.
 - **Phase B (control):** sending messages (202 at once, 409 if busy), the
   queue, abort, permission and question answers, background and jobs,
   config (agent, model, effort), slash commands, undo and redo, read state,
-  diffs and media. A `watch` device gets 403 `forbidden_scope` on all of
-  these.
+  diffs and media. Every grant may use them ([D62](../../DECISIONLOG.md#d62)).
 - **Never offered to devices:** shell commands outside a turn, fork, delete,
   archive, the environment, and editing saved permission rules.
 
@@ -267,8 +268,7 @@ directory. It's built on `codesmith serve`'s session terminals and the shell
 daemon, with these limits:
 
 - at most 4 terminals per device and 16 per machine;
-- `remote.terminal: false` turns them off;
-- a `watch` device gets 403.
+- `remote.terminal: false` turns them off.
 
 It's a plain terminal, like `serve`'s session terminals: its shell doesn't
 run under the session's permission rules. The unlock is its protection.
@@ -393,7 +393,10 @@ with relays off and fake device keys:
   answers nothing.
 - **Resume:** reconnecting with `Last-Event-ID` leaves no gap. An old gap or
   a new epoch gets `reset`.
-- **Scopes:** a `watch` device gets 403 on every control route.
+- **Grants:** a device's grant on a session lets it use every control
+  route there, and a session it has no grant for is 404 on all of them;
+  a `watch` grant left in remote.db by a development build is deleted, never
+  turned into control ([D62](../../DECISIONLOG.md#d62)).
 - **Unlock:** the right signature opens a terminal. A replayed challenge,
   another purpose, session, pty or device, an expired challenge, a bad
   password and the lockout all fail. With `terminal_unlock: false`, no

@@ -214,7 +214,6 @@ device with `control` on the session.
   | 200 | sent or refused | closed |
   | 400 `bad_request` | `sealed` is malformed or the wrong length | stays open |
   | 401 `unlock_failed` | a bad signature | stays open: one more try (a cancelled biometric, say); the second failure refuses it |
-  | 403 `forbidden_scope` | a `watch` device | stays open |
   | 404 `not_found` | not open: answered, refused or expired | — |
 - **App requirements:**
   - a masked secure field (iOS `isSecureTextEntry`, Android

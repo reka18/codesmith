@@ -719,7 +719,7 @@ fn revoke(state: &Shared, query: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Tell the owners which sessions some unrevoked device has control of
+/// Tell the owners which sessions some unrevoked device has a grant on
 /// (for `remote.prompt_timeout`, C7), when that changed. Read from the
 /// store, so a grant `codesmith remote` changes is seen too.
 fn control_grants(st: &mut State) {
@@ -727,8 +727,7 @@ fn control_grants(st: &mut State) {
     let grants = devices
         .iter()
         .filter(|d| d.revoked.is_none())
-        .flat_map(|d| d.grants.iter())
-        .filter(|g| g.scope == super::store::Scope::Control);
+        .flat_map(|d| d.grants.iter());
     let mut all = false;
     let mut sessions: Vec<String> = Vec::new();
     for g in grants {
@@ -744,6 +743,21 @@ fn control_grants(st: &mut State) {
         st.owners.set_control_grants(now.0, &now.1);
         st.control_grants = Some(now);
     }
+}
+
+/// A dialog's answer line. One that names a `confirm` but doesn't parse
+/// (an older dialog's `watch` grant, D62) refuses it at once, rather than
+/// leaving the claim to run out of time or reading it as anything more.
+fn answer_line(l: &str) -> Option<Answer> {
+    if let Ok(a) = serde_json::from_str::<Answer>(l) {
+        return Some(a);
+    }
+    let id = serde_json::from_str::<Value>(l).ok()?.get("id")?.as_u64()?;
+    Some(Answer {
+        id,
+        allow: false,
+        grant: None,
+    })
 }
 
 /// The pairing dialog: codes out, answers in, until it closes.
@@ -812,7 +826,7 @@ async fn dialog(
             tokio::select! {
                 l = control::read_line(&mut r) => {
                     let Some(l) = l? else { return Ok(()) };
-                    if let Ok(a) = serde_json::from_str::<Answer>(&l) {
+                    if let Some(a) = answer_line(&l) {
                         let mut st = state.lock().unwrap();
                         if let Some(p) = st.pairing.as_mut().filter(|p| p.dialog == me) {
                             if p.pending.as_ref().is_some_and(|q| q.id == a.id) {
@@ -1222,7 +1236,7 @@ async fn claim(state: &Shared, endpoint: &Endpoint, device: &str, body: &[u8]) -
         &platform,
         unlock_key.as_ref(),
         push.as_ref(),
-        a.grant.as_ref().map(|g| (g.session.as_str(), g.scope)),
+        a.grant.as_ref().map(|g| g.session.as_str()),
     ) {
         return Response::error(
             500,
@@ -1233,7 +1247,7 @@ async fn claim(state: &Shared, endpoint: &Endpoint, device: &str, body: &[u8]) -
     let detail = a
         .grant
         .as_ref()
-        .map(|g| format!("{} {}", g.scope.as_str(), g.session));
+        .map(|g| format!("{} {}", store::Control::NAME, g.session));
     let _ = st.store.audit(
         Some(device),
         if paired_before {
@@ -1259,6 +1273,7 @@ async fn claim(state: &Shared, endpoint: &Endpoint, device: &str, body: &[u8]) -
         .map(|d| d.grants)
         .unwrap_or_default()
         .into_iter()
+        // `scope` is always `control` (D62), kept for the apps.
         .map(|g| json!({"session": g.session, "scope": g.scope}))
         .collect();
     Response::ok(json!({

@@ -6,7 +6,6 @@
 use super::frames::{decode, MEDIA_TYPE};
 use super::lowdata_tests::{lines, result, turn, until};
 use super::phone::{self, Events, Sse};
-use super::store::Scope;
 use super::tap::Origin;
 use super::watch_tests::{get, instant, next, stream, W, WAIT};
 use codesmith_ai::Message;
@@ -36,7 +35,7 @@ async fn a_framed_stream_is_the_sse_stream_in_fewer_bytes() {
     let w = W::start_with(instant(), |o| o.ping = Duration::from_millis(150)).await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let snap = get(&c, "/v1/sessions/ses_a").await.body;
     let start = format!("{}:{}", snap["epoch"].as_str().unwrap(), snap["events_seq"]);
     let at = Some(start.as_str());
@@ -143,7 +142,7 @@ async fn accept_decides_frames_and_everyone_else_gets_sse() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let open = |path: &'static str, accept: Option<String>| {
         let c = c.clone();
         async move {
@@ -220,7 +219,7 @@ async fn only_a_calls_output_is_ever_coded() {
     w.append("ses_a", result("big", &text, false));
     w.append("ses_a", result("small", "ok\n", false));
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let path = "/v1/sessions/ses_a/tools/big/output";
     let plain = raw(&c, path, &[]).await;
     assert_eq!(
@@ -366,7 +365,7 @@ async fn a_long_turn_through_framed_streams() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Watch)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let (full, low) = (
         "/v1/sessions/ses_a/events",
         "/v1/sessions/ses_a/events?detail=low",

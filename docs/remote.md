@@ -53,11 +53,14 @@ for its relay, and shows:
 | Command | Offers the phone |
 |---|---|
 | `/mobile` | Control of this session. |
-| `/mobile watch` | Watching this session only. |
 | `/mobile all` | Every session on this machine, now and future. |
-| `codesmith remote pair --session ID` | Control of that session (`--watch` for watching only). |
+| `codesmith remote pair --session ID` | Control of that session. |
 | `codesmith remote pair --all` | Every session on this machine. |
 | `codesmith remote pair` | Nothing yet: the phone is paired, and you grant it sessions later. |
+
+There's no watch-only pairing: a paired phone controls the sessions it's
+granted ([D62](../DECISIONLOG.md#d62)). `/mobile watch` and
+`codesmith remote pair --watch` say so and do nothing.
 
 Each code works once. Opening `/mobile` somewhere else replaces the code
 showing here: one pairing dialog runs at a time.
@@ -69,7 +72,7 @@ When the phone scans the code, the terminal asks:
 ```
 Allow "Ray's iPhone" (ios, f8820d751e) to control "fix-the-login-page"?
 Check code on the phone: 779 852 318 371
-[y] yes   [w] watch only   [a] all sessions on this machine   [n] no
+[y] yes   [a] all sessions on this machine   [n] no
 (1:29 left) Answer:
 ```
 
@@ -78,11 +81,10 @@ answer.** If they differ, the phone asking isn't the one in your hand:
 answer `n`.
 
 - `y` or `yes`, then Enter, gives the phone control of the session.
-- `w` gives it watching only.
 - `a` gives it every session on this machine, now and future, and asks
   again: you must type `all`.
-- `n`, Enter alone, Esc, anything else, or no answer within 90 seconds
-  refuses.
+- `n`, Enter alone, Esc, anything else (`w` included: it was "watch
+  only" in development builds), or no answer within 90 seconds refuses.
 
 Keys pressed in the moment the question appears are ignored, so a key
 meant for something else can't answer it. A phone that's already paired is
@@ -156,7 +158,7 @@ The design's other settings (`notify`, `push_endpoint`, `terminal`,
 
 ## What a phone can and can't do yet
 
-**It can watch.** A paired phone sees the sessions it has a grant for
+**It can follow sessions.** A paired phone sees the sessions it has a grant for
 (this one, or every one with `/mobile all`) and follows them live: your
 prompts, as you type them in the terminal, the model's answer as it
 streams, each tool call and its output, permission requests and questions
@@ -169,8 +171,8 @@ editor over ACP) shows live. One that's open nowhere shows as closed: the
 phone can read its history but nothing new happens in it. The phone sees
 it come alive when you open it again.
 
-**With control, it can drive.** A phone paired with control (not
-`watch`) of a session can, in a session that's open somewhere:
+**It can drive them.** A grant is control of the session: there's no
+watch-only grant. In a session that's open somewhere, the phone can:
 
 - **Send a message,** which runs in the session as if you'd typed it
   there, with the same agent, permission rules and sandbox. The terminal
@@ -226,8 +228,7 @@ it come alive when you open it again.
   output, stop one, or move the running turn's commands to the background.
 
 Each phone's read state (which sessions it has read up to where) is kept
-in `remote.db`, so it survives reinstalling the app; a phone that may only
-watch keeps one too.
+in `remote.db`, so it survives reinstalling the app.
 
 Everything a phone does goes in the machine's audit log (in `remote.db`),
 never what it said.

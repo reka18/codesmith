@@ -101,7 +101,6 @@ Every error body is:
 |---|---|---|
 | `bad_request` | 400 | A malformed request or body. |
 | `not_found` | 404 | No such route, or a session the device has no grant for (never 403, so a device can't probe which sessions exist). |
-| `forbidden_scope` | 403 | A control route on a session the device may only watch. |
 | `pairing_refused` | 403 | The terminal refused the pairing, or didn't answer in time. |
 | `code_expired` | 410 | The pairing code is wrong, already used, or expired. |
 | `too_large` | 413 | The request is too large, or a photo is over its size or dimensions, or a media item is over the most the machine sends (20 MiB). |
@@ -197,8 +196,10 @@ A 200's body:
 ```
 
 `grants` lists every grant the device now has. A grant's `session` is a
-session id, or `*` for every session on the machine, now and future;
-`scope` is `control` or `watch`. A device paired with no session has an
+session id, or `*` for every session on the machine, now and future. A
+grant is control of the session: `scope` is always `control`. (There was a
+`watch` scope in development builds; it's gone, and the field stays so
+clients that read it keep working.) A device paired with no session has an
 empty list. A device that was already paired keeps its grants and gets the
 new one (replacing any it had on that session).
 
@@ -245,8 +246,8 @@ answers 404 `not_found` on every route, and the lists leave it out.
 | `GET /v1/sessions/{id}/commands` | The slash commands a device may run in it. |
 | `GET /v1/sessions/{id}/media/{ref}` | One image or file of its history, as its bytes ([Light loading](#light-loading)). |
 
-The routes that drive a session are in [Control](#control). A device that
-may only watch the session gets 403 `forbidden_scope` on every one of them.
+The routes that drive a session are in [Control](#control). A device with
+a grant on the session may use all of them: every grant is control.
 
 ### The machine
 
@@ -275,7 +276,9 @@ listed:
 | `snapshot_limit` | `?limit=N` on the snapshot ([Sessions](#sessions)). |
 | `compression` | Event streams as frames with each event compressed on its own, and coded answers on the two output routes ([Compression](#compression)). |
 
-Later ones include `terminal` and `push`.
+Features name what the machine supports, not what a grant allows: a
+device with a grant may use every one listed. Later ones include `terminal`
+and `push`.
 
 ## Sessions
 
@@ -293,7 +296,8 @@ sessions it holds with the gateway itself.
   "busy": true, "owner": "tui", "scope": "control"}]
 ```
 
-`owner` is `tui`, `serve`, `acp` or `closed`. `busy` is a JSON boolean:
+`owner` is `tui`, `serve`, `acp` or `closed`. `scope` is always
+`control`. `busy` is a JSON boolean:
 whether a turn is running. `last_seq` is the seq of the newest record in
 the session's stored history (`null` with none: it rises with each
 message, each turn's start and end, an undo) and `read_seq` the newest one
@@ -384,7 +388,7 @@ GET /v1/sessions/{id}/media/{ref}
 answers 200 with the item's bytes: `content-type` its type (a stored type
 that isn't a plain `type/subtype` is sent as `application/octet-stream`),
 `content-length`, `x-content-type-options: nosniff` and `cache-control:
-private`. Any grant on the session is enough to fetch. A session the
+private`. A grant on the session is enough to fetch. A session the
 device has no grant for is 404, as everywhere. So is a `ref` that names no message
 in this session's history, a part past the message's, a part that isn't
 media (text, a tool call, a tool's result without `/<n>`), an item past
@@ -769,11 +773,10 @@ body that decodes to more than a few times that.
 
 ## Control
 
-A device with a `control` grant on a session can drive it, as the person
-at the terminal can, through the process that holds it: the TUI,
-`codesmith serve` or an editor over ACP. Every route here checks the
-grant first, on every request: no grant on the session is 404
-`not_found`, a `watch` grant is 403 `forbidden_scope`. A device revoked
+A device with a grant on a session can drive it, as the person at the
+terminal can, through the process that holds it: the TUI, `codesmith
+serve` or an editor over ACP. Every route here checks the grant first, on
+every request: no grant on the session is 404 `not_found`. A device revoked
 while its request is on the way is refused, and the grant is checked again
 just before the request reaches the session.
 
@@ -886,7 +889,6 @@ and `\` are removed and it's cut to 128 characters; without one it's
 | Status | |
 |---|---|
 | 200 | `{"id": "att_…", "type": "image/jpeg", "bytes": 1803344, "name": "IMG_0042.jpg", "width": 4032, "height": 3024, "expires_in": 3600}` |
-| 403 `forbidden_scope` | A `watch` grant: uploading needs control. |
 | 404 `not_found` | No grant on the session. |
 | 409 `closed` | No process holds the session. |
 | 413 `too_large` | Over 5 MiB (refused from its `Content-Length`, before the body is read), over 50 megapixels, or over 16,384 pixels on a side. |
@@ -1046,7 +1048,7 @@ GET /v1/sessions/{id}/config
 ```
 
 `efforts` are the current model's levels (empty when it has none), with
-`default` for none chosen. A `watch` device may read this too.
+`default` for none chosen.
 
 ```
 PUT /v1/sessions/{id}/config
@@ -1179,9 +1181,8 @@ PUT /v1/sessions/{id}/read
 `seq` is a `last_seq` the device was given, in the list or a snapshot,
 for the history it showed: everything stored up to it is read. It only
 goes forward: a lower `seq` than the one kept changes nothing. 200 `{"read_seq": 41}`,
-the one kept. 400 for a `seq` that isn't a non-negative integer. A
-`watch` grant may set it too (it's the device's, not the session's), and
-it isn't in the audit log.
+the one kept. 400 for a `seq` that isn't a non-negative integer. It's the
+device's, not the session's, and it isn't in the audit log.
 
 `GET /v1/sessions` gives each session's `read_seq` beside its `last_seq`:
 something happened since the device last read it when `last_seq` is

@@ -6,7 +6,6 @@
 
 use super::http::Response;
 use super::phone::{self, Events};
-use super::store::Scope;
 use super::tap::{Command, Controlled, Controller, Device, Origin, Refusal, Tap, TapSlot};
 use super::watch_tests::{get, instant, next, subscribe, W, WAIT};
 use crate::permission::{Asker, Reply, Request};
@@ -277,7 +276,7 @@ async fn a_message_starts_a_turn_from_the_device() {
     let tap = w.tap("ses_a").await;
     let (owner, mut turns) = Owner::new(&[&tap]);
     w.hub.set_controller(owner.clone());
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = subscribe(&c, "ses_a").await;
     let text = "  fix the tést @src/a.rs  \n";
     let r = post(
@@ -318,7 +317,7 @@ async fn an_abort_ends_the_turn_and_says_when_it_is_idle() {
     let tap = w.tap("ses_a").await;
     let (owner, _turns) = Owner::new(&[&tap]);
     w.hub.set_controller(owner.clone());
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = subscribe(&c, "ses_a").await;
     let r = post(&c, "/v1/sessions/ses_a/abort", Value::Null).await;
     assert_eq!((r.status, r.body["aborted"].clone()), (200, json!(false)));
@@ -341,12 +340,12 @@ async fn an_abort_ends_the_turn_and_says_when_it_is_idle() {
     w.stop().await;
 }
 
-/// C8, S2, C9: a watch device gets 403 on every control route, and may
-/// read the config and commands; a session it has no grant for is 404
-/// on all of them; a session no process holds is 409 closed; the routes
-/// C9 rules out don't exist, even for control.
+/// S2, C9: a session the device has no grant for is 404 on every control
+/// route and read, never 403 (D62: there's no watch grant); a session no
+/// process holds is 409 closed; the routes C9 rules out don't exist,
+/// even with a grant.
 #[tokio::test(flavor = "multi_thread")]
-async fn scopes_grants_and_routes_never_offered() {
+async fn grants_and_routes_never_offered() {
     let w = W::start(instant()).await;
     for id in ["ses_a", "ses_b", "ses_c", "ses_closed"] {
         w.stored(id);
@@ -356,15 +355,9 @@ async fn scopes_grants_and_routes_never_offered() {
     let cc = w.tap("ses_c").await;
     let (owner, _turns) = Owner::new(&[&a, &b, &cc]);
     w.hub.set_controller(owner);
-    let (_p, c) = w
-        .phone(&[
-            ("ses_a", Scope::Watch),
-            ("ses_b", Scope::Control),
-            ("ses_closed", Scope::Control),
-        ])
-        .await;
+    let (_p, c) = w.phone(&["ses_a", "ses_b", "ses_closed"]).await;
     // Another device has control of ses_c; this one has nothing there.
-    let (_q, _qc) = w.phone(&[("ses_c", Scope::Control)]).await;
+    let (_q, _qc) = w.phone(&["ses_c"]).await;
     let routes: [(&str, &str, Value); 14] = [
         ("POST", "messages", json!({"text": "x"})),
         ("POST", "undo", Value::Null),
@@ -382,8 +375,6 @@ async fn scopes_grants_and_routes_never_offered() {
         ("POST", "messages", json!({})),
     ];
     for (m, r, body) in &routes {
-        let got = send(&c, m, &format!("/v1/sessions/ses_a/{r}"), body).await;
-        assert_eq!(code(&got), (403, Some("forbidden_scope")), "watch: {m} {r}");
         for other in ["ses_c", "ses_nope"] {
             let got = send(&c, m, &format!("/v1/sessions/{other}/{r}"), body).await;
             assert_eq!(
@@ -393,7 +384,7 @@ async fn scopes_grants_and_routes_never_offered() {
             );
         }
     }
-    // Reads are fine for watch.
+    // Reads need a grant too.
     assert_eq!(get(&c, "/v1/sessions/ses_a/config").await.status, 200);
     assert_eq!(get(&c, "/v1/sessions/ses_a/commands").await.status, 200);
     assert_eq!(get(&c, "/v1/sessions/ses_c/config").await.status, 404);
@@ -429,7 +420,7 @@ async fn bad_bodies_are_refused() {
     let tap = w.tap("ses_a").await;
     let (owner, mut turns) = Owner::new(&[&tap]);
     w.hub.set_controller(owner);
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let m = "/v1/sessions/ses_a/messages";
     for (path, body) in [
         (m, json!({})),
@@ -508,10 +499,8 @@ async fn a_phone_answers_a_permission_first() {
     let _b = w.tap("ses_b").await;
     let (owner, _turns) = Owner::new(&[&tap]);
     w.hub.set_controller(owner);
-    let (_p, c) = w
-        .phone(&[("ses_a", Scope::Control), ("ses_b", Scope::Control)])
-        .await;
-    let (_q, c2) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a", "ses_b"]).await;
+    let (_q, c2) = w.phone(&["ses_a"]).await;
     let mut e = subscribe(&c, "ses_a").await;
     let mut e2 = subscribe(&c2, "ses_a").await;
     let (a, mut terminal) = asker(&tap);
@@ -599,7 +588,7 @@ async fn the_terminal_answers_first() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = subscribe(&c, "ses_a").await;
     let (a, mut terminal) = asker(&tap);
     tap.turn_start(&Origin::terminal(), Some("x"));
@@ -631,7 +620,7 @@ async fn a_phone_answers_a_question() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = subscribe(&c, "ses_a").await;
     let slot = TapSlot::default();
     slot.set(tap.clone());
@@ -701,7 +690,7 @@ async fn an_edit_request_carries_its_diff() {
         0,
     );
     assert!(w.hub.sync().await);
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = super::watch_tests::stream(&c, "/v1/sessions/ses_a/events", None).await;
     let (a, mut terminal) = asker(&tap);
     tap.turn_start(&Origin::terminal(), Some("x"));
@@ -767,7 +756,7 @@ async fn a_prompt_nobody_answers_times_out() {
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
     w.hub.set_prompt_timeout(Some(Duration::from_millis(300)));
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     controlled(&w, "ses_a").await;
     assert!(!w.hub.controlled("ses_other"));
     let mut e = subscribe(&c, "ses_a").await;
@@ -795,29 +784,136 @@ async fn a_prompt_nobody_answers_times_out() {
     w.stop().await;
 }
 
-/// Revoked, or narrowed to watch, while connected: the next control
-/// request is refused before it reaches the owner.
+/// D62: a remote.db a development build left with `watch` grants opens
+/// with them deleted and audited. The device stays paired but has no
+/// grant there: 404 on every route of the session, never control, and the
+/// owner is asked nothing. Its control grant elsewhere still works.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_revoked_or_narrowed_device_is_refused() {
+async fn watch_grants_from_an_older_build_are_gone_and_give_404() {
+    let p = phone::Phone::new().await.unwrap();
+    let id = p.id();
+    let w = W::start_with(instant(), |o| {
+        crate::paths::ensure_parent(&o.db).unwrap();
+        drop(super::store::Store::open(&o.db).unwrap());
+        let c = rusqlite::Connection::open(&o.db).unwrap();
+        c.execute(
+            "INSERT INTO devices (id, name, platform, paired) VALUES (?1, 'Phone', 'ios', 1)",
+            [&id],
+        )
+        .unwrap();
+        for (session, scope) in [("ses_a", "watch"), ("*", "watch"), ("ses_b", "control")] {
+            c.execute(
+                "INSERT INTO grants (device, session, scope, granted) VALUES (?1, ?2, ?3, 1)",
+                [&id, session, scope],
+            )
+            .unwrap();
+        }
+    })
+    .await;
+    for s in ["ses_a", "ses_b"] {
+        w.stored(s);
+    }
+    let a = w.tap("ses_a").await;
+    let b = w.tap("ses_b").await;
+    let (owner, mut turns) = Owner::new(&[&a, &b]);
+    w.hub.set_controller(owner);
+    let c = tokio::time::timeout(
+        WAIT,
+        p.connect(&w.ready.node_id, &w.ready.addrs, super::REMOTE_ALPN),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    for (m, path, body) in [
+        ("GET", "/v1/sessions/ses_a", Value::Null),
+        ("GET", "/v1/sessions/ses_a/events", Value::Null),
+        ("GET", "/v1/sessions/ses_a/config", Value::Null),
+        // Light loading (D61) is behind the same check.
+        ("GET", "/v1/sessions/ses_a?media=meta", Value::Null),
+        ("GET", "/v1/sessions/ses_a/messages?media=meta", Value::Null),
+        ("GET", "/v1/sessions/ses_a/media/1/0", Value::Null),
+        // Low data mode's routes and parameters (D63) are too.
+        ("GET", "/v1/sessions/ses_a?detail=low&limit=1", Value::Null),
+        ("GET", "/v1/sessions/ses_a/events?detail=low", Value::Null),
+        ("GET", "/v1/sessions/ses_a/tools/c1/output", Value::Null),
+        ("POST", "/v1/sessions/ses_a/messages", json!({"text": "x"})),
+        ("POST", "/v1/sessions/ses_a/abort", Value::Null),
+        ("PUT", "/v1/sessions/ses_a/config", json!({"agent": "plan"})),
+    ] {
+        let r = send(&c, m, path, &body).await;
+        assert_eq!(code(&r), (404, Some("not_found")), "{m} {path}");
+    }
+    assert!(turns.try_recv().is_err(), "the owner was asked nothing");
+    let l = get(&c, "/v1/sessions").await.body;
+    let ids: Vec<&str> = l
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["ses_b"], "the `*` watch grant is gone too");
+    assert_eq!(l[0]["scope"], "control");
+    let r = post(&c, "/v1/sessions/ses_b/messages", json!({"text": "hi"})).await;
+    assert_eq!(r.status, 202, "{:?}", r.body);
+    let removed: Vec<(Option<String>, Option<String>)> = w
+        .store()
+        .log(Some(&p.id()), 50)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == "grant_removed")
+        .inspect(|e| {
+            assert_eq!(
+                e.detail.as_deref(),
+                Some("watch grants are no longer supported")
+            )
+        })
+        .map(|e| (e.device, e.session))
+        .collect();
+    assert_eq!(
+        removed,
+        [
+            (Some(p.id()), Some("*".to_string())),
+            (Some(p.id()), Some("ses_a".to_string())),
+        ]
+    );
+    w.stop().await;
+}
+
+/// Revoked while connected, or its grant turned to `watch` by an older
+/// CodeSmith writing remote.db (D62): the next control request is 404,
+/// never 403 and never let through as control, before it reaches the
+/// owner.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_or_watch_rewritten_device_is_refused() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
     let (owner, mut turns) = Owner::new(&[&tap]);
     w.hub.set_controller(owner);
-    let (p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
-    // Narrowed in the store directly (as `codesmith remote` would).
-    w.store()
-        .pair(
-            &p.id(),
-            "Phone",
-            "ios",
-            None,
-            None,
-            Some(("ses_a", Scope::Watch)),
+    let (p, c) = w.phone(&["ses_a"]).await;
+    // As an older CodeSmith's `[w]` would leave it.
+    rusqlite::Connection::open(&w.db)
+        .unwrap()
+        .execute(
+            "UPDATE grants SET scope = 'watch' WHERE device = ?1",
+            [p.id()],
         )
         .unwrap();
-    let r = post(&c, "/v1/sessions/ses_a/messages", json!({"text": "x"})).await;
-    assert_eq!(code(&r), (403, Some("forbidden_scope")));
+    for (m, path, body) in [
+        ("POST", "/v1/sessions/ses_a/messages", json!({"text": "x"})),
+        ("POST", "/v1/sessions/ses_a/abort", Value::Null),
+        ("GET", "/v1/sessions/ses_a", Value::Null),
+        ("GET", "/v1/sessions/ses_a/config", Value::Null),
+    ] {
+        let r = send(&c, m, path, &body).await;
+        assert_eq!(code(&r), (404, Some("not_found")), "{m} {path}");
+    }
+    assert_eq!(get(&c, "/v1/sessions").await.body, json!([]));
+    // Control again, then revoked.
+    w.store()
+        .pair(&p.id(), "Phone", "ios", None, None, Some("ses_a"))
+        .unwrap();
+    assert_eq!(get(&c, "/v1/sessions/ses_a/config").await.status, 200);
     w.store().revoke(&p.id()).unwrap();
     let r = post(&c, "/v1/sessions/ses_a/messages", json!({"text": "x"})).await;
     assert_eq!(r.status, 404);
@@ -833,8 +929,8 @@ async fn racing_answers_have_one_winner() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
-    let (_q, c2) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
+    let (_q, c2) = w.phone(&["ses_a"]).await;
     let mut e = subscribe(&c, "ses_a").await;
     let (a, mut terminal) = asker(&tap);
     tap.turn_start(&Origin::terminal(), Some("x"));
@@ -888,7 +984,7 @@ async fn a_command_taken_after_its_deadline_never_runs() {
     let (go, gate) = tokio::sync::oneshot::channel();
     *owner.gate.lock().unwrap() = Some(gate);
     w.hub.set_controller(owner.clone());
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let sending = {
         let c = c.clone();
         tokio::spawn(async move {
@@ -924,7 +1020,7 @@ async fn an_owner_that_goes_quiet_leaves_the_outcome_unknown() {
     let (go, gate) = tokio::sync::oneshot::channel();
     *owner.gate.lock().unwrap() = Some(gate);
     w.hub.set_controller(owner.clone());
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let r = post(&c, "/v1/sessions/ses_a/messages", json!({"text": "x"})).await;
     assert_eq!(code(&r), (504, Some("outcome_unknown")), "{:?}", r.body);
     assert!(r.body["error"]["message"]
@@ -943,7 +1039,7 @@ async fn a_late_answer_can_never_win() {
     let w = W::start(instant()).await;
     w.stored("ses_a");
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = subscribe(&c, "ses_a").await;
     let (a, mut terminal) = asker(&tap);
     tap.turn_start(&Origin::terminal(), Some("x"));
@@ -1065,7 +1161,7 @@ async fn a_stopped_turn_reaches_the_snapshot_once_settled() {
     w.stored("ses_a");
     w.append("ses_a", Message::user("earlier"));
     let tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let count = |v: &Value| v["messages"].as_array().unwrap().len();
     let before = count(&get(&c, "/v1/sessions/ses_a").await.body);
     tap.turn_start(&Origin::device("Phone"), Some("stop me"));

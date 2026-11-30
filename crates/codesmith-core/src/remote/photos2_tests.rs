@@ -8,7 +8,6 @@ use super::control_tests::{code, post, until, Owner};
 use super::http::{Response, MAX_BODY, MAX_UPLOAD};
 use super::phone::{self, Raw};
 use super::photo::tests::{jpeg, png};
-use super::store::Scope;
 use super::uploads::Limits;
 use super::watch_tests::{get, instant, subscribe, W, WAIT};
 use codesmith_ai::{Media, Message, Part, Role};
@@ -87,7 +86,7 @@ async fn photos_go_without_text() {
     let tap = w.tap("ses_a").await;
     let (owner, mut turns) = Owner::new(&[&tap]);
     w.hub.set_controller(owner.clone());
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = subscribe(&c, "ses_a").await;
     for (i, body) in [
         json!({}),
@@ -211,7 +210,7 @@ fn light_session(w: &W, id: &str) -> Stored {
 async fn meta_describes_media_and_a_ref_fetches_it() {
     let w = W::start(instant()).await;
     let s = light_session(&w, "ses_m");
-    let (_p, c) = w.phone(&[("ses_m", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_m"]).await;
     let full = get(&c, "/v1/sessions/ses_m").await;
     assert_eq!(full.status, 200, "{}", full.body);
     assert!(
@@ -285,7 +284,7 @@ async fn a_held_sessions_media_is_described_and_fetched() {
     let w = W::start(instant()).await;
     let s = light_session(&w, "ses_h");
     let _tap = w.tap("ses_h").await;
-    let (_p, c) = w.phone(&[("ses_h", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_h"]).await;
     let r = get(&c, "/v1/sessions/ses_h?media=meta").await;
     assert_eq!(r.body["owner"], "tui");
     let d = &at(&r.body, s.pasted)["parts"][1]["data"];
@@ -314,8 +313,8 @@ async fn only_a_granted_device_fetches_and_bad_refs_are_404() {
         "ses_n",
         user(vec![Part::Media(image("image/png", &secret, "s.png"))]),
     );
-    let (_p, c) = w.phone(&[("ses_m", Scope::Control)]).await;
-    let (_q, other) = w.phone(&[("ses_n", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_m"]).await;
+    let (_q, other) = w.phone(&["ses_n"]).await;
     let (_r, none) = w.phone(&[]).await;
     let good = format!("/v1/sessions/ses_m/media/{}/1", s.pasted);
     assert_eq!(fetch(&c, &good).await.status, 200);
@@ -398,7 +397,7 @@ async fn only_a_granted_device_fetches_and_bad_refs_are_404() {
             "x.png",
         ))]),
     );
-    let (_t, tc) = w.phone(&[("ses_t", Scope::Control)]).await;
+    let (_t, tc) = w.phone(&["ses_t"]).await;
     let got = fetch(&tc, &format!("/v1/sessions/ses_t/media/{odd}/0")).await;
     assert_eq!(got.status, 200);
     assert_eq!(got.header("content-type"), Some("application/octet-stream"));
@@ -421,7 +420,7 @@ async fn big_items_stream_and_are_bounded() {
         "ses_b",
         user(vec![Part::Media(image("image/png", &big, "big.png"))]),
     );
-    let (_p, c) = w.phone(&[("ses_b", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_b"]).await;
     let meta = get(&c, "/v1/sessions/ses_b?media=meta").await.body;
     assert_eq!(
         at(&meta, seq)["parts"][0]["data"],
@@ -487,7 +486,7 @@ async fn an_early_refusal_is_answered_then_the_body_stopped() {
     .await;
     w.stored("ses_a");
     let _tap = w.tap("ses_a").await;
-    let (_p, c) = w.phone(&[("ses_a", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
     // One waiting fills this device's quota: the next upload is 429.
     upload(&c, "ses_a", &png(2, 2)).await;
     let cases = [
@@ -572,7 +571,7 @@ async fn light_loading_matches_the_published_schema() {
     let defs = &schema["$defs"];
     let w = W::start(instant()).await;
     let s = light_session(&w, "ses_m");
-    let (_p, c) = w.phone(&[("ses_m", Scope::Control)]).await;
+    let (_p, c) = w.phone(&["ses_m"]).await;
     let m = get(&c, "/v1/machine").await.body;
     assert!(m["features"]
         .as_array()
