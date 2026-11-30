@@ -50,7 +50,11 @@ pub mod key;
 pub mod light;
 #[cfg(feature = "remote")]
 pub mod link;
+#[cfg(feature = "remote")]
+pub mod low;
 pub mod mirror;
+#[cfg(feature = "remote")]
+pub mod output;
 #[cfg(feature = "remote")]
 pub mod owners;
 #[cfg(feature = "remote")]
@@ -71,6 +75,8 @@ mod control2_tests;
 mod control_tests;
 #[cfg(all(test, feature = "remote"))]
 mod fixture_tests;
+#[cfg(all(test, unix, feature = "remote"))]
+mod lowdata_tests;
 #[cfg(all(test, unix, feature = "remote"))]
 mod photo_tests;
 #[cfg(all(test, unix, feature = "remote"))]

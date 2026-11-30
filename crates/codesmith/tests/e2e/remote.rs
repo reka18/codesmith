@@ -1187,3 +1187,203 @@ async fn a_phones_photo_without_text_is_loaded_light_and_fetched() {
     drop(ui);
     let _ = run(&e, &["remote", "stop"]).await;
 }
+
+/// D63 end to end, through the real binary's TUI: a phone follows in low
+/// detail while the model reads a long file. Its stream has no output or
+/// reasoning events and a cut `tool_end` that says how much there is; the
+/// whole result comes from the output route, page by page, and is what
+/// the full snapshot has; a limited low snapshot carries the newest
+/// messages only, with the result cut the same way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_follows_in_low_detail_and_fetches_a_calls_output() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    let e = Env::new();
+    let rows: String = (0..3000).map(|i| format!("row {i:04} é\n")).collect();
+    std::fs::write(e.project.join("big.txt"), &rows).unwrap();
+    let ask = M::tools().and(M::prompt("read the log"));
+    let m = Model::start(
+        Script::new()
+            .titled("Log")
+            .then(
+                "read",
+                ask.clone().and(M::step(0)),
+                Reply::call("read", json!({"path": "big.txt"})),
+            )
+            .then("done", ask.and(M::step(1)), Reply::text("Read it.")),
+    )
+    .await;
+    e.config(
+        &m.url,
+        json!({"remote": {"enabled": true, "relay": "none"}}),
+    );
+    let phone = phone::Phone::new().await.unwrap();
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &[],
+    );
+    let (l, at) = p.link(0).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let c = phone
+        .connect(&l.node_id, &addrs(&l), codesmith::core::remote::REMOTE_ALPN)
+        .await
+        .unwrap();
+    let ui = Pairing::app(&e, &[]);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let sid = loop {
+        let list = phone_get(&c, "/v1/sessions").await;
+        if let Some(s) = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["owner"] == "tui")
+        {
+            break s["id"].as_str().unwrap().to_string();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not held: {list}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let features = phone_get(&c, "/v1/machine").await["features"].clone();
+    for f in ["detail_low", "tool_output", "snapshot_limit"] {
+        assert!(
+            features.as_array().unwrap().contains(&json!(f)),
+            "{features}"
+        );
+    }
+    // The state alone, then the stream from its cursor, both in low detail.
+    let snap = phone_get(&c, &format!("/v1/sessions/{sid}?limit=0&detail=low")).await;
+    assert_eq!(snap["messages"], json!([]));
+    let cursor = format!(
+        "{}:{}",
+        snap["epoch"].as_str().unwrap(),
+        snap["events_seq"].as_u64().unwrap()
+    );
+    let mut ev = tokio::time::timeout(
+        WAIT,
+        phone::events(
+            &c,
+            &format!("/v1/sessions/{sid}/events?detail=low"),
+            Some(&cursor),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let b = serde_json::to_vec(&json!({"text": "read the log"})).unwrap();
+    let r = tokio::time::timeout(
+        WAIT,
+        phone::request(&c, "POST", &format!("/v1/sessions/{sid}/messages"), &[], &b),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(r.status, 202, "{}", r.body);
+    let mut got: Vec<Value> = vec![];
+    loop {
+        let (_, v) = tokio::time::timeout(WAIT, ev.event())
+            .await
+            .expect("an event in time")
+            .expect("the stream is open");
+        let idle = v["type"] == "session_status";
+        got.push(v);
+        if idle {
+            break;
+        }
+    }
+    let kinds: Vec<&str> = got.iter().map(|v| v["type"].as_str().unwrap()).collect();
+    for left_out in ["tool_output", "tool_progress", "reasoning"] {
+        assert!(!kinds.contains(&left_out), "{kinds:?}");
+    }
+    let mut prev = 0;
+    for v in &got {
+        let seq = v["seq"].as_u64().unwrap();
+        assert!(seq > prev, "{kinds:?}");
+        prev = seq;
+    }
+    let end = got.iter().find(|v| v["type"] == "tool_end").unwrap();
+    let short = end["output"].as_str().unwrap();
+    let full_bytes = end["full_bytes"].as_u64().unwrap() as usize;
+    assert_eq!(end["truncated"], json!(true), "{end}");
+    assert!(
+        full_bytes > rows.len() / 2 && short.len() < 4300,
+        "{full_bytes}, {}",
+        short.len()
+    );
+    assert!(short.contains(" bytes not sent]\n"), "{short}");
+    assert!(
+        short.contains("row 0000") && !short.contains("row 0100"),
+        "{short}"
+    );
+    let text: String = got
+        .iter()
+        .filter(|v| v["type"] == "text")
+        .map(|v| v["delta"].as_str().unwrap())
+        .collect();
+    assert_eq!(text, "Read it.");
+    ui.until(0, "Read a file").await;
+    // The whole result, in pages.
+    let call = end["id"].as_str().unwrap();
+    let (mut whole, mut offset, mut pages) = (String::new(), 0u64, 0);
+    loop {
+        let page = phone_get(
+            &c,
+            &format!("/v1/sessions/{sid}/tools/{call}/output?offset={offset}"),
+        )
+        .await;
+        assert_eq!(
+            (page["running"].clone(), page["error"].clone()),
+            (json!(false), json!(false))
+        );
+        whole.push_str(page["output"].as_str().unwrap());
+        offset = page["next"].as_u64().unwrap();
+        pages += 1;
+        if page["more"] == json!(false) {
+            break;
+        }
+    }
+    assert_eq!(whole.len(), full_bytes);
+    assert!(whole.contains("row 0100") && whole.contains("row 0999"));
+    assert_eq!(pages, full_bytes.div_ceil(64 * 1024));
+    // It's what the full snapshot has, and the low one has it cut.
+    let result = |snap: &Value| -> Value {
+        snap["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["parts"].as_array().unwrap().clone())
+            .find(|p| p["type"] == "tool_result")
+            .unwrap_or_else(|| panic!("a result in {snap}"))["data"]
+            .clone()
+    };
+    let full = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+    assert_eq!(result(&full)["content"], json!(whole));
+    let n = full["messages"].as_array().unwrap().len();
+    let low = phone_get(
+        &c,
+        &format!("/v1/sessions/{sid}?detail=low&limit={}", n - 1),
+    )
+    .await;
+    assert_eq!(low["messages"].as_array().unwrap().len(), n - 1);
+    assert_eq!(low["more"], json!(true));
+    assert_eq!(
+        (low["epoch"].clone(), low["events_seq"].clone()),
+        (full["epoch"].clone(), full["events_seq"].clone())
+    );
+    let cut = result(&low);
+    assert_eq!(cut["content"], json!(short));
+    assert_eq!(
+        (cut["truncated"].clone(), cut["full_bytes"].clone()),
+        (json!(true), json!(full_bytes))
+    );
+    assert!(low.to_string().len() * 3 < full.to_string().len());
+    drop(ui);
+    let _ = run(&e, &["remote", "stop"]).await;
+}
