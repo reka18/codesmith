@@ -195,7 +195,10 @@ pub fn resolve(root: &Path, target: Option<&str>) -> Result<Target> {
         .map_err(|_| anyhow!("{} is not a git repository", root.display()))?;
     let t = match target.map(str::trim).filter(|t| !t.is_empty()) {
         None => {
-            let status = git(root, &["status", "--porcelain"])?;
+            let status = git(
+                root,
+                &["status", "--porcelain", crate::git::SUBMODULE_SAFETY],
+            )?;
             if !status.trim().is_empty() {
                 let has_head = git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
                 let mut diff = if has_head {

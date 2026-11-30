@@ -117,12 +117,13 @@ fn bounded_diff(
     to: &str,
     paths: &[String],
 ) -> anyhow::Result<(String, bool)> {
-    let [ext, textconv] = crate::git::DIFF_SAFETY;
+    let [ext, textconv, submodules] = crate::git::DIFF_SAFETY;
     let mut c = snaps.command();
     c.args([
         "diff",
         ext,
         textconv,
+        submodules,
         "--no-renames",
         "--no-color",
         from,

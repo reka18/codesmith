@@ -2306,10 +2306,21 @@ pagers, external diff and textconv are off, and every setting in the
 repository's own config that names a program (`filter.*`, `diff.*.textconv`,
 `merge.*.driver`, `credential.helper`, `core.sshCommand`, `core.askPass`,
 `gpg.program`, ...) is replaced by your global or system value for it, or
-turned off. Variables git exports to hooks (`GIT_DIR`, `GIT_INDEX_FILE`,
-`GIT_CONFIG_PARAMETERS`, ...) are cleared, so CodeSmith's git acts on the
-folder it was given even inside a git hook. Git the model or you run
-through the `shell` tool is yours and runs as usual.
+turned off. Only the reference cache reaches a remote, and only over git's
+own `https`, `http`, `ssh` and `git` transports (and `file` for a local
+reference): never `ext::` or a remote helper. A reference checkout whose
+own config names an upload-pack, receive-pack or git proxy program, which
+git would run whatever CodeSmith overrides, is cloned again instead. A
+submodule's own config never runs either: CodeSmith's diffs and status
+don't look inside submodules for uncommitted changes, though a submodule
+whose commit moved still shows. Variables git exports to hooks (`GIT_DIR`,
+`GIT_INDEX_FILE`, `GIT_CONFIG_PARAMETERS`, ...) are cleared, so
+CodeSmith's git acts on the folder it was given even inside a git hook.
+CodeSmith needs git 2.31 or newer for all of this; with git 2.26 to 2.30
+its git refuses to run in a repository whose own config names a program,
+and older gits aren't supported. Git the model or you run through the
+`shell` tool is yours and runs as usual. The details are in
+[the design notes](design/git-hardening.md).
 
 `codesmith debug paths` shows the config, data, tool-output, scratch and cache
 folders in use.

@@ -690,10 +690,18 @@ impl Cache {
                 repository: repository.clone(),
                 message,
             };
-            git(local, &["fetch", "--all", "--prune"]).map_err(fetch)?;
+            git(
+                local,
+                &["fetch", "--all", "--prune", "--no-recurse-submodules"],
+            )
+            .map_err(fetch)?;
             if let Some(b) = branch {
                 let spec = format!("+refs/heads/{b}:refs/remotes/origin/{b}");
-                git(local, &["fetch", "origin", &spec]).map_err(fetch)?;
+                git(
+                    local,
+                    &["fetch", "--no-recurse-submodules", "origin", &spec],
+                )
+                .map_err(fetch)?;
             }
             // Checking out the tracked branch before resetting heals a
             // checkout left on another branch.

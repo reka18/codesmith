@@ -7,6 +7,18 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **Security: CodeSmith's own git no longer runs a program named by a
+  repository's remote settings.** Git takes the first value of
+  `remote.*.uploadpack`, `remote.*.receivepack` and `core.gitProxy`, so the
+  override CodeSmith added lost to a repository's own. Now CodeSmith's
+  local git calls (snapshots, diffs, `/review`, worktrees) can use no
+  transport at all, the reference cache uses only git's built-in ones and
+  clones a checkout that sets one of those again, and diffs and status no
+  longer look inside submodules, whose own config could name a program. On
+  a git older than 2.31, CodeSmith's git refuses to run in a repository
+  whose own config names a program instead of running it. See
+  [CodeSmith's own git](docs/configuration.md#codesmiths-own-git).
+  ([D74](DECISIONLOG.md#d74))
 - **Import a Claude Code session.** `/context-import` brings another
   session's conversation into the current one: pick Claude Code or
   CodeSmith, then a session (this folder's first; type to search titles
