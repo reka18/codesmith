@@ -567,13 +567,31 @@ fn inline_marker(name: &str) -> Option<&'static str> {
 /// The longest prefix of whole characters within `bytes`.
 fn slice_bytes(value: &str, bytes: usize) -> &str {
     if value.len() <= bytes {
+        work(value.len());
         return value;
     }
     let mut i = bytes;
     while !value.is_char_boundary(i) {
         i -= 1;
     }
+    work(i);
     &value[..i]
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The bytes [`work`] counted on this thread.
+    static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count `bytes` of work: each slice [`slice_bytes`] gives (its callers
+/// copy them) and each payload a code block's fit looks at. Only tests
+/// keep the count, to bound the work a conversion does without a clock.
+fn work(bytes: usize) {
+    #[cfg(test)]
+    WORK.with(|w| w.set(w.get() + bytes));
+    #[cfg(not(test))]
+    let _ = bytes;
 }
 
 fn parse_int(s: &str) -> Option<i64> {
@@ -956,6 +974,7 @@ impl Converter {
                 {
                     self.fit_rounds += 1;
                 }
+                work(payload.len());
                 let edge = payload.starts_with([' ', '`']) || payload.ends_with([' ', '`']);
                 let only_spaces = payload.chars().all(|c| c == ' ');
                 let padding = if edge && !only_spaces { " " } else { "" };
@@ -991,6 +1010,7 @@ impl Converter {
             {
                 self.fit_rounds += 1;
             }
+            work(payload.len());
             let candidate = format!(
                 "{prefix}{payload}{}{fence}",
                 if payload.ends_with('\n') { "" } else { "\n" }
@@ -2309,15 +2329,45 @@ mod tests {
         assert_eq!(md(html), "Closed\n\nOpen\n\nvisible");
     }
 
-    /// `html` converted under a budget of `content` bytes (with the
-    /// output's 64 KiB of room past it, as in production): the Markdown,
-    /// and the rounds its code blocks took to fit. On its own thread, so
-    /// a conversion that never ends fails here instead of stalling the
-    /// run; the deadline is only for that, never a measure of speed.
-    fn within(html: &str, content: usize) -> (String, usize) {
-        let html = html.to_string();
+    /// `f` on its own thread, so a conversion that never ends fails here
+    /// instead of stalling the run; the deadline is only for that, never a
+    /// measure of speed. With what `f` gives, the bytes [`work`] counted.
+    fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> (T, usize) {
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
+            let got = f();
+            let _ = tx.send((got, WORK.with(std::cell::Cell::get)));
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(got) => got,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                std::panic::resume_unwind(worker.join().unwrap_err())
+            }
+            Err(e) => panic!("the conversion never finished: {e}"),
+        }
+    }
+
+    /// The most [`work`] a conversion does for each byte of its HTML. A
+    /// fit that trims in many small cuts, in rounds or within one, copies
+    /// its payload again for each and goes far past it.
+    const WORK_PER_BYTE: usize = 8;
+
+    /// The work a conversion of `html` did, held to [`WORK_PER_BYTE`].
+    fn linear(html: &str, work: usize, case: &str) {
+        assert!(
+            work <= WORK_PER_BYTE * html.len(),
+            "{case}: {work} bytes of work for {} of HTML",
+            html.len()
+        );
+    }
+
+    /// `html` converted under a budget of `content` bytes (with the
+    /// output's 64 KiB of room past it, as in production), under
+    /// [`guarded`]: the Markdown, the rounds its code blocks took to fit,
+    /// and the bytes of [`work`] it did.
+    fn within(html: &str, content: usize) -> (String, usize, usize) {
+        let html = html.to_string();
+        let ((out, rounds), work) = guarded(move || {
             let mut c = Converter {
                 budget: Budget {
                     content,
@@ -2327,15 +2377,9 @@ mod tests {
             };
             parse(&html, &mut c);
             let rounds = c.fit_rounds;
-            let _ = tx.send((c.finish(), rounds));
+            (c.finish(), rounds)
         });
-        match rx.recv_timeout(std::time::Duration::from_secs(60)) {
-            Ok(got) => got,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                std::panic::resume_unwind(worker.join().unwrap_err())
-            }
-            Err(e) => panic!("the conversion never finished: {e}"),
-        }
+        (out, rounds, work)
     }
 
     /// A paragraph of `count` bytes, then `code` (quoted or not).
@@ -2413,18 +2457,23 @@ mod tests {
             ),
         ] {
             let html = prose_then(count, &format!("<pre>{payload}</pre>"), quoted);
-            let (out, rounds) = within(&html, budget);
+            let (out, rounds, work) = within(&html, budget);
             assert_eq!(
                 out,
                 format!("{}{suffix}", "x".repeat(count.min(budget - 2))),
                 "{name}"
             );
             assert!(rounds <= 3, "{name}: {rounds} rounds");
+            linear(&html, work, name);
         }
         let budget = MAX_MARKDOWN_BYTES - 64 * 1024;
         let html = prose_then(budget - 23, "<pre>x</pre>", true);
         assert!(html.len() <= MAX_MARKDOWN_BYTES);
-        let out = md(&html);
+        let (out, work) = {
+            let html = html.clone();
+            guarded(move || md(&html))
+        };
+        linear(&html, work, "the production budget");
         assert!(out.len() <= MAX_MARKDOWN_BYTES);
         assert_eq!(
             out,
@@ -2432,16 +2481,22 @@ mod tests {
         );
     }
 
-    /// Code bigger than the budget is cut to fit in at most three rounds,
-    /// however it's made: lines, multibyte text, runs of fences' marks,
-    /// edge spaces, inline or a block, quoted deep, after any amount of
-    /// prose. A fit that trims a byte a round would take thousands here.
+    /// Code bigger than the budget, twice it or 64 times, is cut to fit
+    /// in at most three rounds and work in proportion to the page, however
+    /// it's made: lines, multibyte text, runs of fences' marks, edge
+    /// spaces, inline or a block, quoted deep, after any amount of prose.
+    /// A fit that trims a byte a round would take thousands of rounds
+    /// here, and one that trims a byte at a time within a round would do
+    /// hundreds of times the work.
     #[test]
     fn code_bigger_than_the_budget_fits_in_a_few_rounds() {
         let budget = 4096;
         let mut cases = 0;
-        for unit in ["x", "x\n", "\n", "😀é", "`", "~", " x ", "a`b~"] {
-            let payload = unit.repeat(2 * budget / unit.len() + 1);
+        for (unit, times) in ["x", "x\n", "\n", "😀é", "`", "~", " x ", "a`b~"]
+            .into_iter()
+            .flat_map(|u| [(u, 2), (u, 64)])
+        {
+            let payload = unit.repeat(times * budget / unit.len() + 1);
             for tag in ["pre", "code"] {
                 for depth in [0, 1, 8] {
                     for prose in [0, budget / 2, budget - 30, budget - 2] {
@@ -2449,9 +2504,11 @@ mod tests {
                             format!("<blockquote>{c}</blockquote>")
                         });
                         let html = format!("<p>{}</p>{code}", "y".repeat(prose));
-                        let (out, rounds) = within(&html, budget);
-                        let case = format!("{unit:?} in <{tag}>, quoted {depth}, after {prose}");
+                        let (out, rounds, work) = within(&html, budget);
+                        let case =
+                            format!("{times}x {unit:?} in <{tag}>, quoted {depth}, after {prose}");
                         assert!(rounds <= 3, "{case}: {rounds} rounds");
+                        linear(&html, work, &case);
                         assert!(out.len() <= budget + 64 * 1024, "{case}: {}", out.len());
                         // Cut to fit, not dropped: alone, the code fills
                         // the budget. Not held to this: inline code of
@@ -2468,7 +2525,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(cases, 8 * 2 * 3 * 4);
+        assert_eq!(cases, 8 * 2 * 2 * 3 * 4);
     }
 
     #[test]

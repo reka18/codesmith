@@ -427,7 +427,8 @@ async fn big_items_stream_and_are_bounded() {
         "ses_b",
         user(vec![Part::Media(image("image/png", &big, "big.png"))]),
     );
-    // Bigger than a stream's receive window, so its sends overlap.
+    // Bigger than a stream's receive window, so a send of it can't end
+    // before the device reads.
     let mut mid = vec![0u8; 2 * 1024 * 1024];
     rng.fill_bytes(&mut mid);
     let mseq = w.append(
@@ -496,14 +497,31 @@ async fn big_items_stream_and_are_bounded() {
         recv.stop(0u32.into()).unwrap();
     }
     eventually("every place is given back", || places.taken() == 0).await;
-    // Many at once: each whole. A fetch can wait behind the others for a
-    // place, so the deadline is on progress: one finishes within WAIT of
-    // the last.
+    // Many at once: ten ask together and none reads until AT_ONCE sends
+    // are under way and the rest wait, however slow the machine. Then all
+    // read, and each gets the whole item. A fetch can wait behind the
+    // others for a place, so the deadline is on progress: one finishes
+    // within WAIT of the last.
     let mpath = format!("/v1/sessions/ses_b/media/{mseq}/0");
-    let mut tasks = tokio::task::JoinSet::new();
+    let mut asked = vec![];
     for _ in 0..10 {
-        let (c, path) = (c.clone(), mpath.clone());
-        tasks.spawn(async move { phone::fetch(&c, &path).await.unwrap() });
+        let (mut send, recv) = c.open_bi().await.unwrap();
+        send.write_all(&super::http::request_bytes("GET", &mpath, &[], b""))
+            .await
+            .unwrap();
+        send.finish().unwrap();
+        asked.push((send, recv));
+    }
+    eventually("AT_ONCE sends under way and the rest waiting", || {
+        (places.taken(), places.waiting()) == (AT_ONCE, 10 - AT_ONCE)
+    })
+    .await;
+    let mut tasks = tokio::task::JoinSet::new();
+    for (send, recv) in asked {
+        tasks.spawn(async move {
+            let _send = send;
+            phone::answer(recv).await.unwrap()
+        });
     }
     while let Some(r) = tokio::time::timeout(WAIT, tasks.join_next())
         .await
@@ -513,7 +531,6 @@ async fn big_items_stream_and_are_bounded() {
         assert_eq!(r.status, 200);
         assert!(r.body == mid, "whole");
     }
-    assert_eq!(places.peak(), AT_ONCE, "never more than {AT_ONCE} at once");
     eventually("every place is given back", || places.taken() == 0).await;
     // Over the most one fetch sends (kept inline: too big for a blob).
     let st = w.sessions();

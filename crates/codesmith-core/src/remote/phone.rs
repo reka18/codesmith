@@ -101,10 +101,16 @@ pub async fn fetch_with(
     path: &str,
     headers: &[(&str, &str)],
 ) -> anyhow::Result<Raw> {
-    let (mut send, mut recv) = conn.open_bi().await?;
+    let (mut send, recv) = conn.open_bi().await?;
     send.write_all(&http::request_bytes("GET", path, headers, b""))
         .await?;
     send.finish()?;
+    answer(recv).await
+}
+
+/// The answer to a request already sent on this stream, its body kept as
+/// bytes.
+pub async fn answer(mut recv: iroh::endpoint::RecvStream) -> anyhow::Result<Raw> {
     let bytes = recv.read_to_end(64 << 20).await?;
     let end = bytes
         .windows(4)

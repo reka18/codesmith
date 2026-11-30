@@ -40,11 +40,10 @@ pub const SEND_TIME: std::time::Duration = std::time::Duration::from_secs(120);
 #[derive(Clone, Debug)]
 pub struct Places {
     free: Arc<tokio::sync::Semaphore>,
-    /// Places taken now, waiting for one, and the most taken at once,
-    /// counted apart from the semaphore so tests can check its bound.
+    /// Places taken now and fetches waiting for one, counted apart from
+    /// the semaphore so tests can check its bound.
     taken: Arc<AtomicUsize>,
     waiting: Arc<AtomicUsize>,
-    peak: Arc<AtomicUsize>,
 }
 
 /// One of a gateway's [`Places`], given back when dropped.
@@ -65,7 +64,6 @@ impl Default for Places {
             free: Arc::new(tokio::sync::Semaphore::new(AT_ONCE)),
             taken: Default::default(),
             waiting: Default::default(),
-            peak: Default::default(),
         }
     }
 }
@@ -85,8 +83,7 @@ impl Places {
         let permit = self.free.clone().acquire_owned().await;
         drop(waiting);
         let permit = permit.ok()?;
-        let now = self.taken.fetch_add(1, Ordering::Relaxed) + 1;
-        self.peak.fetch_max(now, Ordering::Relaxed);
+        self.taken.fetch_add(1, Ordering::Relaxed);
         Some(Place {
             _permit: permit,
             taken: self.taken.clone(),
@@ -103,12 +100,6 @@ impl Places {
     #[cfg(test)]
     pub fn waiting(&self) -> usize {
         self.waiting.load(Ordering::Relaxed)
-    }
-
-    /// The most places taken at once so far.
-    #[cfg(test)]
-    pub fn peak(&self) -> usize {
-        self.peak.load(Ordering::Relaxed)
     }
 }
 
@@ -418,10 +409,7 @@ mod tests {
         for _ in 0..AT_ONCE {
             held.push(places.take().await.unwrap());
         }
-        assert_eq!(
-            (places.taken(), places.waiting(), places.peak()),
-            (AT_ONCE, 0, AT_ONCE)
-        );
+        assert_eq!((places.taken(), places.waiting()), (AT_ONCE, 0));
         // Another gateway's aren't taken.
         let other = Places::default();
         let one = other.take().await.unwrap();
@@ -445,13 +433,10 @@ mod tests {
         let std::task::Poll::Ready(Some(got)) = next.as_mut().poll(&mut cx) else {
             panic!("a place was free");
         };
-        assert_eq!(
-            (places.taken(), places.waiting(), places.peak()),
-            (AT_ONCE, 0, AT_ONCE)
-        );
+        assert_eq!((places.taken(), places.waiting()), (AT_ONCE, 0));
         drop(got);
         held.clear();
-        assert_eq!((places.taken(), places.peak()), (0, AT_ONCE));
+        assert_eq!(places.taken(), 0);
     }
 
     #[test]
