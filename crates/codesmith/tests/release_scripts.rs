@@ -348,8 +348,9 @@ fn sha256(p: &Path) -> String {
 
 /// Names this public repository must not carry, taken out of its code and
 /// tests: the maintainer's name, machines and devices, a private tailbus
-/// agent, private model builds and a real tailnet address. Each is written
-/// backwards so this file doesn't match itself, and matching ignores case.
+/// agent, private model builds, a real tailnet address, and the swap
+/// provider named after a real ssh host alias. Each is written backwards so
+/// this file doesn't match itself, and matching ignores case.
 const REMOVED_NAMES: &[&str] = &[
     "enohpi s'yar",
     "cam s’yar",
@@ -367,41 +368,177 @@ const REMOVED_NAMES: &[&str] = &[
     "camkr",
     "senrak",
     "/yar/sresu/",
+    // The swap provider: too common a word to ban, so the ways the tests
+    // and doc comments used it.
+    " elbats paws",
+    "/elbats:paws",
+    "\"elbats\" ,\"hss\"",
+    "\"elbats\" ,\"paws\"",
+    "\"elbats\" ,\"sledom\"",
+    ":\"elbats\"{",
+    "\"elbats\"(wen::weivpaws",
 ];
+
+/// Names that count only as a whole word, because they are short: the
+/// maintainer's first name, as the inline test strings had it.
+const REMOVED_WORDS: &[&str] = &["yar"];
 
 /// The mobile app team's test data, copied byte for byte and pinned
 /// (`crates/codesmith-core/src/remote/testdata/README.md`), which still has
 /// some of the names. It isn't edited here.
 const PINNED_TESTDATA: &str = "crates/codesmith-core/src/remote/testdata/";
 
-/// Whether a tracked file may still hold a removed name: the pinned test
+/// The events `remote_frames.json` is written from. The apps pin that file,
+/// so the device name in its events ("<first name>'s phone") changes only
+/// with the app team.
+const FRAMES_TESTS: &str = "crates/codesmith-core/src/remote/frames_tests.rs";
+
+fn decoded(names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| n.chars().rev().collect()).collect()
+}
+
+/// Whether a tracked file may still hold the removed names: the pinned test
 /// data, and the docs, which are cleaned on their own.
 fn may_hold_removed_names(path: &str) -> bool {
     path.starts_with("docs/") || (path.starts_with(PINNED_TESTDATA) && path.ends_with(".json"))
 }
 
+/// Whether `before` ends in an escape or an encoded byte, which in source
+/// text separates words as a space does: `\n`, `\t`, `\x1b`, `\033`,
+/// `\u001b`, `%2C`, or a terminal sequence such as `\x1b[1m` or
+/// `\u{1b}[2J`. (`\u{1b}` alone ends in `}`, which already separates.)
+fn ends_with_escape(before: &str) -> bool {
+    let b = before.as_bytes();
+    let n = b.len();
+    let hex = |c: &u8| c.is_ascii_hexdigit();
+    let octal = |c: &u8| (b'0'..=b'7').contains(c);
+    let escape = (n >= 2 && b[n - 2] == b'\\' && b[n - 1].is_ascii_alphanumeric())
+        || (n >= 3 && b[n - 3] == b'%' && b[n - 2..].iter().all(hex))
+        || (n >= 4 && b[n - 4..n - 2] == *b"\\x" && b[n - 2..].iter().all(hex))
+        || (n >= 4 && b[n - 4] == b'\\' && b[n - 3..].iter().all(octal))
+        || (n >= 6 && b[n - 6..n - 4] == *b"\\u" && b[n - 4..].iter().all(hex));
+    if escape {
+        return true;
+    }
+    // A terminal sequence: ESC, `[`, numbers and `;`, and a letter.
+    if !b.last().is_some_and(u8::is_ascii_alphabetic) {
+        return false;
+    }
+    let params = b[..n - 1]
+        .iter()
+        .rev()
+        .take_while(|c| c.is_ascii_digit() || **c == b';')
+        .count();
+    let Some(open) = (n - 1 - params).checked_sub(1) else {
+        return false;
+    };
+    b[open] == b'['
+        && ["\u{1b}", "\\x1b", "\\033", "\\e", "\\u001b", "\\u{1b}"]
+            .iter()
+            .any(|esc| before[..open].ends_with(esc))
+}
+
 /// Whether `text` (lowercased) has `name` where a word starts, so that a
-/// name doesn't match the end of a longer word.
-fn has_name(text: &str, name: &str) -> bool {
+/// name doesn't match the end of a longer word; with `whole`, where one ends
+/// too. An escape or an encoded byte counts as a break between words, and
+/// a name that starts (or ends) with punctuation needs no break there.
+fn has_name(text: &str, name: &str, whole: bool) -> bool {
+    let alnum = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
     text.match_indices(name).any(|(i, _)| {
-        !text[..i]
-            .chars()
-            .next_back()
-            .is_some_and(char::is_alphanumeric)
+        let before = &text[..i];
+        let starts = !alnum(name.chars().next())
+            || !alnum(before.chars().next_back())
+            || ends_with_escape(before);
+        let ends = !whole
+            || !alnum(name.chars().next_back())
+            || !alnum(text[i + name.len()..].chars().next());
+        starts && ends
     })
 }
 
-/// Each removed name found in the tracked file `path`, as `path: name`.
-fn removed_names_in(root: &Path, path: &str, names: &[String]) -> Vec<String> {
+/// Each removed name found in the file `path` under `root`, as `path: name`.
+fn removed_names_in(root: &Path, path: &str) -> Vec<String> {
     // A file deleted in the working tree but still tracked has nothing.
     let Ok(bytes) = fs::read(root.join(path)) else {
         return vec![];
     };
     let text = String::from_utf8_lossy(&bytes).to_lowercase();
+    let names = decoded(REMOVED_NAMES).into_iter().map(|n| (n, false));
+    let words = decoded(REMOVED_WORDS)
+        .into_iter()
+        .filter(|_| path != FRAMES_TESTS)
+        .map(|n| (n, true));
     names
+        .chain(words)
+        .filter(|(n, whole)| has_name(&text, n, *whole))
+        .map(|(n, _)| format!("{path}: {n}"))
+        .collect()
+}
+
+/// The files the check reads under `root`, relative and with `/`: the
+/// tracked files of a git checkout, or, in a copy without `.git` (a source
+/// archive, or `scripts/ci-linux.sh`'s copy of the tree), every file but
+/// the build output, what the root `.gitignore` names, and hidden folders
+/// other than `.github` (an editor's or a tool's local state).
+fn files_to_check(root: &Path) -> Vec<String> {
+    if root.join(".git").exists() {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["ls-files", "-z"])
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git ls-files: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return out
+            .stdout
+            .split(|&b| b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect();
+    }
+    let ignored: Vec<String> = fs::read_to_string(root.join(".gitignore"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix('/'))
+        .map(|l| l.trim_end_matches('/').to_string())
+        .chain(["target".to_string()])
+        .collect();
+    let mut files = vec![];
+    let mut dirs = vec![String::new()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(root.join(&dir)).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = if dir.is_empty() {
+                name.clone()
+            } else {
+                format!("{dir}/{name}")
+            };
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                let hidden = name.starts_with('.') && name != ".github";
+                if !hidden && !(dir.is_empty() && ignored.contains(&name)) {
+                    dirs.push(path);
+                }
+            } else if kind.is_file() && !(dir.is_empty() && ignored.contains(&name)) {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Every removed name in the files under `root` that may not hold them.
+fn removed_names_under(root: &Path) -> Vec<String> {
+    files_to_check(root)
         .iter()
-        .filter(|n| has_name(&text, n))
-        .map(|n| format!("{path}: {n}"))
+        .filter(|p| !may_hold_removed_names(p))
+        .flat_map(|p| removed_names_in(root, p))
         .collect()
 }
 
@@ -410,50 +547,150 @@ fn removed_names_in(root: &Path, path: &str, names: &[String]) -> Vec<String> {
 /// pinned test data is checked.
 #[test]
 fn names_taken_out_of_the_public_repository_stay_out() {
-    let names: Vec<String> = REMOVED_NAMES
-        .iter()
-        .map(|n| n.chars().rev().collect())
-        .collect();
-    assert!(has_name("on my-mac.", "my-mac") && has_name("my-mac", "my-mac"));
-    assert!(!has_name("an array's book", "ray's book"));
-
     let root = repo_root();
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(&root)
-        .args(["ls-files", "-z"])
-        .output()
-        .expect("git runs");
-    assert!(
-        out.status.success(),
-        "git ls-files: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let files: Vec<String> = out
-        .stdout
-        .split(|&b| b == 0)
-        .filter(|p| !p.is_empty())
-        .map(|p| String::from_utf8_lossy(p).into_owned())
-        .collect();
-    assert!(files.len() > 500, "only {} tracked files", files.len());
-
-    // The check finds names where they are: the pinned pairing vectors
-    // still have the maintainer's machine name.
-    let pinned = format!("{PINNED_TESTDATA}pairing.json");
-    assert!(files.contains(&pinned), "{pinned} is tracked");
-    assert!(!removed_names_in(&root, &pinned, &names).is_empty());
-
-    let found: Vec<String> = files
-        .iter()
-        .filter(|p| !may_hold_removed_names(p))
-        .flat_map(|p| removed_names_in(&root, p, &names))
-        .collect();
+    let files = files_to_check(&root);
+    assert!(files.len() > 500, "only {} files to check", files.len());
+    assert!(files.iter().any(|f| f == "Cargo.toml"), "{files:?}");
+    let found = removed_names_under(&root);
     assert!(
         found.is_empty(),
         "use neutral names (\"My iPhone\", helper@other-mac, my-mac, \
-         big-model-2bit, /Users/you, 192.0.2.x):\n{}",
+         big-model-2bit, /Users/you, 192.0.2.x, the swap provider \
+         \"cluster\"):\n{}",
         found.join("\n")
     );
+}
+
+/// The check finds a removed name however source text writes it: quoted,
+/// in any case, after an escape (`\n`, `\t`, `\x1b[1m`, `\u{1b}[1m`) or
+/// percent-encoded in a URL, and not inside a longer word.
+#[test]
+fn the_name_check_sees_names_after_escapes_and_encodings() {
+    let names = decoded(REMOVED_NAMES);
+    let words = decoded(REMOVED_WORDS);
+    let before = [
+        " ",
+        "\"",
+        "'",
+        "(",
+        "/",
+        "=",
+        "\\n",
+        "\\t",
+        "\\0",
+        "\\e",
+        "\\x1b",
+        "\\033",
+        "\\u001b",
+        "\\u{1b}",
+        "%2c",
+        "%20",
+        "%3a",
+        "\\x1b[1m",
+        "\\x1b[38;5;1m",
+        "\\u{1b}[2j",
+        "\\e[0m",
+        "\\033[1;31m",
+        "\\u001b[m",
+        "\u{1b}[1m",
+    ];
+    let after = ["", " ", "\"", "\\u{202e}", "\\n", "%2c", "'s", "[2j"];
+    for (list, whole) in [(&names, false), (&words, true)] {
+        for n in list.iter() {
+            for b in before {
+                for a in after {
+                    let text = format!("x{b}{n}{a};");
+                    assert!(has_name(&text, n, whole), "{text:?} has {n:?}");
+                }
+            }
+            // Inside a longer word it isn't the name; one that starts with
+            // punctuation is wherever it is.
+            for b in ["a", "ar", "[x", "%zz", "\\x1", "x[1m", "\\x1b[1"] {
+                let text = format!("{b}{n}");
+                let alone = !n.starts_with(char::is_alphanumeric);
+                assert_eq!(has_name(&text, n, whole), alone, "{text:?} and {n:?}");
+            }
+            if whole {
+                for a in ["s", "on", "2"] {
+                    let text = format!("\"{n}{a}\"");
+                    assert!(!has_name(&text, n, whole), "{text:?} isn't {n:?}");
+                }
+            }
+        }
+    }
+    // Every name, upper-cased in a file, is found; the pinned events'
+    // source may keep the first name as a word, and nothing else.
+    let dir = tempfile::tempdir().unwrap();
+    let all: Vec<&String> = names.iter().chain(&words).collect();
+    let text: String = all
+        .iter()
+        .map(|n| format!("\"\\u{{1b}}[1m{}\\n\"\n", n.to_uppercase()))
+        .collect();
+    fs::create_dir_all(dir.path().join("crates/codesmith-core/src/remote")).unwrap();
+    for f in ["a.rs", FRAMES_TESTS] {
+        fs::write(dir.path().join(f), &text).unwrap();
+    }
+    let in_file = |f: &str| -> Vec<String> {
+        removed_names_in(dir.path(), f)
+            .into_iter()
+            .map(|s| s[f.len() + 2..].to_string())
+            .collect()
+    };
+    let everything: Vec<String> = all.iter().map(|n| n.to_string()).collect();
+    assert_eq!(in_file("a.rs"), everything);
+    assert_eq!(in_file(FRAMES_TESTS), names);
+    assert!(in_file("missing.rs").is_empty());
+}
+
+/// In a copy of the tree without `.git` (`scripts/ci-linux.sh`, a source
+/// archive) the check reads every file but the build output, the ignored
+/// folders and hidden local state, and still leaves out the docs and the
+/// pinned test data.
+#[test]
+fn the_name_check_reads_a_copy_without_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let name = &decoded(REMOVED_NAMES)[3];
+    let files = [
+        "Cargo.toml",
+        "src/a.rs",
+        ".github/workflows/ci.yml",
+        "target/debug/x.rs",
+        "dist/notes.txt",
+        ".claude/settings.json",
+        "src/.cache/b.rs",
+        "docs/remote.md",
+        "crates/codesmith-core/src/remote/testdata/pairing.json",
+    ];
+    for f in files {
+        fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+        fs::write(root.join(f), format!("host = \"{name}\"\n")).unwrap();
+    }
+    fs::write(root.join(".gitignore"), "/target\n/dist/\n*.log\n").unwrap();
+    assert!(!root.join(".git").exists());
+    assert_eq!(
+        files_to_check(root),
+        [
+            ".github/workflows/ci.yml",
+            ".gitignore",
+            "Cargo.toml",
+            "crates/codesmith-core/src/remote/testdata/pairing.json",
+            "docs/remote.md",
+            "src/a.rs",
+        ]
+    );
+    assert_eq!(
+        removed_names_under(root),
+        [
+            format!(".github/workflows/ci.yml: {name}"),
+            format!("Cargo.toml: {name}"),
+            format!("src/a.rs: {name}"),
+        ]
+    );
+    fs::remove_file(root.join("src/a.rs")).unwrap();
+    fs::remove_file(root.join("Cargo.toml")).unwrap();
+    fs::remove_file(root.join(".github/workflows/ci.yml")).unwrap();
+    assert!(removed_names_under(root).is_empty());
 }
 
 // ---------------------------------------------------------------------------
