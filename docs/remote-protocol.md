@@ -154,7 +154,7 @@ On `codesmith/pair/1`:
 ```
 POST /v1/pair/claim
 {"code": "pn00cOpwBxfLmPR62H1EaQ",
- "device": {"name": "Ray's iPhone", "platform": "ios"},
+ "device": {"name": "My iPhone", "platform": "ios"},
  "push": {"kind": "apns", "token": "…"},
  "unlock_key": {"alg": "ES256", "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE…"}}
 ```
@@ -190,8 +190,8 @@ claim.
 A 200's body:
 
 ```json
-{"machine": {"id": "<node id>", "name": "Rays-Mac-mini"},
- "device": {"id": "<the device's node id>", "name": "Ray's iPhone", "platform": "ios"},
+{"machine": {"id": "<node id>", "name": "my-mac"},
+ "device": {"id": "<the device's node id>", "name": "My iPhone", "platform": "ios"},
  "grants": [{"session": "ses_1a21547aca5e297de", "scope": "control"}]}
 ```
 
@@ -252,7 +252,7 @@ a grant on the session may use all of them: every grant is control.
 ### The machine
 
 ```json
-{"id": "<node id>", "name": "Rays-Mac-mini", "version": "0.8.0", "protocol": 1,
+{"id": "<node id>", "name": "my-mac", "version": "0.8.0", "protocol": 1,
  "features": ["watch", "control", "session_reply", "attachments", "undo", "diff", "jobs", "read_state",
               "media_meta", "detail_low", "tool_output", "snapshot_limit", "compression"]}
 ```
@@ -292,7 +292,7 @@ sessions it holds with the gateway itself.
 
 ```json
 [{"id": "ses_1a2b", "title": "fix the login page", "agent": "build",
-  "model": "anthropic/claude-sonnet-4-5", "directory": "/Users/ray/app",
+  "model": "anthropic/claude-sonnet-4-5", "directory": "/Users/you/app",
   "busy": true, "owner": "tui", "scope": "control"}]
 ```
 
@@ -462,10 +462,32 @@ kind: the deltas of a tenth of a second come as one event.
 **Size.** No event is over 1 MiB. A longer one has its longest text cut,
 ending with `[… N more bytes not sent]`, and says `"truncated": true`.
 
-**Prompts.** When a stream opens, the permission requests and questions
-still open that the client hasn't been sent are sent again, as they were,
-without an SSE id. A replay of a running turn has all of its own, answered
-or not, with their `prompt_resolved`.
+**Prompts.** When a stream opens, after its replay, it sends again every
+permission request and question still open that the replay doesn't have:
+those at or before the cursor, or every open one for a stream without a
+cursor. Each comes as it was first sent, with its own epoch and seq in the
+envelope, but without an SSE id (no `id:` line, or bit 1 set in a
+[frame](#framed-event-streams)). A replay of a running turn has all of its
+own prompts, answered or not, with their `prompt_resolved`.
+
+A client applies a prompt sent again without moving its cursor. A
+`permission` or `question` without a usable id (none, or one that isn't
+`<epoch>:<seq>`) isn't placed by its envelope: its seq is at or below the
+cursor, so it would be skipped. If its envelope names another epoch than
+the cursor's, reload, as for a `reset` with reason `epoch`. Any other event
+without a usable id is still placed by its envelope's epoch and seq.
+Applying a prompt is idempotent by its `id`: one already shown isn't shown
+twice, and one already answered, on this device or anywhere else, stays
+answered.
+
+"Without an SSE id" means the event has no id of its own. A standard
+EventSource-style parser, following the WHATWG rules, carries the last id
+it saw over to an event without an `id:` line and reports that as the
+event's last event id. A client must not take that carried-over id as the
+prompt's position: it's the previous event's, at or below the cursor, and
+the prompt would be skipped. Read whether the event itself had an `id:`
+line. The carried-over id is still the right `Last-Event-ID` to resume
+with, since a prompt sent again doesn't move the cursor.
 
 `GET /v1/events` sends every granted session's events from now on, with
 the same ids. It doesn't replay: resume a session with its own stream.
@@ -476,7 +498,8 @@ Send `Last-Event-ID: <epoch>:<seq>` (the last id applied) on
 `GET /v1/sessions/{id}/events`. The stream replays every event after it,
 each with its original seq, then goes on live. A client that skips seqs at
 or before the one it has applied never applies anything twice, `done`
-included.
+included. The open prompts sent again after the replay come without an id
+and don't move the cursor (see **Prompts** under [Events](#events)).
 
 The machine keeps, per session, the events of finished turns up to 2,000
 events or 4 MiB, and every event of the running turn from its
@@ -520,9 +543,10 @@ A client that loads a snapshot during a turn and subscribes from its
 cursor ends with the same transcript as one that watched the turn live.
 The app team's `remote_events.json` fixture pins the client's side: the
 cursor's decision for each event (apply, skip, or reset, including
-`merged` for a merged event that overlaps what was applied), the plan a
-snapshot gives, and scripted turns cut at every point. CodeSmith's tests
-run it against what the machine sends.
+`merged` for a merged event that overlaps what was applied, and a prompt
+sent again without an id), the plan a snapshot gives, and scripted turns
+cut at every point. CodeSmith's tests run it against what the machine
+sends.
 
 Two things differ in the stored history. It has no prompt cards: a
 snapshot taken after a turn ends shows its messages, not its permission

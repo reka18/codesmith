@@ -1,7 +1,7 @@
 # Remote access from a phone
 
 > **In development.** This is being built and is not in a release yet. It
-> ships when Skeptic Dog's relays are ready and Ray says so. What this page
+> ships in a later release. What this page
 > describes is what's built so far: pairing a phone, managing paired
 > devices, and watching and driving sessions from the phone. Remote
 > terminals and push notifications come next.
@@ -70,7 +70,7 @@ showing here: one pairing dialog runs at a time.
 When the phone scans the code, the terminal asks:
 
 ```
-Allow "Ray's iPhone" (ios, f8820d751e) to control "fix-the-login-page"?
+Allow "My iPhone" (ios, f8820d751e) to control "fix-the-login-page"?
 Check code on the phone: 779 852 318 371
 [y] yes   [a] all sessions on this machine   [n] no
 (1:29 left) Answer:

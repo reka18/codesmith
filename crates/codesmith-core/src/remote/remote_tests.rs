@@ -111,7 +111,7 @@ async fn next(c: &mut control::Conn) -> Frame {
 }
 
 fn body(code: &str) -> Value {
-    json!({"code": code, "device": {"name": "Ray's iPhone", "platform": "ios"}})
+    json!({"code": code, "device": {"name": "Team's iPhone", "platform": "ios"}})
 }
 
 fn allow(id: u64, session: &str) -> Answer {
@@ -164,7 +164,7 @@ async fn the_right_code_and_yes_pair_the_device_with_a_grant() {
         unreachable!()
     };
     assert_eq!(device.id, p.id(), "the id is the connection's key");
-    assert_eq!(device.name, "Ray's iPhone");
+    assert_eq!(device.name, "Team's iPhone");
     assert!(!device.paired);
     assert_eq!(check, super::link::check_code(&code, gw.id(), &p.id()));
     assert!(matches!(next(&mut d).await, Frame::Paired { .. }));

@@ -338,8 +338,8 @@ mod tests {
         let l = Link {
             node_id: MACHINE.into(),
             relay: Some("https://relay-us.codesmith.skepticdogsoftware.com/".into()),
-            addrs: vec!["100.72.137.44:61823".into(), "[2001:db8::20]:51820".into()],
-            machine: "Ray’s Mac+Pro & co".into(),
+            addrs: vec!["100.64.0.7:61823".into(), "[2001:db8::20]:51820".into()],
+            machine: "Team’s Mac+Pro & co".into(),
             session: Some("ses_1a21547aca5e297de".into()),
             code: new_code(),
         };
@@ -354,11 +354,11 @@ mod tests {
             );
         }
         assert!(
-            url.contains("&m=Ray%E2%80%99s%20Mac%2BPro%20%26%20co&"),
+            url.contains("&m=Team%E2%80%99s%20Mac%2BPro%20%26%20co&"),
             "{url}"
         );
         assert!(
-            url.contains("&a=100.72.137.44%3A61823%2C%5B2001%3Adb8%3A%3A20%5D%3A51820&"),
+            url.contains("&a=100.64.0.7%3A61823%2C%5B2001%3Adb8%3A%3A20%5D%3A51820&"),
             "{url}"
         );
         assert_eq!(Link::parse(&url).unwrap(), l);
@@ -389,8 +389,8 @@ mod tests {
     #[test]
     fn names_lose_control_and_bidi_characters() {
         assert_eq!(
-            printable("Ray\u{1b}[2J's\u{7} \u{202e}enohP"),
-            "Ray[2J's enohP"
+            printable("Team\u{1b}[2J's\u{7} \u{202e}enohP"),
+            "Team[2J's enohP"
         );
         assert_eq!(printable("a\u{2066}b\u{200f}c\nd"), "abcd");
     }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sign, publish and ship a drafted release, in one run on Skeptic-Mac.
+# Sign, publish and ship a drafted release, in one run on the minisign Mac.
 #
 #   scripts/ship-release.sh v0.2.0
 #

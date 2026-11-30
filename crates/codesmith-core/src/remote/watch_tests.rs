@@ -170,6 +170,12 @@ pub(super) async fn stream(
 /// Follow a session as the apps do: take its snapshot, then subscribe from
 /// the snapshot's cursor, so events sent while the stream is being set up
 /// are replayed, not missed (as a slow machine otherwise can).
+///
+/// The stream's 200 doesn't mean the hub has attached it: the subscribe is
+/// queued to the hub, and events numbered before the hub takes it come in
+/// the replay, where a running turn's deltas are merged (S19). Nothing is
+/// lost, but a test that counts events or reads their seqs also waits for
+/// the attach with `w.hub.sync()` before it pushes.
 pub(super) async fn subscribe(c: &iroh::endpoint::Connection, session: &str) -> Events {
     let snap = get(c, &format!("/v1/sessions/{session}")).await.body;
     let cursor = format!(
@@ -704,6 +710,151 @@ async fn an_oversized_turn_gives_a_partial_to_resume_from() {
     let (_, ev) = next(&mut e).await;
     assert!(matches!(t.deliver(None, &ev), Verdict::Apply(_)));
     assert_eq!(t.items.last().unwrap()["text"], "and so");
+    w.stop().await;
+}
+
+/// The four ways a phone can take a session's events: SSE or frames, in
+/// full or low detail.
+const STREAM_KINDS: [(&str, bool); 4] = [
+    ("/v1/sessions/ses_a/events", false),
+    ("/v1/sessions/ses_a/events?detail=low", false),
+    ("/v1/sessions/ses_a/events", true),
+    ("/v1/sessions/ses_a/events?detail=low", true),
+];
+
+async fn open_stream(
+    c: &iroh::endpoint::Connection,
+    (path, framed): (&str, bool),
+    cursor: Option<&str>,
+) -> Events {
+    if !framed {
+        return stream(c, path, cursor).await;
+    }
+    let e = tokio::time::timeout(WAIT, phone::frames(c, path, cursor))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(e.content_type, super::frames::MEDIA_TYPE);
+    e
+}
+
+/// S6 and D71 end to end: a phone that reconnects while a permission
+/// request and a question are open gets both again, without an id, on
+/// every kind of stream. It applies them, its cursor doesn't move, and
+/// each card shows once; then the stream goes on live from the cursor.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_comes_back_while_prompts_are_open_shows_each_once() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
+    let mut t = Transcript::default();
+    let plan = t.load(&get(&c, "/v1/sessions/ses_a").await.body);
+    let mut e = stream(
+        &c,
+        "/v1/sessions/ses_a/events",
+        plan.cursor.map(|c| c.id()).as_deref(),
+    )
+    .await;
+    tap.turn_start(&Origin::terminal(), Some("pick a db"));
+    tap.push(
+        json!({"type": "permission", "id": "perm_a", "action": "edit",
+                    "resources": ["db.rs"], "title": "Edit db.rs"}),
+    );
+    tap.push(json!({"type": "question", "id": "q_b", "prompts": [{"question": "Which?"}]}));
+    tap.push(json!({"type": "text", "delta": "Waiting."}));
+    assert!(w.hub.sync().await);
+    let last = tap.mirror().unwrap().last_seq();
+    follow(&mut e, &mut t, last).await;
+    drop(e);
+    // This phone answers the permission; the machine hasn't had it yet.
+    t.answer("perm_a", json!("once"));
+    let shown = t.items.clone();
+    let cards = |items: &[Value]| {
+        items
+            .iter()
+            .filter(|i| i["kind"] == "permission" || i["kind"] == "question")
+            .count()
+    };
+    assert_eq!(cards(&shown), 2);
+    for kind in STREAM_KINDS {
+        let cursor = t.cursor.clone().unwrap();
+        let mut again = open_stream(&c, kind, Some(&cursor.id())).await;
+        let mut ids = vec![];
+        for _ in 0..2 {
+            let (id, data) = next(&mut again).await;
+            assert_eq!(id, None, "{kind:?}: sent again without an id");
+            assert!(data["seq"].as_u64().unwrap() <= cursor.seq, "{kind:?}");
+            assert_eq!(t.deliver(None, &data), Verdict::Apply(None), "{kind:?}");
+            ids.push(data["id"].as_str().unwrap().to_string());
+        }
+        ids.sort();
+        assert_eq!(ids, ["perm_a", "q_b"], "{kind:?}");
+        assert_eq!(t.cursor.as_ref(), Some(&cursor), "{kind:?}");
+        assert_eq!(t.items, shown, "{kind:?}: once each, still answered here");
+        assert_eq!(t.items[1]["answered"], "once");
+        // Then it's live, numbered, from the cursor on.
+        tap.push(json!({"type": "notice", "message": "still here"}));
+        let (id, data) = next(&mut again).await;
+        assert_eq!(data["type"], "notice", "{kind:?}");
+        assert_eq!(id, Some(format!("{}:{}", cursor.epoch, data["seq"])));
+        assert!(matches!(
+            t.deliver(id.as_deref(), &data),
+            Verdict::Apply(Some(_))
+        ));
+    }
+    w.stop().await;
+}
+
+/// The bug D71 fixes, end to end: a turn over its cap gives a partial
+/// snapshot, which has no prompt cards, and a cursor past the open
+/// permission request. The phone subscribes from it and gets the request
+/// again without an id; it shows it, on every kind of stream. The old
+/// rule placed it by its envelope's seq, at or below the cursor, and
+/// skipped it, so the phone never showed a request the turn waited on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_partial_snapshot_still_shows_the_open_prompt() {
+    let w = W::start(Limits {
+        turn_bytes: 32 * 1024,
+        event_bytes: 4096,
+        ..instant()
+    })
+    .await;
+    let tap = w.tap("ses_a").await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
+    tap.turn_start(&Origin::terminal(), Some("big"));
+    tap.push(
+        json!({"type": "permission", "id": "perm_a", "action": "edit",
+                    "resources": ["db.rs"], "title": "Edit db.rs"}),
+    );
+    for i in 0..100 {
+        tap.push(json!({"type": "tool_start", "id": format!("c{i}"), "name": "read", "input": {"p": "x".repeat(400)}}));
+    }
+    assert!(w.hub.sync().await);
+    let s = get(&c, "/v1/sessions/ses_a").await.body;
+    for kind in STREAM_KINDS {
+        let mut t = Transcript::default();
+        let plan = t.load(&s);
+        assert!(plan.partial);
+        let cursor = plan.cursor.clone().unwrap();
+        assert!(t.items.iter().all(|i| i["kind"] != "permission"));
+        let mut e = open_stream(&c, kind, Some(&cursor.id())).await;
+        let (id, data) = next(&mut e).await;
+        assert_eq!((id, data["type"].clone()), (None, json!("permission")));
+        assert!(data["seq"].as_u64().unwrap() < cursor.seq, "{kind:?}");
+        assert_eq!(t.deliver(None, &data), Verdict::Apply(None), "{kind:?}");
+        assert_eq!(t.cursor.as_ref(), Some(&cursor), "{kind:?}");
+        let card = t.items.last().unwrap();
+        assert_eq!(
+            (
+                card["kind"].clone(),
+                card["requestId"].clone(),
+                card["answered"].clone()
+            ),
+            (json!("permission"), json!("perm_a"), Value::Null),
+            "{kind:?}"
+        );
+    }
     w.stop().await;
 }
 
