@@ -230,6 +230,15 @@ prints a warning on stderr and goes ahead; `"repo_warning": false` in the
 bridge home's `codesmith.json` quiets it. A narrowed run (`--tools` or
 `--no-tools`) never joins your [local bus](bus.md).
 
+The agent can't read tailbus's own store (`~/.local/state/tailbus`, or
+wherever `$TAILBUS_HOME` or `$XDG_STATE_HOME` puts it): it holds every
+agent's messages, so its database, log, attachments and the other runs'
+folders are [secret files](permissions.md#secret-files) that a headless
+run refuses, and [protected](sandbox.md#read) from the agent's commands.
+The run's own `TMPDIR` and the attachments its message names, which
+tailbus puts in that folder, stay open to it, and `tailbus` commands still
+reach the daemon through its socket.
+
 #### Signing in, the model and the effort
 
 A run under a bridge sees none of your own sign-ins: only `HOME`, `PATH`,

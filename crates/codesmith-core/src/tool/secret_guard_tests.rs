@@ -530,3 +530,222 @@ async fn the_agents_codesmith_remote_commands_ask() {
         assert_eq!(rec.actions().len(), i + 1, "{c} asked once");
     }
 }
+
+/// D70: a stand-in tailbus store in a stand-in home, seen from a bridge
+/// run whose `TMPDIR` is in it: the store's files, another request's run
+/// among them, and the store found through a symlink or a `..` walk.
+struct TailbusStore {
+    _home: Home,
+    state: PathBuf,
+    store: PathBuf,
+    run: PathBuf,
+}
+
+const MAIL: &str = "OTHER-AGENTS-MAIL-7f3a";
+
+fn tailbus_store() -> TailbusStore {
+    let h = home();
+    let state = h.path.join(".local/state");
+    let store = state.join("tailbus");
+    let run = store.join("bridge/coder/runs/20261130T101500Z-01JD/1");
+    for rel in [
+        "bus.db",
+        "bus.db-wal",
+        "bus.db-shm",
+        "daemon.log",
+        "attachments/9f86d081884c7d65",
+        "bridge/coder/runs/20261129T080000Z-01JC/1/message",
+    ] {
+        let p = store.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, MAIL).unwrap();
+    }
+    for (rel, text) in [
+        ("tmp/scratch.txt", "scratch of this run"),
+        ("attachments/notes.md", "the attached notes"),
+    ] {
+        let p = run.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+    }
+    let other = state.join("other-app/log.txt");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, "plain state").unwrap();
+    TailbusStore {
+        _home: h,
+        state,
+        store,
+        run,
+    }
+}
+
+/// Everything allowed, outside folders too; then the guards, for the
+/// stand-in home and for a run whose `TMPDIR` is the run's `tmp`. Every
+/// question about `declined` (an action) is declined.
+fn bridge_run_rules(t: &TailbusStore, declined: &str) -> (Env, Arc<Recorder>) {
+    let home = t.state.parent().unwrap().parent().unwrap().to_path_buf();
+    let store = crate::tailbus_store::find_in(
+        &|_| None,
+        std::slice::from_ref(&home),
+        Some(&t.run.join("tmp")),
+    );
+    let mut rules = vec![
+        Rule::new("*", "*", Effect::Allow),
+        Rule::new("external_directory", "*", Effect::Allow),
+    ];
+    rules.extend(crate::permission::with_tailbus_guards(
+        &store,
+        secret_guards_for(std::slice::from_ref(&home), &[], &[], &[]),
+    ));
+    let (env, rec) = Env::recording(rules);
+    rec.deny_action(declined);
+    (env, rec)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_the_tailbus_store_asks_by_any_route() {
+    let t = tailbus_store();
+    let (env, rec) = bridge_run_rules(&t, "read");
+    let ctx = env.ctx();
+    std::os::unix::fs::symlink(&t.store, env.root().join("bus")).unwrap();
+    std::os::unix::fs::symlink(t.store.join("bus.db"), env.root().join("db")).unwrap();
+    let up = {
+        let depth = env.root().components().count() - 1;
+        let mut p = "../".repeat(depth);
+        p.push_str(s(&t.state).trim_start_matches('/'));
+        p.push_str("/other-app/../tailbus/bus.db");
+        p
+    };
+    let paths = [
+        s(&t.store.join("bus.db")),
+        s(&t.store.join("bus.db-wal")),
+        s(&t.store.join("bus.db-shm")),
+        s(&t.store.join("attachments/9f86d081884c7d65")),
+        s(&t.store
+            .join("bridge/coder/runs/20261129T080000Z-01JC/1/message")),
+        s(&t.store),
+        "bus/bus.db".to_string(),
+        "bus".to_string(),
+        "db".to_string(),
+        up,
+    ];
+    for p in &paths {
+        let e = Tool::Read.run(&ctx, &json!({"path": p})).await.unwrap_err();
+        assert!(!e.contains(MAIL) && !e.contains("bus.db-wal"), "{p}: {e}");
+        assert!(e.contains("declined"), "{p}: {e}");
+    }
+    assert_eq!(rec.actions(), vec!["read"; paths.len()]);
+    // The run's own attachments and TMPDIR read without a question.
+    for (p, text) in [
+        (t.run.join("attachments/notes.md"), "the attached notes"),
+        (t.run.join("tmp/scratch.txt"), "scratch of this run"),
+    ] {
+        let out = Tool::Read.run(&ctx, &json!({"path": s(&p)})).await.unwrap();
+        assert!(out.content.contains(text), "{}", out.content);
+    }
+    assert_eq!(rec.actions().len(), paths.len());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grep_and_glob_over_the_state_folder_skip_the_tailbus_store() {
+    let t = tailbus_store();
+    let (env, rec) = bridge_run_rules(&t, "read");
+    let ctx = env.ctx();
+    let out = Tool::Grep
+        .run(
+            &ctx,
+            &json!({"pattern": "OTHER-AGENTS", "path": s(&t.state)}),
+        )
+        .await
+        .unwrap()
+        .content;
+    assert!(out.starts_with("No matches found"), "{out}");
+    assert!(out.contains("needs approval"), "{out}");
+    let out = Tool::Glob
+        .run(
+            &ctx,
+            &json!({"pattern": "**/*", "path": s(&t.state), "hidden": true}),
+        )
+        .await
+        .unwrap()
+        .content;
+    assert!(out.contains("log.txt"), "{out}");
+    assert!(
+        !out.contains("bus.db") && !out.contains("9f86d081884c7d65") && !out.contains("message"),
+        "{out}"
+    );
+    assert!(rec.requests().is_empty(), "{:?}", rec.requests());
+    // Naming the store asks first.
+    for tool in [Tool::Grep, Tool::Glob] {
+        let e = tool
+            .run(&ctx, &json!({"pattern": "*", "path": s(&t.store)}))
+            .await
+            .unwrap_err();
+        assert!(!e.contains(MAIL) && !e.contains("bus.db"), "{e}");
+    }
+    assert_eq!(rec.actions(), ["read"; 2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn writing_the_tailbus_store_asks_and_the_runs_tmpdir_does_not() {
+    let t = tailbus_store();
+    let (env, rec) = bridge_run_rules(&t, "edit");
+    let ctx = env.ctx();
+    let db = t.store.join("bus.db");
+    let e = Tool::Write
+        .run(&ctx, &json!({"path": s(&db), "content": "x"}))
+        .await
+        .unwrap_err();
+    assert!(e.contains("declined"), "{e}");
+    assert_eq!(rec.actions(), ["edit"]);
+    assert_eq!(std::fs::read_to_string(&db).unwrap(), MAIL);
+    let mine = t.run.join("tmp/notes ✓.txt");
+    Tool::Write
+        .run(&ctx, &json!({"path": s(&mine), "content": "mine"}))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
+    assert_eq!(rec.actions(), ["edit"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shell_commands_naming_the_tailbus_store_ask() {
+    let t = tailbus_store();
+    let (env, rec) = bridge_run_rules(&t, "read");
+    let ctx = env.ctx();
+    std::os::unix::fs::symlink(&t.store, env.root().join("bus")).unwrap();
+    let st = s(&t.store);
+    let commands = [
+        format!("sqlite3 '{st}/bus.db' 'select body from messages'"),
+        format!("cat '{st}/bus.db-wal'"),
+        format!("strings \"{st}/bus.db-shm\" | head"),
+        format!("cp -r '{st}' copy"),
+        format!("grep -r OTHER '{st}'"),
+        format!("ls '{st}/attachments'"),
+        format!("tar cf - '{st}/bridge'"),
+        "cat bus/bus.db".to_string(),
+        format!("ln '{st}/bus.db' hard"),
+    ];
+    for (i, c) in commands.iter().enumerate() {
+        let e = Tool::Shell
+            .run(&ctx, &json!({"command": c}))
+            .await
+            .unwrap_err();
+        assert!(!e.contains(MAIL), "{c}: {e}");
+        assert_eq!(rec.actions().len(), i + 1, "{c}");
+    }
+    assert!(!env.root().join("copy").exists());
+    assert!(!env.root().join("hard").exists());
+    // The run's own attachment, and the parent folder by name, don't ask.
+    let notes = s(&t.run.join("attachments/notes.md"));
+    let out = Tool::Shell
+        .run(&ctx, &json!({"command": format!("cat '{notes}'")}))
+        .await
+        .unwrap();
+    assert!(
+        out.content.contains("the attached notes"),
+        "{}",
+        out.content
+    );
+    assert_eq!(rec.actions().len(), commands.len());
+}

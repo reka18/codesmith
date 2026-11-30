@@ -960,9 +960,11 @@ pub fn base_rules() -> Vec<Rule> {
 /// file; remote access's machine key, `remote.db`, its waiting photos and the gateway's
 /// folder (edits to them ask too); shell commands that read secrets out
 /// of the macOS keychain (`security find-generic-password` and the like);
-/// and the agent's `codesmith remote` commands but `id` and `status`. Each
-/// folder is named as written and as resolved, so a symlink to it, or a
-/// path through one, is caught by its real name.
+/// and the agent's `codesmith remote` commands but `id` and `status`;
+/// tailbus's store, where every agent's messages are kept (reads and
+/// edits ask; see [`crate::tailbus_store`]). Each folder is named as
+/// written and as resolved, so a symlink to it, or a path through one, is
+/// caught by its real name.
 pub fn secret_guards() -> Vec<Rule> {
     let resolved = |dirs: Vec<std::path::PathBuf>| -> Vec<std::path::PathBuf> {
         let mut out = Vec::new();
@@ -1029,6 +1031,23 @@ pub fn secret_guards() -> Vec<Rule> {
             rules.push(r);
         }
     }
+    with_tailbus_guards(&crate::tailbus_store::find(), rules)
+}
+
+/// `others` (the other secret guards) with the guards for tailbus's
+/// `store` around them ([`crate::tailbus_store::guards`]): the store's own
+/// first, so the name-anywhere guards (`*.env`) still ask inside a bridge
+/// run's own folders, which are open again, and its tail last.
+pub fn with_tailbus_guards(store: &crate::tailbus_store::Store, others: Vec<Rule>) -> Vec<Rule> {
+    let (mut rules, tail) = crate::tailbus_store::guards(store);
+    for r in others {
+        if !rules.contains(&r) {
+            rules.push(r);
+        }
+    }
+    // Pushed as they come: a rule here may repeat an earlier one on
+    // purpose, as the last match decides.
+    rules.extend(tail);
     rules
 }
 

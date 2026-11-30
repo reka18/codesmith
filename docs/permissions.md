@@ -158,7 +158,14 @@ usually holds credentials:
 - [remote access](remote.md)'s machine key `remote-key`, its device list
   `remote.db` (and its `-wal` and `-shm` files) in the data folder, and
   everything in the gateway's folder. Writing them asks too: it would pair
-  a device.
+  a device;
+- everything in [tailbus](tailbus.md)'s store, which holds every agent's
+  messages: `~/.local/state/tailbus`, `$XDG_STATE_HOME/tailbus` and
+  `$TAILBUS_HOME` (or `$ACRBUS_HOME`), and the same places named `acrbus`.
+  Writing there asks too. In a run tailbus starts as a bridge, whose `HOME`
+  is the bridge's own, the store is found from your account's home folder
+  and from the run's `TMPDIR`, which tailbus puts in it; that run's own
+  `TMPDIR` and the attachments its message names stay open to it.
 
 Shell commands that read secrets out of the macOS keychain ask the same
 way: `security find-generic-password`, `security find-internet-password`,

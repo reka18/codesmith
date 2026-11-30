@@ -374,6 +374,39 @@ docs: [`docs/mcp.md`](docs/mcp.md).
   short, so this rarely matters. If it ever does, QuickJS is the swap to
   weigh, inside the sandboxed helper.
 
+<a id="d70"></a>
+### D70. The agent can't read tailbus's store (2026-11-30)
+
+tailbus's state folder is a secret-file guard and a protected path of the
+sandbox: the agent's reads and edits of it ask (a headless run refuses
+them), and its commands can't read or write it. That covers every place
+tailbus puts it: `$TAILBUS_HOME` (or `$ACRBUS_HOME`), `$XDG_STATE_HOME/tailbus`
+and `~/.local/state/tailbus`, the same on macOS and Linux, and the same
+places named `acrbus` for an old install. In a run tailbus starts as a
+bridge, which has the bridge's `HOME` and none of your variables, the
+store is also found from your account's home folder (the user database)
+and from the run's `TMPDIR`, which tailbus puts in the store
+(`bridge/<agent>/runs/<request>/<try>/tmp`).
+
+What a bridge run needs stays open: its own `TMPDIR` (read and edited;
+the sandbox's session temp folder, which is never protected, is made
+there) and the attachments its message names (read). The sandbox lets a
+command look up, but not list, the folders leading to them. `bus.sock`
+stays reachable, since connecting to a socket isn't reading a file, so
+`tailbus` commands still reach the daemon. Code:
+`crates/codesmith-core/src/tailbus_store.rs`; docs:
+[`docs/permissions.md`](docs/permissions.md#secret-files),
+[`docs/sandbox.md`](docs/sandbox.md#read). Follows [D15](#d15).
+
+- **Why:** the store holds every agent's messages, their attachments and
+  each bridge's runs. A worker that reads it reads other agents' mail; a
+  headless worker said it had searched the bus database for a message id.
+  Like the shell daemon's and the local bus's runtime folders, it belongs
+  to the program that keeps it, not to the agent.
+- **Why the socket stays open:** tailbus's daemon is the only process that
+  opens the database; every `tailbus` command talks to it through
+  `bus.sock`, and the daemon decides what each may see.
+
 ## Providers and models
 
 <a id="d18"></a>

@@ -85,5 +85,6 @@ mod run_cli;
 mod sandbox;
 mod serve;
 mod swap;
+mod tailbus_store;
 mod tui;
 mod worktree;

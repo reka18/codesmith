@@ -133,6 +133,20 @@ pub fn profile(policy: &Policy) -> Result<(String, Vec<(String, String)>), Strin
             prot.join("\n  ")
         ));
     }
+    // The folders inside protected paths that lead to what is open again
+    // below: looked up (`cd`, `realpath`), never listed or read.
+    let mut passages = Vec::new();
+    for a in policy.passages() {
+        if let Some(f) = param(&mut params, "M", &a.display().to_string()) {
+            passages.push(format!("(literal {f})"));
+        }
+    }
+    if !passages.is_empty() {
+        p.push_str(&format!(
+            "(allow file-read-metadata\n  {})\n",
+            passages.join("\n  ")
+        ));
+    }
     let mut carve = Vec::new();
     for pat in &policy.readable {
         if let Some(f) = filter(pat, &mut params, "R") {
@@ -141,6 +155,13 @@ pub fn profile(policy: &Policy) -> Result<(String, Vec<(String, String)>), Strin
     }
     if !carve.is_empty() {
         p.push_str(&format!("(allow file-read*\n  {})\n", carve.join("\n  ")));
+    }
+    // The session's own temp folder, when it is inside a protected path
+    // (a tailbus bridge's run): read and written as anywhere else.
+    if policy.tmpdir_reopened() {
+        if let Some(f) = param(&mut params, "T", &policy.tmpdir.display().to_string()) {
+            p.push_str(&format!("(allow file-read* file-write* (subpath {f}))\n"));
+        }
     }
     // The network.
     match policy.network {

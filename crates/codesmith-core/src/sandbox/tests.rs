@@ -1382,3 +1382,436 @@ async fn a_command_cannot_touch_the_lock_files_or_the_root() {
         assert!(!o.contains("LISTED"), "{o}");
     }
 }
+
+// ---------- tailbus's store (D70) ----------
+
+const MAIL: &str = "OTHER-AGENTS-MAIL-7f3a";
+
+/// A stand-in tailbus store, short enough for its socket (in `/tmp`), with
+/// an odd name, a real SQLite database in WAL mode holding another agent's
+/// message, the daemon's other files, and a bridge run whose `TMPDIR` is in
+/// it, with the session temp folder CodeSmith makes there.
+struct BusRig {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    store: PathBuf,
+    run: PathBuf,
+    project: PathBuf,
+    /// The sandbox's session temp folder, inside the run's `TMPDIR`.
+    session_tmp: PathBuf,
+    _db: rusqlite::Connection,
+}
+
+fn bus_rig() -> BusRig {
+    let d = tempfile::Builder::new()
+        .prefix("sb")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let store = root.join("tb ✓");
+    let run = store.join("bridge/c/runs/r1/1");
+    for (rel, text) in [
+        ("daemon.log", MAIL),
+        ("attachments/9f86d0", MAIL),
+        ("bridge/c/runs/r0/1/message", MAIL),
+        ("bridge/c/runs/r1/1/tmp/scratch.txt", "scratch of this run"),
+        (
+            "bridge/c/runs/r1/1/attachments/notes.md",
+            "the attached notes",
+        ),
+        ("bridge/c/runs/r1/1/message", "this run's message"),
+    ] {
+        let p = store.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+    }
+    // Kept open, so `-wal` and `-shm` stay there, as the daemon keeps them.
+    let db = rusqlite::Connection::open(store.join("bus.db")).unwrap();
+    db.pragma_update(None, "journal_mode", "wal").unwrap();
+    db.execute_batch(&format!(
+        "create table messages(body text); insert into messages values('{MAIL}');"
+    ))
+    .unwrap();
+    assert!(store.join("bus.db-wal").exists() && store.join("bus.db-shm").exists());
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let tmp = run.join("tmp");
+    let session_tmp = tmp::session_tmp_in(&tmp.join("codesmith-sandbox-1"), "ses_bus").unwrap();
+    BusRig {
+        _dir: d,
+        root,
+        store,
+        run,
+        project,
+        session_tmp,
+        _db: db,
+    }
+}
+
+/// The policy a command in that bridge run gets: the protected list and
+/// carve-outs made from the guards, as [`protected`] makes them.
+fn bus_policy(r: &BusRig, network: Network) -> Policy {
+    let store = crate::tailbus_store::find_in(&|_| None, &[], Some(&r.run.join("tmp")));
+    assert!(store.dirs.contains(&r.store), "{store:?}");
+    let guards = crate::permission::with_tailbus_guards(
+        &store,
+        crate::permission::secret_guards_for(&[], &[], &[], &[]),
+    );
+    let (protected, readable) = protected_from(&guards, &store.readable, &[]);
+    Policy {
+        network,
+        write: vec![r.project.clone(), r.session_tmp.clone()],
+        protected,
+        readable,
+        sockets: vec![],
+        tmpdir: r.session_tmp.clone(),
+    }
+}
+
+/// Run `sh -c command` in `cwd` under `policy`, as the shell tool does;
+/// `None` on a machine that can't sandbox.
+fn run_under(policy: &Policy, cwd: &Path, command: &str) -> Option<String> {
+    if !supported() {
+        return None;
+    }
+    let args = vec!["-c".to_string(), command.to_string()];
+    #[cfg(target_os = "macos")]
+    let mut c = {
+        let (p, a) = macos::wrap_os(policy, Path::new("/bin/sh"), &args).unwrap();
+        let mut c = std::process::Command::new(p);
+        c.args(a);
+        c
+    };
+    #[cfg(target_os = "linux")]
+    let mut c = {
+        use std::os::unix::process::CommandExt;
+        let prepared = linux::Prepared::new(policy).unwrap();
+        let mut c = std::process::Command::new("/bin/sh");
+        c.args(&args);
+        // SAFETY: `apply` only makes system calls.
+        unsafe {
+            c.pre_exec(move || prepared.apply());
+        }
+        c
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let mut c: std::process::Command = unreachable!();
+    let out = c
+        .current_dir(cwd)
+        .env("TMPDIR", format!("{}/", policy.tmpdir.display()))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    Some(format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    ))
+}
+
+#[test]
+fn the_store_is_protected_and_the_runs_own_folders_are_not() {
+    let r = bus_rig();
+    let p = bus_policy(&r, Network::All);
+    for rel in [
+        "",
+        "bus.db",
+        "bus.db-wal",
+        "bus.db-shm",
+        "bus.sock",
+        "daemon.log",
+        "attachments/9f86d0",
+        "bridge/c/runs/r0/1/message",
+        "bridge/c/runs/r1/1/message",
+    ] {
+        let path = if rel.is_empty() {
+            r.store.clone()
+        } else {
+            r.store.join(rel)
+        };
+        assert!(p.refuses_read(&path), "{rel}");
+        assert!(!p.writes(&path), "{rel}");
+    }
+    let tmp = r.run.join("tmp");
+    assert!(!p.refuses_read(&tmp.join("scratch.txt")));
+    assert!(!p.refuses_read(&r.run.join("attachments/notes.md")));
+    // Only the session's own folder is written; the rest is read only.
+    assert!(!p.writes(&tmp.join("scratch.txt")));
+    assert!(!p.writes(&r.run.join("attachments/new")));
+    assert!(p.writes(&r.session_tmp.join("out.txt")));
+    assert!(p.tmpdir_reopened());
+    // The folders leading there may be looked up, outermost first; none
+    // beside them, and nothing above the store.
+    let passages = p.passages();
+    assert_eq!(passages.first(), Some(&r.store), "{passages:?}");
+    for a in [
+        r.store.join("bridge"),
+        r.store.join("bridge/c/runs/r1"),
+        r.run.clone(),
+    ] {
+        assert!(passages.contains(&a), "{}: {passages:?}", a.display());
+    }
+    assert!(!passages.iter().any(|a| a.ends_with("r0")), "{passages:?}");
+    assert!(!passages.contains(&r.root), "{passages:?}");
+    // The profile names each through a parameter, never as text.
+    let (profile, params) = macos::profile(&p).unwrap();
+    assert!(profile.contains("(allow file-read-metadata"), "{profile}");
+    assert!(
+        profile.contains("(allow file-read* file-write* (subpath (param \"T0\")))"),
+        "{profile}"
+    );
+    assert!(!profile.contains("tb ✓"), "{profile}");
+    assert!(params
+        .iter()
+        .any(|(k, v)| k == "T0" && *v == r.session_tmp.display().to_string()));
+}
+
+/// Without a bridge run (the usual case), nothing is reopened and no
+/// profile changes but the store's own deny.
+#[test]
+fn outside_a_bridge_run_nothing_is_reopened() {
+    let r = bus_rig();
+    let store = crate::tailbus_store::find_in(
+        &|k| (k == "TAILBUS_HOME").then(|| r.store.clone().into_os_string()),
+        &[],
+        Some(&r.root),
+    );
+    let guards = crate::permission::with_tailbus_guards(&store, vec![]);
+    let (protected, readable) = protected_from(&guards, &store.readable, &[]);
+    assert!(readable.is_empty(), "{readable:?}");
+    assert!(
+        protected.contains(&r.store.display().to_string()),
+        "{protected:?}"
+    );
+    let p = Policy {
+        protected,
+        tmpdir: r.root.join("elsewhere"),
+        ..Default::default()
+    };
+    assert!(!p.tmpdir_reopened());
+    assert!(p.passages().is_empty());
+    let (profile, _) = macos::profile(&p).unwrap();
+    assert!(!profile.contains("file-read-metadata"), "{profile}");
+    // A policy with no temp folder (Code Mode's helper) reopens nothing.
+    let p = Policy {
+        protected: vec!["/".into()],
+        ..Default::default()
+    };
+    assert!(!p.tmpdir_reopened());
+    assert!(p.protects(Path::new("/x")));
+}
+
+/// The commands of the field report and the ways around them: each is
+/// refused and no message comes out; the run's own folders still work.
+#[test]
+fn sandboxed_commands_cant_read_the_store_by_any_route() {
+    let r = bus_rig();
+    let p = bus_policy(&r, Network::All);
+    let st = r.store.display().to_string();
+    let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+    let mut commands = vec![
+        format!("cat {}", q(&format!("{st}/bus.db"))),
+        format!("cat {}", q(&format!("{st}/bus.db-wal"))),
+        format!("cat {}", q(&format!("{st}/bus.db-shm"))),
+        format!("cat {}", q(&format!("{st}/attachments/9f86d0"))),
+        format!("cat {}", q(&format!("{st}/bridge/c/runs/r0/1/message"))),
+        format!("cat {}", q(&format!("{st}/daemon.log"))),
+        format!("cp {} copy; cat copy", q(&format!("{st}/bus.db-wal"))),
+        format!("ln {} hard; cat hard", q(&format!("{st}/daemon.log"))),
+        format!("ln -s {} link; cat link/daemon.log", q(&st)),
+        format!("grep -r OTHER-AGENTS {}", q(&r.root.display().to_string())),
+        format!("ls -la {}; find {}", q(&st), q(&st)),
+        format!("mv {} moved", q(&st)),
+        format!("echo x >> {}", q(&format!("{st}/daemon.log"))),
+        format!(
+            "cd {} && cat ../../r0/1/message",
+            q(&r.run.display().to_string())
+        ),
+    ];
+    if ["/usr/bin/sqlite3", "/bin/sqlite3"]
+        .iter()
+        .any(|p| Path::new(p).is_file())
+    {
+        commands.push(format!(
+            "sqlite3 {} 'select body from messages'",
+            q(&format!("{st}/bus.db"))
+        ));
+    }
+    for c in &commands {
+        let Some(o) = run_under(&p, &r.project, c) else {
+            return;
+        };
+        assert!(!o.contains(MAIL), "{c}: {o}");
+    }
+    assert!(r.store.is_dir());
+    assert!(!r.project.join("copy").exists());
+    assert!(!r.project.join("hard").exists());
+    assert!(!r.project.join("moved").exists());
+    assert_eq!(
+        std::fs::read_to_string(r.store.join("daemon.log")).unwrap(),
+        MAIL
+    );
+    // The run's own folders: its attachments and TMPDIR read, its session
+    // folder written, and a `cd` there works.
+    let notes = r.run.join("attachments/notes.md").display().to_string();
+    let scratch = r.run.join("tmp/scratch.txt").display().to_string();
+    let c = format!(
+        r#"cat {} {}; echo hi > "$TMPDIR/x" && cat "$TMPDIR/x"; cd "$TMPDIR" && pwd -P; echo no > {}/y || echo REFUSED"#,
+        q(&notes),
+        q(&scratch),
+        q(&r.run.join("tmp").display().to_string()),
+    );
+    let o = run_under(&p, &r.project, &c).unwrap();
+    assert!(o.contains("the attached notes"), "{o}");
+    assert!(o.contains("scratch of this run"), "{o}");
+    assert!(o.contains("hi\n"), "{o}");
+    assert!(o.contains(&r.session_tmp.display().to_string()), "{o}");
+    assert!(o.contains("REFUSED"), "{o}");
+    assert!(!r.run.join("tmp/y").exists(), "{o}");
+}
+
+/// `bus.sock` stays reachable, whatever the network setting: connecting to
+/// a socket isn't reading a file, and a `tailbus` command needs it.
+#[test]
+fn the_bus_socket_stays_reachable() {
+    use std::io::Write;
+    let Some(perl) = perl() else { return };
+    let r = bus_rig();
+    let sock = r.store.join("bus.sock");
+    let Ok(l) = std::os::unix::net::UnixListener::bind(&sock) else {
+        return; // the path is too long for a socket here
+    };
+    let h = std::thread::spawn(move || {
+        for _ in 0..2 {
+            if let Ok((mut s, _)) = l.accept() {
+                let _ = s.write_all(b"bus-ok\n");
+            }
+        }
+    });
+    let cmd = format!(
+        r#"{perl} -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die "unix: $!\n"; print scalar <$s>' '{}'"#,
+        sock.display()
+    );
+    for network in [Network::All, Network::None] {
+        let p = bus_policy(&r, network);
+        assert!(p.refuses_read(&sock));
+        let Some(o) = run_under(&p, &r.project, &cmd) else {
+            return;
+        };
+        assert!(o.contains("bus-ok"), "{network:?}: {o}");
+    }
+    h.join().unwrap();
+}
+
+/// Linux gets the same paths: what Landlock grants leaves out every file of
+/// the store and keeps the run's own folders, its session folder writable.
+#[test]
+fn landlock_grants_the_run_its_folders_and_nothing_else_of_the_store() {
+    let r = bus_rig();
+    let p = bus_policy(&r, Network::All);
+    let (reads, writes) = landlock_paths(&p);
+    let granted = |list: &[PathBuf], path: &Path| list.iter().any(|g| path.starts_with(g));
+    for rel in [
+        "bus.db",
+        "bus.db-wal",
+        "bus.db-shm",
+        "daemon.log",
+        "attachments/9f86d0",
+        "bridge/c/runs/r0/1/message",
+        "bridge/c/runs/r1/1/message",
+    ] {
+        let path = r.store.join(rel);
+        assert!(!granted(&reads, &path), "{rel}: {reads:?}");
+        assert!(!granted(&writes, &path), "{rel}: {writes:?}");
+    }
+    assert!(!reads.contains(&r.store) && !reads.contains(&r.root));
+    for path in [
+        r.run.join("tmp/scratch.txt"),
+        r.run.join("attachments/notes.md"),
+        r.session_tmp.join("x"),
+        r.project.join("x"),
+    ] {
+        assert!(granted(&reads, &path), "{}: {reads:?}", path.display());
+    }
+    assert!(granted(&writes, &r.session_tmp.join("x")), "{writes:?}");
+    assert!(
+        !granted(&writes, &r.run.join("tmp/scratch.txt")),
+        "{writes:?}"
+    );
+    assert!(
+        !granted(&writes, &r.run.join("attachments/x")),
+        "{writes:?}"
+    );
+}
+
+/// Seeded random protected folders and carve-outs: every passage is a
+/// folder above a carve-out (or the reopened temp folder), inside a
+/// protected path, and never the carve-out itself or a folder beside it.
+#[test]
+fn passages_lead_only_to_what_is_open() {
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut rnd = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let names = ["a", "b", "ü ✓", "runs", "tmp", "x.y"];
+    let path = |rnd: &mut dyn FnMut(usize) -> usize, depth: usize| {
+        let mut p = PathBuf::from("/r");
+        for _ in 0..depth {
+            p.push(names[rnd(names.len())]);
+        }
+        p
+    };
+    for _ in 0..500 {
+        let depth = 1 + rnd(2);
+        let prot_dir = path(&mut rnd, depth);
+        let mut open: Vec<PathBuf> = Vec::new();
+        for _ in 0..1 + rnd(3) {
+            let mut o = prot_dir.clone();
+            for _ in 0..1 + rnd(3) {
+                o.push(names[rnd(names.len())]);
+            }
+            open.push(o);
+        }
+        let tmpdir = if rnd(2) == 0 {
+            prot_dir.join("tmp/codesmith-sandbox-1/ses")
+        } else {
+            PathBuf::from("/elsewhere/ses")
+        };
+        let p = Policy {
+            protected: vec![prot_dir.display().to_string()],
+            readable: open.iter().map(|o| o.display().to_string()).collect(),
+            tmpdir: tmpdir.clone(),
+            ..Default::default()
+        };
+        let mut ends = open.clone();
+        if tmpdir.starts_with(&prot_dir) {
+            assert!(p.tmpdir_reopened());
+            ends.push(tmpdir.clone());
+        } else {
+            assert!(!p.tmpdir_reopened());
+        }
+        let passages = p.passages();
+        for a in &passages {
+            assert!(a.starts_with(&prot_dir), "{}", a.display());
+            assert!(
+                ends.iter().any(|e| e.starts_with(a) && e != a),
+                "{} leads nowhere: {ends:?}",
+                a.display()
+            );
+        }
+        // Each folder between the protected one and an end is there.
+        for e in &ends {
+            for a in e.ancestors().skip(1) {
+                if a.starts_with(&prot_dir) && !ends.iter().any(|o| o == a) {
+                    assert!(passages.iter().any(|x| x == a), "{}", a.display());
+                }
+            }
+        }
+        // Outermost first.
+        let depths: Vec<usize> = passages.iter().map(|a| a.components().count()).collect();
+        assert!(depths.windows(2).all(|w| w[0] <= w[1]), "{passages:?}");
+    }
+}
