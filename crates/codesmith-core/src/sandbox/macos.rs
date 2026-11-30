@@ -156,6 +156,21 @@ pub fn profile(policy: &Policy) -> Result<(String, Vec<(String, String)>), Strin
     if !carve.is_empty() {
         p.push_str(&format!("(allow file-read*\n  {})\n", carve.join("\n  ")));
     }
+    // A protected path inside a carve-out stays protected: the last rule
+    // that matches decides, so it is denied again after the carve-outs.
+    let mut nested = Vec::new();
+    for pat in policy.nested() {
+        nested.push(
+            filter(pat, &mut params, "N")
+                .ok_or_else(|| format!("can't express the protected path {pat:?}"))?,
+        );
+    }
+    if !nested.is_empty() {
+        p.push_str(&format!(
+            "(deny file-read* file-write*\n  {})\n",
+            nested.join("\n  ")
+        ));
+    }
     // The session's own temp folder, when it is inside a protected path
     // (a tailbus bridge's run): read and written as anywhere else.
     if policy.tmpdir_reopened() {

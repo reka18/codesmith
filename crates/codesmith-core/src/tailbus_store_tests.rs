@@ -377,18 +377,31 @@ fn random_paths_under_the_store_are_judged_by_where_they_are() {
     }
 }
 
-/// The `tailbus` command reaches the daemon through `bus.sock`, which
-/// isn't a file read: the guards leave it to the shell rules.
+/// `secret_guards()` and the sandbox's `protected()` take the store
+/// [`find`] gives: in unit tests, the scratch home's
+/// `.local/state/tailbus`, never the user's own.
 #[test]
-fn the_tailbus_command_isnt_a_read_of_the_store() {
-    let b = bus();
-    let st = find_with(&[("TAILBUS_HOME", &s(&b.store))], &[], None);
-    let rules = rules_for(&st);
-    for c in [
-        "tailbus send reviewer@stable-mac \"done\"",
-        "tailbus inbox",
-        "tailbus call coder \"hi\"",
-    ] {
-        assert_eq!(evaluate("shell", c, &rules), Effect::Allow, "{c}");
+fn the_guards_and_the_sandbox_are_given_the_store() {
+    let home = crate::paths::default_root();
+    let st = find();
+    assert!(
+        st.dirs.contains(&home.join(".local/state/tailbus")),
+        "{st:?}"
+    );
+    assert!(st.readable.is_empty() && st.editable.is_empty(), "{st:?}");
+    if let Some(h) = dirs::home_dir() {
+        assert!(!st.dirs.iter().any(|d| d.starts_with(&h)), "{st:?}");
     }
+    let mut rules = vec![Rule::new("*", "*", Effect::Allow)];
+    rules.extend(crate::permission::secret_guards());
+    for name in ["tailbus", "acrbus"] {
+        let db = home.join(".local/state").join(name).join("bus.db");
+        assert_eq!(evaluate("read", &s(&db), &rules), Effect::Ask, "{name}");
+        assert_eq!(evaluate("edit", &s(&db), &rules), Effect::Ask, "{name}");
+    }
+    let (protected, _) = crate::sandbox::protected(&[]);
+    let want = s(&crate::sandbox::canonical(
+        &home.join(".local/state/tailbus"),
+    ));
+    assert!(protected.contains(&want), "{want}: {protected:?}");
 }

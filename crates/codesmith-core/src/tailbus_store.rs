@@ -29,7 +29,17 @@
 //! Only the files are guarded. `bus.sock` stays reachable, as the sandbox
 //! leaves every Unix socket (connecting to one isn't reading a file), so a
 //! `tailbus` command the agent runs still reaches the daemon, which answers
-//! only what its own protocol allows.
+//! only what its own protocol allows. A `tailbus` command that opens the
+//! store's files itself fails in the sandbox: `call` printing a reply kept
+//! as an attachment (`attachments/<sha256>`), `send`/`call --attach` or a
+//! `call` message over 64 KiB, which the command writes to
+//! `attachments/incoming/`, and the attachments `inbox` names.
+//!
+//! A relay bridge (`codesmith bus relay`) hands the message to a shared
+//! session, which isn't the run: the run's attachments aren't open to it.
+//! And the variables are this process's own: a store `tailbus setup` moved
+//! with `TAILBUS_HOME`, which it writes only into tailbus's service, is
+//! found only inside a bridge run (from its `TMPDIR`).
 //!
 //! [D70]: ../../../DECISIONLOG.md#d70
 
@@ -57,8 +67,20 @@ pub struct Store {
 }
 
 /// The store for this process: its environment, its `HOME` and the
-/// account's own home, and its `TMPDIR`.
+/// account's own home, and its `TMPDIR`. In this crate's unit tests, only
+/// the home of [`crate::paths`]'s scratch folder, so they never look at
+/// the user's own store.
 pub fn find() -> Store {
+    #[cfg(test)]
+    {
+        find_in(&|_| None, &[crate::paths::default_root()], None)
+    }
+    #[cfg(not(test))]
+    find_for_this_process()
+}
+
+#[cfg(not(test))]
+fn find_for_this_process() -> Store {
     let mut homes: Vec<PathBuf> = dirs::home_dir().into_iter().collect();
     if let Some(h) = crate::paths::account_home() {
         if !homes.contains(&h) {

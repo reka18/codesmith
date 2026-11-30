@@ -162,10 +162,15 @@ usually holds credentials:
 - everything in [tailbus](tailbus.md)'s store, which holds every agent's
   messages: `~/.local/state/tailbus`, `$XDG_STATE_HOME/tailbus` and
   `$TAILBUS_HOME` (or `$ACRBUS_HOME`), and the same places named `acrbus`.
-  Writing there asks too. In a run tailbus starts as a bridge, whose `HOME`
-  is the bridge's own, the store is found from your account's home folder
-  and from the run's `TMPDIR`, which tailbus puts in it; that run's own
-  `TMPDIR` and the attachments its message names stay open to it.
+  Writing there asks too. The variables count when CodeSmith has them: a
+  store that `tailbus setup` moved with `$TAILBUS_HOME`, which it writes
+  only into tailbus's own service, isn't found from a shell without the
+  variable. In a run tailbus starts as a headless bridge, whose `HOME` is
+  the bridge's own, the store is found from your account's home folder and
+  from the run's `TMPDIR`, which tailbus puts in it; that run's own `TMPDIR`
+  and the attachments its message names stay open to it. A relay's shared
+  session isn't that run, so the attachments a relayed message names ask
+  (see [tailbus](tailbus.md#a-session-you-have-open)).
 
 Shell commands that read secrets out of the macOS keychain ask the same
 way: `security find-generic-password`, `security find-internet-password`,

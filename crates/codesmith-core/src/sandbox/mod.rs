@@ -294,11 +294,40 @@ impl Policy {
         out
     }
 
-    /// Whether reading `path` (canonical) is refused.
+    /// Whether reading `path` (canonical) is refused: it is protected, and
+    /// no carve-out opens it again, or a protected path inside that
+    /// carve-out ([`Policy::nested`]) covers it.
     pub fn refuses_read(&self, path: &Path) -> bool {
         let s = path.display().to_string();
-        self.protects(path) && !self.readable.iter().any(|p| covers(p, &s))
+        self.protects(path)
+            && (!self.readable.iter().any(|p| covers(p, &s))
+                || self.nested().iter().any(|p| covers(p, &s)))
     }
+
+    /// The protected paths inside a readable carve-out. The more specific
+    /// path wins, so they stay protected: in a tailbus bridge's run, whose
+    /// `TMPDIR` is open again, the session temp folders' lock files
+    /// (`.locks`) are in it.
+    pub fn nested(&self) -> Vec<&str> {
+        nested(&self.protected, &self.readable)
+    }
+}
+
+/// The `protected` patterns inside a `readable` carve-out (see
+/// [`Policy::nested`]): the part before a pattern's first wildcard is
+/// under a carve-out, and longer than it.
+fn nested<'a>(protected: &'a [String], readable: &[String]) -> Vec<&'a str> {
+    protected
+        .iter()
+        .map(String::as_str)
+        .filter(|p| {
+            let f = fixed_prefix(p).trim_end_matches('/');
+            readable.iter().any(|r| {
+                let r_fixed = fixed_prefix(r).trim_end_matches('/');
+                f.len() > r_fixed.len() && covers(r, f)
+            })
+        })
+        .collect()
 }
 
 /// Whether pattern `p` covers `path`: a wildcard pattern matching it, or a
@@ -418,8 +447,9 @@ pub fn cache_dirs() -> Vec<PathBuf> {
 /// What the protected list is made from besides the rules: CodeSmith's own
 /// key and runtime files (the remote-access key and database, the shell
 /// daemon's and the bus's runtime folders, which hold their tokens) and,
-/// on macOS, the session temp folders' lock files and the keychains.
-fn own_protected() -> Vec<String> {
+/// on macOS, the lock files of the session temp folders under `tmp_root`
+/// ([`tmp::root`]) and the keychains.
+fn own_protected(tmp_root: &Path) -> Vec<String> {
     let data = crate::paths::data_dir();
     let state = crate::paths::state_dir();
     let mut out = vec![
@@ -436,7 +466,7 @@ fn own_protected() -> Vec<String> {
         // could keep a folder from being removed, or stall another
         // session's commands (see [`tmp`]). Not on Linux, where it would
         // split `/tmp` into one Landlock rule per entry.
-        out.push(tmp::locks_dir(&tmp::root()).display().to_string());
+        out.push(tmp::locks_dir(tmp_root).display().to_string());
         if let Some(h) = dirs::home_dir() {
             out.push(h.join("Library").join("Keychains").display().to_string());
         }
@@ -460,15 +490,18 @@ pub fn protected(rules: &[Rule]) -> (Vec<String>, Vec<String>) {
         &crate::permission::secret_guards(),
         &crate::tailbus_store::find().readable,
         rules,
+        &tmp::root(),
     )
 }
 
-/// [`protected`] from the given secret guards and the folders inside
-/// tailbus's store that stay readable.
+/// [`protected`] from the given secret guards, the folders inside
+/// tailbus's store that stay readable, and the root of the session temp
+/// folders ([`tmp::root`]).
 pub fn protected_from(
     guards: &[Rule],
     open: &[PathBuf],
     rules: &[Rule],
+    tmp_root: &Path,
 ) -> (Vec<String>, Vec<String>) {
     let homes: Vec<String> = dirs::home_dir()
         .into_iter()
@@ -526,7 +559,7 @@ pub fn protected_from(
         }
         push(&mut prot, res.to_string());
     }
-    for p in own_protected() {
+    for p in own_protected(tmp_root) {
         push(&mut prot, p);
     }
     for o in open {
@@ -830,10 +863,13 @@ fn walk(
     };
     let mut entries: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
     entries.sort();
+    // A protected path inside a carve-out stays protected.
+    let nested = nested(protected, readable);
     for c in entries {
         let s = c.display().to_string();
         let prot = inside_protected || protected.iter().any(|p| covers(p, &s));
-        let carved = readable.iter().any(|p| covers(p, &s));
+        let carved =
+            readable.iter().any(|p| covers(p, &s)) && !nested.iter().any(|p| covers(p, &s));
         let Ok(meta) = std::fs::symlink_metadata(&c) else {
             continue;
         };
@@ -849,7 +885,12 @@ fn walk(
             continue;
         }
         if prot && carved {
-            out.push(c);
+            if meta.is_dir() && nested.iter().any(|p| reaches_under(p, &s)) {
+                // Granted entry by entry, but what is protected in it.
+                walk(&c, protected, readable, false, depth + 1, out);
+            } else {
+                out.push(c);
+            }
             continue;
         }
         if meta.is_dir() {

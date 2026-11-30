@@ -747,5 +747,51 @@ async fn shell_commands_naming_the_tailbus_store_ask() {
         "{}",
         out.content
     );
+    let out = Tool::Shell
+        .run(
+            &ctx,
+            &json!({"command": format!("ls '{}' && echo LISTED", s(&t.state))}),
+        )
+        .await
+        .unwrap();
+    assert!(out.content.contains("other-app"), "{}", out.content);
+    assert!(out.content.contains("LISTED"), "{}", out.content);
     assert_eq!(rec.actions().len(), commands.len());
+}
+
+/// A `tailbus` command reaches the daemon through `bus.sock`, which isn't
+/// a file the command names: the shell check passes it by, while one that
+/// names the store's files asks. (`tailbus` is a shell function here, so
+/// no real one runs.)
+#[tokio::test(flavor = "multi_thread")]
+async fn tailbus_commands_dont_ask_but_naming_the_store_does() {
+    let t = tailbus_store();
+    let (env, rec) = bridge_run_rules(&t, "read");
+    let ctx = env.ctx();
+    let stub = r#"tailbus() { echo "TAILBUS $*"; };"#;
+    for c in [
+        "tailbus send reviewer@stable-mac \"done\"",
+        "tailbus inbox",
+        "tailbus call coder \"hi ✓\"",
+    ] {
+        let out = Tool::Shell
+            .run(&ctx, &json!({"command": format!("{stub} {c}")}))
+            .await
+            .unwrap();
+        assert!(out.content.contains("TAILBUS "), "{c}: {}", out.content);
+    }
+    assert!(rec.requests().is_empty(), "{:?}", rec.requests());
+    let st = s(&t.store);
+    for c in [
+        format!("{stub} tailbus send --attach '{st}/daemon.log' coder hi"),
+        format!("{stub} tailbus inbox > '{st}/inbox.txt'"),
+    ] {
+        let e = Tool::Shell
+            .run(&ctx, &json!({"command": c}))
+            .await
+            .unwrap_err();
+        assert!(!e.contains(MAIL), "{c}: {e}");
+    }
+    assert_eq!(rec.actions().len(), 2, "{:?}", rec.requests());
+    assert!(!t.store.join("inbox.txt").exists());
 }

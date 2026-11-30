@@ -1448,8 +1448,15 @@ fn bus_rig() -> BusRig {
     }
 }
 
+/// The root of the session temp folders in that bridge run (where
+/// [`tmp::root`] is when `TMPDIR` is the run's `tmp`).
+fn bus_tmp_root(r: &BusRig) -> PathBuf {
+    r.run.join("tmp/codesmith-sandbox-1")
+}
+
 /// The policy a command in that bridge run gets: the protected list and
-/// carve-outs made from the guards, as [`protected`] makes them.
+/// carve-outs made from the guards, as [`protected`] makes them, with
+/// CodeSmith's own protected paths for the run's temp root.
 fn bus_policy(r: &BusRig, network: Network) -> Policy {
     let store = crate::tailbus_store::find_in(&|_| None, &[], Some(&r.run.join("tmp")));
     assert!(store.dirs.contains(&r.store), "{store:?}");
@@ -1457,7 +1464,7 @@ fn bus_policy(r: &BusRig, network: Network) -> Policy {
         &store,
         crate::permission::secret_guards_for(&[], &[], &[], &[]),
     );
-    let (protected, readable) = protected_from(&guards, &store.readable, &[]);
+    let (protected, readable) = protected_from(&guards, &store.readable, &[], &bus_tmp_root(r));
     Policy {
         network,
         write: vec![r.project.clone(), r.session_tmp.clone()],
@@ -1577,7 +1584,8 @@ fn outside_a_bridge_run_nothing_is_reopened() {
         Some(&r.root),
     );
     let guards = crate::permission::with_tailbus_guards(&store, vec![]);
-    let (protected, readable) = protected_from(&guards, &store.readable, &[]);
+    let (protected, readable) =
+        protected_from(&guards, &store.readable, &[], &r.root.join("elsewhere"));
     assert!(readable.is_empty(), "{readable:?}");
     assert!(
         protected.contains(&r.store.display().to_string()),
@@ -1655,17 +1663,26 @@ fn sandboxed_commands_cant_read_the_store_by_any_route() {
     // folder written, and a `cd` there works.
     let notes = r.run.join("attachments/notes.md").display().to_string();
     let scratch = r.run.join("tmp/scratch.txt").display().to_string();
+    let attachments = r.run.join("attachments").display().to_string();
     let c = format!(
-        r#"cat {} {}; echo hi > "$TMPDIR/x" && cat "$TMPDIR/x"; cd "$TMPDIR" && pwd -P; echo no > {}/y || echo REFUSED"#,
+        r#"cat {} {}; echo hi > "$TMPDIR/x" && cat "$TMPDIR/x"; echo "CD=$(cd "$TMPDIR" && pwd -P)"; echo "REAL=$(realpath "$TMPDIR")"; echo "IN=$(cd {} && pwd -P)"; echo no > {}/y || echo REFUSED"#,
         q(&notes),
         q(&scratch),
+        q(&attachments),
         q(&r.run.join("tmp").display().to_string()),
     );
     let o = run_under(&p, &r.project, &c).unwrap();
     assert!(o.contains("the attached notes"), "{o}");
     assert!(o.contains("scratch of this run"), "{o}");
     assert!(o.contains("hi\n"), "{o}");
-    assert!(o.contains(&r.session_tmp.display().to_string()), "{o}");
+    // Each lookup prints the folder itself, not an error naming it.
+    let st = r.session_tmp.display().to_string();
+    assert!(o.contains(&format!("CD={st}\n")), "{o}");
+    assert!(o.contains(&format!("REAL={st}\n")), "{o}");
+    assert!(o.contains(&format!("IN={attachments}\n")), "{o}");
+    assert!(!o.contains("Not a directory"), "{o}");
+    // The only refusal is the write beside the session's folder.
+    assert_eq!(o.matches("not permitted").count(), 1, "{o}");
     assert!(o.contains("REFUSED"), "{o}");
     assert!(!r.run.join("tmp/y").exists(), "{o}");
 }
@@ -1813,5 +1830,179 @@ fn passages_lead_only_to_what_is_open() {
         // Outermost first.
         let depths: Vec<usize> = passages.iter().map(|a| a.components().count()).collect();
         assert!(depths.windows(2).all(|w| w[0] <= w[1]), "{passages:?}");
+    }
+}
+
+/// In a bridge run the run's `TMPDIR` is open again, and the session temp
+/// folders' lock files are in it (macOS protects them, D48): they stay
+/// protected, as a protected path inside a carve-out wins. A command can't
+/// list them or take another session's lock.
+#[test]
+fn the_lock_files_stay_protected_in_a_bridge_run() {
+    let Some(perl) = perl() else { return };
+    let r = bus_rig();
+    let p = bus_policy(&r, Network::All);
+    let locks = tmp::locks_dir(&bus_tmp_root(&r));
+    std::fs::create_dir_all(&locks).unwrap();
+    let lock = locks.join("other_session.lock");
+    std::fs::write(&lock, "").unwrap();
+    if !cfg!(target_os = "macos") {
+        // Linux doesn't protect the lock files (see `own_protected`).
+        assert!(!p.protected.contains(&locks.display().to_string()));
+        return;
+    }
+    let l = locks.display().to_string();
+    assert!(p.protected.contains(&l), "{:?}", p.protected);
+    assert_eq!(p.nested(), vec![l.as_str()]);
+    assert!(p.refuses_read(&lock));
+    assert!(p.refuses_read(&locks));
+    assert!(!p.refuses_read(&r.run.join("tmp/scratch.txt")));
+    assert!(!p.refuses_read(&r.session_tmp.join("x")));
+    // The deny comes again after the carve-outs, and before the session's
+    // own folder is opened.
+    let (profile, params) = macos::profile(&p).unwrap();
+    let at = |needle: &str| {
+        profile
+            .rfind(needle)
+            .unwrap_or_else(|| panic!("{needle}: {profile}"))
+    };
+    assert!(at("(param \"R0\")") < at("(param \"N0\")"), "{profile}");
+    assert!(at("(param \"N0\")") < at("(param \"T0\")"), "{profile}");
+    assert!(params.iter().any(|(k, v)| k == "N0" && *v == l));
+    let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+    let cmd = format!(
+        r#"ls {locks} && echo LISTED; cat {lock} && echo READ; {perl} -e 'use Fcntl qw(:flock); open(my $f, "<", $ARGV[0]) or die "open: $!\n"; flock($f, LOCK_EX|LOCK_NB) or die "flock: $!\n"; print "LOCKED\n"' {lock}; ls "$TMPDIR/../.locks" && echo LISTED; echo hi > "$TMPDIR/x" && echo WROTE"#,
+        locks = q(&l),
+        lock = q(&lock.display().to_string()),
+    );
+    let Some(o) = run_under(&p, &r.project, &cmd) else {
+        return;
+    };
+    assert!(!o.contains("LISTED"), "{o}");
+    assert!(!o.contains("READ"), "{o}");
+    assert!(!o.contains("LOCKED"), "{o}");
+    assert!(o.contains("WROTE"), "{o}");
+}
+
+/// The same rule anywhere, and what Landlock grants agrees: a protected
+/// folder inside a carve-out inside a protected folder is left out of the
+/// grants, its siblings are in, and so is the session's own folder.
+#[test]
+fn a_protected_path_inside_a_carve_out_stays_protected() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let outer = root.join("store ✓");
+    let open = outer.join("run/tmp");
+    let inner = open.join("sb/.locks");
+    let session = open.join("sb/ses");
+    for f in [
+        inner.join("a.lock"),
+        open.join("sb/zoë.txt"),
+        open.join("scratch.txt"),
+        session.join("x"),
+        outer.join("bus.db"),
+    ] {
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, "x").unwrap();
+    }
+    let p = Policy {
+        protected: vec![outer.display().to_string(), inner.display().to_string()],
+        readable: vec![open.display().to_string()],
+        write: vec![session.clone()],
+        tmpdir: session.clone(),
+        ..Default::default()
+    };
+    assert_eq!(p.nested(), vec![inner.display().to_string().as_str()]);
+    for (path, refused) in [
+        (inner.join("a.lock"), true),
+        (inner.clone(), true),
+        (outer.join("bus.db"), true),
+        (open.join("scratch.txt"), false),
+        (open.join("sb/zoë.txt"), false),
+        (session.join("x"), false),
+    ] {
+        assert_eq!(p.refuses_read(&path), refused, "{}", path.display());
+    }
+    let (reads, writes) = landlock_paths(&p);
+    let granted = |list: &[PathBuf], path: &Path| list.iter().any(|g| path.starts_with(g));
+    assert!(!granted(&reads, &inner.join("a.lock")), "{reads:?}");
+    assert!(!granted(&reads, &inner), "{reads:?}");
+    assert!(!granted(&reads, &outer.join("bus.db")), "{reads:?}");
+    for f in [
+        open.join("scratch.txt"),
+        open.join("sb/zoë.txt"),
+        session.join("x"),
+    ] {
+        assert!(granted(&reads, &f), "{}: {reads:?}", f.display());
+    }
+    assert!(granted(&writes, &session.join("x")), "{writes:?}");
+    assert!(!granted(&writes, &inner), "{writes:?}");
+    // The carve-outs that were there before (`~/.ssh`'s) nest nothing.
+    let p = Policy {
+        protected: vec!["/h/.ssh".into(), "/h/.gnupg/private-keys-v1.d".into()],
+        readable: vec![
+            "/h/.ssh/known_hosts*".into(),
+            "/h/.ssh/*.pub".into(),
+            "/h/.ssh/config".into(),
+        ],
+        ..Default::default()
+    };
+    assert!(p.nested().is_empty(), "{:?}", p.nested());
+}
+
+/// Seeded random sets of an outer protected folder, carve-outs in it and
+/// protected folders in those: a path is refused exactly when the most
+/// specific of them that holds it is a protected one.
+#[test]
+fn the_most_specific_of_protected_and_carved_decides() {
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut rnd = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let names = ["a", "b", "ü ✓", ".locks"];
+    let grow = |base: &Path, rnd: &mut dyn FnMut(usize) -> usize| {
+        let mut p = base.to_path_buf();
+        for _ in 0..1 + rnd(2) {
+            p.push(names[rnd(names.len())]);
+        }
+        p
+    };
+    for _ in 0..500 {
+        let outer = PathBuf::from("/r/store");
+        let mut open: Vec<PathBuf> = Vec::new();
+        for _ in 0..1 + rnd(2) {
+            open.push(grow(&outer, &mut rnd));
+        }
+        let mut inner: Vec<PathBuf> = Vec::new();
+        for o in &open {
+            if rnd(2) == 0 {
+                inner.push(grow(o, &mut rnd));
+            }
+        }
+        let mut protected = vec![outer.display().to_string()];
+        protected.extend(inner.iter().map(|i| i.display().to_string()));
+        let p = Policy {
+            protected,
+            readable: open.iter().map(|o| o.display().to_string()).collect(),
+            tmpdir: PathBuf::from("/elsewhere"),
+            ..Default::default()
+        };
+        for _ in 0..20 {
+            let path = grow(&grow(&outer, &mut rnd), &mut rnd);
+            // The most specific holder: (length, protected?).
+            let mut best: (usize, bool) = (0, false);
+            for (list, prot) in [(&inner, true), (&open, false), (&vec![outer.clone()], true)] {
+                for h in list.iter().filter(|h| path.starts_with(h)) {
+                    let n = h.components().count();
+                    if n > best.0 || (n == best.0 && prot) {
+                        best = (n, prot);
+                    }
+                }
+            }
+            assert_eq!(p.refuses_read(&path), best.1, "{} in {p:?}", path.display());
+        }
     }
 }

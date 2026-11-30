@@ -379,21 +379,31 @@ docs: [`docs/mcp.md`](docs/mcp.md).
 
 tailbus's state folder is a secret-file guard and a protected path of the
 sandbox: the agent's reads and edits of it ask (a headless run refuses
-them), and its commands can't read or write it. That covers every place
+them, unless it runs with `--auto`), and its commands can't read or write
+it. That covers every place
 tailbus puts it: `$TAILBUS_HOME` (or `$ACRBUS_HOME`), `$XDG_STATE_HOME/tailbus`
 and `~/.local/state/tailbus`, the same on macOS and Linux, and the same
 places named `acrbus` for an old install. In a run tailbus starts as a
 bridge, which has the bridge's `HOME` and none of your variables, the
 store is also found from your account's home folder (the user database)
 and from the run's `TMPDIR`, which tailbus puts in the store
-(`bridge/<agent>/runs/<request>/<try>/tmp`).
+(`bridge/<agent>/runs/<request>/<try>/tmp`). The variables count only
+when CodeSmith has them: `tailbus setup` writes `$TAILBUS_HOME` into
+tailbus's own service, not your shell.
 
-What a bridge run needs stays open: its own `TMPDIR` (read and edited;
-the sandbox's session temp folder, which is never protected, is made
-there) and the attachments its message names (read). The sandbox lets a
-command look up, but not list, the folders leading to them. `bus.sock`
-stays reachable, since connecting to a socket isn't reading a file, so
-`tailbus` commands still reach the daemon. Code:
+What a headless bridge run needs stays open: its own `TMPDIR` (read and
+edited; the sandbox's session temp folder, which is never protected, is
+made there) and the attachments its message names (read). The sandbox lets
+a command look up, but not list, the folders leading to them, and a
+protected path inside them stays protected (on macOS, the session temp
+folders' lock files, [D48](#d48)). A relay's shared session isn't that
+run: reading the attachments a relayed message names asks there, and its
+commands can't, so a relay bridge needs `attachments = "inline"`. `bus.sock` stays reachable, since
+connecting to a socket isn't reading a file, so `tailbus` commands reach
+the daemon; those that open the store's files themselves fail in the
+sandbox (`tailbus call` printing a reply kept as an attachment, `--attach`
+or a message over 64 KiB, which the command stores in `attachments/`, and
+the attachments `inbox` names). Code:
 `crates/codesmith-core/src/tailbus_store.rs`; docs:
 [`docs/permissions.md`](docs/permissions.md#secret-files),
 [`docs/sandbox.md`](docs/sandbox.md#read). Follows [D15](#d15).
@@ -403,9 +413,10 @@ stays reachable, since connecting to a socket isn't reading a file, so
   headless worker said it had searched the bus database for a message id.
   Like the shell daemon's and the local bus's runtime folders, it belongs
   to the program that keeps it, not to the agent.
-- **Why the socket stays open:** tailbus's daemon is the only process that
-  opens the database; every `tailbus` command talks to it through
-  `bus.sock`, and the daemon decides what each may see.
+- **Why the socket stays open:** only tailbus's daemon opens the
+  database; every `tailbus` command talks to it through `bus.sock`, and
+  the daemon decides what each may see. The commands that also open the
+  store's attachments are a known gap, left to a later decision.
 
 ## Providers and models
 
