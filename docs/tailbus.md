@@ -127,7 +127,7 @@ below spells out what those amount to.
 3. Start it: `tailbus bridge install reviewer`.
 
 A message to `reviewer@your-mac` now goes through the relay to the session
-on your screen. It shows as **⇄ Request from `crucible@stable-mac`**, runs
+on your screen. It shows as **⇄ Request from `helper@other-mac`**, runs
 under that session's own permission rules, and asks you when a rule asks,
 offering allow once or allow for this session (see
 [permissions](bus.md#permissions)). Its answer is what the relay prints,
@@ -224,7 +224,10 @@ model = "model"
 plugin tools included, past any rule in the bridge home's config. A run with
 nobody at a terminal refuses whatever a rule would ask about, so give the
 bridge home's `codesmith.json` the rules the agent needs (`{"permissions":
-[...]}`), or run with `--auto` to approve what no rule denies.
+[...]}`), or run with `--auto` to approve what no rule denies. The same goes
+for a write the [sandbox](sandbox.md#when-the-sandbox-refuses-a-write)
+refuses: without `--auto` the command isn't run again, and its output names
+the folder to add to `sandbox.write` in the bridge home's config.
 
 The bridge's `home` is CodeSmith's home for these runs: its config, keys and
 sessions are the bridge's, not yours.
@@ -292,12 +295,12 @@ cd /tmp/bridge-home
 # the new HOME.
 KEY=$(cat /Users/you/.secrets/fireworks)
 echo "say hi" | HOME=/tmp/bridge-home FIREWORKS_API_KEY="$KEY" \
-  codesmith run --output final -m fireworks/accounts/fireworks/models/kimi-k3p1-pro --effort high
+  codesmith run --output final -m fireworks/accounts/fireworks/models/MODEL --effort high
 ```
 
 With a CodeSmith from before `--effort`, put the effort in the model
 instead, quoted so the shell leaves the `#` alone:
-`-m 'fireworks/accounts/fireworks/models/kimi-k3p1-pro#high'`.
+`-m 'fireworks/accounts/fireworks/models/MODEL#high'`.
 
 It should print the model's answer and nothing else on stdout. An error
 about a missing key means the bridge needs one of the sign-ins above; an

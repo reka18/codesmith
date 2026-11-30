@@ -264,8 +264,8 @@ mod tests {
 
     fn cfg(list: bool) -> Config {
         let f = fixture();
-        serde_json::from_value(json!({"providers": {"stable": {
-            "name": "Stable",
+        serde_json::from_value(json!({"providers": {"cluster": {
+            "name": "Cluster",
             "models": {"small": {}},
             "swap": {
                 "list": if list { json!(["/bin/sh", f, "list"]) } else { json!([]) },
@@ -279,20 +279,20 @@ mod tests {
     #[test]
     fn ids() {
         assert_eq!(
-            parse_id("swap:stable/big"),
-            Some(("stable".into(), "big".into()))
+            parse_id("swap:cluster/big"),
+            Some(("cluster".into(), "big".into()))
         );
         assert_eq!(
-            parse_id("swap:stable/org/m"),
-            Some(("stable".into(), "org/m".into()))
+            parse_id("swap:cluster/org/m"),
+            Some(("cluster".into(), "org/m".into()))
         );
-        assert_eq!(parse_id("stable/big"), None);
+        assert_eq!(parse_id("cluster/big"), None);
         assert_eq!(parse_id("swap:/big"), None);
     }
 
     #[test]
     fn view_rows_keep_the_latest_output_and_the_result() {
-        let mut v = SwapView::new("stable", "big");
+        let mut v = SwapView::new("cluster", "big");
         for i in 0..50 {
             v.push(format!("line {i}"));
         }
@@ -317,9 +317,9 @@ mod tests {
         let c = cfg(false);
         let first = items(&c, &[]);
         assert_eq!(first.len(), 1);
-        assert_eq!(first[0].id, "swap:stable/small");
+        assert_eq!(first[0].id, "swap:cluster/small");
         assert!(first[0].detail.contains("takes several minutes"));
-        assert_eq!(known(&c, "stable"), ["small"]);
+        assert_eq!(known(&c, "cluster"), ["small"]);
 
         // With `list`: nothing until it answers, then its models.
         let c = cfg(true);
@@ -332,15 +332,15 @@ mod tests {
         let ids: Vec<&str> = got.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["stable/small", "swap:stable/big", "swap:stable/huge"],
+            ["cluster/small", "swap:cluster/big", "swap:cluster/huge"],
             "the live one is an ordinary choice"
         );
-        assert!(got[1].detail.contains("Stable · loads it on the server"));
+        assert!(got[1].detail.contains("Cluster · loads it on the server"));
 
         // A swap that works: lines, then the model to select.
-        start(&c, "stable", "big", tx.clone()).unwrap();
+        start(&c, "cluster", "big", tx.clone()).unwrap();
         assert!(
-            start(&c, "stable", "big", tx.clone()).is_err(),
+            start(&c, "cluster", "big", tx.clone()).is_err(),
             "one at a time"
         );
         let mut lines = vec![];
@@ -348,7 +348,7 @@ mod tests {
             match rx.recv().await.unwrap() {
                 Ev::Swap(Progress::Line(l)) => lines.push(l),
                 Ev::Swap(Progress::Done { provider, result }) => {
-                    assert_eq!(provider, "stable");
+                    assert_eq!(provider, "cluster");
                     break result;
                 }
                 _ => {}
@@ -361,14 +361,14 @@ mod tests {
         // Not one the server listed: refused before anything runs.
         refresh(&c, tx.clone());
         assert!(matches!(rx.recv().await, Some(Ev::LocalModels)));
-        start(&c, "stable", "made-up", tx.clone()).unwrap();
+        start(&c, "cluster", "made-up", tx.clone()).unwrap();
         let Some(Ev::Swap(Progress::Done { result, .. })) = rx.recv().await else {
             panic!()
         };
         assert!(result.unwrap_err().contains("not one of the models"));
 
         // One that does not fit: the reason comes back.
-        start(&c, "stable", "huge", tx.clone()).unwrap();
+        start(&c, "cluster", "huge", tx.clone()).unwrap();
         let result = loop {
             if let Ev::Swap(Progress::Done { result, .. }) = rx.recv().await.unwrap() {
                 break result;

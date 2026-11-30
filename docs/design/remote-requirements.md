@@ -68,7 +68,7 @@ phone or other client. The **gateway** is `codesmith __remoted`.
 | S3 | A granted session no process holds shows `owner: "closed"`, read-only, with its history from the store. |
 | S4 | **Changed** (brief: no epoch). Every event has the envelope `{v, epoch, seq, session, turn, ts, type}`, where `epoch` is random per owning process. The SSE id is `<epoch>:<seq>`. |
 | S5 | `Last-Event-ID` replays from a per-session buffer of 2,000 events or 4 MiB. A different epoch, or a gap older than the buffer, gets one `reset`. |
-| S6 | Open permission requests and questions are sent again when a client connects. |
+| S6 | Open permission requests and questions are sent again when a client connects, as first sent but without an SSE id. **Changed** 2026-11-30 with the app team (their #97, [D71](../../DECISIONLOG.md#d71)): a client applies such a `permission` or `question` without moving its cursor, or reloads when its envelope names another epoch, and shows a prompt once by its id. Any other event without an id is still placed by its envelope. |
 | S7 | The new event types are `turn_start` (with origin), `user_message` (including prompts typed in the terminal), `prompt_resolved`, `config`, `queued` and `reset`. |
 | S8 | Text and reasoning deltas are merged to at most 10 a second per stream, and a `: ping` heartbeat is sent every 15 s. |
 | S9 | A prompt shows in the terminal and on every control device at once. The first answer wins, and every side gets `prompt_resolved`. |

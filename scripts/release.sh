@@ -29,8 +29,8 @@
 #                   the pushed tag vVERSION, and a release key in
 #                   crates/codesmith/src/release_key.pub. The draft stays
 #                   a draft: scripts/sign-macos.sh signs its macOS binaries
-#                   on skeptic-macmini, scripts/sign-release.sh adds
-#                   SHA256SUMS.minisig on Skeptic-Mac, and only then is it
+#                   on the mini, scripts/sign-release.sh adds
+#                   SHA256SUMS.minisig on the minisign Mac, and only then is it
 #                   published.
 #   --targets "..." build only these targets (smoke tests and packaging too);
 #                   only allowed with --dry-run.
@@ -349,7 +349,7 @@ say "create the draft release ${tag}"
 gh release create "$tag" "$@" --repo "$repo" --draft --verify-tag \
     --title "CodeSmith ${tag}" --generate-notes
 say "done: the draft ${tag} is NOT signed yet, and stays a draft. Next:"
-printf '  1. on skeptic-macmini: CODESMITH_BUILT_SUMS_SHA256=%s scripts/sign-macos.sh %s   (Developer ID, notarization, final SHA256SUMS)\n' "$built_sha" "$tag" >&2
-printf '  2. on Skeptic-Mac:     CODESMITH_BUILT_SUMS_SHA256=%s CODESMITH_TEAM_ID=<team> scripts/sign-release.sh %s (minisign: uploads SHA256SUMS.minisig)\n' "$built_sha" "$tag" >&2
+printf '  1. on the mini:         CODESMITH_BUILT_SUMS_SHA256=%s scripts/sign-macos.sh %s   (Developer ID, notarization, final SHA256SUMS)\n' "$built_sha" "$tag" >&2
+printf '  2. on the minisign Mac: CODESMITH_BUILT_SUMS_SHA256=%s CODESMITH_TEAM_ID=<team> scripts/sign-release.sh %s (minisign: uploads SHA256SUMS.minisig)\n' "$built_sha" "$tag" >&2
 printf '  3. check and publish (RELEASING.md, "Checklist")\n' >&2
 built_note

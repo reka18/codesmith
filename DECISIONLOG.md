@@ -228,7 +228,7 @@ Design: [`docs/design/sandbox.md`](docs/design/sandbox.md).
 
 - **Why:** command analysis can only check what it understands. The kernel
   makes anything the analysis misses fail instead of succeed.
-- **The details** (all Ray, 2026-11-27):
+- **The details** (all decided by the maintainer, 2026-11-27):
   - you opt out, never in;
   - the network starts at `all`;
   - package caches are writable;
@@ -480,7 +480,7 @@ stays. Design, approved:
 [`docs/design/mouse.md`](docs/design/mouse.md), built in six phases.
 Phase 1 (reporting and the wheel) is built; the rest is planned.
 
-- **The details** (all Ray, 2026-11-29):
+- **The details** (all decided by the maintainer, 2026-11-29):
   - the mouse and hover are on by default; `tui.hover: false` turns off
     just hover;
   - copying is what's shown, and only on a key (Ctrl+C while a selection
@@ -575,6 +575,9 @@ Requirements S17–S26.
 
 [D63](#d63) makes one exception: a phone that asks for low detail rebuilds
 the low transcript, not the full one.
+
+[D71](#d71) corrects the cursor rule for prompts sent again when a stream
+opens: they apply without moving the cursor.
 
 - **Why:** a phone that loses its connection mid-turn must not lose the turn.
 
@@ -861,6 +864,41 @@ Requirements L19–L23.
   is the CRIME and BREACH kind of leak, and the maintainer doesn't accept
   it, even opt-in. A fixed dictionary of the protocol's own shapes can
   win back what small events lose, without anything from a session in it.
+
+<a id="d71"></a>
+### D71. A re-sent prompt applies without moving the cursor (2026-11-30)
+
+When a stream opens, the machine sends every open permission request and
+question again (S6), as first sent but without an SSE id. The shared
+cursor rule placed an event without an id by its envelope's epoch and
+seq; a re-sent prompt's seq is at or below the client's cursor, so a
+client skipped it. A phone that resumed from a partial snapshot, which has
+no prompt cards, never showed the request the turn was waiting on.
+
+The machine is right and the rule was wrong. As the app team implemented
+it, and as [`remote_events.json`](crates/codesmith-core/src/remote/testdata/README.md)
+pins it from their commit `3fbf13c`:
+
+- **A `question` or `permission` without a usable id** (none, or one that
+  isn't `<epoch>:<seq>`) applies without moving the cursor. If its
+  envelope names another epoch than the cursor's, the client reloads, as
+  for `reset` `epoch`.
+- **Any other event without a usable id** is placed by its envelope's
+  epoch and seq, as before. `reset` is still handled first.
+- **Applying a prompt is idempotent by its id:** one already shown isn't
+  shown twice, and one already answered stays answered.
+- **"Without an id" means none of its own.** An EventSource-style parser
+  carries the last id over to an event without an `id:` line; a client
+  doesn't take that as the prompt's position.
+
+Narrower than first discussed: only prompts leave the envelope fallback,
+because only prompts are sent again. The machine's side doesn't change.
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#events)
+(Prompts). Requirement S6. Agreed with the app team (their #97, #99).
+
+- **Why:** a permission request a phone can't see holds the turn until
+  someone answers it at the terminal, or it times out.
 
 ## Planned
 

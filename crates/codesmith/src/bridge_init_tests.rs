@@ -163,7 +163,7 @@ fn any_string_round_trips_through_toml() {
 fn the_try_runs_what_tailbus_runs() {
     let s = Path::new("/run/1/session");
     assert_eq!(
-        tailbus_args(&headless(), s, "crucible@mac", "01ID"),
+        tailbus_args(&headless(), s, "helper@mac", "01ID"),
         [
             "run",
             "--output",
@@ -176,14 +176,14 @@ fn the_try_runs_what_tailbus_runs() {
         ]
     );
     assert_eq!(
-        tailbus_args(&relay(), s, "crucible@mac", "01ID"),
+        tailbus_args(&relay(), s, "helper@mac", "01ID"),
         [
             "bus",
             "relay",
             "--to",
             "reviewer",
             "--from",
-            "crucible@mac",
+            "helper@mac",
             "--id",
             "01ID"
         ]
