@@ -74,6 +74,12 @@ pub struct Settings {
     /// `animations`: tool group glyphs animate (`false` keeps each on its
     /// first frame).
     pub animations: bool,
+    /// `mouse`: turn on mouse reporting (the wheel scrolls; Shift-drag
+    /// still selects natively). `false` never turns it on.
+    pub mouse: bool,
+    /// `hover`: report every move of the pointer, not only presses and
+    /// drags (`false` helps over slow links).
+    pub hover: bool,
 }
 
 /// The attention sounds, as OpenCode names them.
@@ -148,6 +154,8 @@ impl Default for Settings {
             attention: Attention::default(),
             paste_full: false,
             animations: true,
+            mouse: true,
+            hover: true,
         }
     }
 }
@@ -353,6 +361,15 @@ pub fn load(tui: &Value) -> (Settings, Vec<String>) {
             None => errors.push("tui.animations: must be true or false".into()),
         },
     }
+    for (key, slot) in [("mouse", &mut s.mouse), ("hover", &mut s.hover)] {
+        match v.get(key) {
+            None => {}
+            Some(b) => match b.as_bool() {
+                Some(b) => *slot = b,
+                None => errors.push(format!("tui.{key}: must be true or false")),
+            },
+        }
+    }
     match get(&v, &["terminal", "title"]) {
         None => {}
         Some(b) => match b.as_bool() {
@@ -409,4 +426,35 @@ pub fn load(tui: &Value) -> (Settings, Vec<String>) {
     s.tabs = tabs;
     errors.extend(tab_errors);
     (s, errors)
+}
+
+#[cfg(test)]
+mod mouse_tests {
+    use super::load;
+    use serde_json::json;
+
+    #[test]
+    fn the_mouse_and_hover_are_on_unless_turned_off() {
+        let (s, e) = load(&serde_json::Value::Null);
+        assert!(s.mouse && s.hover && e.is_empty());
+        let (s, e) = load(&json!({"mouse": false}));
+        assert!(!s.mouse && s.hover && e.is_empty());
+        let (s, e) = load(&json!({"hover": false}));
+        assert!(s.mouse && !s.hover && e.is_empty());
+    }
+
+    #[test]
+    fn a_mouse_setting_that_is_not_a_boolean_is_reported_and_left_on() {
+        for bad in [json!("off"), json!(0), json!(null), json!({"on": false})] {
+            let (s, e) = load(&json!({"mouse": bad.clone(), "hover": bad}));
+            assert!(s.mouse && s.hover);
+            assert_eq!(
+                e,
+                [
+                    "tui.mouse: must be true or false",
+                    "tui.hover: must be true or false"
+                ]
+            );
+        }
+    }
 }

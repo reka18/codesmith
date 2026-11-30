@@ -1623,8 +1623,16 @@ pub fn status_text(app: &App, scrolled: usize) -> String {
     format!(" {}", parts.join(" · "))
 }
 
+/// Note where a part the wheel scrolls was drawn (see [`super::mouse`]).
+fn mark(app: &App, change: impl FnOnce(&mut super::mouse::Areas)) {
+    let mut a = app.areas.get();
+    change(&mut a);
+    app.areas.set(a);
+}
+
 pub fn draw(f: &mut Frame, app: &App) {
     let full = f.area();
+    app.areas.set(Default::default());
     let Some(v) = &app.diff else {
         let main = tab_strip(f, app, full);
         draw_main(f, app, main);
@@ -1640,6 +1648,13 @@ pub fn draw(f: &mut Frame, app: &App) {
     // The diff viewer: docked on the right of the session, or over it
     // (hiding the tab strip, as OpenCode's full-screen panel does).
     let g = v.geom(full.width, full.height);
+    mark(app, |a| {
+        a.diff = Some(Rect {
+            x: g.x,
+            width: g.w,
+            ..full
+        })
+    });
     if g.docked {
         let main = tab_strip(f, app, Rect { width: g.x, ..full });
         draw_main(f, app, main);
@@ -1688,6 +1703,7 @@ fn tab_strip(f: &mut Frame, app: &App, area: Rect) -> Rect {
         {
             let w = super::tabs::COLUMN_WIDTH;
             super::tabs::draw_vertical(f.buffer_mut(), Rect { width: w, ..area }, strip);
+            mark(app, |a| a.tabs = Some(Rect { width: w, ..area }));
             Rect {
                 x: area.x + w,
                 width: area.width - w,
@@ -1696,6 +1712,7 @@ fn tab_strip(f: &mut Frame, app: &App, area: Rect) -> Rect {
         }
         Some(strip) if area.height > 6 => {
             super::tabs::draw(f.buffer_mut(), area, strip);
+            mark(app, |a| a.tabs = Some(Rect { height: 1, ..area }));
             Rect {
                 y: area.y + 1,
                 height: area.height - 1,
@@ -1756,20 +1773,29 @@ fn draw_main(f: &mut Frame, app: &App, area: Rect) {
         .and_then(|k| tool_groups(app).into_iter().find(|g| &g.key == k))
         .map(|g| g.first);
     let mut selected_below = None;
-    let mut lines = layout_tail(
-        app,
-        body.width,
-        visible.saturating_add(app.scroll.saturating_sub(app.nav_slack)),
-        &mut |i, below, _| {
-            if Some(i) == selected {
-                selected_below = Some(below);
-            }
-        },
-    );
+    let wanted = visible.saturating_add(app.scroll.saturating_sub(app.nav_slack));
+    let mut lines = layout_tail(app, body.width, wanted, &mut |i, below, _| {
+        if Some(i) == selected {
+            selected_below = Some(below);
+        }
+    });
+    // Fewer rows than asked for: that is the whole transcript.
+    let whole = lines.len() < wanted;
     let selected_row = selected_below.map(|b| lines.len().saturating_sub(b));
     lines.extend(std::iter::repeat_n(Line::default(), app.nav_slack));
     let max_scroll = lines.len().saturating_sub(visible);
     let scroll = app.scroll.min(max_scroll);
+    // Only the rows in view (and those scrolled past) are laid out: unless
+    // that was the whole transcript, there may be more above to scroll to.
+    mark(app, |a| {
+        a.transcript = Some(body);
+        a.transcript_max = if whole {
+            max_scroll
+        } else {
+            max_scroll.max(app.scroll).saturating_add(visible)
+        };
+        a.prompt = Some(input);
+    });
     let start = lines.len().saturating_sub(visible + scroll);
     let shown: Vec<Line> = lines.into_iter().skip(start).take(visible).collect();
     let text_area = Rect {
@@ -2240,6 +2266,7 @@ fn draw_popup(f: &mut Frame, app: &App, body: Rect, input: Rect) {
         width: input.width.min(80),
         height: h,
     };
+    mark(app, |a| a.popup = Some(r));
     let top = (pop.sel + 1).saturating_sub(rows);
     let lw = pop
         .items
@@ -2437,6 +2464,7 @@ fn draw_browser(f: &mut Frame, area: Rect, app: &App) -> bool {
     );
     let height = (body.len() as u16 + 2).max(5).min(area.height);
     let r = centered(area, MODAL_WIDTH, height);
+    mark(app, |a| a.browser = Some(r));
     f.render_widget(Clear, r);
     f.render_widget(
         Paragraph::new(body)
@@ -2569,6 +2597,7 @@ fn draw_modal(f: &mut Frame, area: Rect, m: &Modal, app: &App) {
             }
             let fit = room.max(1);
             let top = (*scroll).min(all.len().saturating_sub(fit));
+            mark(app, |a| a.dialog_max = Some(all.len().saturating_sub(fit)));
             let lines: Vec<Line> = all.into_iter().skip(top).take(fit).collect();
             ("Diff shortcuts · esc close".into(), lines, p.primary)
         }
@@ -2577,6 +2606,7 @@ fn draw_modal(f: &mut Frame, area: Rect, m: &Modal, app: &App) {
             let all: Vec<&str> = text.lines().collect();
             let fit = room.max(1);
             let top = (*scroll).min(all.len().saturating_sub(fit));
+            mark(app, |a| a.dialog_max = Some(all.len().saturating_sub(fit)));
             let lines = all
                 .iter()
                 .skip(top)
@@ -2603,6 +2633,7 @@ fn draw_modal(f: &mut Frame, area: Rect, m: &Modal, app: &App) {
     };
     let height = (rows as u16 + 2).max(5);
     let r = centered(area, MODAL_WIDTH, height);
+    mark(app, |a| a.dialog = Some(r));
     f.render_widget(Clear, r);
     f.render_widget(
         Paragraph::new(body)

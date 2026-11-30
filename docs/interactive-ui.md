@@ -95,13 +95,6 @@ terminal (`OSC 52`, NUL characters dropped), and it stays selected; typing
 or a paste replaces it, **backspace** or **delete** deletes it, **esc**
 drops it, and any other key drops it before doing what it does.
 
-The mouse has no effect in CodeSmith other than the terminal's own: the UI
-never turns on mouse reporting, so the terminal selects, copies and pastes
-with the mouse as it does anywhere else (a paste arrives as typed text).
-There are no clicks, drags or wheel scrolling in the UI, and no
-`terminal.copy` or mouse setting; OpenCode's copy-on-select is the
-terminal's.
-
 The prompt history is kept across restarts, as OpenCode keeps it: the
 newest 50 prompts, shared by every tab and folder, in
 `~/.local/share/codesmith/prompt-history.jsonl` (one JSON entry a line, in
@@ -125,6 +118,56 @@ across restarts, in `prompt-stash.jsonl` beside the history. The external editor
 it runs (`$EDITOR` may carry arguments, as `code --wait`); what it saves
 comes back as the prompt, the one newline editors add after a single line
 dropped, and the UI takes the terminal back however the editor ended.
+
+### The mouse
+
+The mouse is on by default: the wheel scrolls three rows a notch, over
+whatever is under the pointer:
+
+- the transcript;
+- the prompt, when its text is taller than its box (otherwise the
+  transcript above it);
+- a permission request's text, the help, a background command's output,
+  a picker's list (the wheel moves its selection, as ↑/↓ do; it never
+  picks), and the diff viewer.
+
+The wheel never answers anything: over a permission or question dialog it
+only scrolls, and with the pointer outside the dialog it scrolls the
+transcript behind it. The tab strip, the header, the status line and the
+completion list ignore it. Clicks, hover and selecting text inside
+CodeSmith are not built yet: the terminal still selects, copies and pastes
+as it does anywhere else (a paste arrives as typed text).
+
+**Selecting text with the terminal.** While CodeSmith has the mouse, the
+terminal passes plain drags to it. Hold a key to select natively instead:
+
+| Terminal | Select natively with |
+|---|---|
+| Most terminals (kitty, WezTerm, Alacritty, Ghostty, GNOME Terminal and other VTE terminals, Windows Terminal) | **Shift**-drag |
+| iTerm2 | **Option**-drag |
+| Terminal.app | **Fn**-drag |
+| VS Code, on macOS | **Option**-drag, with `terminal.integrated.macOptionClickForcesSelection` on |
+
+Or turn the mouse off: `/mouse` turns it off or on for the rest of the run
+(`/mouse off`, `/mouse on`), and so does a key you bind to
+`tui.mouse.toggle`, which has none by default. `tui.mouse: false` never
+turns it on ([configuration](configuration.md#the-terminal-ui-tui)). With
+it off, the terminal selects and scrolls on its own, as before; most
+terminals then send the wheel as ↑/↓, which step through the prompt
+history. The first time CodeSmith starts with the mouse on, a note says
+so, once.
+
+**In tmux,** CodeSmith gets the mouse only with `set -g mouse on` in your
+tmux config; otherwise tmux keeps it and nothing changes. In GNU screen it
+needs `mousetrack on`.
+
+**What CodeSmith asks the terminal for:** mouse reporting with SGR
+coordinates (`?1000`, `?1002` and `?1006`), plus every move of the pointer
+(`?1003`) unless `tui.hover` is `false`. It turns them off whenever it
+hands the terminal over: to `$EDITOR`, on Ctrl+Z, to `/mobile` and other
+hand-offs, when it starts again in another folder, on exit, and when it
+crashes. If it is killed outright (`kill -9`), the terminal may go on
+printing escape codes when the mouse moves: run `reset`.
 
 ### Everything else
 
@@ -331,7 +374,7 @@ keeps every glyph on its first frame.
 
 ### Opening groups from the keyboard
 
-CodeSmith never takes the mouse, so groups open from the keyboard:
+Groups open from the keyboard (clicking them is not built yet):
 
 | Key | Action |
 |---|---|
@@ -482,6 +525,7 @@ and `opencode` is used.
 | `/clear` | Clear the screen. The session is kept. |
 | `/thinking` | Show or hide reasoning. |
 | `/editor` | Edit the prompt in `$VISUAL` or `$EDITOR`. |
+| `/mouse [on\|off]` | Turn [the mouse](#the-mouse) off or on until CodeSmith exits (`tui.mouse.toggle`, unbound by default, does the same). |
 | `/diff` | Open or close the [diff viewer and review panel](#the-diff-viewer-and-review-panel). |
 | `/verbosity [low\|medium\|high]` | Cycle the transcript's [verbosity](#verbosity), or set it. |
 | `/themes [name\|dark\|light\|system]` | Pick a [theme](#themes) (`/theme` too), or set its mode. |
@@ -773,7 +817,9 @@ column on the left, each with the project (and the branch, in a worktree)
 under its title, when the terminal is at least 106 columns wide and the
 diff viewer is closed; narrower, they are the strip. `tui.tabs.mode: "off"`
 turns tabs off (see [configuration](configuration.md#session-tabs-tuitabs));
-they are on by default except inside the herdr multiplexer. With no mouse, there are no clicks, drags or tab menus.
+they are on by default except inside the herdr multiplexer. Tabs aren't
+clicked or dragged yet, and have no menu; the wheel does nothing over the
+strip.
 
 ## Projects, worktrees and other folders
 

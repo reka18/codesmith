@@ -812,6 +812,8 @@ pub const DEFINITIONS: &[Def] = &[
         "Always allow a permission request",
     ),
     d("permission.reject", "n", "Reject a permission request"),
+    // No default key: Ctrl+X m stays the model picker.
+    d("tui.mouse.toggle", "none", "Turn mouse reporting off or on"),
 ];
 
 /// Where CodeSmith's default differs from OpenCode's, to keep its own keys:
@@ -1578,6 +1580,7 @@ pub mod scope {
         "app.exit",
         "terminal.suspend",
         "terminal.title.toggle",
+        "tui.mouse.toggle",
         "prompt.editor",
         "session.message.next",
         "session.message.previous",

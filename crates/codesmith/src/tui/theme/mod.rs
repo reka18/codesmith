@@ -698,10 +698,31 @@ pub fn remembered(configured: Option<&str>) -> (Option<String>, Option<ModeSetti
 
 /// Remember the theme and mode chosen in the UI.
 pub fn remember(configured: Option<&str>, theme: &str, mode: Option<Mode>) {
-    let v = serde_json::json!({
-        "configured": configured,
-        "theme": theme,
-        "mode": mode.map(Mode::key).unwrap_or("system"),
+    update_state(&state_file(), |o| {
+        o.insert("configured".into(), serde_json::json!(configured));
+        o.insert("theme".into(), serde_json::json!(theme));
+        o.insert(
+            "mode".into(),
+            serde_json::json!(mode.map(Mode::key).unwrap_or("system")),
+        );
     });
-    let _ = codesmith_core::paths::write_private(&state_file(), v.to_string().as_bytes());
+}
+
+/// Change some of what `tui-state.json` (at `file`) holds, keeping the
+/// rest (the theme, and whether the mouse note was shown). A file that
+/// isn't a JSON object starts again empty.
+pub fn update_state(
+    file: &std::path::Path,
+    change: impl FnOnce(&mut serde_json::Map<String, Value>),
+) {
+    let mut o = std::fs::read_to_string(file)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| match v {
+            Value::Object(o) => Some(o),
+            _ => None,
+        })
+        .unwrap_or_default();
+    change(&mut o);
+    let _ = codesmith_core::paths::write_private(file, Value::Object(o).to_string().as_bytes());
 }

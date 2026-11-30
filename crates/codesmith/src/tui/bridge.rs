@@ -23,6 +23,12 @@ pub enum Ev {
     /// An answer for the open menu.
     Browse(Box<super::browser::Response>),
     Paste(String),
+    /// A wheel notch at a cell (`up`, or down).
+    Wheel {
+        col: u16,
+        row: u16,
+        up: bool,
+    },
     Resize,
     /// The terminal gained (`true`) or lost the focus.
     Focus(bool),
