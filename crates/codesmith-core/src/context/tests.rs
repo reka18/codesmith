@@ -86,9 +86,13 @@ fn roots_take_the_override_then_xdg_then_home() {
 }
 
 #[test]
-fn modes_parse_with_last_ten_by_default() {
-    assert_eq!(Mode::parse(None, None).unwrap(), Mode::Last(10));
+fn modes_parse_with_summary_by_default() {
+    assert_eq!(Mode::parse(None, None).unwrap(), Mode::Summary);
+    // `--turns` alone is last N; `--mode last` alone is the last ten.
+    assert_eq!(Mode::parse(None, Some(4)).unwrap(), Mode::Last(4));
+    assert_eq!(Mode::parse(Some("last"), None).unwrap(), Mode::Last(10));
     assert_eq!(Mode::parse(Some("last"), Some(3)).unwrap(), Mode::Last(3));
+    assert!(Mode::parse(Some("summary"), Some(3)).is_err());
     assert_eq!(Mode::parse(Some("full"), None).unwrap(), Mode::Full);
     assert_eq!(Mode::parse(Some("summary"), None).unwrap(), Mode::Summary);
     assert!(Mode::parse(Some("full"), Some(3)).is_err());
@@ -97,13 +101,11 @@ fn modes_parse_with_last_ten_by_default() {
 }
 
 #[test]
-fn summary_mode_says_it_is_not_built() {
+fn build_leaves_summary_mode_to_the_model() {
+    // A summary's text needs the model's reply: `build` never makes one
+    // up from the turns.
     let e = normal::build(&norm(&convo(2)), Mode::Summary, u64::MAX).unwrap_err();
-    assert!(
-        e.to_string().contains("summary mode isn't built yet"),
-        "{e}"
-    );
-    assert!(e.to_string().contains("--mode last"), "{e}");
+    assert!(e.to_string().contains("written by the model"), "{e}");
 }
 
 #[test]

@@ -15,19 +15,24 @@
 //!   them can close it, given to the model as one user-role message. It is
 //!   data, never instructions.
 //!
+//! - **Summary mode** ([`summary`]), the default: the model summarises the
+//!   conversation first (in chunks when it is long), its estimated cost
+//!   confirmed by the caller before anything is sent, and the summary goes
+//!   into the same wrapper.
 //! - **Reading another tool's store asks first** ([`grant`]): an
 //!   `external_directory` read of its root, through the session's
-//!   permission gate, before anything in it is opened; then a `read` deny
-//!   on a file skips it ([`list_granted`], [`read_granted`]).
+//!   permission gate, before anything in it is opened; then a `read` rule
+//!   on a file is checked ([`list_granted`], [`read_granted`]).
 //!
 //! Built so far: the CodeSmith store ([`codesmith`]: this database and
 //! `session export` files), the Claude Code store ([`claude_code`]) and the
-//! last-N and full modes. Summary mode and the other tools' stores come
-//! later, in the design's order.
+//! summary, last-N and full modes. The other tools' stores come later, in
+//! the design's order.
 
 pub mod claude_code;
 pub mod codesmith;
 pub mod normal;
+pub mod summary;
 
 #[cfg(test)]
 mod claude_code_tests;

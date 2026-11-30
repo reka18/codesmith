@@ -521,7 +521,7 @@ and `opencode` is used.
 | `/variant [name]` | Switch to the model's next [variant](configuration.md#provider-options-and-variants), or to the one named; `/variant default` drops it. |
 | `/compact` | Summarize older history now. See [compaction](configuration.md#compaction). |
 | `/login` | [Sign in](#signing-in-to-providers) to a provider, or sign out. |
-| `/context-import [STORE:SESSION] [--mode last\|full] [--turns N]` | Bring another session's conversation into this one, from [Claude Code or CodeSmith](sessions.md#importing-context): pick the store, the session and the mode, after a preview. Reading Claude Code's folder asks first. |
+| `/context-import [STORE:SESSION] [--mode summary\|last\|full] [--turns N]` | Bring another session's conversation into this one, from [Claude Code or CodeSmith](sessions.md#importing-context): pick the store, the session and the mode, after a preview. Summary is the default: its estimated cost is shown and confirmed before anything is sent, and its usage counts in this session. Reading Claude Code's folder asks first. |
 | `/export` (**Ctrl+X x**) | [Export the session](#exporting-a-session) as Markdown or JSON: copy it or save it to a file. |
 | `/clear` | Clear the screen. The session is kept. |
 | `/thinking` | Show or hide reasoning. |

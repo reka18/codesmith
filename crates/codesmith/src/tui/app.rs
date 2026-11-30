@@ -194,6 +194,8 @@ pub enum Pick {
     ContextStore,
     ContextSession,
     ContextMode,
+    /// A summary's estimated cost, confirmed before it is sent.
+    ContextConfirm,
 }
 
 #[derive(Debug, Clone, PartialEq)]

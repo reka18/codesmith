@@ -1490,6 +1490,9 @@ impl Runner {
             Pick::ContextStore if self.idle_or_say() => self.context_store_picked(&id)?,
             Pick::ContextSession if self.idle_or_say() => self.context_session_picked(&id)?,
             Pick::ContextMode if self.idle_or_say() => self.context_mode_picked(&id)?,
+            Pick::ContextConfirm if id != "send" || self.idle_or_say() => {
+                self.context_confirmed(&id)?
+            }
             // The app runs what the palette chose.
             Pick::Command
             | Pick::Session
@@ -1500,7 +1503,8 @@ impl Runner {
             | Pick::Effort
             | Pick::ContextStore
             | Pick::ContextSession
-            | Pick::ContextMode => {}
+            | Pick::ContextMode
+            | Pick::ContextConfirm => {}
         }
         Ok(())
     }

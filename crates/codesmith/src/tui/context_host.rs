@@ -14,14 +14,13 @@ use super::app::{Modal, Pick, PickItem, Picker};
 use super::bridge::Ev;
 use super::Runner;
 use anyhow::{anyhow, Result};
-use codesmith_core::context::{self, normal, Env, Limits, Mode, Place, SessionRef};
+use codesmith_core::context::{self, normal, summary, Env, Limits, Mode, Place, SessionRef};
 use codesmith_core::permission::Gate;
 use std::path::PathBuf;
 
-/// The modes the picker offers, in order. Summary mode joins the front of
-/// this list when it is built (decision 3 of the design makes it the
-/// default).
-pub(super) const MODES: &[&str] = &["last", "full"];
+/// The modes the picker offers, in order: summary first, selected (the
+/// default, decision 3 of the design).
+pub(super) const MODES: &[&str] = &["summary", "last", "full"];
 
 /// What a background read sent back.
 pub enum Loaded {
@@ -35,8 +34,15 @@ pub enum Loaded {
     Preview {
         seq: u64,
         result: std::result::Result<Box<Prepared>, String>,
-        /// Import at once in this mode (the command named one).
+        /// Import at once in this mode (the command named one); a
+        /// summary is still confirmed first.
         then: Option<Mode>,
+    },
+    /// A summary was written and imported: the message added, and what to
+    /// say.
+    Imported {
+        message: Box<codesmith_ai::Message>,
+        notice: String,
     },
 }
 
@@ -47,6 +53,30 @@ pub struct Prepared {
     pub preview: normal::Preview,
     pub budget: u64,
     pub turns: usize,
+    /// How a summary would be written, and its estimated cost; or why it
+    /// can't be (no model, a request that can't fit).
+    pub summary: std::result::Result<Summary, String>,
+}
+
+/// A summary's plan: the model that writes it and what it will cost.
+#[derive(Debug)]
+pub struct Summary {
+    pub spec: String,
+    pub model: codesmith_core::config::ModelRef,
+    pub plan: summary::Plan,
+    pub estimate: summary::Estimate,
+}
+
+/// What a read for the current session needs.
+#[derive(Clone)]
+struct Inputs {
+    gate: Gate,
+    budget: u64,
+    secrets: Vec<String>,
+    root: PathBuf,
+    config: codesmith_core::config::Config,
+    /// The session's model, which writes a summary.
+    spec: String,
 }
 
 /// The import in progress: which session it is for, and what was read.
@@ -154,11 +184,7 @@ pub(super) fn parse_args(args: &str) -> Result<Args> {
         }
     }
     let mode = if mode.is_some() || turns.is_some() {
-        let m = Mode::parse(mode.as_deref(), turns)?;
-        if m == Mode::Summary {
-            return Err(anyhow!(normal::SUMMARY_NOT_BUILT));
-        }
-        Some(m)
+        Some(Mode::parse(mode.as_deref(), turns)?)
     } else {
         None
     };
@@ -263,6 +289,9 @@ pub(super) fn preview_note(p: &Prepared, store_name: &str) -> String {
     if let Some(l) = &pv.last_reply {
         out.push(format!("Last reply: {}", one_line(l, 90)));
     }
+    if let Err(e) = &p.summary {
+        out.push(format!("No summary: {e}"));
+    }
     out.push(format!(
         "An import may use {} tokens (half the model's context window). It is added to this session as data, not as your message.",
         pv.budget
@@ -276,6 +305,19 @@ pub(super) fn mode_items(p: &Prepared) -> Vec<PickItem> {
     MODES
         .iter()
         .filter_map(|m| match *m {
+            // Offered when a summary can be planned (a model, a request
+            // that fits); its cost is shown and confirmed after.
+            "summary" => p.summary.as_ref().ok().map(|s| PickItem {
+                id: "summary".into(),
+                label: "Summary".into(),
+                detail: format!(
+                    "written now by {}: {} request{}, cost asked first",
+                    s.spec,
+                    s.estimate.requests,
+                    if s.estimate.requests == 1 { "" } else { "s" }
+                ),
+                current: true,
+            }),
             "last" => Some(PickItem {
                 id: "last".into(),
                 label: format!("Last {} turns", p.turns),
@@ -292,7 +334,7 @@ pub(super) fn mode_items(p: &Prepared) -> Vec<PickItem> {
                 } else {
                     format!("about {} tokens: doesn't fit", pv.last.tokens)
                 },
-                current: true,
+                current: p.summary.is_err(),
             }),
             // Full is offered only when it fits.
             "full" if pv.full.fits => Some(PickItem {
@@ -309,37 +351,139 @@ pub(super) fn mode_items(p: &Prepared) -> Vec<PickItem> {
         .collect()
 }
 
+/// The confirmation's rows: don't send (selected), or send.
+pub(super) fn confirm_items(s: &Summary) -> Vec<PickItem> {
+    vec![
+        PickItem {
+            id: "cancel".into(),
+            label: "Don't send".into(),
+            detail: "nothing is sent or imported".into(),
+            current: true,
+        },
+        PickItem {
+            id: "send".into(),
+            label: "Send it".into(),
+            detail: match s.estimate.usd {
+                Some(_) => format!(
+                    "{} request{} to {}",
+                    s.estimate.requests,
+                    if s.estimate.requests == 1 { "" } else { "s" },
+                    s.spec
+                ),
+                None => format!("to {}: no rate known, so no cost estimate", s.spec),
+            },
+            current: false,
+        },
+    ]
+}
+
+/// What the confirmation says: the estimate, what is sent, and where its
+/// usage goes.
+pub(super) fn confirm_note(p: &Prepared, s: &Summary) -> String {
+    format!(
+        "Summarise {} turns of {} session {}: {}.{}\nThe conversation goes to the model as data, redacted; no tools. Each request's usage is counted in this session.",
+        s.plan.total - s.plan.dropped,
+        p.n.store_name,
+        p.n.session.id,
+        s.estimate.describe(),
+        crate::contextctl::plan_notes(&s.plan)
+    )
+}
+
+/// Write the summary of `p` with the session's model and import it into
+/// `s`, counting each request's usage in `s` as it ends: the message
+/// added and what to say.
+async fn summarise_into(
+    s: &mut codesmith_core::session::Session,
+    p: &Prepared,
+    secrets: &[String],
+) -> Result<(codesmith_ai::Message, String)> {
+    let sum = p.summary.as_ref().map_err(|e| anyhow!("{e}"))?;
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .build()?;
+    let mut unrecorded: Option<anyhow::Error> = None;
+    let (text, _) = summary::summarise(
+        &client,
+        &sum.model,
+        &p.n,
+        &sum.plan,
+        &mut |_, _| {},
+        &mut |u| {
+            if let Err(e) = s.count_import_call(&sum.spec, *u) {
+                unrecorded.get_or_insert(e);
+            }
+        },
+    )
+    .await;
+    let text = text?;
+    let built = summary::built(&p.n, &sum.plan, &text, secrets);
+    let record = summary::record(&p.n, &built, &sum.spec);
+    let codesmith_core::store::Record::Import {
+        text: wrapped,
+        media,
+        ..
+    } = &record
+    else {
+        return Err(anyhow!("not an import record"));
+    };
+    let message = codesmith_core::store::import_message(wrapped, media);
+    s.import_context(record.clone())?;
+    let mut notice = format!(
+        "Imported a summary of {} turns of {} session {}, written by {}. It goes to the model with your next prompt.",
+        built.total, p.n.store_name, p.n.session.id, sum.spec
+    );
+    if let Some(e) = unrecorded {
+        notice.push_str(&format!(" (Its usage wasn't all stored: {e:#}.)"));
+    }
+    Ok((message, notice))
+}
+
 /// The mode a picked row stands for.
 fn mode_of(id: &str, turns: usize) -> Option<Mode> {
     match id {
+        "summary" => Some(Mode::Summary),
         "last" => Some(Mode::Last(turns)),
         "full" => Some(Mode::Full),
         _ => None,
     }
 }
 
-/// The session `store` holds, read through `gate` (asking first, and
-/// reading nothing when refused), normalised and previewed.
-#[allow(clippy::too_many_arguments)]
+/// The session `store` holds, read through the gate (asking first, and
+/// reading nothing when refused), normalised, previewed, and its summary
+/// planned and costed (nothing is sent).
 fn prepare(
     store: &dyn context::ContextStore,
     s: &SessionRef,
-    gate: &Gate,
+    inp: &Inputs,
     env: &Env,
     limits: &Limits,
-    secrets: &[String],
-    budget: u64,
     turns: usize,
 ) -> Result<Box<Prepared>> {
-    let t = context::read_granted(store, s, limits, gate)?;
-    let n = normal::normalise(&t, store.name(), secrets, &env.home);
-    let preview = normal::preview(&n, turns, budget);
+    let t = context::read_granted(store, s, limits, &inp.gate)?;
+    let n = normal::normalise(&t, store.name(), &inp.secrets, &env.home);
+    let preview = normal::preview(&n, turns, inp.budget);
+    let summary = plan_summary(&n, inp, limits).map_err(|e| format!("{e:#}"));
     Ok(Box::new(Prepared {
         n,
         preview,
-        budget,
+        budget: inp.budget,
         turns,
+        summary,
     }))
+}
+
+/// How the session's model would summarise `n`, and the estimate.
+fn plan_summary(n: &normal::Normalised, inp: &Inputs, limits: &Limits) -> Result<Summary> {
+    let model = inp.config.resolve_model(&inp.spec)?;
+    let plan = summary::plan(n, limits, summary::Room::of(&model))?;
+    let estimate = summary::estimate(&inp.config, &inp.spec, &model, n, &plan);
+    Ok(Summary {
+        spec: inp.spec.clone(),
+        model,
+        plan,
+        estimate,
+    })
 }
 
 impl Runner {
@@ -391,12 +535,16 @@ impl Runner {
     }
 
     /// The gate, budget and secrets a read for the current session uses.
-    fn context_inputs(&self) -> Option<(Gate, u64, Vec<String>, PathBuf)> {
+    fn context_inputs(&self) -> Option<Inputs> {
         let s = self.session.as_ref()?;
-        let budget = context::budget(s.model.context, &Limits::default());
-        let secrets = codesmith_core::export::known_secrets(&self.loaded.config);
-        let root = codesmith_core::config::project_root(&s.cwd);
-        Some((s.gate_for_bus(), budget, secrets, root))
+        Some(Inputs {
+            gate: s.gate_for_bus(),
+            budget: context::budget(s.model.context, &Limits::default()),
+            secrets: codesmith_core::export::known_secrets(&self.loaded.config),
+            root: codesmith_core::config::project_root(&s.cwd),
+            config: self.loaded.config.clone(),
+            spec: s.model_spec.clone(),
+        })
     }
 
     /// A store was picked: ask to read it, then list its sessions, on a
@@ -405,7 +553,7 @@ impl Runner {
         let Some(store) = context::store(id) else {
             return Err(anyhow!("no context store {id}"));
         };
-        let Some((gate, _, _, root)) = self.context_inputs() else {
+        let Some(Inputs { gate, root, .. }) = self.context_inputs() else {
             return Ok(());
         };
         let seq = self.context_flow.step();
@@ -438,7 +586,7 @@ impl Runner {
     /// or show the mode picker.
     fn context_read_named(&mut self, spec: &str, mode: Option<Mode>) -> Result<()> {
         let (store, session) = context::parse_spec(spec)?;
-        let Some((gate, budget, secrets, root)) = self.context_inputs() else {
+        let Some(inp) = self.context_inputs() else {
             return Ok(());
         };
         let seq = self.context_flow.seq;
@@ -456,22 +604,13 @@ impl Runner {
                         store.name()
                     ));
                 }
-                let roots = context::grant(store.as_ref(), &env, &root, &gate)?;
-                let list = context::list_granted(store.as_ref(), &roots, &limits, &gate)?;
-                let mut sessions = context::ordered(list, &root, &env.home);
+                let roots = context::grant(store.as_ref(), &env, &inp.root, &inp.gate)?;
+                let list = context::list_granted(store.as_ref(), &roots, &limits, &inp.gate)?;
+                let mut sessions = context::ordered(list, &inp.root, &env.home);
                 // `latest` never means the session importing.
                 sessions.retain(|(_, s)| !(s.store == context::codesmith::ID && s.id == current));
                 let s = context::pick(&sessions, &session)?;
-                prepare(
-                    store.as_ref(),
-                    &s,
-                    &gate,
-                    &env,
-                    &limits,
-                    &secrets,
-                    budget,
-                    turns,
-                )
+                prepare(store.as_ref(), &s, &inp, &env, &limits, turns)
             })()
             .map_err(|e| format!("{e:#}"));
             let _ = tx.send(Ev::Context(Box::new(Loaded::Preview {
@@ -499,7 +638,7 @@ impl Runner {
         else {
             return Err(anyhow!("no session {id} in that store"));
         };
-        let Some((gate, budget, secrets, _)) = self.context_inputs() else {
+        let Some(inp) = self.context_inputs() else {
             return Ok(());
         };
         let seq = self.context_flow.step();
@@ -516,17 +655,8 @@ impl Runner {
         tokio::task::spawn_blocking(move || {
             let env = Env::from_process();
             let limits = Limits::default();
-            let result = prepare(
-                store.as_ref(),
-                &s,
-                &gate,
-                &env,
-                &limits,
-                &secrets,
-                budget,
-                turns,
-            )
-            .map_err(|e| format!("{e:#}"));
+            let result = prepare(store.as_ref(), &s, &inp, &env, &limits, turns)
+                .map_err(|e| format!("{e:#}"));
             let _ = tx.send(Ev::Context(Box::new(Loaded::Preview {
                 seq,
                 result,
@@ -564,6 +694,12 @@ impl Runner {
                     }
                 }
             }
+            Loaded::Imported { message, notice } => {
+                self.app
+                    .entries
+                    .extend(super::app::replay(std::slice::from_ref(&*message)));
+                self.app.notice(notice);
+            }
             Loaded::Preview { seq, result, then } => {
                 if !self.context_flow.current(seq) {
                     return;
@@ -578,7 +714,7 @@ impl Runner {
                 };
                 if let Some(mode) = then {
                     self.context_flow.prepared = Some(p);
-                    if let Err(e) = self.context_finish(mode) {
+                    if let Err(e) = self.context_mode(mode) {
                         self.app.error(format!("Couldn't import: {e:#}"));
                     }
                     return;
@@ -602,7 +738,75 @@ impl Runner {
     /// A mode was picked.
     pub(super) fn context_mode_picked(&mut self, id: &str) -> Result<()> {
         let mode = mode_of(id, self.context_flow.turns).ok_or_else(|| anyhow!("no mode {id}"))?;
-        self.context_finish(mode)
+        self.context_mode(mode)
+    }
+
+    /// Import in `mode`: at once for last N and full; for a summary, its
+    /// estimated cost shown and confirmed first, every time (D40).
+    fn context_mode(&mut self, mode: Mode) -> Result<()> {
+        if mode != Mode::Summary {
+            return self.context_finish(mode);
+        }
+        let Some(p) = &self.context_flow.prepared else {
+            return Ok(());
+        };
+        let s = p.summary.as_ref().map_err(|e| anyhow!("no summary: {e}"))?;
+        let mut picker = Picker::new(
+            Pick::ContextConfirm,
+            "Send the summary request?",
+            confirm_items(s),
+        );
+        picker.filterable = false;
+        picker.footer = Some(confirm_note(p, s));
+        self.app.modal = Some(Modal::Picker(picker));
+        Ok(())
+    }
+
+    /// The summary's cost was confirmed (`send`) or not.
+    pub(super) fn context_confirmed(&mut self, id: &str) -> Result<()> {
+        if id != "send" {
+            self.context_flow.prepared = None;
+            self.app.notice("Nothing sent; nothing imported.");
+            return Ok(());
+        }
+        let idle = self.session.is_some() && !self.app.busy;
+        let Some(p) = self.context_flow.take_for(&self.session_id, idle)? else {
+            return Ok(());
+        };
+        let Ok(sum) = &p.summary else {
+            return Ok(());
+        };
+        let Some(mut s) = self.session.take() else {
+            return Ok(());
+        };
+        let secrets = codesmith_core::export::known_secrets(&self.loaded.config);
+        self.app.notice(format!(
+            "Summarising {} turns of {} session {}: {}.",
+            sum.plan.total - sum.plan.dropped,
+            p.n.store_name,
+            p.n.session.id,
+            sum.estimate.describe()
+        ));
+        self.app.busy = true;
+        let tx = self.tx.clone();
+        self.task = Some(tokio::spawn(async move {
+            let result = summarise_into(&mut s, &p, &secrets).await;
+            let result = match result {
+                Ok((message, notice)) => {
+                    let _ = tx.send(Ev::Context(Box::new(Loaded::Imported {
+                        message: Box::new(message),
+                        notice,
+                    })));
+                    Ok(())
+                }
+                Err(e) => Err(format!("The summary wasn't imported: {e:#}")),
+            };
+            let _ = tx.send(Ev::Done {
+                result,
+                session: Box::new(s),
+            });
+        }));
+        Ok(())
     }
 
     /// Add the prepared session to the current one, in `mode`.
@@ -698,7 +902,35 @@ mod tests {
             preview,
             budget,
             turns: normal::DEFAULT_TURNS,
+            summary: Err("no model to write it".into()),
         }
+    }
+
+    /// `p` with a summary planned by a priced test model.
+    fn with_summary(mut p: Prepared) -> Prepared {
+        let config: codesmith_core::config::Config = serde_json::from_value(serde_json::json!({
+            "providers": {"fake": {
+                "protocol": "openai-chat",
+                "settings": {"baseURL": "http://127.0.0.1:9", "apiKey": "k"},
+                "models": {"m": {"limit": {"context": 100000}, "cost": {"input": 1.0, "output": 2.0}}}
+            }}
+        }))
+        .unwrap();
+        let inp = Inputs {
+            gate: Gate::new(
+                vec![],
+                std::sync::Arc::new(codesmith_core::permission::Fixed(
+                    codesmith_core::permission::Reply::Once,
+                )),
+            ),
+            budget: p.budget,
+            secrets: vec![],
+            root: PathBuf::from("/w"),
+            config,
+            spec: "fake/m".into(),
+        };
+        p.summary = Ok(plan_summary(&p.n, &inp, &Limits::default()).unwrap());
+        p
     }
 
     #[test]
@@ -724,8 +956,9 @@ mod tests {
         assert_eq!(a.turns, Some(3));
         let a = parse_args("codesmith:latest --mode full").unwrap();
         assert_eq!(a.mode, Some(Mode::Full));
+        let a = parse_args("claude-code:latest --mode summary").unwrap();
+        assert_eq!(a.mode, Some(Mode::Summary));
         for (bad, says) in [
-            ("x:y --mode summary", "summary mode isn't built"),
             ("x:y --mode nope", "no mode"),
             ("x:y --turns", "needs a value"),
             ("x:y --turns lots", "takes a number"),
@@ -742,14 +975,25 @@ mod tests {
 
     #[test]
     fn the_modes_offered_are_the_built_ones_that_fit() {
-        // Summary isn't offered until it is built.
-        assert!(!MODES.contains(&"summary"));
+        // Summary first and selected, when one can be planned.
+        assert_eq!(MODES[0], "summary");
+        let p = with_summary(prepared(3, 1_000_000));
+        let items = mode_items(&p);
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["summary", "last", "full"]);
+        assert!(items[0].current && !items[1].current);
+        assert!(items[0].detail.contains("fake/m") && items[0].detail.contains("cost asked first"));
+        // Without one (no model), last N is selected and the preview says why.
         let p = prepared(3, 1_000_000);
-        let ids: Vec<String> = mode_items(&p).into_iter().map(|i| i.id).collect();
+        let items = mode_items(&p);
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["last", "full"]);
+        assert!(items[0].current);
+        assert!(preview_note(&p, "Claude Code").contains("No summary: no model to write it"));
         assert_eq!(mode_of("last", 4), Some(Mode::Last(4)));
         assert_eq!(mode_of("full", 4), Some(Mode::Full));
-        assert_eq!(mode_of("summary", 4), None);
+        assert_eq!(mode_of("summary", 4), Some(Mode::Summary));
+        assert_eq!(mode_of("nope", 4), None);
         // Over the budget, full isn't offered and last N says it keeps fewer.
         let p = prepared(30, 400);
         let items = mode_items(&p);
@@ -765,6 +1009,24 @@ mod tests {
         assert!(note.contains("First prompt: prompt 0"), "{note}");
         assert!(note.contains("Last reply: reply 29"), "{note}");
         assert!(note.contains("not as your message"));
+    }
+
+    #[test]
+    fn a_summary_is_confirmed_with_its_estimate_and_defaults_to_not_sending() {
+        let p = with_summary(prepared(3, 1_000_000));
+        let s = p.summary.as_ref().unwrap();
+        let items = confirm_items(s);
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["cancel", "send"]);
+        assert!(items[0].current, "Enter alone sends nothing");
+        let note = confirm_note(&p, s);
+        assert!(note.contains(&s.estimate.describe()), "{note}");
+        assert!(note.contains("an estimate"), "{note}");
+        assert!(note.contains("counted in this session"), "{note}");
+        // The picker shows the estimate before anything is sent: the
+        // summary waits for `send`.
+        let picker = Picker::new(Pick::ContextConfirm, "t", items);
+        assert_eq!(picker.items[picker.shown[picker.sel]].id, "cancel");
     }
 
     #[test]
