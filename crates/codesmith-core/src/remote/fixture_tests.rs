@@ -28,7 +28,7 @@ fn the_copy_is_the_pinned_one() {
         .find(|l| l.contains("`remote_events.json`"))
         .unwrap();
     assert!(row.contains(&hash), "{hash} isn't pinned in: {row}");
-    assert!(row.contains("`d6396fd`"));
+    assert!(row.contains("`da3e857`"));
 }
 
 #[test]
