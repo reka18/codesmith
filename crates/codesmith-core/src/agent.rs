@@ -989,14 +989,14 @@ mod tests {
     #[test]
     fn starting_a_model_swap_from_the_shell_asks() {
         let swaps = [
-            "codesmith models swap stable big",
+            "codesmith models swap cluster big",
             "codesmith models swap",
-            "/usr/local/bin/codesmith models swap stable big",
-            "./target/debug/codesmith models swap stable q:7b",
-            "~/.local/bin/codesmith models swap stable modèle",
+            "/usr/local/bin/codesmith models swap cluster big",
+            "./target/debug/codesmith models swap cluster q:7b",
+            "~/.local/bin/codesmith models swap cluster modèle",
         ];
         let others = [
-            "codesmith models stable",
+            "codesmith models cluster",
             "codesmith models",
             "codesmith run hi",
             "echo codesmith models swap",
@@ -1032,8 +1032,8 @@ mod tests {
         // Wrapped: the scanner checks the command a wrapper runs too.
         let b = resolve(&cfg(json!({})), "build").unwrap();
         for line in [
-            "env codesmith models swap stable big",
-            "sh -c 'codesmith models swap stable big'",
+            "env codesmith models swap cluster big",
+            "sh -c 'codesmith models swap cluster big'",
             "true && /opt/codesmith models swap s m",
         ] {
             let a = crate::tool::shell_scan::analyze(line, std::path::Path::new("/tmp")).unwrap();
@@ -1055,7 +1055,7 @@ mod tests {
         ]}}}));
         let b = resolve(&own, "build").unwrap();
         assert_eq!(
-            evaluate("shell", "codesmith models swap stable big", &b.permissions),
+            evaluate("shell", "codesmith models swap cluster big", &b.permissions),
             Effect::Allow
         );
         // A user's deny still denies.
@@ -1064,7 +1064,7 @@ mod tests {
         ]}));
         let b = resolve(&deny, "build").unwrap();
         assert_eq!(
-            evaluate("shell", "codesmith models swap stable big", &b.permissions),
+            evaluate("shell", "codesmith models swap cluster big", &b.permissions),
             Effect::Deny
         );
     }

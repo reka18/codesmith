@@ -341,7 +341,7 @@ async fn a_run_with_no_key_fails_at_once_and_says_how_to_give_it_one() {
             &[
                 "run",
                 "-m",
-                "fireworks/accounts/fireworks/models/kimi-k3p1-pro",
+                "fireworks/accounts/fireworks/models/test-model",
             ],
             "say hi",
         )

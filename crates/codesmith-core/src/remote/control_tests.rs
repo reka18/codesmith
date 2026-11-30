@@ -692,6 +692,8 @@ async fn an_edit_request_carries_its_diff() {
     assert!(w.hub.sync().await);
     let (_p, c) = w.phone(&["ses_a"]).await;
     let mut e = super::watch_tests::stream(&c, "/v1/sessions/ses_a/events", None).await;
+    // Followed from now on: attached at the hub before anything happens.
+    assert!(w.hub.sync().await);
     let (a, mut terminal) = asker(&tap);
     tap.turn_start(&Origin::terminal(), Some("x"));
     tap.push(json!({"type": "tool_start", "id": "c1", "name": "edit",

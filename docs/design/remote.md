@@ -192,7 +192,7 @@ trillion, which can't be done in that window.
 ### The confirmation
 
 ```
-Allow "Ray's iPhone" (ios) to control "fix-the-login-page"?
+Allow "My iPhone" (ios) to control "fix-the-login-page"?
 Check code on the phone: 123 456 789 012
 [y] yes   [a] all sessions on this machine   [n] no
 ```

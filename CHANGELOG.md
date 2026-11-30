@@ -19,6 +19,18 @@ All notable changes to CodeSmith are listed here. Versions follow
   whose own config names a program instead of running it. See
   [CodeSmith's own git](docs/configuration.md#codesmiths-own-git).
   ([D74](DECISIONLOG.md#d74))
+- **A refused write says what would allow it.** When the sandbox refuses a
+  write and the command isn't run again (nobody to ask, as in
+  `codesmith run` without a terminal, a bridge or an automation; the answer
+  was no; or a second folder in one command), the output the model sees
+  names the folder to add to `sandbox.write`. A write under rustup's folder
+  says to run that `rustup` step yourself or add rustup's folder itself,
+  since toolchains stay unwritable on purpose. `/`, the home folder and
+  above are never named, nor a folder a deny rule or policy refuses; on
+  Linux a folder holding a protected path names the new folder to create
+  and add instead. See
+  [docs/sandbox.md](docs/sandbox.md#when-the-sandbox-refuses-a-write).
+  ([D15](DECISIONLOG.md#d15))
 - **Import a Claude Code session.** `/context-import` brings another
   session's conversation into the current one: pick Claude Code or
   CodeSmith, then a session (this folder's first; type to search titles

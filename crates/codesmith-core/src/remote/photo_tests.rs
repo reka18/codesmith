@@ -38,7 +38,7 @@ fn files(w: &W) -> usize {
 }
 
 /// Wait until `f` holds, up to [`WAIT`].
-async fn eventually(what: &str, f: impl Fn() -> bool) {
+pub(super) async fn eventually(what: &str, f: impl Fn() -> bool) {
     let deadline = tokio::time::Instant::now() + WAIT;
     while !f() {
         assert!(tokio::time::Instant::now() < deadline, "never: {what}");

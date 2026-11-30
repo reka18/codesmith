@@ -228,7 +228,7 @@ Design: [`docs/design/sandbox.md`](docs/design/sandbox.md).
 
 - **Why:** command analysis can only check what it understands. The kernel
   makes anything the analysis misses fail instead of succeed.
-- **The details** (all Ray, 2026-11-27):
+- **The details** (all decided by the maintainer, 2026-11-27):
   - you opt out, never in;
   - the network starts at `all`;
   - package caches are writable;
@@ -475,7 +475,7 @@ stays. Design, approved:
 [`docs/design/mouse.md`](docs/design/mouse.md), built in six phases.
 Phase 1 (reporting and the wheel) is built; the rest is planned.
 
-- **The details** (all Ray, 2026-11-29):
+- **The details** (all decided by the maintainer, 2026-11-29):
   - the mouse and hover are on by default; `tui.hover: false` turns off
     just hover;
   - copying is what's shown, and only on a key (Ctrl+C while a selection

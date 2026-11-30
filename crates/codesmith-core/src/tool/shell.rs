@@ -2131,7 +2131,13 @@ pub async fn run(ctx: &Ctx<'_>, input: &Value) -> Outcome {
                 )))
             }
             Some(crate::sandbox::Refusal::Write { path, folder }) if extra.is_empty() => {
-                match offer_write(ctx, command, &path, &folder) {
+                let facts = crate::sandbox::AdviceFacts::for_refusal(
+                    &folder,
+                    &policy,
+                    jobs.environment().as_ref(),
+                    &sc.cwd,
+                );
+                match offer_write(ctx, command, &path, &folder, &facts) {
                     Ok(()) => {
                         note = format!(
                             "(The sandbox refused a write to {}. Writing to {} was allowed, so the command ran again.)\n\n",
@@ -2149,11 +2155,21 @@ pub async fn run(ctx: &Ctx<'_>, input: &Value) -> Outcome {
                     }
                 }
             }
-            Some(crate::sandbox::Refusal::Write { path, .. }) => {
+            Some(crate::sandbox::Refusal::Write { path, folder }) => {
+                // A folder a rule refuses gets no advice (see `offer_write`).
+                let why = rule_refusal(ctx, &folder).unwrap_or_else(|| {
+                    let facts = crate::sandbox::AdviceFacts::for_refusal(
+                        &folder,
+                        &policy,
+                        jobs.environment().as_ref(),
+                        &sc.cwd,
+                    );
+                    crate::sandbox::write_advice(&path, &folder, &facts)
+                });
                 return Ok(with(format!(
-                    "\n\nThe sandbox refused a write to {}, outside the folders commands may write.",
-                    path.display()
-                )))
+                    "\n\nThe sandbox refused a write to {}, outside the folders commands may write. CodeSmith offers one folder per command. {why}",
+                    path.display(),
+                )));
             }
             None => return Ok(with(sudo_hint(&raw, true))),
         }
@@ -2316,14 +2332,17 @@ pub fn template_refusal(t: &Template, output: &str, cwd: &Path) -> Option<String
 
 /// Ask to write to `folder` (where the sandbox refused `path`) and run
 /// the command again. `Err` says why not: the folder is `/`, the home
-/// folder or above it (too broad to offer), or the answer was no.
-fn offer_write(ctx: &Ctx<'_>, command: &str, path: &Path, folder: &Path) -> Result<(), String> {
-    let home = dirs::home_dir().map(|h| crate::sandbox::canonical(&h));
-    if folder.parent().is_none() || home.as_ref().is_some_and(|h| h.starts_with(folder)) {
-        return Err(format!(
-            "CodeSmith doesn't offer {} for writing; add a narrower folder to \"sandbox\": {{\"write\": [...]}} in your config if commands need it.",
-            folder.display()
-        ));
+/// folder or above it (too broad to offer), a rule or policy refuses it,
+/// or the answer was no (or nobody could be asked).
+fn offer_write(
+    ctx: &Ctx<'_>,
+    command: &str,
+    path: &Path,
+    folder: &Path,
+    facts: &crate::sandbox::AdviceFacts,
+) -> Result<(), String> {
+    if crate::sandbox::too_broad(folder, facts.home.as_deref()) {
+        return Err(crate::sandbox::write_advice(path, folder, facts));
     }
     let glob = format!("{}/*", folder.display());
     let req = Request {
@@ -2351,7 +2370,38 @@ fn offer_write(ctx: &Ctx<'_>, command: &str, path: &Path, folder: &Path) -> Resu
             .cloned()
             .collect(),
     );
-    tokio::task::block_in_place(|| gate.assert(&req)).map_err(|e| e.to_string())
+    tokio::task::block_in_place(|| gate.assert(&req)).map_err(|e| match rule_refusal(ctx, folder) {
+        // A rule or policy refuses the folder. Adding it to `sandbox.write`
+        // would get around that for the commands the checks can't see, and
+        // not for those they can: nothing is suggested.
+        Some(_) => e.to_string(),
+        // Nobody could be asked (a headless run, a bridge, an automation
+        // whose `automation.permissions` allow the folder) or the answer
+        // was no: say what would let it, so the error isn't the end of the
+        // road.
+        None => format!("{e} {}", crate::sandbox::write_advice(path, folder, facts)),
+    })
+}
+
+/// Why a rule or policy refuses writing to `folder`, as the permission
+/// check says it, when one does. Judged by all the configured rules, so a
+/// rule allowing the folder after a broader deny counts (as
+/// `automation.permissions` do after an unattended run's denies), though
+/// the rerun is still asked about.
+fn rule_refusal(ctx: &Ctx<'_>, folder: &Path) -> Option<String> {
+    let rules = ctx.gate.configured();
+    let action = "external_directory";
+    let res = vec![format!("{}/*", folder.display())];
+    if let Some(message) = crate::permission::policy_denial(action, &res, rules) {
+        return Some(Denied::Policy { message }.to_string());
+    }
+    (crate::permission::evaluate_all(action, &res, rules) == Effect::Deny).then(|| {
+        Denied::Blocked {
+            action: action.into(),
+            resource: res[0].clone(),
+        }
+        .to_string()
+    })
 }
 
 /// The note for a failed command whose output shows `sudo` refusing to

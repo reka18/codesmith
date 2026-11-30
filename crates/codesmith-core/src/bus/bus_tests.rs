@@ -470,7 +470,7 @@ async fn a_relay_reaches_a_shared_session_and_gets_its_answer() {
     let r = w.relay().await;
     // Not shared yet.
     let e = r
-        .relay("reviewer", "hi", "crucible@stable-mac", None)
+        .relay("reviewer", "hi", "helper@other-mac", None)
         .await
         .unwrap_err();
     assert!(e.contains("no session is shared as reviewer"), "{e}");
@@ -480,19 +480,14 @@ async fn a_relay_reaches_a_shared_session_and_gets_its_answer() {
         Some("reviewer")
     );
     let got = r
-        .relay(
-            "reviewer",
-            "please look",
-            "crucible@stable-mac",
-            Some("tb1"),
-        )
+        .relay("reviewer", "please look", "helper@other-mac", Some("tb1"))
         .await
         .unwrap();
     assert!(got.live);
     let id = got.id.unwrap();
     let req = next(&mut si).await;
     assert_eq!(req.id, id);
-    assert_eq!(req.from_name, "crucible@stable-mac");
+    assert_eq!(req.from_name, "helper@other-mac");
     assert_eq!(req.via.as_deref(), Some("tailbus"));
     s.send("", Kind::Response, "all good", Some(&id), 0)
         .await
@@ -504,12 +499,7 @@ async fn a_relay_reaches_a_shared_session_and_gets_its_answer() {
     // request.
     let r2 = w.relay().await;
     let again = r2
-        .relay(
-            "reviewer",
-            "please look",
-            "crucible@stable-mac",
-            Some("tb1"),
-        )
+        .relay("reviewer", "please look", "helper@other-mac", Some("tb1"))
         .await
         .unwrap();
     assert_eq!(again.id.as_deref(), Some(id.as_str()));
