@@ -1,0 +1,161 @@
+{
+  "about": "CodeSmith's framed event stream (docs/remote-protocol.md, Compression). Each of frames is one event: flags, a 3-byte big-endian length, the payload. Decoding frame with the dictionary must give exactly event, as bytes. An encoder needn't produce these exact bytes: only decoding is pinned. Each of refused is a frame a client must refuse.",
+  "dictionary": {
+    "bytes": 8192,
+    "file": "events-1.dict",
+    "id": 202156823,
+    "sha256": "ccd55bf4bffb841437ba5476dce327b743aa7df391673175815082069c1f19cb"
+  },
+  "frames": [
+    {
+      "event": "{\"epoch\":\"9c0e5f7a1b2c3d4e\",\"origin\":{\"kind\":\"device\",\"name\":\"Ray's phone\"},\"seq\":41,\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"ts\":1764300005617,\"turn\":\"trn_9c0e5f7a1b2c3d4e_7\",\"type\":\"turn_start\",\"v\":1}",
+      "flags": 1,
+      "frame": "0100005328b52ffd2317ab0c0cc435020033830851c3c71863cdc12a69c4f0df75b655a7ed702c4a0447a03878779bf5da34e2f7ccce0cfcea384020a887f7340a64f942ed315fd2d5ed4bb12547beeb687b68ee5ceb06",
+      "id": true,
+      "name": "turn_start"
+    },
+    {
+      "event": "{\"attachments\":[],\"client_id\":\"c-7f3a\",\"epoch\":\"9c0e5f7a1b2c3d4e\",\"seq\":42,\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"text\":\"run the tests and fix what fails\",\"ts\":1764300005754,\"turn\":\"trn_9c0e5f7a1b2c3d4e_7\",\"type\":\"user_message\",\"v\":1}",
+      "flags": 1,
+      "frame": "0100006628b52ffd2317ab0c0ce6cd0200b38309917bf131c6587350a2f80c6ae254492386ffaeb3ad3a6d77ef6eb35e9b46fc9ed9491b8e1f3614fc87ee40219884e1694e9be32ad41bcde0ec69db5581204a95e0d0362d6d21318e2b9520923e2d5857f84c9492671a",
+      "id": true,
+      "name": "user_message"
+    },
+    {
+      "event": "{\"epoch\":\"9c0e5f7a1b2c3d4e\",\"seq\":43,\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"ts\":1764300005891,\"turn\":\"trn_9c0e5f7a1b2c3d4e_7\",\"type\":\"reasoning_start\",\"v\":1}",
+      "flags": 1,
+      "frame": "0100004328b52ffd2317ab0c0c99b50100d30207514ff91863ac3958258d18febbceb6eab49b73b759af4d237ecfec0c08fcf67fc01e781f601a751e924b8c4ca04d435b7dc92e",
+      "id": true,
+      "name": "reasoning_start (low detail)"
+    },
+    {
+      "event": "{\"delta\":\"I'll run\",\"epoch\":\"9c0e5f7a1b2c3d4e\",\"seq\":51,\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"ts\":1764300006987,\"turn\":\"trn_9c0e5f7a1b2c3d4e_7\",\"type\":\"text\",\"v\":1}",
+      "flags": 1,
+      "frame": "0100004b28b52ffd2317ab0c0ca1f5010013030851941332c65873b04a1a31fc779d6dd569bf77b759af4d237ecfecc4604410120bfc8172617d417dd8691478105ec4eb140800a637370037bcc056",
+      "id": true,
+      "name": "a text delta"
+    },
+    {
+      "event": "{\"delta\":\"I'll run the test suite first, then look at whatever fails.\",\"epoch\":\"9c0e5f7a1b2c3d4e\",\"merged_from\":52,\"seq\":58,\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"ts\":1764300007946,\"turn\":\"trn_9c0e5f7a1b2c3d4e_7\",\"type\":\"text\",\"v\":1}",
+      "flags": 1,
+      "frame": "0100007828b52ffd2317ab0c0ce55d030053450f11743332c658737056492386ffaeb3ad3a6d7fce24336970749f089acfb8dbacd7a611bf67765628cd9bf115bd71c6aaa84745692a8984aa30181184040ffcc572e18541018697468d0f6e93ef7b445a4fd0aace8aa508f8fe572ef9881ab4f37173b270a40b8e04",
+      "id": true,
+      "name": "merged text (low detail)"
+    },
+    {
+      "event": "{\"epoch\":\"9c0e5f7a1b2c3d4e\",\"id\":\"toolu_01A9cK2mQx7Lp4Zs\",\"input\":{\"command\":\"cargo test\",\"description\":\"Run the tests\"},\"name\":\"shell\",\"seq\":59,\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"ts\":1764300008083,\"turn\":\"trn_9c0e5f7a1b2c3d4e_7\",\"type\":\"tool_start\",\"v\":1}",
+      "flags": 1,
+      "frame": "0100007928b52ffd6317ab0c0c00005d0300f3440e51934c32c65873b04a1a31fc779d6dd569cf87c1fc0d8aaaa8af32090e2ccd642820381c3288396e90f118d8898266ef6eb35e9b46fc9ed91912fc7e9003116d2d6fa439f0286e01b7633398fa07f85c3d3b64252c59e3fef1dc76b66e51343259d2ca437b363223",
+      "id": true,
+      "name": "tool_start"
+    },
+    {
+      "event": "{\"delta\":\"running 12 tests\\ntest a ... ok\\n\",\"epoch\":\"9c0e5f7a1b2c3d4e\",\"id\":\"toolu_01A9cK2mQx7Lp4Zs\",\"seq\":60,\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"ts\":1764300008220,\"turn\":\"trn_9c0e5f7a1b2c3d4e_7\",\"type\":\"tool_output\",\"v\":1}",
+      "flags": 1,
+      "frame": "0100006928b52ffd2317ab0c0cdfe50200b3440d1173978c31d61c9c55d288e1bfeb6cab4e9b4120381c3288396e90f118d8898266ef6eb35e9b46fc9ed93932ad4aa5b26886bc35010efc8bdc8108edea31d228f8506cc9c8334f1663aa1fbdc5f5749ac3f30e4a8ebb059931",
+      "id": true,
+      "name": "tool_output"
+    },
+    {
+      "event": "{\"epoch\":\"9c0e5f7a1b2c3d4e\",\"error\":false,\"full_bytes\":5590,\"id\":\"toolu_01A9cK2mQx7Lp4Zs\",\"name\":\"shell\",\"output\":\"src/file0.rs: ok\\nsrc/file1.rs: ok\\nsrc/file2.rs: ok\\nsrc/file3.rs: ok\\nsrc/file4.rs: ok\\nsrc/file5.rs: ok\\nsrc/file6.rs: ok\\nsrc/file7.rs: ok\\nsrc/file8.rs: ok\\nsrc/file9.rs: ok\\nsrc/file10.rs: ok\\nsrc/file11.rs: ok\\nsrc/file12.rs: ok\\nsrc/file13.rs: ok\\nsrc/file14.rs: ok\\nsrc/file15.rs: ok\\nsrc/file16.rs: ok\\nsrc/file17.rs: ok\\nsrc/file18.rs: ok\\nsrc/file19.rs: ok\\n[… 4860 bytes not sent]\\nsrc/file280.rs: ok\\nsrc/file281.rs: ok\\nsrc/file282.rs: ok\\nsrc/file283.rs: ok\\nsrc/file284.rs: ok\\nsrc/file285.rs: ok\\nsrc/file286.rs: ok\\nsrc/file287.rs: ok\\nsrc/file288.rs: ok\\nsrc/file289.rs: ok\\nsrc/file290.rs: ok\\nsrc/file291.rs: ok\\nsrc/file292.rs: ok\\nsrc/file293.rs: ok\\nsrc/file294.rs: ok\\nsrc/file295.rs: ok\\nsrc/file296.rs: ok\\nsrc/file297.rs: ok\\nsrc/file298.rs: ok\\nsrc/file299.rs: ok\\n\",\"seq\":88,\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"truncated\":true,\"ts\":1764300012056,\"turn\":\"trn_9c0e5f7a1b2c3d4e_7\",\"type\":\"tool_end\",\"v\":1}",
+      "flags": 1,
+      "frame": "0100010428b52ffd6317ab0c0c1903b50700c3c91a117ccc9b31d61c9c55d288e1bfeb6cab4e5bce39e79c73ce295dba74e9d2a54b972e5dba10aafcd4aaa6bc1683d22d3930c11541e8eeeeeeee29237cae796768645a0ea5a9b0c748d8623518ccdfa02820381c3288396e90f118d88982666cbef7ee36ebb569c4ef999d013afc38e18aafdf329f91c602b513ea93d8ba9f3d1ad89c712e6d94a2a59da54069772950da2f05d565f4cd40e232704586ef6398ac18ac8421733070f70b1fbc30e92e58063ffd5f53df1f7c4081f7e12f26f581953dc89007dcd8c1571d4ce4c0aa70503ac45c39415907ee33f990cff741325fd111c589bd014218df9d8dd52ec31dda76b5e701",
+      "id": true,
+      "name": "a cut tool_end (low detail)"
+    },
+    {
+      "event": "{\"action\":\"edit\",\"diff\":\"--- a/src/db.rs\\n+++ b/src/db.rs\\n@@ -10,3 +10,3 @@\\n-    let n = 1;\\n+    let n = 2;\\n\",\"epoch\":\"9c0e5f7a1b2c3d4e\",\"id\":\"perm_3f9a1c\",\"origin\":{\"kind\":\"device\",\"name\":\"Ray's phone\"},\"resources\":[\"src/db.rs\"],\"save\":[\"edit src/**\"],\"seq\":90,\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"title\":\"Edit src/db.rs\",\"ts\":1764300012330,\"turn\":\"trn_9c0e5f7a1b2c3d4e_7\",\"type\":\"permission\",\"v\":1}",
+      "flags": 1,
+      "frame": "0100009f28b52ffd6317ab0c0c92008d040033c6119b76266644ac356fc658739005b34a1a31fc779d6dd569b3398211e05894088e4071609b4edcdedd66bd368df83db313c4499021905ecfcaab7acc5a6bb126c16a1e8cd254ea0d1dfc8f13c39a06d897d2dcc149fcd5cf22fee5f8a40abe36aaaf990d3827fcd8c0447363cea085babe3c1d625d01f79124b735c3c31452925c983482c1177e849fe486db3e0008",
+      "id": true,
+      "name": "permission, with its diff"
+    },
+    {
+      "event": "{\"by\":{\"kind\":\"device\",\"name\":\"Ray's phone\"},\"epoch\":\"9c0e5f7a1b2c3d4e\",\"id\":\"perm_3f9a1c\",\"kind\":\"permission\",\"reply\":\"once\",\"seq\":91,\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"ts\":1764300012467,\"turn\":\"trn_9c0e5f7a1b2c3d4e_7\",\"type\":\"prompt_resolved\",\"v\":1}",
+      "flags": 1,
+      "frame": "0100005f28b52ffd2317ab0c0cfb950200d3430a5184ce9b31d61cac92460cff5d675b75dad3e6c9369db8bdbbcd7a6d1af17b66278e4589e0081407010dfc6ed24187f62a07d3dc79ad27fc1a3592f5dd1639f11b891a78525eac3aca782b34fd6c08",
+      "id": true,
+      "name": "prompt_resolved"
+    },
+    {
+      "event": "{\"delta\":\"Fertig — 完了 🦀\\n\",\"epoch\":\"9c0e5f7a1b2c3d4e\",\"seq\":95,\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"ts\":1764300013015,\"turn\":\"trn_9c0e5f7a1b2c3d4e_7\",\"type\":\"text\",\"v\":1}",
+      "flags": 1,
+      "frame": "0100006028b52ffd2317ab0c0cb19d020033440dd16bd69a31d61c9c55d288e1bfeb6cab4e7bbadbacd7a611bf677632410e6be0c59282216081053dc462818109ae5844902acdb72009fc9172617f417dd869147c28d99b872869c33a686b12d753896c",
+      "id": true,
+      "name": "text that isn't ASCII"
+    },
+    {
+      "event": "{\"epoch\":\"9c0e5f7a1b2c3d4e\",\"error\":null,\"seq\":120,\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"title\":\"Fix the failing tests\",\"ts\":1764300016440,\"turn\":\"trn_9c0e5f7a1b2c3d4e_7\",\"type\":\"done\",\"usage\":{\"cache_read\":16000,\"cache_write\":0,\"input\":18234,\"output\":912},\"v\":1}",
+      "flags": 1,
+      "frame": "0100006328b52ffd6317ab0c0c0400ad020003040a3d5d73d98cc18e9873b01963cd418ae21c520b66953462f8ef3adbaad3f67e779bf5da34e2f7ccce10fcc1710406d4a28d3fcfa46540868dc9a6bd9e07cd1f24703bd3fa3335570f3864c440e2d092789f0c",
+      "id": true,
+      "name": "done"
+    },
+    {
+      "event": "{\"busy\":false,\"epoch\":\"9c0e5f7a1b2c3d4e\",\"seq\":121,\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"ts\":1764300016577,\"turn\":\"trn_9c0e5f7a1b2c3d4e_7\",\"type\":\"session_status\",\"v\":1}",
+      "flags": 1,
+      "frame": "0100004428b52ffd2317ab0c0ca6bd0100e30207518c0f3663ac3958258d18febbceb6eab4bddfdd66bd368df83db33308fcb2ec613e0040c8347abdac326e052c516127f4609104",
+      "id": true,
+      "name": "session_status"
+    },
+    {
+      "event": "{\"epoch\":\"9c0e5f7a1b2c3d4e\",\"id\":\"q_77\",\"origin\":{\"kind\":\"terminal\",\"name\":\"\"},\"prompts\":[{\"header\":\"Database\",\"multiple\":false,\"options\":[{\"description\":\"A file\",\"label\":\"SQLite\"}],\"question\":\"Which database?\"}],\"seq\":90,\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"ts\":1764300012330,\"turn\":\"trn_9c0e5f7a1b2c3d4e_7\",\"type\":\"question\",\"v\":1}",
+      "flags": 3,
+      "frame": "0300007228b52ffd6317ab0c0c4b0025030083040d116bcd9b31d61c9c55d288e1bfeb6cab4ed934c15d37ac74a3075f4932b8410e50f014adb4a22b889111dedd66bd368df83db33310fc1fef8824208ce6347d3d04bc4bc87b1c9312a5d9f9cdf4bc178952bf57a65e2f232cc3495a4b6825470c04",
+      "id": false,
+      "name": "a prompt sent again when a stream opens (no id)"
+    },
+    {
+      "event": "{\"reason\":\"gap\",\"session\":\"ses_1a2b3c4d5e6f7a8b9\",\"type\":\"reset\",\"v\":1}",
+      "flags": 3,
+      "frame": "0300003228b52ffd2317ab0c0c472d01008341049beaa959258d18febbceb6eab429114a0206fc54e0ca9b528043b639b932981ca207",
+      "id": false,
+      "name": "reset (no id)"
+    },
+    {
+      "event": "{\"k\":\"q7#Zp!x9\"}",
+      "flags": 0,
+      "frame": "000000107b226b223a227137235a70217839227d",
+      "id": true,
+      "name": "an event compression doesn't shrink, sent as it is"
+    },
+    {
+      "frame": "00000000",
+      "name": "a ping",
+      "ping": true
+    }
+  ],
+  "media_type": "application/x-codesmith-events-1",
+  "refused": [
+    {
+      "error": "flags",
+      "frame": "0400000178",
+      "name": "reserved flag bits"
+    },
+    {
+      "error": "flags",
+      "frame": "01000000",
+      "name": "flags on an empty frame"
+    },
+    {
+      "error": "too_large",
+      "frame": "00100001",
+      "name": "a length over 1 MiB"
+    },
+    {
+      "error": "corrupt",
+      "frame": "010000027b7d",
+      "name": "a payload that isn't a zstd frame"
+    },
+    {
+      "error": "corrupt",
+      "frame": "0100000b28b52ffd00001100007b7d",
+      "name": "a zstd frame whose header gives no content size"
+    },
+    {
+      "error": "too_large",
+      "frame": "0100003928b52ffda317ab0c0c010010004c000008610100fcff3910020200106102001061020010610200106102001061020010610200106109000061",
+      "name": "a small zstd frame that says it decodes to 1 MiB and a byte"
+    }
+  ]
+}

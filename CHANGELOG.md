@@ -7,6 +7,16 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **A phone's event stream and tool output can be compressed.** The app
+  can ask for the event stream as frames
+  (`Accept: application/x-codesmith-events-1`), each event compressed on
+  its own with a small dictionary of the protocol's own shapes, and for
+  a tool's or a background command's output page coded with zstd or gzip
+  (`Accept-Encoding`). With low detail, a turn then takes about a tenth
+  of the bytes. Nothing is ever compressed across events, so what one
+  event holds can't be measured through another, and no other answer is
+  compressed. See [the protocol](docs/remote-protocol.md#compression).
+  ([D64](DECISIONLOG.md#d64))
 - **A phone can follow a session on little data.** The app can ask for
   low detail (`?detail=low`): the event stream then leaves out command
   output and reasoning as they stream, sends text twice a second, and

@@ -1,10 +1,9 @@
 # Design: low data mode for a phone
 
 Status: **approved by Ray on 2026-11-29
-([D63](../../DECISIONLOG.md#d63), [D64](../../DECISIONLOG.md#d64)).** The
-trimmed event stream, a tool's output on demand and the recent-history
-snapshot are built. Compression isn't: its rule is decided (D64), and its
-wire format is proposed below and under the app team's review.
+([D63](../../DECISIONLOG.md#d63), [D64](../../DECISIONLOG.md#d64)), and
+built.** The app team confirmed each protocol choice, compression's
+included.
 
 A phone on a poor or metered connection should still be able to follow and
 drive a session. The app does what it can alone: photos on tap
@@ -18,10 +17,10 @@ doesn't ask gets exactly what it got before.
 | `detail_low` | `?detail=low` on the event streams, the snapshot and `/messages`. |
 | `tool_output` | `GET /v1/sessions/{id}/tools/{call_id}/output`. |
 | `snapshot_limit` | `?limit=N` on the snapshot. |
-| `compression` | Not built yet. See [Compression](#compression). |
+| `compression` | Event streams as frames, each event compressed on its own, and coded answers on the two output routes. See [Compression](#compression). |
 
 The protocol's text is in [the protocol](../remote-protocol.md#low-detail);
-this says why it's shaped as it is. The requirements are L1 to L20 in
+this says why it's shaped as it is. The requirements are L1 to L23 in
 [remote-requirements.md](remote-requirements.md#l-low-data-mode).
 
 ## What costs data
@@ -144,24 +143,55 @@ page, a file in a repository), and the sizes of what's sent are visible
 to the relay and the network: the CRIME and BREACH kind of leak. Ray
 doesn't accept that, opt-in or not.
 
-Proposed to the app team on 2026-11-29, not confirmed and not built:
+What follows from it, as built (the wire format is in
+[the protocol](../remote-protocol.md#compression)):
 
-- **Event streams** as frames instead of SSE when the client asks
+- **Event streams as frames instead of SSE** when the client asks
   (`Accept: application/x-codesmith-events-1`): a flags byte, a 3-byte
-  length and a payload, each event one zstd frame of its own. Base64
-  inside SSE would give a third of the gain back, and text events are
-  most of a low stream.
-- **A fixed dictionary,** built from the protocol's event shapes and
-  nothing from any session. Without one an event under about 1 KiB
-  doesn't compress, and those are most of a low stream.
+  length and a payload, each event one zstd frame of its own. The encoder
+  keeps nothing between events, so an event's bytes are the same wherever
+  it comes in a stream; a test holds that. SSE with base64 inside was the
+  other way to do it. It keeps one parser, and gives a third of the gain
+  back on the text events that are most of a low stream; the app team
+  chose frames.
+- **A fixed dictionary.** An event is mostly its envelope: keys, and ids
+  the last event had too. Compressed alone it barely shrinks. The
+  dictionary is 8 KiB, trained with zstd's trainer on made-up events that
+  the real numbering code put in their envelopes (so the keys are in the
+  order real events have them), with made-up ids and words. Nothing from
+  a session is in it. It's a file in the repository with its hash in the
+  protocol, and the apps pin a copy. The media type's `-1` versions it
+  with the framing: a new dictionary is a new type.
+- **A client refuses** unknown flag bits, a length over 1 MiB, and a zstd
+  frame that doesn't say its size or says more than 1 MiB, before
+  decoding. So a frame can't make a phone allocate more than an event's
+  limit.
 - **Whole answers** are compressed (`Accept-Encoding`, zstd or gzip) only
   where the answer is one call's output: the tool output route above and
-  the jobs output route.
+  the jobs output route. That's the unit a `tool_end` event is.
 - **The snapshot, `/messages`, the list and the diff aren't compressed.**
   Each mixes sources. Per part, the unit is small and the gain is about
-  half after base64; `limit` and low detail cut far more.
+  half after base64; `limit` and low detail cut far more. The app team
+  will measure on a phone before asking for more.
 
-zstd and flate2 are already in the build, so this adds no dependency.
+zstd and flate2 were already in the build, so this adds no dependency.
+
+### What it saves
+
+Measured in the tests, on made-up content, which compresses better than
+real prose and code will:
+
+| | As SSE | As frames |
+|---|---|---|
+| The scripted test turn, full detail (77 events) | 25,271 bytes | 7,251 (29%) |
+| The same turn, low detail (17 events) | 10,035 bytes | 2,601 (26%) |
+| A text delta (the fixture's) | about 200 bytes | 79 |
+| Half a second of merged text (the fixture's) | about 270 bytes | 124 |
+
+Low detail and frames together carry that turn in a tenth of what the
+full SSE stream takes. On events the dictionary wasn't trained on, frames
+are 41% of the JSON's size with the dictionary and 69% without it. A page
+of terminal output shrinks by 8 times or more.
 
 ## Tests
 
@@ -188,3 +218,12 @@ zstd and flate2 are already in the build, so this adds no dependency.
   slow reader that's dropped and resumes.
 - **End to end:** the real binary, a phone following in low detail, then
   fetching a call's whole output.
+- **Frames:** a frame's layout; every made-up event round trips, however
+  the stream's bytes are cut into reads; an event's bytes don't depend on
+  what came before it, including after a planted guess at a secret;
+  everything a client must refuse, with a frame that says it decodes to
+  more than the limit; random bytes never panic the reader; the
+  dictionary's hash; the shared fixture.
+- **Coded answers:** only the two output routes, only when asked, only
+  when it helps; every other route with `Accept-Encoding` comes plain; a
+  request with `Content-Encoding` is refused.

@@ -13,11 +13,11 @@ use super::watch_tests::{get, instant, next, stream, subscribe, W, WAIT};
 use codesmith_ai::{Message, Part, Reasoning, Role};
 use serde_json::{json, Value};
 
-fn lines(n: usize) -> String {
+pub(super) fn lines(n: usize) -> String {
     (0..n).map(|i| format!("line {i}\n")).collect()
 }
 
-fn result(id: &str, content: &str, is_error: bool) -> Message {
+pub(super) fn result(id: &str, content: &str, is_error: bool) -> Message {
     Message {
         role: Role::User,
         parts: vec![Part::ToolResult {
@@ -56,7 +56,7 @@ fn child(w: &W, id: &str, parent: &str) {
 }
 
 /// The events of `e` up to and including the first of type `last`.
-async fn until(e: &mut Events, last: &str) -> Vec<(Option<String>, Value)> {
+pub(super) async fn until(e: &mut Events, last: &str) -> Vec<(Option<String>, Value)> {
     let mut out = vec![];
     loop {
         let (id, v) = next(e).await;
@@ -69,7 +69,7 @@ async fn until(e: &mut Events, last: &str) -> Vec<(Option<String>, Value)> {
 }
 
 /// A turn with everything low detail trims and everything it mustn't.
-fn turn(t: &Tap) {
+pub(super) fn turn(t: &Tap) {
     let big = lines(300);
     t.turn_start(&Origin::terminal(), Some("look around"));
     for d in ["Let me ", "think ", "about it."] {
@@ -463,13 +463,9 @@ async fn a_bad_detail_is_refused_and_no_grant_is_not_found() {
         assert!(!r.body.to_string().contains("secret"));
     }
     let f = get(&c, "/v1/machine").await.body["features"].clone();
-    for name in ["detail_low", "tool_output", "snapshot_limit"] {
+    for name in ["detail_low", "tool_output", "snapshot_limit", "compression"] {
         assert!(f.as_array().unwrap().contains(&json!(name)), "{f}");
     }
-    assert!(
-        !f.as_array().unwrap().contains(&json!("compression")),
-        "not built yet"
-    );
     w.stop().await;
 }
 
