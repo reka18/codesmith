@@ -64,7 +64,9 @@
                 "closed",
                 "unavailable",
                 "outcome_unknown",
-                "internal"
+                "internal",
+                "no_snapshots",
+                "unsupported"
               ]
             },
             "message": {
@@ -196,7 +198,7 @@
       }
     },
     "message": {
-      "description": "A message in serve's record format: a role, then parts with a type and data.",
+      "description": "A message in serve's record format: a role, then parts with a type and data. With ?media=meta, a media part's data, and each item of a tool_result's media (or a hosted tool's result.media), is a mediaMeta instead. With ?detail=low, a tool_result whose content is over 40 lines or 4 KiB has it cut to its first and last 20 lines (at most 2 KiB a side, a marker line between), with \"truncated\": true and \"full_bytes\"; and a reasoning part's data is {\"bytes\": N}, without its text.",
       "type": "object",
       "required": [
         "role",
@@ -234,7 +236,48 @@
           }
         },
         "text": {
-          "description": "On a user's message with text: the prompt exactly as typed, as its user_message had it (the stored text for messages kept before CodeSmith recorded it). Show this rather than its text parts.",
+          "description": "On a user's message with text or media: the prompt exactly as typed, as its user_message had it (the stored text for messages kept before CodeSmith recorded it); \"\" for photos sent without text. Show this rather than its text parts.",
+          "type": "string"
+        }
+      }
+    },
+    "mediaMeta": {
+      "description": "With ?media=meta: a media item without its data. What's known of it, and ref to fetch it with GET /v1/sessions/{id}/media/{ref}.",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "description": "Its media type, as stored (image/png, application/pdf, …).",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its file name, when it has one.",
+          "type": "string"
+        },
+        "bytes": {
+          "description": "Its size in bytes, when the machine has its bytes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "width": {
+          "description": "An image's width in pixels, when its header shows it.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "description": "An image's height in pixels, when its header shows it.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "ref": {
+          "description": "<seq>/<part>, or <seq>/<part>/<n> for a tool's result's nth item: where the stored history has it. Absent when it can't be fetched (a message without a seq, or media the provider fetches from url).",
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,14})/(0|[1-9][0-9]{0,14})(/(0|[1-9][0-9]{0,14}))?$"
+        },
+        "url": {
+          "description": "Media the provider fetches itself: its URL. Never fetched by the machine.",
           "type": "string"
         }
       }
@@ -263,7 +306,7 @@
           "const": 1
         },
         "features": {
-          "description": "What this machine supports; a client hides what isn't listed. \"watch\": the read routes and event streams; \"control\": abort, prompt answers and config; \"session_reply\": sending messages and slash commands; \"attachments\": photos with a message. Later ones include terminal and push.",
+          "description": "What this machine supports; a client hides what isn't listed. \"watch\": the read routes and event streams; \"control\": abort, prompt answers and config; \"session_reply\": sending messages and slash commands; \"attachments\": photos with a message. \"undo\", \"diff\", \"jobs\", \"read_state\": undo and redo, a session's changes, its commands, and the device's read state. \"media_meta\": ?media=meta on the snapshot and messages routes, and GET /v1/sessions/{id}/media/{ref}. \"detail_low\": ?detail=low on the event streams, the snapshot and the messages route; \"tool_output\": GET /v1/sessions/{id}/tools/{call_id}/output; \"snapshot_limit\": ?limit=N on the snapshot. \"compression\": event streams as frames with each event compressed on its own (Accept: application/x-codesmith-events-1), and Accept-Encoding on the two output routes. Later ones include terminal and push.",
           "type": "array",
           "items": {
             "type": "string"
@@ -317,6 +360,20 @@
         },
         "scope": {
           "$ref": "#/$defs/scope"
+        },
+        "last_seq": {
+          "description": "The newest stored record's seq; null with none.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "read_seq": {
+          "description": "The newest seq this device marked read; null before any.",
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       }
     },
@@ -360,7 +417,7 @@
       }
     },
     "snapshot": {
-      "description": "200 to GET /v1/sessions/{id}: a snapshot.",
+      "description": "200 to GET /v1/sessions/{id}: a snapshot. With ?limit=N (0 to 500), the newest N messages and more; with ?detail=low, its messages and turn.partial as low detail gives them; with ?media=meta, media described instead of carried. In any combination.",
       "allOf": [
         {
           "$ref": "#/$defs/sessionItem"
@@ -411,11 +468,15 @@
             "string",
             "null"
           ]
+        },
+        "more": {
+          "description": "Only with ?limit=N: whether messages older than the ones here were left out. Page them with the messages route's before.",
+          "type": "boolean"
         }
       }
     },
     "messagesPage": {
-      "description": "200 to GET /v1/sessions/{id}/messages.",
+      "description": "200 to GET /v1/sessions/{id}/messages. Takes ?detail=low and ?media=meta as the snapshot does.",
       "type": "object",
       "required": [
         "messages",
@@ -444,16 +505,12 @@
       }
     },
     "messageRequest": {
-      "description": "POST /v1/sessions/{id}/messages.",
+      "description": "POST /v1/sessions/{id}/messages: text, photos, or both.",
       "type": "object",
-      "required": [
-        "text"
-      ],
       "properties": {
         "text": {
-          "description": "Not blank. A leading /name runs that command when a device may run it.",
-          "type": "string",
-          "minLength": 1
+          "description": "Required, and not blank, unless attachments has a photo; then it may be left out, empty or blank, and is sent as \"\". A leading /name runs that command when a device may run it.",
+          "type": "string"
         },
         "client_id": {
           "description": "Echoed in the turn's user_message.",
@@ -478,7 +535,29 @@
             }
           }
         }
-      }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "text"
+          ],
+          "properties": {
+            "text": {
+              "pattern": "\\S"
+            }
+          }
+        },
+        {
+          "required": [
+            "attachments"
+          ],
+          "properties": {
+            "attachments": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
     },
     "messageAccepted": {
       "description": "202 to POST /v1/sessions/{id}/messages: the turn started.",
@@ -596,6 +675,257 @@
       "properties": {
         "deleted": {
           "const": true
+        }
+      }
+    },
+    "undoResponse": {
+      "description": "200 to POST /v1/sessions/{id}/undo and /redo.",
+      "type": "object",
+      "required": [
+        "done",
+        "files"
+      ],
+      "properties": {
+        "done": {
+          "type": "boolean"
+        },
+        "files": {
+          "description": "The paths restored.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "diffResponse": {
+      "description": "200 to GET /v1/sessions/{id}/diff.",
+      "type": "object",
+      "required": [
+        "scope",
+        "files",
+        "diff",
+        "truncated"
+      ],
+      "properties": {
+        "scope": {
+          "enum": [
+            "turn",
+            "session"
+          ]
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "status"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "added",
+                  "modified",
+                  "deleted"
+                ]
+              },
+              "withheld": {
+                "description": "A secret-guarded file: listed, never diffed.",
+                "const": true
+              }
+            }
+          }
+        },
+        "diff": {
+          "description": "A unified diff, at most 1 MiB.",
+          "type": "string",
+          "maxLength": 1048576
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "jobs": {
+      "description": "200 to GET /v1/sessions/{id}/jobs.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "command",
+          "background",
+          "running"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "pid": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "background": {
+            "type": "boolean"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "exit": {
+            "description": "An ended background command's exit code; null when it was stopped or killed.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "jobOutput": {
+      "description": "200 to GET /v1/sessions/{id}/jobs/{jid}/output. With Accept-Encoding (zstd or gzip) the body may come coded, as Content-Encoding says.",
+      "type": "object",
+      "required": [
+        "output",
+        "offset",
+        "next",
+        "more",
+        "running"
+      ],
+      "properties": {
+        "output": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "next": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "more": {
+          "type": "boolean"
+        },
+        "running": {
+          "type": "boolean"
+        }
+      }
+    },
+    "toolOutput": {
+      "description": "200 to GET /v1/sessions/{id}/tools/{call_id}/output?offset=N[&child=ID]: one page of a tool call's whole output. With Accept-Encoding (zstd or gzip) the body may come coded, as Content-Encoding says.",
+      "type": "object",
+      "required": [
+        "output",
+        "offset",
+        "next",
+        "more",
+        "running",
+        "error"
+      ],
+      "properties": {
+        "output": {
+          "description": "Up to 64 KiB, at whole UTF-8 characters.",
+          "type": "string"
+        },
+        "offset": {
+          "description": "Where output starts, in bytes: the offset asked for, moved to the next whole character, and never before what the machine still has of a running call's output.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "next": {
+          "description": "The offset to ask for next.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "more": {
+          "description": "Whether there's more past next now.",
+          "type": "boolean"
+        },
+        "running": {
+          "description": "true: output is what the call has streamed so far, and offsets don't carry over to its result. false: output is its result.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "A finished call's error flag; null while it runs.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "cancelResponse": {
+      "description": "200 to POST /v1/sessions/{id}/jobs/{jid}/cancel.",
+      "type": "object",
+      "required": [
+        "cancelled"
+      ],
+      "properties": {
+        "cancelled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "backgroundResponse": {
+      "description": "200 to POST /v1/sessions/{id}/background.",
+      "type": "object",
+      "required": [
+        "backgrounded"
+      ],
+      "properties": {
+        "backgrounded": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "command"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "command": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "readRequest": {
+      "description": "PUT /v1/sessions/{id}/read.",
+      "type": "object",
+      "required": [
+        "seq"
+      ],
+      "properties": {
+        "seq": {
+          "description": "A last_seq the device was given.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "readResponse": {
+      "description": "200 to PUT /v1/sessions/{id}/read: the mark kept.",
+      "type": "object",
+      "required": [
+        "read_seq"
+      ],
+      "properties": {
+        "read_seq": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
@@ -914,7 +1244,8 @@
           ],
           "properties": {
             "text": {
-              "type": "string"
+              "type": "string",
+              "description": "Exactly as typed or sent; \"\" for photos sent without text."
             },
             "attachments": {
               "description": "A device's photos, without their data; [] for a prompt typed on the machine.",
@@ -947,6 +1278,23 @@
           ],
           "properties": {
             "delta": {
+              "type": "string"
+            }
+          }
+        },
+        "reasoning_start": {
+          "description": "Low detail only, in place of a block's reasoning events: the model began to think. It has the seq of the block's first reasoning event and no delta. The block ends at the session's own next text, tool_start or done; there's no end event, and a stream that starts inside a block sends it again.",
+          "type": "object",
+          "properties": {}
+        },
+        "child_reasoning_start": {
+          "description": "Low detail only: reasoning_start for a subagent, named in child.",
+          "type": "object",
+          "required": [
+            "child"
+          ],
+          "properties": {
+            "child": {
               "type": "string"
             }
           }
@@ -1003,6 +1351,15 @@
             },
             "error": {
               "type": "boolean"
+            },
+            "truncated": {
+              "description": "With full_bytes, in a low detail stream: output is its first and last 20 lines (at most 2 KiB a side) around a marker line. Alone, in any stream: the event was over 1 MiB and its output lost its end.",
+              "type": "boolean"
+            },
+            "full_bytes": {
+              "description": "In a low detail stream, when output was cut: the whole output's size in bytes. Fetch it with the tool output route.",
+              "type": "integer",
+              "minimum": 0
             }
           }
         },

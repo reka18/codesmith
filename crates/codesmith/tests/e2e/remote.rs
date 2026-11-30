@@ -870,3 +870,588 @@ async fn a_phones_photo_reaches_the_model() {
     drop(ui);
     let _ = run(&e, &["remote", "stop"]).await;
 }
+
+/// D52 end to end: a phone's message makes the terminal app's model write
+/// a file; the phone undoes the turn (the file goes, the stream gets
+/// `reset history`, the terminal says so), redoes it (the file is back),
+/// and its diff shows the change; undo while a turn runs is busy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_undoes_and_redoes_a_turn_in_the_terminal_app() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    let e = Env::new();
+    let ask = M::tools().and(M::prompt("write the note"));
+    let m = Model::start(
+        Script::new()
+            .titled("Note")
+            .then(
+                "write",
+                ask.clone().and(M::step(0)),
+                Reply::call("write", json!({"path": "note.txt", "content": "hello\n"})),
+            )
+            .then("done", ask.and(M::step(1)), Reply::text("Wrote it.")),
+    )
+    .await;
+    e.config(
+        &m.url,
+        json!({"remote": {"enabled": true, "relay": "none"}}),
+    );
+    let phone = phone::Phone::new().await.unwrap();
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &[],
+    );
+    let (l, at) = p.link(0).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let c = phone
+        .connect(&l.node_id, &addrs(&l), codesmith::core::remote::REMOTE_ALPN)
+        .await
+        .unwrap();
+    let ui = Pairing::app(&e, &[]);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let sid = loop {
+        let list = phone_get(&c, "/v1/sessions").await;
+        if let Some(s) = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["owner"] == "tui")
+        {
+            break s["id"].as_str().unwrap().to_string();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not held: {list}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let snap = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+    let cursor = format!(
+        "{}:{}",
+        snap["epoch"].as_str().unwrap(),
+        snap["events_seq"].as_u64().unwrap()
+    );
+    let mut ev = tokio::time::timeout(
+        WAIT,
+        phone::events(&c, &format!("/v1/sessions/{sid}/events"), Some(&cursor)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut until = async |t: &str| -> Value {
+        loop {
+            let (_, v) = tokio::time::timeout(WAIT, ev.event())
+                .await
+                .unwrap_or_else(|_| panic!("no {t}"))
+                .expect("the stream is open");
+            if v["type"] == t {
+                return v;
+            }
+        }
+    };
+    let post = |path: String| {
+        let c = c.clone();
+        async move {
+            tokio::time::timeout(WAIT, phone::request(&c, "POST", &path, &[], b""))
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let b = serde_json::to_vec(&json!({"text": "write the note"})).unwrap();
+    let r = tokio::time::timeout(
+        WAIT,
+        phone::request(&c, "POST", &format!("/v1/sessions/{sid}/messages"), &[], &b),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(r.status, 202, "{}", r.body);
+    until("session_status").await;
+    let note = e.project.join("note.txt");
+    assert!(note.exists());
+    let d = phone_get(&c, &format!("/v1/sessions/{sid}/diff")).await;
+    assert_eq!(
+        d["files"],
+        json!([{"path": "note.txt", "status": "added"}]),
+        "{d}"
+    );
+    assert!(d["diff"].as_str().unwrap().contains("+hello"));
+    let r = post(format!("/v1/sessions/{sid}/undo")).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.body, json!({"done": true, "files": ["note.txt"]}));
+    assert!(!note.exists(), "undone");
+    assert_eq!(until("reset").await["reason"], "history");
+    ui.until(0, "undid").await;
+    let r = post(format!("/v1/sessions/{sid}/redo")).await;
+    assert_eq!(r.body["done"], true, "{}", r.body);
+    assert!(note.exists(), "redone");
+    assert_eq!(until("reset").await["reason"], "history");
+    drop(ui);
+    let _ = run(&e, &["remote", "stop"]).await;
+}
+
+/// D61, through the real binary's TUI: a phone sends a photo with no text.
+/// The terminal shows `📱 From <device>` and the photo's line; the scripted
+/// model gets a user message of the image alone (no text block, none made
+/// up) and no title request; the phone then loads the session with
+/// `?media=meta`, which describes the photo without its data, and fetches
+/// it by its `ref`: the same bytes the model got.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phones_photo_without_text_is_loaded_light_and_fetched() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let url = format!("data:image/png;base64,{PIXEL}");
+    let alone = json!([{"type": "image_url", "image_url": {"url": url}}]);
+    let want = alone.clone();
+    let e = Env::new();
+    let m = Model::start(Script::new().titled("Photo").then(
+        "photo",
+        M::tools().and(M::f(move |b| {
+            b["messages"]
+                .as_array()
+                .and_then(|m| m.last())
+                .is_some_and(|m| m["role"] == "user" && m["content"] == want)
+        })),
+        Reply::text("A lone dot."),
+    ))
+    .await;
+    e.config(
+        &m.url,
+        json!({"remote": {"enabled": true, "relay": "none"}}),
+    );
+    let phone = phone::Phone::new().await.unwrap();
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &[],
+    );
+    let (l, at) = p.link(0).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let c = phone
+        .connect(&l.node_id, &addrs(&l), codesmith::core::remote::REMOTE_ALPN)
+        .await
+        .unwrap();
+    let ui = Pairing::app(&e, &[]);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let sid = loop {
+        let list = phone_get(&c, "/v1/sessions").await;
+        if let Some(s) = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["owner"] == "tui")
+        {
+            break s["id"].as_str().unwrap().to_string();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not held: {list}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let features = phone_get(&c, "/v1/machine").await;
+    assert!(features["features"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("media_meta")));
+    let snap = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+    let cursor = format!(
+        "{}:{}",
+        snap["epoch"].as_str().unwrap(),
+        snap["events_seq"].as_u64().unwrap()
+    );
+    let mut ev = tokio::time::timeout(
+        WAIT,
+        phone::events(&c, &format!("/v1/sessions/{sid}/events"), Some(&cursor)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let png = codesmith::core::media::unbase64(PIXEL).unwrap();
+    let up = tokio::time::timeout(
+        WAIT,
+        phone::request(
+            &c,
+            "POST",
+            &format!("/v1/sessions/{sid}/attachments?name=dot.png"),
+            &[],
+            &png,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(up.status, 200, "{}", up.body);
+    let b = serde_json::to_vec(&json!({"attachments": [{"id": up.body["id"]}]})).unwrap();
+    let r = tokio::time::timeout(
+        WAIT,
+        phone::request(&c, "POST", &format!("/v1/sessions/{sid}/messages"), &[], &b),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(r.status, 202, "{}", r.body);
+    let mut said = None;
+    loop {
+        let (_, v) = tokio::time::timeout(WAIT, ev.event())
+            .await
+            .unwrap()
+            .expect("the stream is open");
+        if v["type"] == "user_message" {
+            said = Some(v.clone());
+        }
+        if v["type"] == "session_status" && v["busy"] == false && said.is_some() {
+            break;
+        }
+    }
+    let said = said.unwrap();
+    assert_eq!(said["text"], "", "nothing made up");
+    assert_eq!(said["attachments"][0]["name"], "dot.png");
+    // `📱 From Test Phone`, then the photo's line on the next row: no
+    // empty line for the text it didn't have.
+    let from = ui.until(0, "Test Phone").await;
+    let at = ui.until(from, "[Photo dot.png,").await;
+    {
+        let screen = ui.screen.lock().unwrap();
+        // The row of the last cursor move (`ESC[<row>;<col>H`) before `end`.
+        let row = |end: usize| -> u32 {
+            let mut s = &screen[..end];
+            loop {
+                let i = s.rfind("\x1b[").unwrap();
+                let rest = &screen[i + 2..];
+                let n = rest
+                    .find(|c: char| !c.is_ascii_digit() && c != ';')
+                    .unwrap();
+                if rest[n..].starts_with('H') {
+                    if let Some((r, _)) = rest[..n].split_once(';') {
+                        if let Ok(r) = r.parse() {
+                            return r;
+                        }
+                    }
+                }
+                s = &screen[..i];
+            }
+        };
+        let photo = at - "[Photo dot.png,".len();
+        assert_eq!(row(photo), row(from) + 1, "{:?}", &screen[from - 40..at]);
+    }
+    ui.until(at, "lone").await;
+    assert_eq!(m.by("photo").len(), 1, "the model got the image alone");
+    assert!(m.unmatched().is_empty(), "{:?}", m.unmatched());
+    assert!(m.by("title").is_empty(), "no title from no text");
+    // Light: the photo described, without its data, and fetched by ref.
+    let light = phone_get(&c, &format!("/v1/sessions/{sid}?media=meta")).await;
+    assert!(!light.to_string().contains(PIXEL), "no data: {light}");
+    let msg = light["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "user" && m["text"] == "")
+        .unwrap_or_else(|| panic!("the photo's message: {light}"));
+    let parts = msg["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 1, "the photo alone, no text part: {msg}");
+    let d = &parts[0]["data"];
+    assert_eq!(
+        (d["type"].clone(), d["name"].clone(), d["bytes"].clone()),
+        (json!("image/png"), json!("dot.png"), json!(png.len()))
+    );
+    assert_eq!(
+        (d["width"].clone(), d["height"].clone()),
+        (json!(1), json!(1))
+    );
+    let got = tokio::time::timeout(
+        WAIT,
+        phone::fetch(
+            &c,
+            &format!("/v1/sessions/{sid}/media/{}", d["ref"].as_str().unwrap()),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(got.status, 200);
+    assert_eq!(got.header("content-type"), Some("image/png"));
+    assert_eq!(got.body, png, "the bytes the model got");
+    drop(ui);
+    let _ = run(&e, &["remote", "stop"]).await;
+}
+
+/// D63 end to end, through the real binary's TUI: a phone follows in low
+/// detail while the model reads a long file. Its stream has no output or
+/// reasoning events and a cut `tool_end` that says how much there is; the
+/// whole result comes from the output route, page by page, and is what
+/// the full snapshot has; a limited low snapshot carries the newest
+/// messages only, with the result cut the same way. D64: a second stream
+/// of the same turn, framed, carries the same events in far fewer bytes,
+/// and the output's pages come coded when asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_follows_in_low_detail_and_fetches_a_calls_output() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    let e = Env::new();
+    let rows: String = (0..3000).map(|i| format!("row {i:04} é\n")).collect();
+    std::fs::write(e.project.join("big.txt"), &rows).unwrap();
+    let ask = M::tools().and(M::prompt("read the log"));
+    let m = Model::start(
+        Script::new()
+            .titled("Log")
+            .then(
+                "read",
+                ask.clone().and(M::step(0)),
+                Reply::call("read", json!({"path": "big.txt"})),
+            )
+            .then("done", ask.and(M::step(1)), Reply::text("Read it.")),
+    )
+    .await;
+    e.config(
+        &m.url,
+        json!({"remote": {"enabled": true, "relay": "none"}}),
+    );
+    let phone = phone::Phone::new().await.unwrap();
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &[],
+    );
+    let (l, at) = p.link(0).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let c = phone
+        .connect(&l.node_id, &addrs(&l), codesmith::core::remote::REMOTE_ALPN)
+        .await
+        .unwrap();
+    let ui = Pairing::app(&e, &[]);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let sid = loop {
+        let list = phone_get(&c, "/v1/sessions").await;
+        if let Some(s) = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["owner"] == "tui")
+        {
+            break s["id"].as_str().unwrap().to_string();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not held: {list}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let features = phone_get(&c, "/v1/machine").await["features"].clone();
+    for f in ["detail_low", "tool_output", "snapshot_limit", "compression"] {
+        assert!(
+            features.as_array().unwrap().contains(&json!(f)),
+            "{features}"
+        );
+    }
+    // The state alone, then the stream from its cursor, both in low detail.
+    let snap = phone_get(&c, &format!("/v1/sessions/{sid}?limit=0&detail=low")).await;
+    assert_eq!(snap["messages"], json!([]));
+    let cursor = format!(
+        "{}:{}",
+        snap["epoch"].as_str().unwrap(),
+        snap["events_seq"].as_u64().unwrap()
+    );
+    let mut ev = tokio::time::timeout(
+        WAIT,
+        phone::events(
+            &c,
+            &format!("/v1/sessions/{sid}/events?detail=low"),
+            Some(&cursor),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut framed = tokio::time::timeout(
+        WAIT,
+        phone::frames(
+            &c,
+            &format!("/v1/sessions/{sid}/events?detail=low"),
+            Some(&cursor),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        framed.content_type,
+        codesmith::core::remote::frames::MEDIA_TYPE
+    );
+    let b = serde_json::to_vec(&json!({"text": "read the log"})).unwrap();
+    let r = tokio::time::timeout(
+        WAIT,
+        phone::request(&c, "POST", &format!("/v1/sessions/{sid}/messages"), &[], &b),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(r.status, 202, "{}", r.body);
+    let mut got: Vec<Value> = vec![];
+    loop {
+        let (_, v) = tokio::time::timeout(WAIT, ev.event())
+            .await
+            .expect("an event in time")
+            .expect("the stream is open");
+        let idle = v["type"] == "session_status";
+        got.push(v);
+        if idle {
+            break;
+        }
+    }
+    let kinds: Vec<&str> = got.iter().map(|v| v["type"].as_str().unwrap()).collect();
+    for left_out in ["tool_output", "tool_progress", "reasoning"] {
+        assert!(!kinds.contains(&left_out), "{kinds:?}");
+    }
+    let mut prev = 0;
+    for v in &got {
+        let seq = v["seq"].as_u64().unwrap();
+        assert!(seq > prev, "{kinds:?}");
+        prev = seq;
+    }
+    let end = got.iter().find(|v| v["type"] == "tool_end").unwrap();
+    let short = end["output"].as_str().unwrap();
+    let full_bytes = end["full_bytes"].as_u64().unwrap() as usize;
+    assert_eq!(end["truncated"], json!(true), "{end}");
+    assert!(
+        full_bytes > rows.len() / 2 && short.len() < 4300,
+        "{full_bytes}, {}",
+        short.len()
+    );
+    assert!(short.contains(" bytes not sent]\n"), "{short}");
+    assert!(
+        short.contains("row 0000") && !short.contains("row 0100"),
+        "{short}"
+    );
+    let text: String = got
+        .iter()
+        .filter(|v| v["type"] == "text")
+        .map(|v| v["delta"].as_str().unwrap())
+        .collect();
+    assert_eq!(text, "Read it.");
+    ui.until(0, "Read a file").await;
+    // The framed stream: the same events (text may be merged at other
+    // moments), for far fewer bytes.
+    let mut same: Vec<Value> = vec![];
+    loop {
+        let (id, v) = tokio::time::timeout(WAIT, framed.event())
+            .await
+            .expect("a frame in time")
+            .expect("the framed stream is open");
+        assert_eq!(
+            id,
+            Some(format!("{}:{}", v["epoch"].as_str().unwrap(), v["seq"]))
+        );
+        let idle = v["type"] == "session_status";
+        same.push(v);
+        if idle {
+            break;
+        }
+    }
+    assert!(framed.refused.is_none());
+    let rest = |evs: &[Value]| -> Vec<Value> {
+        evs.iter()
+            .filter(|v| v["type"] != "text")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(rest(&same), rest(&got));
+    let said: String = same
+        .iter()
+        .filter(|v| v["type"] == "text")
+        .map(|v| v["delta"].as_str().unwrap())
+        .collect();
+    assert_eq!(said, "Read it.");
+    assert!(
+        framed.received * 2 < ev.received,
+        "{} of {}",
+        framed.received,
+        ev.received
+    );
+    // The whole result, in pages.
+    let call = end["id"].as_str().unwrap();
+    let (mut whole, mut offset, mut pages) = (String::new(), 0u64, 0);
+    loop {
+        let page = phone_get(
+            &c,
+            &format!("/v1/sessions/{sid}/tools/{call}/output?offset={offset}"),
+        )
+        .await;
+        assert_eq!(
+            (page["running"].clone(), page["error"].clone()),
+            (json!(false), json!(false))
+        );
+        whole.push_str(page["output"].as_str().unwrap());
+        offset = page["next"].as_u64().unwrap();
+        pages += 1;
+        if page["more"] == json!(false) {
+            break;
+        }
+    }
+    assert_eq!(whole.len(), full_bytes);
+    assert!(whole.contains("row 0100") && whole.contains("row 0999"));
+    // A page, coded: the same JSON in a fraction of the bytes.
+    let page = format!("/v1/sessions/{sid}/tools/{call}/output");
+    let plain = phone::fetch(&c, &page).await.unwrap();
+    let coded = phone::fetch_with(&c, &page, &[("accept-encoding", "zstd, gzip")])
+        .await
+        .unwrap();
+    assert_eq!(plain.header("content-encoding"), None);
+    assert_eq!(coded.header("content-encoding"), Some("zstd"));
+    assert!(coded.body.len() * 4 < plain.body.len());
+    assert_eq!(
+        codesmith::core::remote::frames::decode(&coded.body, "zstd", 1 << 20).unwrap(),
+        plain.body
+    );
+    assert_eq!(pages, full_bytes.div_ceil(64 * 1024));
+    // It's what the full snapshot has, and the low one has it cut.
+    let result = |snap: &Value| -> Value {
+        snap["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["parts"].as_array().unwrap().clone())
+            .find(|p| p["type"] == "tool_result")
+            .unwrap_or_else(|| panic!("a result in {snap}"))["data"]
+            .clone()
+    };
+    let full = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+    assert_eq!(result(&full)["content"], json!(whole));
+    let n = full["messages"].as_array().unwrap().len();
+    let low = phone_get(
+        &c,
+        &format!("/v1/sessions/{sid}?detail=low&limit={}", n - 1),
+    )
+    .await;
+    assert_eq!(low["messages"].as_array().unwrap().len(), n - 1);
+    assert_eq!(low["more"], json!(true));
+    assert_eq!(
+        (low["epoch"].clone(), low["events_seq"].clone()),
+        (full["epoch"].clone(), full["events_seq"].clone())
+    );
+    let cut = result(&low);
+    assert_eq!(cut["content"], json!(short));
+    assert_eq!(
+        (cut["truncated"].clone(), cut["full_bytes"].clone()),
+        (json!(true), json!(full_bytes))
+    );
+    assert!(low.to_string().len() * 3 < full.to_string().len());
+    drop(ui);
+    let _ = run(&e, &["remote", "stop"]).await;
+}

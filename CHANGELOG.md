@@ -7,6 +7,47 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **A phone's event stream and tool output can be compressed.** The app
+  can ask for the event stream as frames
+  (`Accept: application/x-codesmith-events-1`), each event compressed on
+  its own with a small dictionary of the protocol's own shapes, and for
+  a tool's or a background command's output page coded with zstd or gzip
+  (`Accept-Encoding`). With low detail, a turn then takes about a tenth
+  of the bytes. Nothing is ever compressed across events, so what one
+  event holds can't be measured through another, and no other answer is
+  compressed. See [the protocol](docs/remote-protocol.md#compression).
+  ([D64](DECISIONLOG.md#d64))
+- **A phone can follow a session on little data.** The app can ask for
+  low detail (`?detail=low`): the event stream then leaves out command
+  output and reasoning as they stream, sends text twice a second, and
+  cuts a long tool result to its first and last 20 lines; the snapshot
+  and messages are cut the same way. A call's whole output is fetched in
+  pages with `GET /v1/sessions/{id}/tools/{call_id}/output`, and
+  `?limit=N` on the snapshot loads only the newest messages. Each is
+  asked for per request, so nothing changes for a client that doesn't
+  ask, and permission requests, their diffs and questions are never cut.
+  See [the protocol](docs/remote-protocol.md#low-detail). ([D63](DECISIONLOG.md#d63))
+- **A phone can send photos without text, and load sessions light.** A
+  message from a paired phone can be photos alone; nothing is written in
+  for the missing text. The app can open a session with `?media=meta` to
+  get its images described instead of carried, then fetch each one with
+  `GET /v1/sessions/{id}/media/{ref}`, for photos, images pasted at the
+  terminal and tools' images alike. A request the machine refuses before
+  reading its body (413, 429) is answered in full, then its stream is
+  stopped (`STOP_SENDING` code 0), never reset. See
+  [the protocol](docs/remote-protocol.md#light-loading). ([D61](DECISIONLOG.md#d61))
+- **A paired phone can undo and redo a turn, see a session's changes and
+  handle its running commands.** With control, it undoes or redoes the
+  latest turn as `/undo` and `/redo` do (not in an editor's session),
+  reads the latest turn's or the whole session's diff from its snapshots
+  (secret files named, never shown), and lists, reads, stops or
+  backgrounds the session's commands. See
+  [the protocol](docs/remote-protocol.md#undo-and-redo). ([D52](DECISIONLOG.md#d52))
+- **A phone's read state is kept on the machine,** per device, so it
+  survives reinstalling the app. ([D53](DECISIONLOG.md#d53))
+- **The terminal's `/undo` and `/redo` tell paired phones to reload** the
+  session (`reset history`); before, a phone kept showing the undone turn
+  until it reconnected. ([D52](DECISIONLOG.md#d52))
 - **A worktree's start command runs in the sandbox.** `worktree.start`
   (an `npm install`, say, which runs the packages' own scripts) now gets
   what a shell command in the new worktree would: it may write the
@@ -23,7 +64,6 @@ All notable changes to CodeSmith are listed here. Versions follow
   nowhere and connect nowhere, in case a bug in the JavaScript engine ever
   let a program out. See [docs/sandbox.md](docs/sandbox.md#code-mode).
   ([D54](DECISIONLOG.md#d54))
-
 - **Photos from a paired phone.** A phone with control of a session can
   send up to three JPEG or PNG photos (5 MiB each) with a message. The
   machine removes their location and other metadata, turns them upright,

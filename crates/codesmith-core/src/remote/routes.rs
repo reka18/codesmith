@@ -33,9 +33,26 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 /// What a device may use, as this machine supports it (S16): watching,
-/// control, sending messages, and photos with them; no `terminal` or
-/// `push` yet.
-pub const FEATURES: &[&str] = &["watch", "control", "session_reply", "attachments"];
+/// control, sending messages, photos with them, undo, changes, commands,
+/// read state, light loading (`?media=meta` and the media route, D61),
+/// low data mode's parts (`?detail=low`, a tool's output on demand, and
+/// `?limit=` on the snapshot, D63), and compression (framed event streams
+/// and coded output pages, D64); no `terminal` or `push` yet.
+pub const FEATURES: &[&str] = &[
+    "watch",
+    "control",
+    "session_reply",
+    "attachments",
+    "undo",
+    "diff",
+    "jobs",
+    "read_state",
+    "media_meta",
+    "detail_low",
+    "tool_output",
+    "snapshot_limit",
+    "compression",
+];
 
 /// The most photos one message may carry.
 pub const MAX_PHOTOS: usize = 3;
@@ -78,7 +95,18 @@ pub struct Ctx {
     pub grace: std::time::Duration,
     /// The photos devices uploaded and haven't sent yet.
     pub uploads: Arc<Uploads>,
+    /// Where the snapshot repositories are (`<data>/snapshot`).
+    pub snapshots: PathBuf,
+    /// Mark the device's read state of a session (D53): the mark kept.
+    pub mark_read: MarkRead,
+    /// The device's read marks, by session.
+    pub read_marks: ReadMarks,
 }
+
+/// Keeps a device's read mark of a session: the mark kept.
+pub type MarkRead = Arc<dyn Fn(&str, i64) -> Option<i64> + Send + Sync>;
+/// A device's read marks, by session.
+pub type ReadMarks = Arc<dyn Fn() -> std::collections::HashMap<String, i64> + Send + Sync>;
 
 /// Whether a request is a photo's upload, whose body may be up to
 /// [`super::http::MAX_UPLOAD`] (every other's is at most 64 KiB).
@@ -91,6 +119,12 @@ pub enum Reply {
     Json(Response),
     /// An event stream: frames until it ends.
     Stream(mpsc::Receiver<Item>),
+    /// One media item's bytes (`GET /v1/sessions/{id}/media/{ref}`).
+    Media(super::light::Sending),
+    /// An event stream as frames, each event compressed on its own (D64).
+    Frames(mpsc::Receiver<Item>),
+    /// One tool call's output, compressed whole (D64).
+    Encoded(super::frames::Encoded),
 }
 
 fn not_found() -> Reply {
@@ -125,37 +159,6 @@ fn sessions(ctx: &Ctx) -> Option<crate::store::Store> {
     crate::store::Store::open(p).ok()
 }
 
-/// A stored session's messages up to record `upto`, as serve shows them,
-/// with their record seqs; a user's message also has `text`, the prompt as
-/// typed (see [`super::rebuild::message_json`]).
-fn stored_messages(
-    db: &crate::store::Store,
-    id: &str,
-    upto: i64,
-) -> (Vec<Value>, Vec<Option<i64>>) {
-    let entries: Vec<_> = db
-        .entries(id)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| e.seq <= upto)
-        .collect();
-    let typed: std::collections::HashMap<i64, &str> = entries
-        .iter()
-        .filter_map(|e| match &e.record {
-            crate::store::Record::Typed { seq, text } => Some((*seq, text.as_str())),
-            _ => None,
-        })
-        .collect();
-    crate::store::history_with_seqs(&entries)
-        .into_iter()
-        .filter(|(_, m)| !crate::runner::is_engine(m))
-        .map(|(s, m)| {
-            let t = s.and_then(|s| typed.get(&s).copied());
-            (super::rebuild::message_json(&m, t), s)
-        })
-        .unzip()
-}
-
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     tokio::task::spawn_blocking(f).await.ok()
 }
@@ -179,9 +182,13 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
         }))),
         ["", "v1", "sessions"] if get => Reply::Json(list(ctx).await),
         ["", "v1", "events"] if get => {
+            let low = match super::low::wants_low(req) {
+                Ok(l) => l,
+                Err(e) => return Reply::Json(e),
+            };
             let (tx, rx) = mpsc::channel(super::owners::QUEUE);
             ctx.owners.subscribe_all(granted(&ctx.grants), tx);
-            Reply::Stream(rx)
+            events_reply(detail(rx, low), req)
         }
         ["", "v1", "sessions", id, rest @ ..] => {
             let Some(sc) = scope(&ctx.grants, id) else {
@@ -189,12 +196,33 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
             };
             let id = id.to_string();
             match (get, rest) {
-                (true, []) => show(ctx, &id, sc).await,
+                (true, []) => show(ctx, &id, sc, req).await,
                 (true, ["messages"]) => messages(ctx, &id, req).await,
+                (true, ["media", r @ ..]) => media(ctx, &id, r).await,
+                (true, ["tools", call, "output"]) => {
+                    coded(tool_output(ctx, &id, sc, call, req).await, req)
+                }
                 (true, ["events"]) => events(ctx, &id, req).await,
                 (true, ["config"]) => drive(ctx, &id, sc, Drive::Read(Command::GetConfig)).await,
                 (true, ["commands"]) => drive(ctx, &id, sc, Drive::Read(Command::Commands)).await,
+                // The device's own read state: any grant (D53).
+                (false, ["read"]) if req.method == "PUT" => mark_read(ctx, &id, &req.body).await,
                 // A watch grant never may (C8).
+                (_, ["diff" | "jobs", ..]) if sc == Scope::Watch => forbidden(),
+                (true, ["diff"]) => diff(ctx, &id, req).await,
+                (true, ["jobs"]) => drive(ctx, &id, sc, Drive::Look(Command::Jobs)).await,
+                (true, ["jobs", jid, "output"]) => {
+                    let offset = match req.param("offset").map(str::parse::<u64>) {
+                        None => 0,
+                        Some(Ok(n)) => n,
+                        Some(Err(_)) => return Reply::Json(bad("offset is a non-negative number")),
+                    };
+                    let c = Command::JobOutput {
+                        id: jid.to_string(),
+                        offset,
+                    };
+                    coded(drive(ctx, &id, sc, Drive::Look(c)).await, req)
+                }
                 (false, _) if sc == Scope::Watch => forbidden(),
                 (false, ["attachments"]) if req.method == "POST" => {
                     upload(ctx, &id, req, ticket).await
@@ -226,6 +254,8 @@ fn forbidden() -> Reply {
 enum Drive {
     /// A read any grant may make (the config, the commands).
     Read(Command),
+    /// A read only a control grant may make, not audited (the jobs).
+    Look(Command),
     /// A command only a control grant may give, with its audit action and
     /// detail.
     Do(Command, &'static str, Option<String>),
@@ -294,9 +324,17 @@ fn control_request(method: &str, rest: &[&str], body: &[u8]) -> Result<Option<Dr
                     ))
                 }
             };
+            // Photos may go without text (D61): it's then "", never
+            // anything made up.
             let text = match o.get("text") {
                 Some(Value::String(t)) if !t.trim().is_empty() => t.clone(),
-                _ => return Err(bad("\"text\" is required, and not blank")),
+                None | Some(Value::Null) if !photos.is_empty() => String::new(),
+                Some(Value::String(_)) if !photos.is_empty() => String::new(),
+                _ => {
+                    return Err(bad(
+                        "\"text\" is required, and not blank, unless photos are attached",
+                    ))
+                }
             };
             let client_id = match o.get("client_id") {
                 None | Some(Value::Null) => None,
@@ -320,6 +358,12 @@ fn control_request(method: &str, rest: &[&str], body: &[u8]) -> Result<Option<Dr
             }
         }
         ("POST", ["abort"]) => Drive::Do(Command::Abort, "abort", None),
+        ("POST", ["undo"]) => Drive::Do(Command::Undo(true), "undo", None),
+        ("POST", ["redo"]) => Drive::Do(Command::Undo(false), "redo", None),
+        ("POST", ["background"]) => Drive::Do(Command::Background, "backgrounded", None),
+        ("POST", ["jobs", jid, "cancel"]) => {
+            Drive::Do(Command::CancelJob(jid.to_string()), "job_cancelled", None)
+        }
         ("POST", ["permissions", pid]) => {
             let o = o()?;
             let message = match o.get("message") {
@@ -465,7 +509,7 @@ async fn drive(ctx: Arc<Ctx>, id: &str, sc: Scope, d: Drive) -> Reply {
             };
             json!({"device": device, "command": c.json()})
         }
-        Drive::Read(c) => json!({"device": device, "command": c.json()}),
+        Drive::Read(c) | Drive::Look(c) => json!({"device": device, "command": c.json()}),
         Drive::Do(c, action, detail) => {
             (ctx.audit)(action, Some(id), detail.as_deref());
             json!({"device": device, "command": c.json()})
@@ -529,6 +573,77 @@ async fn drive(ctx: Arc<Ctx>, id: &str, sc: Scope, d: Drive) -> Reply {
             })
         }
     }
+}
+
+/// `PUT /v1/sessions/{id}/read {"seq"}`: the device has read up to that
+/// record seq (D53); a mark only goes forward.
+async fn mark_read(ctx: Arc<Ctx>, id: &str, body: &[u8]) -> Reply {
+    let o = match object(body) {
+        Ok(o) => o,
+        Err(e) => return Reply::Json(e),
+    };
+    let Some(seq) = o.get("seq").and_then(Value::as_i64).filter(|n| *n >= 0) else {
+        return Reply::Json(bad("seq is a non-negative integer: a message's record seq"));
+    };
+    let (f, sid) = (ctx.mark_read.clone(), id.to_string());
+    match blocking(move || f(&sid, seq)).await.flatten() {
+        Some(kept) => Reply::Json(Response::ok(json!({"read_seq": kept}))),
+        None => Reply::Json(Response::error(
+            500,
+            "internal",
+            "the machine couldn't keep it",
+        )),
+    }
+}
+
+/// `GET /v1/sessions/{id}/diff?scope=turn|session` (D52): read from the
+/// store and the snapshots, held or closed, after checking the grant
+/// again.
+async fn diff(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
+    let Some(scope) = super::changes::Scope::parse(req.param("scope")) else {
+        return Reply::Json(bad("scope is turn or session"));
+    };
+    let Some(grants) = (ctx.recheck)() else {
+        return not_found();
+    };
+    match scope_of(&grants, id) {
+        Some(Scope::Control) => {}
+        Some(Scope::Watch) => return forbidden(),
+        None => return not_found(),
+    }
+    let held_dir = ctx
+        .owners
+        .held(id)
+        .and_then(|h| h.info["directory"].as_str().map(str::to_string));
+    let (c, sid) = (ctx.clone(), id.to_string());
+    let got = blocking(move || -> Option<anyhow::Result<Value>> {
+        let db = sessions(&c)?;
+        let stored = db.get(&sid).ok().flatten();
+        let dir = held_dir.or_else(|| stored.as_ref().map(|i| i.directory.clone()))?;
+        let entries = db.entries(&sid).unwrap_or_default();
+        let root = crate::config::project_root(std::path::Path::new(&dir));
+        let Some(snaps) = crate::snapshot::Snapshots::new(&root, &c.snapshots) else {
+            return Some(Ok(
+                json!({"scope": "turn", "files": [], "diff": "", "truncated": false}),
+            ));
+        };
+        Some(super::changes::answer(&entries, scope, &snaps, &root))
+    })
+    .await
+    .flatten();
+    match got {
+        Some(Ok(v)) => Reply::Json(Response::ok(v)),
+        Some(Err(_)) => Reply::Json(Response::error(
+            500,
+            "internal",
+            "the machine couldn't read the session's snapshots",
+        )),
+        None => not_found(),
+    }
+}
+
+fn scope_of(grants: &[Grant], id: &str) -> Option<Scope> {
+    scope(grants, id)
 }
 
 /// An upload id as the gateway makes them: `att_` and 32 hex digits.
@@ -684,10 +799,14 @@ fn stored_info(i: &crate::store::Info) -> Value {
 async fn list(ctx: Arc<Ctx>) -> Response {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let f = ctx.read_marks.clone();
+    let marks = blocking(move || f()).await.unwrap_or_default();
     for (id, h) in ctx.owners.all_held() {
         if let Some(sc) = scope(&ctx.grants, &id) {
             seen.insert(id.clone());
-            out.push(item(&id, &h.info, h.busy, &h.kind, sc));
+            let mut v = item(&id, &h.info, h.busy, &h.kind, sc);
+            v["last_seq"] = h.info["history_seq"].as_i64().filter(|n| *n > 0).into();
+            out.push(v);
         }
     }
     let c = ctx.clone();
@@ -713,20 +832,38 @@ async fn list(ctx: Arc<Ctx>) -> Response {
             .iter()
             .filter_map(|i| {
                 let sc = scope(&c.grants, &i.id)?;
-                Some(item(&i.id, &stored_info(i), false, "closed", sc))
+                let mut v = item(&i.id, &stored_info(i), false, "closed", sc);
+                v["last_seq"] = db.last_seq(&i.id).ok().filter(|n| *n > 0).into();
+                Some(v)
             })
             .collect::<Vec<_>>()
     })
     .await
     .unwrap_or_default();
     out.extend(closed);
+    for v in &mut out {
+        let id = v["id"].as_str().unwrap_or("").to_string();
+        v["read_seq"] = marks.get(&id).map_or(Value::Null, |n| json!(n));
+    }
     Response::ok(Value::Array(out))
 }
 
 /// `GET /v1/sessions/{id}`: a snapshot (S12, S18, S20, S23). Its messages
 /// are the store's up to the history the owner's cursor covers; the
 /// running turn's events all come after `events_seq`.
-async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope) -> Reply {
+async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope, req: &Request) -> Reply {
+    let meta = match super::light::wants_meta(req) {
+        Ok(m) => m,
+        Err(e) => return Reply::Json(e),
+    };
+    let low = match super::low::wants_low(req) {
+        Ok(l) => l,
+        Err(e) => return Reply::Json(e),
+    };
+    let limit = match snapshot_limit(req) {
+        Ok(l) => l,
+        Err(e) => return Reply::Json(e),
+    };
     if let Some(h) = ctx.owners.held(id) {
         let snap = match ctx.owners.snapshot(id).await {
             Ok(s) => s,
@@ -740,8 +877,11 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope) -> Reply {
         };
         let upto = snap["history_seq"].as_i64().unwrap_or(0);
         let (c, sid) = (ctx.clone(), id.to_string());
-        let (messages, seqs) = blocking(move || {
-            sessions(&c).map_or((vec![], vec![]), |db| stored_messages(&db, &sid, upto))
+        let (messages, seqs, more) = blocking(move || {
+            let (m, s) = sessions(&c).map_or((vec![], vec![]), |db| {
+                super::light::stored(&db, &sid, upto, meta)
+            });
+            newest(m, s, limit, low)
         })
         .await
         .unwrap_or_default();
@@ -756,30 +896,181 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope) -> Reply {
         v["effort"] = info["effort"].clone();
         v["epoch"] = snap["epoch"].clone();
         v["events_seq"] = snap["events_seq"].clone();
+        v["last_seq"] = Some(upto).filter(|n| *n > 0).into();
         v["turn"] = snap["turn"].clone();
+        if low {
+            if let Some(partial) = v["turn"].get_mut("partial") {
+                super::low::trim_messages(partial);
+            }
+        }
         v["messages"] = json!(messages);
         v["seqs"] = json!(seqs);
+        if limit.is_some() {
+            v["more"] = json!(more);
+        }
         return Reply::Json(Response::ok(v));
     }
     let (c, sid) = (ctx.clone(), id.to_string());
     let found = blocking(move || {
         let db = sessions(&c)?;
         let info = db.get(&sid).ok().flatten()?;
-        Some((info.clone(), stored_messages(&db, &sid, i64::MAX)))
+        let last = db.last_seq(&sid).unwrap_or(0);
+        let (m, s) = super::light::stored(&db, &sid, i64::MAX, meta);
+        Some((info.clone(), newest(m, s, limit, low), last))
     })
     .await
     .flatten();
-    let Some((info, (messages, seqs))) = found else {
+    let Some((info, (messages, seqs, more), last)) = found else {
         return not_found();
     };
     let mut v = item(id, &stored_info(&info), false, "closed", sc);
     v["epoch"] = json!(CLOSED_EPOCH);
     v["events_seq"] = json!(0);
+    v["last_seq"] = Some(last).filter(|n| *n > 0).into();
     v["turn"] = Value::Null;
     v["messages"] = json!(messages);
     v["seqs"] = json!(seqs);
+    if limit.is_some() {
+        v["more"] = json!(more);
+    }
     v["usage"] = json!(info.usage);
     Reply::Json(Response::ok(v))
+}
+
+/// A snapshot's `?limit=N` (D63): how many of the newest messages it
+/// carries, 0 to [`MAX_PAGE`]. Without it, all of them; anything else is
+/// 400.
+fn snapshot_limit(req: &Request) -> Result<Option<usize>, Response> {
+    let Some(v) = req.param("limit") else {
+        return Ok(None);
+    };
+    let plain = !v.is_empty() && v.len() <= 3 && v.bytes().all(|b| b.is_ascii_digit());
+    match v.parse::<usize>() {
+        Ok(n) if plain && n <= MAX_PAGE => Ok(Some(n)),
+        _ => Err(bad("limit is a number from 0 to 500")),
+    }
+}
+
+/// The newest `limit` of a snapshot's messages (all of them without one),
+/// with their seqs and whether older ones were left out; trimmed for low
+/// detail when `low`.
+fn newest(
+    mut messages: Vec<Value>,
+    mut seqs: Vec<Option<i64>>,
+    limit: Option<usize>,
+    low: bool,
+) -> (Vec<Value>, Vec<Option<i64>>, bool) {
+    let from = limit.map_or(0, |n| messages.len().saturating_sub(n));
+    messages.drain(..from);
+    seqs.drain(..from);
+    if low {
+        messages.iter_mut().for_each(super::low::trim_message);
+    }
+    (messages, seqs, from > 0)
+}
+
+/// An event stream's answer: frames when the request's `Accept` asks for
+/// them (D64), else SSE.
+fn events_reply(rx: mpsc::Receiver<Item>, req: &Request) -> Reply {
+    if super::frames::wants_frames(req) {
+        Reply::Frames(rx)
+    } else {
+        Reply::Stream(rx)
+    }
+}
+
+/// A 200 answer that is one tool call's output, compressed whole when the
+/// request's `Accept-Encoding` takes that (D64). Only those: an answer
+/// that mixes sources is never compressed.
+fn coded(reply: Reply, req: &Request) -> Reply {
+    match reply {
+        Reply::Json(r) if r.status == 200 => {
+            let json = serde_json::to_vec(&r.body).unwrap_or_default();
+            match super::frames::body(req, &json) {
+                Some(e) => Reply::Encoded(e),
+                None => Reply::Json(r),
+            }
+        }
+        other => other,
+    }
+}
+
+/// An event stream as the request asked for it: trimmed for low detail
+/// (D63), or as it is.
+fn detail(rx: mpsc::Receiver<Item>, low: bool) -> mpsc::Receiver<Item> {
+    if low {
+        super::low::stream(rx)
+    } else {
+        rx
+    }
+}
+
+/// `GET /v1/sessions/{id}/tools/{call_id}/output?offset=N[&child=ID]`:
+/// one page of a tool call's whole output (D63). A call of the running
+/// turn is the newest with its id, so the process holding the session is
+/// asked first, for what it has streamed or its result; any other comes
+/// from the stored history. A subagent's call names its session in
+/// `child`, which must be a session under this one.
+async fn tool_output(ctx: Arc<Ctx>, id: &str, sc: Scope, call: &str, req: &Request) -> Reply {
+    let offset = match req.param("offset").map(str::parse::<u64>) {
+        None => 0,
+        Some(Ok(n)) => n,
+        Some(Err(_)) => return Reply::Json(bad("offset is a non-negative number")),
+    };
+    let no_call = || {
+        Reply::Json(Response::error(
+            404,
+            "not_found",
+            "no such call in this session's history or its running turn",
+        ))
+    };
+    let Some(call) = super::output::call_id(call) else {
+        return no_call();
+    };
+    let child = match req.param("child") {
+        None => None,
+        Some(c) if super::owners::valid_id(c) && c != id => Some(c.to_string()),
+        Some(_) => return no_call(),
+    };
+    let mut refused = None;
+    if ctx.owners.held(id).is_some() {
+        let c = Command::ToolOutput {
+            id: call.clone(),
+            child: child.clone(),
+            offset,
+        };
+        match drive(ctx.clone(), id, sc, Drive::Read(c)).await {
+            Reply::Json(r) if r.status == 200 => return Reply::Json(r),
+            // It couldn't say (503, 504): the history may still have it.
+            Reply::Json(r) if r.status >= 500 => refused = Some(r),
+            // Not in its running turn, or it let the session go meanwhile.
+            _ => {}
+        }
+    }
+    let (c, sid) = (ctx.clone(), id.to_string());
+    let found = blocking(move || {
+        let db = sessions(&c)?;
+        let session = match child {
+            Some(ch) if super::output::descends(&db, &ch, &sid) => ch,
+            Some(_) => return None,
+            None => sid,
+        };
+        super::output::stored(&db, &session, &call)
+    })
+    .await
+    .flatten();
+    match (found, refused) {
+        (Some((text, error)), _) => Reply::Json(Response::ok(super::tap::text_page(
+            &text,
+            0,
+            offset,
+            false,
+            Some(error),
+        ))),
+        // The owner couldn't say, and the history doesn't have it.
+        (None, Some(r)) => Reply::Json(r),
+        (None, None) => no_call(),
+    }
 }
 
 /// `GET /v1/sessions/{id}/messages?limit=N&before=SEQ`: the newest `limit`
@@ -796,6 +1087,14 @@ async fn messages(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
                 .map(Some)
                 .ok_or(()),
         }
+    };
+    let meta = match super::light::wants_meta(req) {
+        Ok(m) => m,
+        Err(e) => return Reply::Json(e),
+    };
+    let low = match super::low::wants_low(req) {
+        Ok(l) => l,
+        Err(e) => return Reply::Json(e),
     };
     let (Ok(limit), Ok(before)) = (num("limit"), num("before")) else {
         return Reply::Json(Response::error(
@@ -816,18 +1115,18 @@ async fn messages(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
         if !held && db.get(&sid).ok().flatten().is_none() {
             return None;
         }
-        let (m, s) = stored_messages(&db, &sid, upto);
+        let (m, s) = super::light::stored(&db, &sid, upto, meta);
         let keep: Vec<usize> = (0..m.len())
             .filter(|i| before.is_none_or(|b| s[*i].is_some_and(|x| x < b)))
             .collect();
         let from = keep.len().saturating_sub(limit);
         let more = from > 0;
         let pick = &keep[from..];
-        Some((
-            pick.iter().map(|i| m[*i].clone()).collect::<Vec<_>>(),
-            pick.iter().map(|i| s[*i]).collect::<Vec<_>>(),
-            more,
-        ))
+        let mut page: Vec<Value> = pick.iter().map(|i| m[*i].clone()).collect();
+        if low {
+            page.iter_mut().for_each(super::low::trim_message);
+        }
+        Some((page, pick.iter().map(|i| s[*i]).collect::<Vec<_>>(), more))
     })
     .await
     .flatten();
@@ -842,8 +1141,54 @@ async fn messages(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
     }
 }
 
+/// `GET /v1/sessions/{id}/media/{seq}/{part}[/{n}]`: one media item of
+/// the session's stored history, as its bytes (D61). Any grant may read
+/// it; a reference to nothing, or to a part that isn't media, is 404.
+async fn media(ctx: Arc<Ctx>, id: &str, r: &[&str]) -> Reply {
+    use super::light::Fetched;
+    if super::light::parse_ref(r).is_none() {
+        return not_found();
+    }
+    // A place to hold the bytes in, before they're read.
+    let Some(place) = super::light::place().await else {
+        return Reply::Json(Response::error(
+            503,
+            "unavailable",
+            "the gateway is stopping",
+        ));
+    };
+    let (c, sid) = (ctx.clone(), id.to_string());
+    let r: Vec<String> = r.iter().map(|s| s.to_string()).collect();
+    let got = blocking(move || {
+        let db = sessions(&c)?;
+        let r: Vec<&str> = r.iter().map(String::as_str).collect();
+        Some(super::light::fetch(&db, &sid, &r))
+    })
+    .await
+    .flatten();
+    match got {
+        Some(Fetched::Found(t, bytes)) => {
+            Reply::Media(super::light::Sending::new(t, bytes, place))
+        }
+        Some(Fetched::TooLarge) => Reply::Json(Response::error(
+            413,
+            "too_large",
+            "this item is over the most the machine sends",
+        )),
+        _ => Reply::Json(Response::error(
+            404,
+            "not_found",
+            "no such media: the reference names nothing in this session's history, or a part that isn't media",
+        )),
+    }
+}
+
 /// `GET /v1/sessions/{id}/events`, resuming after `Last-Event-ID` (S5).
 async fn events(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
+    let low = match super::low::wants_low(req) {
+        Ok(l) => l,
+        Err(e) => return Reply::Json(e),
+    };
     let cursor = req
         .header("last-event-id")
         .filter(|c| super::client::Cursor::parse(c).is_some())
@@ -860,7 +1205,7 @@ async fn events(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
     }
     let (tx, rx) = mpsc::channel(super::owners::QUEUE);
     ctx.owners.subscribe(id, cursor.as_deref(), tx);
-    Reply::Stream(rx)
+    events_reply(detail(rx, low), req)
 }
 
 #[cfg(test)]
@@ -884,6 +1229,9 @@ mod tests {
         tmp: &tempfile::TempDir,
     ) -> Arc<Ctx> {
         Arc::new(Ctx {
+            snapshots: tmp.path().join("snapshot"),
+            mark_read: Arc::new(|_, s| Some(s)),
+            read_marks: Arc::new(Default::default),
             uploads: Arc::new(
                 Uploads::open(&tmp.path().join(uploads::DIR), Default::default()).unwrap(),
             ),
@@ -919,7 +1267,7 @@ mod tests {
     async fn status(r: Reply) -> (u16, Value) {
         match r {
             Reply::Json(r) => (r.status, r.body),
-            Reply::Stream(_) => panic!("a stream"),
+            _ => panic!("not JSON"),
         }
     }
 
@@ -1021,5 +1369,79 @@ mod tests {
                 Err(r) => assert_eq!(r.status, 400, "{body}"),
             }
         }
+    }
+    // D64: an answer is compressed whole only where it's one command's
+    // output. The jobs output route's is, when the request takes a
+    // coding; the jobs list, from the same owner, never is.
+    #[tokio::test]
+    async fn a_commands_output_is_coded_and_the_list_of_commands_is_not() {
+        let owners = Arc::new(Owners::default());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let id = owners.connect("tui", tx);
+        owners.handle(id, &json!({"op": "hold", "session": "ses_a", "info": {}}));
+        let page = json!({"output": "building target\n".repeat(4000), "offset": 0, "next": 64000,
+                          "more": false, "running": true});
+        let list = json!([{"id": "job_1", "command": "make all ".repeat(400), "background": true,
+                           "running": true, "pid": 7}]);
+        let (o, p, l) = (owners.clone(), page.clone(), list.clone());
+        tokio::spawn(async move {
+            while let Some(line) = rx.recv().await {
+                let v: Value = serde_json::from_str(&line).unwrap();
+                if v["op"] != "control" {
+                    continue;
+                }
+                let body = match v["command"]["kind"].as_str() {
+                    Some("job_output") => p.clone(),
+                    _ => l.clone(),
+                };
+                o.handle(
+                    id,
+                    &json!({"op": "controlled", "req": v["req"], "status": 200, "body": body}),
+                );
+            }
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let now = vec![Grant {
+            session: "ses_a".into(),
+            scope: Scope::Control,
+            granted: 0,
+        }];
+        let c = ctx(owners, Some(now), Arc::default(), &tmp);
+        let get = |path: &str, coding: Option<&str>| Request {
+            method: "GET".into(),
+            path: path.into(),
+            query: String::new(),
+            headers: coding
+                .map(|c| vec![("accept-encoding".to_string(), c.to_string())])
+                .unwrap_or_default(),
+            body: vec![],
+        };
+        let out = "/v1/sessions/ses_a/jobs/job_1/output";
+        for coding in ["zstd", "gzip"] {
+            match route(c.clone(), &get(out, Some(coding))).await {
+                Reply::Encoded(e) => {
+                    assert_eq!((e.status, e.encoding.name()), (200, coding));
+                    let plain = super::super::frames::decode(&e.body, coding, 1 << 20).unwrap();
+                    assert_eq!(serde_json::from_slice::<Value>(&plain).unwrap(), page);
+                    assert!(e.body.len() * 20 < plain.len());
+                }
+                _ => panic!("{coding}: not coded"),
+            }
+        }
+        assert_eq!(
+            status(route(c.clone(), &get(out, None)).await).await,
+            (200, page)
+        );
+        assert_eq!(
+            status(route(c.clone(), &get(out, Some("br"))).await)
+                .await
+                .0,
+            200
+        );
+        let jobs = "/v1/sessions/ses_a/jobs";
+        assert_eq!(
+            status(route(c.clone(), &get(jobs, Some("zstd, gzip"))).await).await,
+            (200, list)
+        );
     }
 }

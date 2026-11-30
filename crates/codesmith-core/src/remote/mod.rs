@@ -31,6 +31,7 @@
 //! the token from the gateway's registration (0600, `O_NOFOLLOW`). The
 //! remote files are guarded from the agent ([`crate::permission`]).
 
+pub mod changes;
 pub mod diff;
 pub mod settings;
 pub mod tap;
@@ -40,14 +41,22 @@ pub mod client;
 #[cfg(feature = "remote")]
 pub mod control;
 #[cfg(feature = "remote")]
+pub mod frames;
+#[cfg(feature = "remote")]
 pub mod gateway;
 #[cfg(feature = "remote")]
 pub mod http;
 #[cfg(feature = "remote")]
 pub mod key;
 #[cfg(feature = "remote")]
+pub mod light;
+#[cfg(feature = "remote")]
 pub mod link;
+#[cfg(feature = "remote")]
+pub mod low;
 pub mod mirror;
+#[cfg(feature = "remote")]
+pub mod output;
 #[cfg(feature = "remote")]
 pub mod owners;
 #[cfg(feature = "remote")]
@@ -63,11 +72,19 @@ pub mod store;
 pub mod uploads;
 
 #[cfg(all(test, unix, feature = "remote"))]
+mod compression_tests;
+#[cfg(all(test, unix, feature = "remote"))]
+mod control2_tests;
+#[cfg(all(test, unix, feature = "remote"))]
 mod control_tests;
 #[cfg(all(test, feature = "remote"))]
 mod fixture_tests;
 #[cfg(all(test, unix, feature = "remote"))]
+mod lowdata_tests;
+#[cfg(all(test, unix, feature = "remote"))]
 mod photo_tests;
+#[cfg(all(test, unix, feature = "remote"))]
+mod photos2_tests;
 #[cfg(all(test, feature = "remote"))]
 mod remote_tests;
 #[cfg(all(test, unix, feature = "remote"))]

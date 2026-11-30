@@ -517,6 +517,9 @@ Events carry an epoch and a sequence number:
 
 Requirements S17–S26.
 
+[D63](#d63) makes one exception: a phone that asks for low detail rebuilds
+the low transcript, not the full one.
+
 - **Why:** a phone that loses its connection mid-turn must not lose the turn.
 
 <a id="d41"></a>
@@ -617,6 +620,158 @@ proposed to the app team, not yet confirmed.
   to say what's wrong, and a phone shouldn't be able to fill the disk,
   leak where it was taken, or slip something that isn't an image past
   the machine.
+
+<a id="d52"></a>
+### D52. A phone undoes, sees changes and handles running commands (2026-11-29)
+
+With control, a device may undo and redo the latest turn (`POST
+/v1/sessions/{id}/undo`, `/redo`), through the process holding the
+session, only while it's idle; the terminal says so and the phones get
+`reset history`. An editor's (ACP) session is 409 `unsupported`, since
+its history is the editor's. `GET /v1/sessions/{id}/diff?scope=turn|session`
+is read by the gateway from the store and the snapshots (closed sessions
+too), withholds secret-guarded files and is cut at 1 MiB. The session's
+commands (`jobs`, a background one's `output` 64 KiB at a time, `cancel`,
+`background`) are answered by the owner's hub from the session's own
+jobs. A `watch` grant gets 403 on all of them. Nothing is queued: a
+message during a turn is still 409 `busy`. Protocol:
+[`docs/remote-protocol.md`](docs/remote-protocol.md#undo-and-redo).
+Requirement C1. The details are proposed to the app team, not yet
+confirmed.
+
+- **Why:** these are what you reach for after a turn: take it back, see
+  what it did, stop what it left running. One path for undo keeps the
+  terminal and the phone agreeing on the history.
+
+<a id="d53"></a>
+### D53. Each device's read state is kept on the machine (2026-11-29)
+
+`PUT /v1/sessions/{id}/read {"seq"}` keeps, in `remote.db`, the newest
+stored record seq a device has read in a session; it only goes forward,
+any grant may set it, it isn't audited, each device keeps its 5,000
+newest, and a revoke deletes them. `GET /v1/sessions` and snapshots give
+`last_seq` and the list `read_seq`, so the app shows what's new. The
+details are proposed to the app team, not yet confirmed.
+
+- **Why:** read state that lives on the phone is lost with the app and
+  differs between a person's devices' reinstalls; the machine already
+  knows each device.
+
+<a id="d61"></a>
+### D61. Photos without text, light loading, and answers before the body (2026-11-29)
+
+Changes three of [D51](#d51)'s choices, after the app team's review.
+
+- **Photos without text.** A message with at least one photo may leave
+  `text` out, or send it empty or blank. Nothing is made up for it:
+  `user_message.text` is `""`, the stored message has the photos and no
+  text part, a snapshot's message has `"text": ""`, and the terminal shows
+  `📱 From <device>` with the photo lines under it. The session's title
+  waits for a prompt with text. A provider that refused a message
+  without text would get the least it needs when the request is built,
+  never in the history; Anthropic, OpenAI Chat and Responses, Gemini,
+  Bedrock and Claude Code all take images alone, so none is added. No
+  photos and no text is still 400.
+- **Light loading.** `GET /v1/sessions/{id}` and `GET
+  /v1/sessions/{id}/messages` take `?media=meta`: each media item (a
+  message's own, a tool result's, a hosted tool's) is then `{type, name,
+  bytes, width, height, ref}`, as much as is known, without its data.
+  `ref` is `<seq>/<part>[/<n>]`, where the stored history has it.
+  `GET /v1/sessions/{id}/media/{ref}` answers its bytes with its type
+  (`nosniff`; a stored type that isn't a plain `type/subtype` goes as
+  `application/octet-stream`). Any grant reads it; no grant, a ref to
+  nothing or to a part that isn't media is 404. It reads the records
+  without the blob store's bytes and then the one blob; over 20 MiB is
+  413; four are sent at once and more wait; one that takes over 120
+  seconds to send is reset. `GET /v1/machine` lists `media_meta`.
+- **An answer before the body.** A request refused from its head (413,
+  429, 400) is answered, the machine's side finished, and once the device
+  has acknowledged the answer its request stream is stopped with
+  `STOP_SENDING` code 0. The body is never read and discarded, and the
+  answer is never reset. This is what the gateway already did by dropping
+  the stream; it's now explicit, tested and documented.
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#light-loading).
+
+- **Why:** a photo often says it all, and making up text for it would show
+  words nobody wrote. A phone opening a session full of screenshots
+  shouldn't download every one before it can draw the first message. And
+  a client that keeps writing a body the machine won't read needs to know
+  the answer is whole when its write fails.
+
+<a id="d63"></a>
+### D63. Low data mode: a trimmed stream, a tool's output on demand, a recent snapshot (2026-11-29)
+
+For a phone on a poor or metered connection. Each part is asked for per
+request and listed in `features` (`detail_low`, `tool_output`,
+`snapshot_limit`), so other clients get what they got before.
+
+- **`?detail=low` on the event streams.** The gateway trims each stream
+  on its way out and renumbers nothing: an event keeps its epoch, seq and
+  id, so a low stream has holes, resuming works the same, and a cursor is
+  good in either detail. It leaves out `tool_output`, `tool_progress`,
+  `reasoning` and `child_reasoning`; sends `reasoning_start` (or
+  `child_reasoning_start`) where a block of reasoning begins; holds text
+  up to 500 ms and sends it as one event with `merged_from`; and cuts a
+  `tool_end`'s `output` over 40 lines or 4 KiB to its first and last 20
+  lines, at most 2 KiB a side, with `truncated` and `full_bytes`.
+  Permission requests, their diffs, questions and a call's `input` are
+  never trimmed.
+- **`GET /v1/sessions/{id}/tools/{call_id}/output`** gives a call's whole
+  output in 64 KiB pages: a finished call's from the stored history, a
+  running one's as streamed so far. `?child=` names a subagent's call,
+  and the machine checks the child belongs to the granted session.
+- **`?limit=N` on the snapshot** gives the newest N messages with `more`
+  (`limit=0`: the session's state alone). `?detail=low` there and on
+  `/messages` cuts tool results the same way and gives reasoning as its
+  size only.
+- **An exception to [D31](#d31).** A low client that resumes ends with
+  the transcript of a low client that watched live, not the full one.
+  Full detail keeps D31 as it was.
+
+Design: [`docs/design/remote-low-data.md`](docs/design/remote-low-data.md).
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#low-detail).
+Requirements L1–L18. Asked for by the app team and confirmed by them
+choice by choice.
+
+- **Why:** nearly all of what a phone downloads in a turn is output and
+  reasoning it rarely shows. Leaving that out, with a way to fetch it on
+  a tap, makes a session usable where the full stream isn't. Trimming at
+  the gateway keeps one numbering, so nothing about resuming changes.
+
+<a id="d64"></a>
+### D64. Remote compression never spans events (2026-11-29)
+
+When answers to a phone are compressed, one compression unit holds one
+event, or what one event would carry (one call's output), never a whole
+stream or an answer that mixes sources. So an event stream is compressed
+event by event, and the snapshot, `/messages`, the session list and the
+diff aren't compressed at all for now. Listed in `features` as
+`compression`.
+
+As built, with the app team's agreement on each choice:
+
+- **An event stream is frames,** not SSE, when the device asks for
+  `application/x-codesmith-events-1`: a flags byte, a 3-byte length and
+  the event's JSON as one zstd frame of its own. Nothing carries from one
+  event to the next.
+- **A fixed 8 KiB dictionary** of the protocol's own keys and shapes,
+  trained on made-up events, is in the repository with its hash in the
+  protocol. Without it an event under about 1 KiB doesn't compress. A
+  new dictionary is a new media type.
+- **`Accept-Encoding`** (zstd or gzip) is honoured only on the tool
+  output and jobs output routes.
+
+Design: [`docs/design/remote-low-data.md`](docs/design/remote-low-data.md#compression).
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#compression).
+Requirements L19–L23.
+
+- **Why:** one compressed stream mixes what a session shows with text
+  someone else may have written (a web page, a file in a repository), and
+  the sizes of what's sent are visible to the relay and the network. That
+  is the CRIME and BREACH kind of leak, and the maintainer doesn't accept
+  it, even opt-in. A fixed dictionary of the protocol's own shapes can
+  win back what small events lose, without anything from a session in it.
 
 ## Planned
 

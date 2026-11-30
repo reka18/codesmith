@@ -130,6 +130,21 @@ impl Runner {
                 let all = crate::all_commands_with(&self.cwd, &self.loaded, &self.mcp);
                 let _ = r.reply.send(Ok(command::listed(&all)));
             }
+            Command::Undo(undo) => {
+                let out = self.device_undo(&r.device, undo);
+                let _ = r.reply.send(out);
+            }
+            // The hub answers these itself: from the session's jobs, and
+            // from its events.
+            Command::Jobs
+            | Command::JobOutput { .. }
+            | Command::CancelJob(_)
+            | Command::Background
+            | Command::ToolOutput { .. } => {
+                let _ = r
+                    .reply
+                    .send(Err(Refusal::bad("not a command for the terminal app")));
+            }
         }
     }
 
@@ -177,7 +192,12 @@ impl Runner {
         self.from_device = None;
         // Shown as the device's (S11), with its photos under the text.
         if let Some(Entry::User(t)) = self.app.entries.get_mut(entries) {
-            let mut v = format!("📱 From {}\n{t}", device.name);
+            // Photos sent without text: no empty line for it.
+            let mut v = format!("📱 From {}", device.name);
+            if !t.is_empty() {
+                v.push('\n');
+                v.push_str(t);
+            }
             for p in &shown {
                 v.push('\n');
                 v.push_str(p);
@@ -192,6 +212,35 @@ impl Runner {
                 "the turn couldn't start; see the terminal",
             )),
         }
+    }
+
+    /// A device's undo or redo of the shown session: as `/undo` and
+    /// `/redo`, only while idle, and said in the terminal.
+    fn device_undo(&mut self, device: &Device, undo: bool) -> Result<Value, Refusal> {
+        if self.app.busy || self.task.is_some() || self.stopping || self.session.is_none() {
+            return Err(Refusal::busy());
+        }
+        let root = codesmith_core::config::project_root(&self.cwd);
+        if codesmith_core::snapshot::Snapshots::for_project(&root).is_none() {
+            return Err(Refusal::no_snapshots());
+        }
+        let changes = self
+            .undo_redo(undo)
+            .map_err(|e| Refusal::new(500, "internal", format!("{e:#}")))?;
+        let what = if undo { "undid" } else { "redid" };
+        self.app.notice(match &changes {
+            Some(ch) => format!(
+                "📱 {} {what} the latest turn; {} file(s)",
+                device.name,
+                ch.len()
+            ),
+            None => format!(
+                "📱 {} asked to {} but there was nothing to",
+                device.name,
+                if undo { "undo" } else { "redo" }
+            ),
+        });
+        Ok(codesmith_core::remote::tap::undone(changes))
     }
 
     /// The photos the device's message brought, for the prompt it runs

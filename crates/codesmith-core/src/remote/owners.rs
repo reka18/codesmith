@@ -59,6 +59,14 @@ pub fn event_frame(ev: &Value) -> Arc<String> {
     frame(id.as_deref(), ev)
 }
 
+/// The event in a frame [`event_frame`] made, when the frame has an SSE
+/// id: the frames a stream's position moves on. `None` for one without
+/// (a `reset`, a prompt sent again when a stream opens).
+pub fn parse_frame(frame: &str) -> Option<Value> {
+    let data = frame.strip_prefix("id: ")?.split_once("\ndata: ")?.1;
+    serde_json::from_str(data.trim_end_matches('\n')).ok()
+}
+
 /// A `reset` (S5, S23): reload the session; the stream ends after it.
 pub fn reset_frame(session: &str, reason: &str) -> Arc<String> {
     frame(

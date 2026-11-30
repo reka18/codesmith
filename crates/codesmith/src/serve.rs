@@ -698,6 +698,40 @@ impl Server {
         }
     }
 
+    /// Undo session `id`'s latest turn (or redo the latest undo), held in
+    /// `g`, and reload it: 409 while a turn runs, 400 without snapshots.
+    fn undo_live(
+        &self,
+        live: &Arc<tokio::sync::Mutex<Live>>,
+        g: &mut Live,
+        id: &str,
+        is_undo: bool,
+    ) -> Result<Option<Vec<codesmith_core::snapshot::Change>>, ApiError> {
+        if g.session.is_none() {
+            return Err(busy());
+        }
+        let root = codesmith_core::config::project_root(&self.cwd);
+        let snaps = Snapshots::for_project(&root).ok_or_else(|| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                "snapshots are not kept for this project".into(),
+            )
+        })?;
+        let db = self.store()?;
+        let changes = if is_undo {
+            session::undo(&db, id, &snaps)?
+        } else {
+            session::redo(&db, id, &snaps)?
+        };
+        self.reload(g, id)?;
+        if let Some(s) = &g.session {
+            g.tap.history_changed(s);
+        }
+        // Undo restores files, not commands: the background ones keep running.
+        wake(live, g);
+        Ok(changes)
+    }
+
     /// The selection a device sees (`GET /v1/sessions/{id}/config`).
     fn config_json(&self, g: &Live) -> Value {
         let (agent, model) = self.selected(g);
@@ -809,6 +843,28 @@ impl Server {
             Command::Commands => Ok(codesmith_core::command::listed(
                 &codesmith_core::command::all_with(&self.cwd, &self.loaded, &self.mcp),
             )),
+            Command::Undo(undo) => {
+                let mut g = live.lock().await;
+                if late() {
+                    return Err(Refusal::late());
+                }
+                let internal = |e: String| Refusal::new(500, "internal", e);
+                let changes = self
+                    .undo_live(&live, &mut g, &id, undo)
+                    .map_err(|e| match e.0 {
+                        StatusCode::CONFLICT => Refusal::busy(),
+                        StatusCode::BAD_REQUEST => Refusal::no_snapshots(),
+                        _ => internal(e.1),
+                    })?;
+                Ok(remote::undone(changes))
+            }
+            // The hub answers these itself: from the session's jobs, and
+            // from its events.
+            Command::Jobs
+            | Command::JobOutput { .. }
+            | Command::CancelJob(_)
+            | Command::Background
+            | Command::ToolOutput { .. } => Err(Refusal::bad("not a command for the server")),
         }
     }
 }
@@ -2081,28 +2137,7 @@ async fn undo_redo(
 ) -> Result<Json<Value>, ApiError> {
     let live = st.live(&id).await?;
     let mut g = live.lock().await;
-    if g.session.is_none() {
-        return Err(busy());
-    }
-    let root = codesmith_core::config::project_root(&st.cwd);
-    let snaps = Snapshots::for_project(&root).ok_or_else(|| {
-        ApiError(
-            StatusCode::BAD_REQUEST,
-            "snapshots are not kept for this project".into(),
-        )
-    })?;
-    let db = st.store()?;
-    let changes = if is_undo {
-        session::undo(&db, &id, &snaps)?
-    } else {
-        session::redo(&db, &id, &snaps)?
-    };
-    st.reload(&mut g, &id)?;
-    if let Some(s) = &g.session {
-        g.tap.history_changed(s);
-    }
-    // Undo restores files, not commands: the background ones keep running.
-    wake(&live, &mut g);
+    let changes = st.undo_live(&live, &mut g, &id, is_undo)?;
     Ok(Json(
         json!({"files": changes.map(|c| c.into_iter().map(|c| c.path).collect::<Vec<_>>())}),
     ))
@@ -2860,6 +2895,83 @@ mod tests {
             "{got}"
         );
         next_of(&mut ev, "session_status").await;
+        // D52: without snapshots there's nothing to undo; the session's
+        // commands come from its own jobs, through the hub.
+        let r = req("POST", format!("/v1/sessions/{id}/undo"), Value::Null).await;
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(r.body, json!({"done": false, "files": []}));
+        let r = req("GET", format!("/v1/sessions/{id}/jobs"), Value::Null).await;
+        assert_eq!((r.status, r.body.clone()), (200, json!([])));
+        let r = req("POST", format!("/v1/sessions/{id}/background"), Value::Null).await;
+        assert_eq!(r.body, json!({"backgrounded": []}));
+        // D61: a photo without text. The model gets the image alone (no
+        // text block, none made up), the stream's user_message has "", and
+        // the stored message has the image and no text part; with
+        // ?media=meta the snapshot describes it, and its ref fetches it.
+        let up = {
+            let conn = conn.clone();
+            tokio::time::timeout(
+                wait,
+                phone::request(
+                    &conn,
+                    "POST",
+                    &format!("/v1/sessions/{id}/attachments?name=dot.png"),
+                    &[],
+                    &png,
+                ),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(up.status, 200, "{:?}", up.body);
+        let r = req(
+            "POST",
+            format!("/v1/sessions/{id}/messages"),
+            json!({"attachments": [{"id": up.body["id"]}], "client_id": "c9"}),
+        )
+        .await;
+        assert_eq!(r.status, 202, "{:?}", r.body);
+        let said = next_of(&mut ev, "user_message").await;
+        assert_eq!(
+            (said["text"].clone(), said["client_id"].clone()),
+            (json!(""), json!("c9"))
+        );
+        let mut got = String::new();
+        while !got.contains(']') {
+            let v = next_of(&mut ev, "text").await;
+            got.push_str(v["delta"].as_str().unwrap_or(""));
+        }
+        let sent: Value = serde_json::from_str(got.trim_start_matches("got: ")).unwrap();
+        assert_eq!(
+            sent,
+            json!([{"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{PIXEL}")}}]),
+            "the image alone"
+        );
+        next_of(&mut ev, "session_status").await;
+        let snap = req("GET", format!("/v1/sessions/{id}?media=meta"), Value::Null).await;
+        let msgs = snap.body["messages"].as_array().unwrap();
+        let last = msgs.iter().rev().find(|m| m["role"] == "user").unwrap();
+        assert_eq!(last["text"], "");
+        assert_eq!(last["parts"].as_array().unwrap().len(), 1, "{last}");
+        let d = &last["parts"][0]["data"];
+        assert_eq!(
+            (d["type"].clone(), d["name"].clone(), d["width"].clone()),
+            (json!("image/png"), json!("dot.png"), json!(1))
+        );
+        // (The model's echo of what it got, in its reply, has the URL.)
+        assert!(!snap.body.to_string().contains("\"base64\":"), "no data");
+        let fetched = tokio::time::timeout(
+            wait,
+            phone::fetch(
+                &conn,
+                &format!("/v1/sessions/{id}/media/{}", d["ref"].as_str().unwrap()),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!((fetched.status, fetched.body), (200, png.clone()));
         drop(hub);
         let _ = ready.stop.send(true);
         tokio::time::timeout(wait, gw)
