@@ -28,7 +28,7 @@ fn the_copy_is_the_pinned_one() {
         .find(|l| l.contains("`remote_events.json`"))
         .unwrap();
     assert!(row.contains(&hash), "{hash} isn't pinned in: {row}");
-    assert!(row.contains("`da3e857`"));
+    assert!(row.contains("`3fbf13c`"));
 }
 
 #[test]
@@ -99,6 +99,67 @@ fn the_snapshot_plans_turn_keys_reset_streaks_and_reload_delays() {
     }
 }
 
+/// The app team's checker, on our side: in a replay, an event without an
+/// id is an open prompt sent again when a stream opens (#97). It's a
+/// `question` or `permission`, it repeats an earlier numbered event's data
+/// exactly, and its seq is at or below those before it. Numbered events
+/// have their own `<epoch>:<seq>` as id, in rising order, and a local step
+/// follows a numbered event, never a re-send. Each replay with a re-send
+/// has the prompt numbered first, and the observe table has the three
+/// cases of the rule.
+#[test]
+fn the_fixtures_resent_prompts_keep_its_rules() {
+    let f = fixture();
+    let mut resends = 0;
+    for r in f["replays"].as_array().unwrap() {
+        let name = &r["name"];
+        let mut numbered: Vec<&Value> = vec![];
+        let mut last = 0;
+        for e in r["events"].as_array().unwrap() {
+            let d = &e["data"];
+            let seq = d["seq"].as_u64().unwrap();
+            match e["id"].as_str() {
+                Some(id) => {
+                    assert_eq!(id, format!("{}:{seq}", d["epoch"].as_str().unwrap()));
+                    assert!(seq > last, "{name}: {id} after {last}");
+                    last = seq;
+                    numbered.push(d);
+                }
+                None => {
+                    assert!(e["id"].is_null(), "{name}: {e}");
+                    assert!(client::is_prompt(d), "{name}: {d}");
+                    assert!(numbered.contains(&d), "{name}: a repeat of {d}");
+                    assert!(seq <= last, "{name}: {seq} after {last}");
+                    resends += 1;
+                }
+            }
+        }
+        for (after, _, _) in local_steps(r) {
+            assert!(
+                numbered.iter().any(|d| d["seq"] == after),
+                "{name}: a step after {after}"
+            );
+        }
+    }
+    assert!(resends >= 2, "the #97 replay");
+    let resent: Vec<&Value> = f["observe"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["id"].is_null() && client::is_prompt(&c["data"]))
+        .collect();
+    assert_eq!(resent.len(), 3, "{resent:?}");
+    for c in resent {
+        let e = &c["expect"];
+        assert!(
+            (e["verdict"] == "apply" && e["cursor"].is_null())
+                || (e["verdict"] == "reset" && e["reason"] == "epoch"),
+            "{}",
+            c["name"]
+        );
+    }
+}
+
 /// The local steps of a replay: (the seq after which, the prompt id, the
 /// reply).
 fn local_steps(r: &Value) -> Vec<(u64, String, Value)> {
@@ -127,13 +188,13 @@ fn local_steps(r: &Value) -> Vec<(u64, String, Value)> {
 }
 
 /// A client that runs a replay's local steps once each, right after the
-/// event they follow is first applied (`seq_of` maps the event to the
-/// fixture's seq).
+/// numbered event they follow is first applied: never after a prompt sent
+/// again without an id, which repeats that event's seq.
 struct Phone {
     t: Transcript,
     steps: Vec<(u64, String, Value)>,
     done: Vec<bool>,
-    /// The fixture seqs applied, in order.
+    /// The fixture seqs of the numbered events applied, in order.
     applied: Vec<u64>,
 }
 
@@ -149,10 +210,11 @@ impl Phone {
     }
 
     /// Deliver an event that stands for the fixture's `fixture_seqs` (a
-    /// merged one stands for several).
+    /// merged one stands for several). One without an id is a prompt sent
+    /// again: it applies, but it isn't a step of the stream.
     fn deliver(&mut self, id: Option<&str>, data: &Value, fixture_seqs: Vec<u64>) -> Verdict {
         let v = self.t.deliver(id, data);
-        if matches!(v, Verdict::Apply(_)) {
+        if matches!(v, Verdict::Apply(_)) && id.is_some() {
             self.applied.extend(&fixture_seqs);
             for (i, (after, pid, reply)) in self.steps.iter().enumerate() {
                 if fixture_seqs.contains(after) && !self.done[i] {
@@ -292,11 +354,32 @@ fn id(e: &Value) -> String {
 /// snapshot it gives during the turn, its live events, and for every cut
 /// its resume and its reload, each ending in the fixture's transcript,
 /// with never a reset. The events it sends have the fixture's fields.
+///
+/// The mirror numbers the fixture's events with an id. Those without one
+/// are prompts sent again when a stream opens (S6): here they're what the
+/// mirror's own `resend` gives a resume, delivered without an id after its
+/// replay, as the owners send them.
 #[test]
 fn the_fixture_replays_through_the_mirror() {
     for r in fixture()["replays"].as_array().unwrap() {
-        let evs = r["events"].as_array().unwrap();
+        let listed = r["events"].as_array().unwrap();
+        let evs: Vec<&Value> = listed.iter().filter(|e| !e["id"].is_null()).collect();
         let n = evs.len();
+        // A cut counts the fixture's events; the mirror's is the numbered
+        // ones among them.
+        let mut cuts: Vec<usize> = r["cuts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| {
+                listed[..k.as_u64().unwrap() as usize]
+                    .iter()
+                    .filter(|e| !e["id"].is_null())
+                    .count()
+            })
+            .collect();
+        cuts.dedup();
+        let mut resent = 0;
         // The fixture's seq of the event this mirror numbered `seq`: one
         // each, in order, from 1.
         let fseq = |e: &Value| -> Vec<u64> {
@@ -307,8 +390,7 @@ fn the_fixture_replays_through_the_mirror() {
                 .collect()
         };
         let history = &r["history"];
-        for k in r["cuts"].as_array().unwrap() {
-            let k = k.as_u64().unwrap() as usize;
+        for k in cuts {
             for reload in [false, true] {
                 if reload && k >= n {
                     continue;
@@ -323,6 +405,7 @@ fn the_fixture_replays_through_the_mirror() {
                     .m
                     .subscribe(plan.cursor.as_ref().map(|c| (c.epoch.as_str(), c.seq)));
                 assert!(first.reset.is_none());
+                assert!(first.resend.is_empty(), "no prompt is open yet");
                 let mut stream = first.events.clone();
                 for e in &evs[1..k.max(1)] {
                     feed(&run.m, &e["data"]);
@@ -351,9 +434,14 @@ fn the_fixture_replays_through_the_mirror() {
                             Verdict::Apply(_)
                         ));
                     }
+                    // The open prompts it was sent before: each applies,
+                    // shows once, and leaves the cursor.
+                    let at = p.t.cursor.clone();
                     for e in &again.resend {
-                        p.deliver(None, e, fseq(e));
+                        assert_eq!(p.deliver(None, e, fseq(e)), Verdict::Apply(None));
+                        resent += 1;
                     }
+                    assert_eq!(p.t.cursor, at, "resume at {k}");
                 } else {
                     let plan = p.t.load(&run.snapshot(history));
                     assert!(plan.replaying_turn.is_some());
@@ -368,6 +456,9 @@ fn the_fixture_replays_through_the_mirror() {
                             p.deliver(Some(&id(e)), e, fseq(e)),
                             Verdict::Apply(_)
                         ));
+                    }
+                    for e in &again.resend {
+                        assert_eq!(p.deliver(None, e, fseq(e)), Verdict::Apply(None));
                     }
                     for e in &evs[k.max(1)..] {
                         feed(&run.m, &e["data"]);
@@ -389,11 +480,18 @@ fn the_fixture_replays_through_the_mirror() {
                 assert_eq!(p.t.resets, 0);
             }
         }
+        if listed.len() > n {
+            assert!(
+                resent > 0,
+                "{}: the mirror sent its prompts again",
+                r["name"]
+            );
+        }
         // What the mirror sent has the fixture's fields, event by event,
         // and nothing else but the fields control added since (clients
         // ignore fields they don't know): a prompt's `origin` (C6).
         let run = Run::new();
-        for e in evs {
+        for e in &evs {
             feed(&run.m, &e["data"]);
         }
         let added = |t: &str| -> &[&str] {
@@ -402,7 +500,8 @@ fn the_fixture_replays_through_the_mirror() {
                 _ => &[],
             }
         };
-        for (ours, theirs) in run.since(0).iter().zip(evs) {
+        assert_eq!(run.sent(), n);
+        for (ours, theirs) in run.since(0).iter().zip(&evs) {
             let keys = |v: &Value| {
                 let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
                 k.sort();
