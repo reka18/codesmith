@@ -41,6 +41,8 @@ pub mod client;
 #[cfg(feature = "remote")]
 pub mod control;
 #[cfg(feature = "remote")]
+pub mod frames;
+#[cfg(feature = "remote")]
 pub mod gateway;
 #[cfg(feature = "remote")]
 pub mod http;
@@ -69,6 +71,8 @@ pub mod store;
 #[cfg(feature = "remote")]
 pub mod uploads;
 
+#[cfg(all(test, unix, feature = "remote"))]
+mod compression_tests;
 #[cfg(all(test, unix, feature = "remote"))]
 mod control2_tests;
 #[cfg(all(test, unix, feature = "remote"))]

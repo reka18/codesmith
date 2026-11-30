@@ -41,11 +41,12 @@ codesmith-ai.workspace = true
 tokio.workspace = true
 iroh = { workspace = true, optional = true }
 httparse = { workspace = true, optional = true }
+zstd = { workspace = true, optional = true }
 
 [features]
 default = ["remote"]
 # Remote access from a phone (docs/remote.md): dormant until opted in.
-remote = ["dep:iroh", "dep:httparse"]
+remote = ["dep:iroh", "dep:httparse", "dep:zstd"]
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -58,6 +59,8 @@ seccompiler = "0.5.0"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite.workspace = true
+# The trainer, for making a new events dictionary (remote/frames_tests.rs).
+zstd = { workspace = true, features = ["zdict_builder"] }
 
 [[bench]]
 name = "perf"

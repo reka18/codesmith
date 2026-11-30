@@ -214,7 +214,10 @@ watch-only grant. In a session that's open somewhere, the phone can:
   second instead of ten times, long results cut to their start and end,
   and only the newest messages when it opens a session. A result's whole
   output is fetched when you open it. Permission requests, their diffs
-  and questions are never cut.
+  and questions are never cut. The app can also have each event and each
+  page of output compressed. Events are compressed one at a time, never
+  as a stream, so what one holds can't be worked out from the size of
+  another.
 - **Undo and redo the latest turn,** as `/undo` and `/redo` do, while the
   session is idle. The terminal says the phone did it. An editor's session
   (ACP) is undone in the editor, not from a phone.

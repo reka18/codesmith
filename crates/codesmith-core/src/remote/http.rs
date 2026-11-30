@@ -131,6 +131,9 @@ pub async fn read_head<R: AsyncRead + Unpin>(r: &mut R) -> Result<Head, ReadErro
             "send a Content-Length, not a transfer encoding",
         ));
     }
+    if request.header("content-encoding").is_some() {
+        return Err(ReadError::Bad("send the body as it is, not encoded"));
+    }
     let lengths: Vec<&str> = request
         .headers
         .iter()

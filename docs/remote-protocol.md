@@ -66,7 +66,9 @@ then both sides finish the stream. The connection is the authentication:
 
 Responses are `application/json` with a `Content-Length`, except an event
 stream ([Events](#events)) and a media item's bytes ([Light
-loading](#light-loading)).
+loading](#light-loading)). Two answers may come with a `Content-Encoding`
+when the request asked for one ([Compression](#compression)); a request
+never has one.
 
 **An answer before the body.** The machine can refuse a request from its
 head alone, before reading its body: 413 `too_large` from its
@@ -252,7 +254,7 @@ a grant on the session may use all of them: every grant is control.
 ```json
 {"id": "<node id>", "name": "Rays-Mac-mini", "version": "0.8.0", "protocol": 1,
  "features": ["watch", "control", "session_reply", "attachments", "undo", "diff", "jobs", "read_state",
-              "media_meta", "detail_low", "tool_output", "snapshot_limit"]}
+              "media_meta", "detail_low", "tool_output", "snapshot_limit", "compression"]}
 ```
 
 `features` lists what this machine supports; a client hides what isn't
@@ -272,6 +274,7 @@ listed:
 | `detail_low` | `?detail=low` on the event streams, the snapshot and the messages route ([Low detail](#low-detail)). |
 | `tool_output` | A tool call's whole output, in pages ([A tool's output](#a-tools-output)). |
 | `snapshot_limit` | `?limit=N` on the snapshot ([Sessions](#sessions)). |
+| `compression` | Event streams as frames with each event compressed on its own, and coded answers on the two output routes ([Compression](#compression)). |
 
 Features name what the machine supports, not what a grant allows: a
 device with a grant may use every one listed. Later ones include `terminal`
@@ -653,6 +656,120 @@ running turn (an undone turn's calls aren't), and for a `call_id` that
 isn't valid. 400 for an `offset` that isn't a non-negative number. When
 two calls of a session have the same id, the running turn's is the one
 given, else the newest.
+
+## Compression
+
+For the same phone on the same poor connection. A client asks for it per
+request; a machine without `compression` in its `features` ignores the
+asking and answers as always, so a client goes by what the answer says it
+is, never by what it asked for.
+
+**No compression unit holds more than one event, or what one event would
+carry.** A stream compressed as a whole would mix what a session shows
+with text someone else may have written (a web page, a file in a
+repository), and the size of what's sent is visible to the relay and the
+network. So an event stream is compressed event by event, an answer is
+compressed whole only when it is one tool call's output, and everything
+else goes as it is: the snapshot, `/messages`, the session list, the
+diff, config, commands, control answers, media and errors. Request bodies
+are never compressed either: a request with a `Content-Encoding` is 400
+`bad_request`.
+
+### Framed event streams
+
+```
+GET /v1/sessions/{id}/events
+Accept: application/x-codesmith-events-1
+```
+
+On either events route, with `detail`, `Last-Event-ID` and everything
+else as before. The answer's `content-type` says what came:
+`application/x-codesmith-events-1`, or `text/event-stream` from a machine
+that doesn't frame (or when `Accept` doesn't list the type, or lists it
+with `q=0`).
+
+A framed stream's body is frames, one after another:
+
+| Bytes | |
+|---|---|
+| 1 | Flags. Bit 0 (`1`): the payload is a zstd frame. Bit 1 (`2`): the event has no id. The other bits are 0. |
+| 3 | The payload's length, big-endian. |
+| that many | The payload. |
+
+- **The payload, decompressed when bit 0 is set, is the event's JSON:**
+  exactly what an SSE `data:` line has. The event's type is its `type`.
+- **Its id** is its own `<epoch>:<seq>`, as `Last-Event-ID` takes it,
+  unless bit 1 is set. Bit 1 marks what SSE sends without an `id:` line,
+  which doesn't move the cursor: the `reset` that ends a stream, and a
+  prompt sent again when a stream opens.
+- **A length of 0 with no flags is a ping,** every 15 seconds while
+  there are no events.
+- **Each event is compressed on its own:** one zstd frame, level 3, with
+  the dictionary below, its content size in the frame header, no
+  checksum. Nothing carries over from one event to the next, so an
+  event's bytes are the same wherever it comes in a stream. An event
+  that compression wouldn't make smaller is sent as it is, bit 0 clear.
+
+A client refuses, and ends the stream on:
+
+- a flags byte with any other bit set, or a frame of length 0 with a
+  flag: a change to the flags comes with a new media type, never within
+  this one;
+- a length over 1 MiB (1,048,576), from the frame's head alone;
+- a zstd frame whose header gives no content size, or one over 1 MiB,
+  before decoding anything;
+- a payload that doesn't decode with the dictionary.
+
+It then resumes from its cursor, as after any dropped stream.
+
+**The dictionary.** Small events don't compress alone: nearly all of one
+is keys and ids the last event had too. So both ends hold one fixed zstd
+dictionary, made from the protocol's own event shapes with made-up
+values. Nothing from any session is in it.
+
+| | |
+|---|---|
+| File | [`crates/codesmith-core/src/remote/events-1.dict`](../crates/codesmith-core/src/remote/events-1.dict), 8,192 bytes |
+| SHA-256 | `ccd55bf4bffb841437ba5476dce327b743aa7df391673175815082069c1f19cb` |
+| Dictionary id | 202156823 (each frame's header names it) |
+
+The `-1` in the media type versions the framing and the dictionary
+together. A new dictionary is a new type, and a machine goes on serving
+the old one.
+
+[`remote_frames.json`](../crates/codesmith-core/src/remote/testdata/remote_frames.json)
+has sample events with their frames, and frames a client must refuse.
+Decoding is what's pinned: each `frame` gives exactly its `event`, as
+bytes. An encoder needn't produce the same bytes.
+
+### Coded answers
+
+```
+GET /v1/sessions/{id}/tools/{call_id}/output?offset=0
+Accept-Encoding: zstd, gzip
+```
+
+```
+HTTP/1.1 200 OK
+content-type: application/json
+content-encoding: zstd
+content-length: 3127
+```
+
+Only on the two routes whose answer is one tool call's output:
+[a tool's output](#a-tools-output) and
+[a background command's](#running-commands). `Accept-Encoding` may list
+`zstd` and `gzip`, with `q` values; the machine takes the one with the
+higher `q`, zstd when they're level, and says which in
+`Content-Encoding`. `Content-Length` is the coded body's.
+
+The answer comes as it is, with no `Content-Encoding`, when the request
+has no `Accept-Encoding` or lists neither coding, when the body is under
+1 KiB, when coding wouldn't make it smaller, and for any answer but 200.
+
+zstd is level 3 with no dictionary and a window of at most 1 MiB; gzip
+is level 6. A page is at most 64 KiB of text, so a client can refuse a
+body that decodes to more than a few times that.
 
 ## Control
 

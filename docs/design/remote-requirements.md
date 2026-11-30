@@ -171,7 +171,7 @@ unlock.
 
 Asked for by the app team on 2026-11-29 and approved by Ray the same day
 ([D63](../../DECISIONLOG.md#d63), [D64](../../DECISIONLOG.md#d64)); the
-app team confirmed each of L1 to L17. The reasons are in
+app team confirmed each of L1 to L17, and L20 to L23. The reasons are in
 [remote-low-data.md](remote-low-data.md).
 
 | Id | Requirement |
@@ -195,7 +195,10 @@ app team confirmed each of L1 to L17. The reasons are in
 | L17 | `limit`, `media=meta` and `detail=low` combine in any order. |
 | L18 | Low detail never trims what a person decides on: a permission request, its diff, a question. |
 | L19 | No compression unit holds more than one event, or what one event would carry (D64). |
-| L20 | **Not built yet.** Compression's wire format, as proposed in [remote-low-data.md](remote-low-data.md#compression), once the app team has confirmed it. |
+| L20 | `Accept: application/x-codesmith-events-1` on an events route gives the stream as frames: a flags byte (bit 0: a zstd frame; bit 1: no id), a 3-byte big-endian length, and the event's JSON, each event compressed on its own at level 3 with the fixed dictionary, its size in the frame's header, sent as it is when that's no smaller. A length of 0 is a ping. The answer's content type says which came. |
+| L21 | The dictionary is a file in the repository, made from the protocol's shapes with nothing from a session, with its SHA-256 and id in the protocol. The media type's version covers the framing and the dictionary together. |
+| L22 | `Accept-Encoding` (zstd, gzip, with `q`) is honoured only on `tools/{call_id}/output` and `jobs/{jid}/output`, for a 200 answer of 1 KiB or more that coding makes smaller. Every other answer comes as it is. A request with `Content-Encoding` is 400. |
+| L23 | A fixture, `remote_frames.json`, has sample events with their frames and frames a client must refuse. Decoding is pinned, not an encoder's bytes. |
 
 ## What CodeSmith needs from the app
 
