@@ -58,7 +58,8 @@ Only to:
   when it is set. Rustup's toolchains (`~/.rustup`) aren't among them: a
   toolchain runs outside the sandbox later, so a command mustn't be able to
   change one. When a project's `rust-toolchain.toml` needs a new toolchain,
-  run `rustup` yourself, or add `~/.rustup` to `sandbox.write`;
+  run `rustup` yourself, or add `~/.rustup` (or your `RUSTUP_HOME`) to
+  `sandbox.write`;
 - GPG's `trustdb.gpg` and `random_seed`, which `gpg` opens for writing even
   to sign;
 - the folders in `sandbox.write`;
@@ -145,14 +146,32 @@ $ make install (the sandbox refused a write to /opt/tool/bin/tool; allow writing
   approval is saved (for its repository, or the folder), so later commands
   may write there from the start.
 - **Reject** returns the failed command's output, with a line saying what
-  the sandbox refused.
+  the sandbox refused and which folder to add to `sandbox.write` so
+  commands may write there from the start.
 
 This is asked even where a rule allows the folder, so a rule allowing
 everything can't turn a refused write into a silent second run. A deny rule
 still refuses. CodeSmith offers one folder per command, and never `/`, your
 home folder or above it: add a narrower folder to `sandbox.write` instead.
-A headless run with nobody to ask reports the error. A background command
-isn't run again: its notification shows the error.
+A run with nobody to ask (`codesmith run` without a terminal, as a bridge
+runs it, or an automation) doesn't run the command again: the command's
+output, which the model sees, says what the sandbox refused and which folder
+to add to `sandbox.write` so commands may write there from the start. So
+does a second folder refused in the same command. What it names:
+
+- a write under rustup's folder (`RUSTUP_HOME`, else `~/.rustup`): run
+  that `rustup` step yourself, or add rustup's folder itself;
+- `/`, your home folder or above it: none, add a narrower folder;
+- on Linux, a folder that holds a path the sandbox protects (`~/.config`
+  holds CodeSmith's config, for one), which can only be granted as what it
+  holds now (see [Limits](#limits)): the new folder the command was making,
+  to create yourself and add;
+- a folder a deny rule or a policy refuses: nothing. The output says the
+  rule refuses it, since `sandbox.write` would get around the rule for
+  commands whose paths the checks can't see.
+
+`codesmith run --auto` allows the folder for that run, without saving it. A
+background command isn't run again: its notification shows the error.
 
 A command that reads a protected path fails the same way, and the output
 says the sandbox protects that path.

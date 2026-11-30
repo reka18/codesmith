@@ -164,9 +164,9 @@ device with `control` on the session.
 
   ```json
   {"type": "secret_prompt", "id": "<request id>", "kind": "secret|plain|confirm",
-   "prompt": "[sudo] password for ray:", "program": "sudo",
+   "prompt": "[sudo] password for you:", "program": "sudo",
    "argv": ["apt-get", "install", "-y", "libssl-dev"], "argv_sha256": "<hex>",
-   "command": "make deps", "cwd": "/Users/ray/src/app",
+   "command": "make deps", "cwd": "/Users/you/src/app",
    "session_title": "fix-the-build", "expires_in": 120, "hpke_pk": "<base64url, 32 bytes>"}
   ```
 

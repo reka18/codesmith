@@ -275,12 +275,12 @@ models the server can load, marking the live and configured ones (a server
 that is down or busy loading still gets this part):
 
 ```text
-$ codesmith models stable
-stable/Qwen3.5-122B-A10B-heretic-v2-2.34bit-msq
+$ codesmith models cluster
+cluster/big-model-2bit
 
-stable can load (`codesmith models swap stable MODEL`; loading takes a while):
-stable/Qwen3.5-122B-A10B-heretic-v2-2.34bit-msq  (live, configured, 42.4 GB)
-stable/Qwen3.5-122B-A10B-oQ3.5e-mtp  (58.1 GB)
+cluster can load (`codesmith models swap cluster MODEL`; loading takes a while):
+cluster/big-model-2bit  (live, configured, 42.4 GB)
+cluster/big-model-3bit  (58.1 GB)
 ```
 
 `codesmith models swap PROVIDER MODEL` loads `MODEL` on that server with the
