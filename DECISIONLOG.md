@@ -491,6 +491,35 @@ session", never "always". Design: [`docs/design/bus.md`](docs/design/bus.md).
 - **Why:** a bridge's reply should be the answer, not the model's narration
   along the way.
 
+<a id="d73"></a>
+### D73. Reading sessions never creates the database; a run leaves it whole (2026-11-30)
+
+The session database is `$CODESMITH_DB`, else `codesmith.db` in the data
+folder.
+- Only what stores a session creates it: `run`, the UI, `serve`, ACP,
+  `session import` and the like. Commands that only read sessions
+  (`session list`, `export`, `messages`, `diff`, `stats`, `debug paths`),
+  and those that only load config, never do. When it isn't there they say
+  so, with its full path: `session list` exits 0 (`[]` with `--json`), and
+  a command that needs a session exits 1.
+- An existing database is opened as before: opening still tightens its
+  permissions and adds the core tables an old one lacks, and a newer
+  schema is refused with "upgrade codesmith". The reads themselves create
+  no table, so a read-only copy is read, and so is a database a run is
+  writing, without waiting for its write lock.
+- `codesmith run` copies the write-ahead log into the database file when it
+  ends, on the error and interrupt paths too, so `codesmith.db` alone holds
+  the run. It's best effort, waiting at most half a second per lock, and
+  never fails the run.
+- `debug paths` shows the database and whether `CODESMITH_DB` set it. An
+  empty `CODESMITH_DB` means unset, as an empty `XDG_*` variable does.
+
+- **Why:** an operator auditing a bridge run listed sessions with the wrong
+  data folder. `session list` created an empty database there and said "No
+  sessions.", which read as an answer about the run. A bridge run's
+  database is wherever its bridge points `CODESMITH_DB`, and a copy of it
+  without its `-wal` file was missing the run's last writes.
+
 ## Remote access (CodeSmith Mobile)
 
 <a id="d30"></a>

@@ -290,9 +290,76 @@ pub fn now() -> i64 {
 
 /// `$CODESMITH_DB`, else `<data dir>/codesmith.db`.
 pub fn default_path() -> PathBuf {
-    std::env::var_os("CODESMITH_DB")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| crate::paths::data_dir().join("codesmith.db"))
+    location().path
+}
+
+/// Where the session database is, and what chose it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Location {
+    pub path: PathBuf,
+    /// `$CODESMITH_DB` named it (a bridge run's database is wherever its
+    /// bridge points this), rather than the data folder.
+    pub from_env: bool,
+}
+
+/// `$CODESMITH_DB` when it's set and not empty (as an empty `XDG_*`
+/// variable means its default), else `codesmith.db` in the data folder
+/// (`$XDG_DATA_HOME/codesmith`, else `~/.local/share/codesmith`).
+pub fn location() -> Location {
+    location_from(std::env::var_os("CODESMITH_DB"), || {
+        crate::paths::data_dir().join("codesmith.db")
+    })
+}
+
+fn location_from(var: Option<std::ffi::OsString>, data: impl FnOnce() -> PathBuf) -> Location {
+    match var.filter(|v| !v.is_empty()) {
+        Some(v) => Location {
+            path: PathBuf::from(v),
+            from_env: true,
+        },
+        None => Location {
+            path: data(),
+            from_env: false,
+        },
+    }
+}
+
+/// How long [`checkpoint`] waits for other connections at most, per lock.
+pub const CHECKPOINT_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Copy the database's write-ahead log into the file and empty it, so the
+/// file alone holds every session: a copy of `codesmith.db` needs no
+/// `-wal` beside it. Best effort and bounded: it waits at most `wait` for
+/// another connection's lock, and a database that's missing, busy or not
+/// in WAL mode is left as it is (whatever the log holds stays valid).
+/// True when the log was emptied. It never creates the database.
+pub fn checkpoint(path: &Path, wait: std::time::Duration) -> bool {
+    use rusqlite::OpenFlags;
+    let Ok(conn) = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return false;
+    };
+    if conn.busy_timeout(wait).is_err() {
+        return false;
+    }
+    // (busy, log frames, frames checkpointed): busy is 1 when a reader or
+    // writer kept it from finishing, with as much copied as could be.
+    let row = |mode: &str| {
+        conn.query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })
+    };
+    match row("TRUNCATE") {
+        // Not in WAL mode (-1 frames): there's no log to empty.
+        Ok((0, log)) => log <= 0,
+        _ => {
+            // Copy what no reader still needs, without waiting.
+            let _ = row("PASSIVE");
+            false
+        }
+    }
 }
 
 /// The text the model sees for a checkpoint.
@@ -338,6 +405,15 @@ const META_TABLE: &str = "CREATE TABLE IF NOT EXISTS session_meta (
 const CONTEXT_TABLE: &str = "CREATE TABLE IF NOT EXISTS session_context (
     session_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT, removed INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (session_id, key));";
+
+/// Whether the database has table `name`.
+fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [name],
+        |r| r.get(0),
+    )
+}
 
 /// A context entry's value is larger than [`crate::instruction_state::MAX_ENTRY_BYTES`].
 #[derive(Debug)]
@@ -509,6 +585,24 @@ impl Drop for TurnLease {
 }
 
 impl Store {
+    /// [`Store::open`], only when something is already at `path`: `None`
+    /// when nothing is, so a command that only reads sessions never
+    /// creates the database (and its folder). An existing database is
+    /// opened as [`Store::open`] opens it.
+    pub fn open_existing(path: &Path) -> Result<Option<Store>> {
+        // This follows a symlink: a dangling one is nothing there, and
+        // opening it would create its target. A path that can't be looked
+        // at (a folder without access, a name too long) is an error, not
+        // "nothing there".
+        if !path
+            .try_exists()
+            .with_context(|| format!("looking for {}", path.display()))?
+        {
+            return Ok(None);
+        }
+        Self::open(path).map(Some)
+    }
+
     /// Open (or create) the database at `path`. Sessions hold code and
     /// possibly secrets, so the file is owner-only (0600) — an existing one
     /// that others can read is tightened — and so is the data directory
@@ -1041,10 +1135,15 @@ impl Store {
         Ok(())
     }
 
-    /// What [`Store::set_meta`] kept with session `id` under `key`.
+    /// What [`Store::set_meta`] kept with session `id` under `key`. A
+    /// read: when nothing was ever kept, the table isn't created here, so
+    /// `session list` reads a read-only copy, or a database another
+    /// process is writing, without waiting for the write lock.
     pub fn meta(&self, id: &str, key: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().unwrap();
-        conn.execute_batch(META_TABLE)?;
+        if !has_table(&conn, "session_meta")? {
+            return Ok(None);
+        }
         Ok(conn
             .query_row(
                 "SELECT value FROM session_meta WHERE session_id = ?1 AND key = ?2",
@@ -1670,10 +1769,13 @@ const PLUGIN_TABLE: &str = "CREATE TABLE IF NOT EXISTS plugin_storage (
     PRIMARY KEY (plugin, key));";
 
 impl Store {
-    /// What plugin `plugin` stored under `key`.
+    /// What plugin `plugin` stored under `key`. A read creates no table
+    /// (see [`Store::meta`]).
     pub fn plugin_get(&self, plugin: &str, key: &str) -> Result<Option<serde_json::Value>> {
         let conn = self.conn.lock().unwrap();
-        conn.execute_batch(PLUGIN_TABLE)?;
+        if !has_table(&conn, "plugin_storage")? {
+            return Ok(None);
+        }
         let v: Option<String> = conn
             .query_row(
                 "SELECT value FROM plugin_storage WHERE plugin = ?1 AND key = ?2",
@@ -1707,14 +1809,18 @@ impl Store {
         Ok(())
     }
 
-    /// Plugin `plugin`'s entries whose keys start with `prefix`, by key.
+    /// Plugin `plugin`'s entries whose keys start with `prefix`, by key. A
+    /// read creates no table: the goals plugin scans whenever config loads,
+    /// `session export` and `stats` included (see [`Store::meta`]).
     pub fn plugin_scan(
         &self,
         plugin: &str,
         prefix: &str,
     ) -> Result<Vec<(String, serde_json::Value)>> {
         let conn = self.conn.lock().unwrap();
-        conn.execute_batch(PLUGIN_TABLE)?;
+        if !has_table(&conn, "plugin_storage")? {
+            return Ok(Vec::new());
+        }
         let mut stmt = conn.prepare(
             "SELECT key, value FROM plugin_storage WHERE plugin = ?1 AND substr(key, 1, length(?2)) = ?2 ORDER BY key",
         )?;
@@ -2237,5 +2343,206 @@ mod tests {
         st.set_meta("s", "k", Some("c")).unwrap();
         st.delete("s").unwrap();
         assert_eq!(st.meta("s", "k").unwrap(), None);
+    }
+
+    fn wal_of(path: &Path) -> PathBuf {
+        let mut p = path.as_os_str().to_owned();
+        p.push("-wal");
+        PathBuf::from(p)
+    }
+
+    fn wal_len(path: &Path) -> u64 {
+        std::fs::metadata(wal_of(path))
+            .map(|m| m.len())
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn codesmith_db_names_the_database_unless_empty() {
+        let data = || PathBuf::from("/data/codesmith/codesmith.db");
+        let l = location_from(Some("/run/1/codesmith.db".into()), data);
+        assert_eq!(l.path, PathBuf::from("/run/1/codesmith.db"));
+        assert!(l.from_env);
+        // Empty means unset, as an empty XDG_* variable does (it used to
+        // open a temporary database that vanished with the process).
+        for var in [None, Some(std::ffi::OsString::new())] {
+            let l = location_from(var, data);
+            assert_eq!(l.path, data());
+            assert!(!l.from_env);
+        }
+        // Unicode and spaces are kept as given.
+        let l = location_from(Some("/tmp/ünï cødé/ŝ.db".into()), data);
+        assert_eq!(l.path, PathBuf::from("/tmp/ünï cødé/ŝ.db"));
+    }
+
+    /// Regression: `session list` under the wrong data folder created an
+    /// empty database (and its folder) there and said "No sessions.".
+    #[test]
+    fn open_existing_creates_nothing_when_nothing_is_there() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("missing/dir/codesmith.db");
+        assert!(Store::open_existing(&path).unwrap().is_none());
+        assert!(!path.exists());
+        assert!(!d.path().join("missing").exists());
+        // A dangling symlink is nothing there either; its target isn't
+        // created.
+        #[cfg(unix)]
+        {
+            let link = d.path().join("link.db");
+            let target = d.path().join("target.db");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(Store::open_existing(&link).unwrap().is_none());
+            assert!(!target.exists());
+        }
+        // An existing database opens as `open` opens it.
+        let path = d.path().join("s.db");
+        Store::open(&path)
+            .unwrap()
+            .create(&info("s", "/p", 1))
+            .unwrap();
+        let st = Store::open_existing(&path).unwrap().unwrap();
+        assert_eq!(st.get("s").unwrap().unwrap().id, "s");
+    }
+
+    /// An existing database from before the schema (no tables) is
+    /// migrated as `open` always did; a newer one is refused, naming what
+    /// to do.
+    #[test]
+    fn open_existing_keeps_opens_migration_and_its_refusal() {
+        let d = tempfile::tempdir().unwrap();
+        let old = d.path().join("old.db");
+        Connection::open(&old)
+            .unwrap()
+            .execute_batch("CREATE TABLE unrelated (x);")
+            .unwrap();
+        let st = Store::open_existing(&old).unwrap().unwrap();
+        assert!(st.list(None, true).unwrap().is_empty());
+        let newer = d.path().join("newer.db");
+        Connection::open(&newer)
+            .unwrap()
+            .execute_batch("PRAGMA user_version = 99;")
+            .unwrap();
+        let err = Store::open_existing(&newer).err().unwrap().to_string();
+        assert!(
+            err.contains("newer") && err.contains("upgrade codesmith"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_checkpoint_empties_the_log_so_the_file_alone_has_everything() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("s.db");
+        let st = Store::open(&path).unwrap();
+        st.create(&info("s", "/p", 1)).unwrap();
+        st.append("s", &msg(Role::User, "ünïcødé ✓")).unwrap();
+        assert!(wal_len(&path) > 0, "the write went to the log");
+        // With this process's own connection still open, as a run's is.
+        assert!(checkpoint(&path, CHECKPOINT_WAIT));
+        assert_eq!(wal_len(&path), 0);
+        let copy = d.path().join("copy.db");
+        std::fs::copy(&path, &copy).unwrap();
+        let c = Store::open(&copy).unwrap();
+        assert_eq!(c.entries("s").unwrap().len(), 1);
+        drop(st);
+    }
+
+    /// Regression: `session list` asks whether each session is archived,
+    /// and that read created the `session_meta` table, so it failed on a
+    /// read-only copy ("attempt to write a readonly database") and waited
+    /// out the busy timeout, then failed, while a run held the write lock.
+    /// The goals plugin's scan at every config load did the same with
+    /// `plugin_storage`.
+    #[test]
+    fn reads_create_no_tables() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("s.db");
+        Store::open(&path)
+            .unwrap()
+            .create(&info("s", "/p", 1))
+            .unwrap();
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let st = Store::open(&path).unwrap();
+        let t = std::time::Instant::now();
+        assert_eq!(st.archived("s").unwrap(), None);
+        assert_eq!(st.list_archived(None, false, Some(false)).unwrap().len(), 1);
+        assert!(st.plugin_scan("goal", "").unwrap().is_empty());
+        assert_eq!(st.plugin_get("goal", "k").unwrap(), None);
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            t.elapsed()
+        );
+        writer.execute_batch("COMMIT;").unwrap();
+        // A read-only connection, as a read-only file gets.
+        let ro =
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let st = Store {
+            conn: std::sync::Mutex::new(ro),
+            media_blob: std::sync::atomic::AtomicBool::new(true),
+        };
+        assert_eq!(st.meta("s", ARCHIVED_META).unwrap(), None);
+        assert!(st.plugin_scan("goal", "").unwrap().is_empty());
+        // Once something is kept, it's read back as before.
+        let rw = Store::open(&path).unwrap();
+        rw.archive("s").unwrap();
+        rw.plugin_set("goal", "k", &serde_json::json!(1)).unwrap();
+        assert!(st.archived("s").unwrap().is_some());
+        assert_eq!(
+            st.plugin_get("goal", "k").unwrap(),
+            Some(serde_json::json!(1))
+        );
+        assert_eq!(st.plugin_scan("goal", "").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_checkpoint_never_creates_a_database() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("none/s.db");
+        assert!(!checkpoint(&path, CHECKPOINT_WAIT));
+        assert!(!path.exists() && !d.path().join("none").exists());
+        // Nor turns a database without a log into WAL mode.
+        let plain = d.path().join("plain.db");
+        let c = Connection::open(&plain).unwrap();
+        c.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+            .unwrap();
+        assert!(checkpoint(&plain, CHECKPOINT_WAIT));
+        let mode: String = c
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "delete");
+        assert!(!wal_of(&plain).exists());
+    }
+
+    /// Another connection in the middle of a read keeps the log from being
+    /// emptied: the checkpoint gives up within its bound instead of
+    /// waiting, and the log still holds everything.
+    #[test]
+    fn a_checkpoint_gives_up_within_its_bound_when_a_reader_holds_the_log() {
+        for _ in 0..5 {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("s.db");
+            let st = Store::open(&path).unwrap();
+            st.create(&info("s", "/p", 1)).unwrap();
+            let reader = Connection::open(&path).unwrap();
+            reader
+                .execute_batch("BEGIN; SELECT * FROM session;")
+                .unwrap();
+            st.append("s", &msg(Role::User, "after the read began"))
+                .unwrap();
+            let t = std::time::Instant::now();
+            assert!(!checkpoint(&path, std::time::Duration::from_millis(100)));
+            assert!(
+                t.elapsed() < std::time::Duration::from_secs(5),
+                "{:?}",
+                t.elapsed()
+            );
+            reader.execute_batch("COMMIT;").unwrap();
+            assert_eq!(st.entries("s").unwrap().len(), 1);
+            // Once the reader is done, it goes through.
+            assert!(checkpoint(&path, CHECKPOINT_WAIT));
+            assert_eq!(wal_len(&path), 0);
+        }
     }
 }

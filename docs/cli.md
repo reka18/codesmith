@@ -104,6 +104,21 @@ program running CodeSmith for others, such as a [tailbus bridge](tailbus.md),
 keeps those sessions apart from yours, and `-c` continues the latest one
 there.
 
+**The run's session id.** Every `--usage-log` line (`step`, `tool` and
+`run`) has a `session` field, and so does the `done` event that ends
+`--format json`, also when the run fails or is interrupted. That's the
+supported way for a program running CodeSmith, such as a bridge, to learn
+which session a run used, to continue it with `-s` or audit it with
+`session export`. The `>` line on stderr names it too, but it's meant for
+people.
+
+When a run ends, however it ends (an answer, an error, Ctrl-C or
+SIGTERM), it copies the session database's write-ahead log into the
+database file, so `codesmith.db` alone holds the run and can be copied
+without its `-wal` file. It's best effort: another process using the
+database at that moment may keep part of the log, which stays valid, and
+the run doesn't wait on it for more than a moment.
+
 Without `--auto`, requests that a rule marks `ask` are asked on the
 terminal. See [answering a request](permissions.md#answering-a-request). The
 `question` tool is not offered without a terminal or with `--auto`.
@@ -142,7 +157,7 @@ start like a step.
 ## `codesmith session`
 
 ```sh
-codesmith session list [--all] [--archived] [--search TEXT] [--json]   # this folder's sessions (--all: every folder; --archived: the archived ones; --search: titles containing TEXT)
+codesmith session list [--all] [--archived] [--children] [--search TEXT] [--json]   # this folder's sessions (--all: every folder; --archived: the archived ones; --children: subagent sessions too; --search: titles containing TEXT)
 codesmith session archive ID              # keep it, out of lists
 codesmith session unarchive ID
 codesmith session export ID [--sanitize] > session.json
@@ -158,6 +173,23 @@ codesmith session migrate-media [ID]      # move inline media into the blob stor
 
 `messages`, `fork`, `diff`, `undo` and `redo` default to the latest session in this folder. See
 [sessions](sessions.md).
+
+`--children` also lists subagent sessions, each under the session that
+started it (nested ones further in), and with `--json` each has its
+`parent_id`. Archiving and `--search` pick the top-level sessions, and
+their subagent sessions come with them. A subagent session whose parent
+isn't listed (it's in another folder) names it.
+
+The database these commands read is `$CODESMITH_DB`, else `codesmith.db`
+in the data folder; `codesmith debug paths` shows which. Only `session
+import` (and `run`, the UI and the other commands that start sessions)
+creates it. When it isn't there, the rest say so with its full path:
+`session list` prints `No sessions: there's no session database at PATH`
+and exits 0 (with `--json`, `[]` on stdout and that on stderr), and a
+command that needs a session fails with exit 1. When it's there and
+nothing matches, `session list` names it too: `No sessions for this
+folder in PATH (--all lists every folder's).` `codesmith stats` doesn't
+create it either.
 
 ## `codesmith context`
 
@@ -405,7 +437,7 @@ The [local bus](bus.md) between sessions on this machine.
 
 | Command | Shows |
 |---|---|
-| `debug paths` | The config, data, tool-output, scratch and cache folders. |
+| `debug paths` | The config, data, tool-output, scratch and cache folders, and the session database (`db`): its full path, whether `CODESMITH_DB` set it, and whether it's been created yet. |
 | `debug config` | The merged config, the files it came from (per-repo files marked with the `path` that matched), and warnings such as equally specific per-repo files. |
 | `debug sandbox` | Whether this machine can sandbox shell commands (and why not), what happens to commands with the config here, and the policy a command in this folder would get; `--profile` adds the macOS Seatbelt profile. See [Sandbox](sandbox.md#codesmith-debug-sandbox). |
 | `debug agents` | Every agent, its tools and its final permission rules. |
