@@ -20,6 +20,16 @@ All notable changes to CodeSmith are listed here. Versions follow
   a relaunch, exit) and on a crash. A note says all this the first time.
   Clicks, hover and selection come in later releases. See
   [the mouse](docs/interactive-ui.md#the-mouse). ([D22](DECISIONLOG.md#d22))
+- **A phone can follow a session on little data.** The app can ask for
+  low detail (`?detail=low`): the event stream then leaves out command
+  output and reasoning as they stream, sends text twice a second, and
+  cuts a long tool result to its first and last 20 lines; the snapshot
+  and messages are cut the same way. A call's whole output is fetched in
+  pages with `GET /v1/sessions/{id}/tools/{call_id}/output`, and
+  `?limit=N` on the snapshot loads only the newest messages. Each is
+  asked for per request, so nothing changes for a client that doesn't
+  ask, and permission requests, their diffs and questions are never cut.
+  See [the protocol](docs/remote-protocol.md#low-detail). ([D63](DECISIONLOG.md#d63))
 - **A phone can send photos without text, and load sessions light.** A
   message from a paired phone can be photos alone; nothing is written in
   for the missing text. The app can open a session with `?media=meta` to

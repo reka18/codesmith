@@ -167,6 +167,36 @@ unlock.
 | U1 | Every device action is audited (prompt sent, permission reply, abort, config change, undo, grant change, pairing, terminal events), never content. |
 | U2 | `/mobile devices`, `/mobile log [DEVICE]`, `/mobile revoke DEVICE`, `/mobile off` and `/mobile all`, and the matching `codesmith remote` subcommands. |
 
+## L. Low data mode
+
+Asked for by the app team on 2026-11-29 and approved by Ray the same day
+([D63](../../DECISIONLOG.md#d63), [D64](../../DECISIONLOG.md#d64)); the
+app team confirmed each of L1 to L17. The reasons are in
+[remote-low-data.md](remote-low-data.md).
+
+| Id | Requirement |
+|---|---|
+| L1 | Each part is asked for per request and listed in `features`: `detail_low`, `tool_output`, `snapshot_limit` and (later) `compression`. A request that doesn't ask gets what it got before. |
+| L2 | `?detail=low` on `GET /v1/sessions/{id}/events`, `GET /v1/events`, `GET /v1/sessions/{id}` and `GET /v1/sessions/{id}/messages`. Left out means full; any other value is 400. |
+| L3 | A low stream is the full stream with events left out, cut or merged. Nothing is renumbered: every event keeps its epoch, seq, ts and id, so a low stream has holes in seq. |
+| L4 | `Last-Event-ID` works the same in both details, the replay is trimmed as the live stream is, and a cursor from one detail is good in the other. What low left out before the cursor isn't sent again. |
+| L5 | A low stream leaves out `tool_output`, `tool_progress`, `reasoning` and `child_reasoning`. |
+| L6 | The first `reasoning` event of a block is sent as `reasoning_start` (`child_reasoning_start` with `child` for a subagent's), with that event's seq and no delta. The block ends at that agent's next `text`, `tool_start` or `done`. A stream that starts inside a block sends the marker again. |
+| L7 | `text` and `child_text` deltas of one block are held up to 500 ms and sent as one event, with the last seq and `merged_from` the first. Any other event of the session sends held text first. |
+| L8 | A `tool_end` whose `output` is over 40 lines or 4 KiB has it cut to the first 20 and last 20 lines, each side at most 2 KiB (at a whole character), with one marker line `[… N bytes not sent]` between, and says `"truncated": true` and `"full_bytes"`. A cut that wouldn't be shorter isn't made. |
+| L9 | Every other event is as in the full stream: `tool_start` with its whole `input`, `permission` with its `diff`, `question`, `prompt_resolved`, `done` and the rest. |
+| L10 | **Changes S22 for low detail.** A low client that resumes ends with the same transcript as a low client that watched live, not as a full one. Full detail keeps S22. |
+| L11 | `GET /v1/sessions/{id}/tools/{call_id}/output?offset=N` answers `{output, offset, next, more, running, error}`: up to 64 KiB from byte `offset`, at whole characters. Any grant may read it. |
+| L12 | A finished call gives its result's text, as a full `tool_end.output` has it, read from the stored history, for a closed session too. |
+| L13 | A running call gives what it has streamed, with `"running": true`. Offsets don't carry over to its result: when `running` turns false the client reads again from 0. When a very large turn no longer keeps the start of what streamed, the answer's `offset` says where its text starts. |
+| L14 | A subagent's call is named with `?child=<its session>`. The machine checks the child belongs to the granted session. 404 for a call that isn't the session's, or whose turn was undone. |
+| L15 | `GET /v1/sessions/{id}?limit=N` gives the newest N stored messages, N from 0 to 500, with `more`. Without `limit`, all of them. The cursor (`epoch`, `events_seq`, `turn`) doesn't depend on it. |
+| L16 | With `detail=low`, the snapshot, `/messages` and `turn.partial` cut each `tool_result`'s text as L8 does, and give a reasoning part as `{"bytes": N}` without its text or the provider's state. |
+| L17 | `limit`, `media=meta` and `detail=low` combine in any order. |
+| L18 | Low detail never trims what a person decides on: a permission request, its diff, a question. |
+| L19 | No compression unit holds more than one event, or what one event would carry (D64). |
+| L20 | **Not built yet.** Compression's wire format, as proposed in [remote-low-data.md](remote-low-data.md#compression), once the app team has confirmed it. |
+
 ## What CodeSmith needs from the app
 
 | Id | Requirement |

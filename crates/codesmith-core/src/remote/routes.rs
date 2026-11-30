@@ -34,8 +34,9 @@ use tokio::sync::mpsc;
 
 /// What a device may use, as this machine supports it (S16): watching,
 /// control, sending messages, photos with them, undo, changes, commands,
-/// read state, and light loading (`?media=meta` and the media route, D61);
-/// no `terminal` or `push` yet.
+/// read state, light loading (`?media=meta` and the media route, D61),
+/// and low data mode's parts (`?detail=low`, a tool's output on demand,
+/// and `?limit=` on the snapshot, D63); no `terminal` or `push` yet.
 pub const FEATURES: &[&str] = &[
     "watch",
     "control",
@@ -46,6 +47,9 @@ pub const FEATURES: &[&str] = &[
     "jobs",
     "read_state",
     "media_meta",
+    "detail_low",
+    "tool_output",
+    "snapshot_limit",
 ];
 
 /// The most photos one message may carry.
@@ -172,9 +176,13 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
         }))),
         ["", "v1", "sessions"] if get => Reply::Json(list(ctx).await),
         ["", "v1", "events"] if get => {
+            let low = match super::low::wants_low(req) {
+                Ok(l) => l,
+                Err(e) => return Reply::Json(e),
+            };
             let (tx, rx) = mpsc::channel(super::owners::QUEUE);
             ctx.owners.subscribe_all(granted(&ctx.grants), tx);
-            Reply::Stream(rx)
+            Reply::Stream(detail(rx, low))
         }
         ["", "v1", "sessions", id, rest @ ..] => {
             let Some(sc) = scope(&ctx.grants, id) else {
@@ -185,6 +193,7 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
                 (true, []) => show(ctx, &id, sc, req).await,
                 (true, ["messages"]) => messages(ctx, &id, req).await,
                 (true, ["media", r @ ..]) => media(ctx, &id, r).await,
+                (true, ["tools", call, "output"]) => tool_output(ctx, &id, sc, call, req).await,
                 (true, ["events"]) => events(ctx, &id, req).await,
                 (true, ["config"]) => drive(ctx, &id, sc, Drive::Read(Command::GetConfig)).await,
                 (true, ["commands"]) => drive(ctx, &id, sc, Drive::Read(Command::Commands)).await,
@@ -839,6 +848,14 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope, req: &Request) -> Reply {
         Ok(m) => m,
         Err(e) => return Reply::Json(e),
     };
+    let low = match super::low::wants_low(req) {
+        Ok(l) => l,
+        Err(e) => return Reply::Json(e),
+    };
+    let limit = match snapshot_limit(req) {
+        Ok(l) => l,
+        Err(e) => return Reply::Json(e),
+    };
     if let Some(h) = ctx.owners.held(id) {
         let snap = match ctx.owners.snapshot(id).await {
             Ok(s) => s,
@@ -852,10 +869,11 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope, req: &Request) -> Reply {
         };
         let upto = snap["history_seq"].as_i64().unwrap_or(0);
         let (c, sid) = (ctx.clone(), id.to_string());
-        let (messages, seqs) = blocking(move || {
-            sessions(&c).map_or((vec![], vec![]), |db| {
+        let (messages, seqs, more) = blocking(move || {
+            let (m, s) = sessions(&c).map_or((vec![], vec![]), |db| {
                 super::light::stored(&db, &sid, upto, meta)
-            })
+            });
+            newest(m, s, limit, low)
         })
         .await
         .unwrap_or_default();
@@ -872,8 +890,16 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope, req: &Request) -> Reply {
         v["events_seq"] = snap["events_seq"].clone();
         v["last_seq"] = Some(upto).filter(|n| *n > 0).into();
         v["turn"] = snap["turn"].clone();
+        if low {
+            if let Some(partial) = v["turn"].get_mut("partial") {
+                super::low::trim_messages(partial);
+            }
+        }
         v["messages"] = json!(messages);
         v["seqs"] = json!(seqs);
+        if limit.is_some() {
+            v["more"] = json!(more);
+        }
         return Reply::Json(Response::ok(v));
     }
     let (c, sid) = (ctx.clone(), id.to_string());
@@ -881,15 +907,12 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope, req: &Request) -> Reply {
         let db = sessions(&c)?;
         let info = db.get(&sid).ok().flatten()?;
         let last = db.last_seq(&sid).unwrap_or(0);
-        Some((
-            info.clone(),
-            super::light::stored(&db, &sid, i64::MAX, meta),
-            last,
-        ))
+        let (m, s) = super::light::stored(&db, &sid, i64::MAX, meta);
+        Some((info.clone(), newest(m, s, limit, low), last))
     })
     .await
     .flatten();
-    let Some((info, (messages, seqs), last)) = found else {
+    let Some((info, (messages, seqs, more), last)) = found else {
         return not_found();
     };
     let mut v = item(id, &stored_info(&info), false, "closed", sc);
@@ -899,8 +922,121 @@ async fn show(ctx: Arc<Ctx>, id: &str, sc: Scope, req: &Request) -> Reply {
     v["turn"] = Value::Null;
     v["messages"] = json!(messages);
     v["seqs"] = json!(seqs);
+    if limit.is_some() {
+        v["more"] = json!(more);
+    }
     v["usage"] = json!(info.usage);
     Reply::Json(Response::ok(v))
+}
+
+/// A snapshot's `?limit=N` (D63): how many of the newest messages it
+/// carries, 0 to [`MAX_PAGE`]. Without it, all of them; anything else is
+/// 400.
+fn snapshot_limit(req: &Request) -> Result<Option<usize>, Response> {
+    let Some(v) = req.param("limit") else {
+        return Ok(None);
+    };
+    let plain = !v.is_empty() && v.len() <= 3 && v.bytes().all(|b| b.is_ascii_digit());
+    match v.parse::<usize>() {
+        Ok(n) if plain && n <= MAX_PAGE => Ok(Some(n)),
+        _ => Err(bad("limit is a number from 0 to 500")),
+    }
+}
+
+/// The newest `limit` of a snapshot's messages (all of them without one),
+/// with their seqs and whether older ones were left out; trimmed for low
+/// detail when `low`.
+fn newest(
+    mut messages: Vec<Value>,
+    mut seqs: Vec<Option<i64>>,
+    limit: Option<usize>,
+    low: bool,
+) -> (Vec<Value>, Vec<Option<i64>>, bool) {
+    let from = limit.map_or(0, |n| messages.len().saturating_sub(n));
+    messages.drain(..from);
+    seqs.drain(..from);
+    if low {
+        messages.iter_mut().for_each(super::low::trim_message);
+    }
+    (messages, seqs, from > 0)
+}
+
+/// An event stream as the request asked for it: trimmed for low detail
+/// (D63), or as it is.
+fn detail(rx: mpsc::Receiver<Item>, low: bool) -> mpsc::Receiver<Item> {
+    if low {
+        super::low::stream(rx)
+    } else {
+        rx
+    }
+}
+
+/// `GET /v1/sessions/{id}/tools/{call_id}/output?offset=N[&child=ID]`:
+/// one page of a tool call's whole output (D63). A call of the running
+/// turn is the newest with its id, so the process holding the session is
+/// asked first, for what it has streamed or its result; any other comes
+/// from the stored history. A subagent's call names its session in
+/// `child`, which must be a session under this one.
+async fn tool_output(ctx: Arc<Ctx>, id: &str, sc: Scope, call: &str, req: &Request) -> Reply {
+    let offset = match req.param("offset").map(str::parse::<u64>) {
+        None => 0,
+        Some(Ok(n)) => n,
+        Some(Err(_)) => return Reply::Json(bad("offset is a non-negative number")),
+    };
+    let no_call = || {
+        Reply::Json(Response::error(
+            404,
+            "not_found",
+            "no such call in this session's history or its running turn",
+        ))
+    };
+    let Some(call) = super::output::call_id(call) else {
+        return no_call();
+    };
+    let child = match req.param("child") {
+        None => None,
+        Some(c) if super::owners::valid_id(c) && c != id => Some(c.to_string()),
+        Some(_) => return no_call(),
+    };
+    let mut refused = None;
+    if ctx.owners.held(id).is_some() {
+        let c = Command::ToolOutput {
+            id: call.clone(),
+            child: child.clone(),
+            offset,
+        };
+        match drive(ctx.clone(), id, sc, Drive::Read(c)).await {
+            Reply::Json(r) if r.status == 200 => return Reply::Json(r),
+            // It couldn't say (503, 504): the history may still have it.
+            Reply::Json(r) if r.status >= 500 => refused = Some(r),
+            // Not in its running turn, or it let the session go meanwhile.
+            _ => {}
+        }
+    }
+    let (c, sid) = (ctx.clone(), id.to_string());
+    let found = blocking(move || {
+        let db = sessions(&c)?;
+        let session = match child {
+            Some(ch) if super::output::descends(&db, &ch, &sid) => ch,
+            Some(_) => return None,
+            None => sid,
+        };
+        super::output::stored(&db, &session, &call)
+    })
+    .await
+    .flatten();
+    match (found, refused) {
+        (Some((text, error)), _) => Reply::Json(Response::ok(super::tap::text_page(
+            &text,
+            0,
+            offset,
+            false,
+            Some(error),
+        ))),
+        // The owner couldn't say, and the history doesn't have it.
+        (None, Some(r)) => Reply::Json(r),
+        (None, None) => no_call(),
+    }
 }
 
 /// `GET /v1/sessions/{id}/messages?limit=N&before=SEQ`: the newest `limit`
@@ -920,6 +1056,10 @@ async fn messages(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
     };
     let meta = match super::light::wants_meta(req) {
         Ok(m) => m,
+        Err(e) => return Reply::Json(e),
+    };
+    let low = match super::low::wants_low(req) {
+        Ok(l) => l,
         Err(e) => return Reply::Json(e),
     };
     let (Ok(limit), Ok(before)) = (num("limit"), num("before")) else {
@@ -948,11 +1088,11 @@ async fn messages(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
         let from = keep.len().saturating_sub(limit);
         let more = from > 0;
         let pick = &keep[from..];
-        Some((
-            pick.iter().map(|i| m[*i].clone()).collect::<Vec<_>>(),
-            pick.iter().map(|i| s[*i]).collect::<Vec<_>>(),
-            more,
-        ))
+        let mut page: Vec<Value> = pick.iter().map(|i| m[*i].clone()).collect();
+        if low {
+            page.iter_mut().for_each(super::low::trim_message);
+        }
+        Some((page, pick.iter().map(|i| s[*i]).collect::<Vec<_>>(), more))
     })
     .await
     .flatten();
@@ -1011,6 +1151,10 @@ async fn media(ctx: Arc<Ctx>, id: &str, r: &[&str]) -> Reply {
 
 /// `GET /v1/sessions/{id}/events`, resuming after `Last-Event-ID` (S5).
 async fn events(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
+    let low = match super::low::wants_low(req) {
+        Ok(l) => l,
+        Err(e) => return Reply::Json(e),
+    };
     let cursor = req
         .header("last-event-id")
         .filter(|c| super::client::Cursor::parse(c).is_some())
@@ -1027,7 +1171,7 @@ async fn events(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
     }
     let (tx, rx) = mpsc::channel(super::owners::QUEUE);
     ctx.owners.subscribe(id, cursor.as_deref(), tx);
-    Reply::Stream(rx)
+    Reply::Stream(detail(rx, low))
 }
 
 #[cfg(test)]
