@@ -1620,7 +1620,7 @@ mod tests {
         let mut many = vec![
             a("[2605::1]:5"),
             a("192.168.1.2:5"),
-            a("100.72.137.44:5"),
+            a("100.64.0.7:5"),
             a("192.168.1.2:5"),
             a("10.0.0.1:5"),
         ];
@@ -1629,10 +1629,7 @@ mod tests {
         }
         let out = link_addrs(many);
         assert_eq!(out.len(), LINK_ADDRS);
-        assert_eq!(
-            &out[..3],
-            ["100.72.137.44:5", "10.0.0.1:5", "192.168.1.2:5"]
-        );
+        assert_eq!(&out[..3], ["100.64.0.7:5", "10.0.0.1:5", "192.168.1.2:5"]);
         assert!(out[3].starts_with('['));
     }
 
@@ -1667,7 +1664,7 @@ mod tests {
 
     #[test]
     fn names_are_cleaned_and_cut() {
-        assert_eq!(clean("  \u{1b}[1mRay\u{202e}  ", 64), "[1mRay");
+        assert_eq!(clean("  \u{1b}[1mMac\u{202e}  ", 64), "[1mMac");
         assert_eq!(clean(&"é".repeat(100), 64).chars().count(), 64);
         assert_eq!(clean("\u{7}\u{7}", 64), "");
     }

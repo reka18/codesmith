@@ -1759,14 +1759,14 @@ async fn a_relay_reaches_a_shared_session_and_brings_back_its_answer() {
         "--to",
         "reviewer",
         "--from",
-        "crucible@stable-mac",
+        "helper@other-mac",
         "--id",
         "tb-1",
     ];
     let o = relay(&e, &args, "check the build").await;
     assert!(o.status.success(), "{}", err(&o));
     assert_eq!(out(&o).trim(), "The build is green.");
-    ui.wait_for("Request from crucible@stable-mac").await;
+    ui.wait_for("Request from helper@other-mac").await;
     let asked = m.by("check");
     assert_eq!(asked.len(), 1);
     let text = crate::model::prompt(&asked[0]);
@@ -1853,7 +1853,7 @@ async fn a_peers_permission_prompt_says_who_and_allows_for_the_session_only() {
                 "--to",
                 "worker",
                 "--from",
-                "crucible@stable-mac",
+                "helper@other-mac",
             ],
         )
         .spawn()
@@ -1865,7 +1865,7 @@ async fn a_peers_permission_prompt_says_who_and_allows_for_the_session_only() {
             tokio::time::timeout(Duration::from_secs(60), child.wait_with_output()).await
         })
     };
-    ui.wait_for("requested by crucible@stable-mac").await;
+    ui.wait_for("requested by helper@other-mac").await;
     ui.wait_for("allow for this session").await;
     ui.send(b"s").await;
     let o = relay_task.await.unwrap().expect("relay timed out").unwrap();

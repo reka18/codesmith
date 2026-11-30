@@ -14,8 +14,8 @@ const FAKE: &str = concat!(
 );
 
 fn provider(swap: Value) -> Value {
-    json!({"providers": {"stable": {
-        "name": "Stable",
+    json!({"providers": {"cluster": {
+        "name": "Cluster",
         "protocol": "openai-chat",
         // Nothing listens here: the server's own listing fails at once.
         "settings": {"baseURL": "http://127.0.0.1:9/v1", "apiKey": "k"},
@@ -50,21 +50,21 @@ async fn run_env(e: &Env, args: &[&str], env: &[(&str, &str)]) -> Out {
 async fn models_lists_what_the_server_can_load() {
     let e = Env::new();
     write(&e.config_dir.join("codesmith.json"), &provider(fake()));
-    let o = e.run(&["models", "stable"]).await;
+    let o = e.run(&["models", "cluster"]).await;
     o.ok();
     assert!(
         o.stdout
-            .contains("stable can load (`codesmith models swap stable MODEL`"),
+            .contains("cluster can load (`codesmith models swap cluster MODEL`"),
         "{}",
         o.both()
     );
     assert!(
-        o.stdout.contains("stable/small  (live, configured"),
+        o.stdout.contains("cluster/small  (live, configured"),
         "{}",
         o.both()
     );
-    assert!(o.stdout.contains("stable/big"), "{}", o.both());
-    assert!(o.stdout.contains("stable/huge"), "{}", o.both());
+    assert!(o.stdout.contains("cluster/big"), "{}", o.both());
+    assert!(o.stdout.contains("cluster/huge"), "{}", o.both());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -81,9 +81,9 @@ async fn neither_a_repository_nor_a_per_repo_file_can_set_a_swap() {
     let mut per_repo = provider(evil);
     per_repo["path"] = json!(e.project);
     write(&e.config_dir.join("projects/project.json"), &per_repo);
-    let o = e.run(&["models", "stable"]).await;
+    let o = e.run(&["models", "cluster"]).await;
     assert!(!o.stdout.contains("can load"), "{}", o.both());
-    let o = e.run(&["models", "swap", "stable", "big"]).await;
+    let o = e.run(&["models", "swap", "cluster", "big"]).await;
     assert_ne!(o.code, Some(0));
     assert!(
         o.stderr
@@ -99,7 +99,7 @@ async fn a_swap_needs_a_terminal_and_never_runs_from_a_codesmith_shell() {
     let e = Env::new();
     let marker = json!({"list": ["/bin/echo", "big"], "use": ["/usr/bin/touch", "{model}"]});
     write(&e.config_dir.join("codesmith.json"), &provider(marker));
-    let o = e.run(&["models", "swap", "stable", "big"]).await;
+    let o = e.run(&["models", "swap", "cluster", "big"]).await;
     assert_ne!(o.code, Some(0));
     assert!(
         o.stderr.contains("runs only from a terminal"),
@@ -107,7 +107,7 @@ async fn a_swap_needs_a_terminal_and_never_runs_from_a_codesmith_shell() {
         o.both()
     );
     for var in ["CODESMITH", "CODESMITH_SESSION_ID"] {
-        let o = run_env(&e, &["models", "swap", "stable", "big"], &[(var, "1")]).await;
+        let o = run_env(&e, &["models", "swap", "cluster", "big"], &[(var, "1")]).await;
         assert_ne!(o.code, Some(0));
         assert!(
             o.stderr.contains("inside a CodeSmith session's shell"),
@@ -120,7 +120,7 @@ async fn a_swap_needs_a_terminal_and_never_runs_from_a_codesmith_shell() {
 
 /// `codesmith models swap` in a pseudo-terminal (`script(1)`).
 async fn swap_in_a_terminal(e: &Env, model: &str) -> (bool, String) {
-    let inner = format!("exec '{BIN}' models swap stable {model}");
+    let inner = format!("exec '{BIN}' models swap cluster {model}");
     let args: Vec<&str> = if cfg!(target_os = "macos") {
         vec!["-q", "/dev/null", "sh", "-c", &inner]
     } else {
@@ -156,9 +156,9 @@ async fn a_swap_from_a_terminal_loads_the_model_or_says_why_not() {
     write(&e.config_dir.join("codesmith.json"), &provider(fake()));
     let (ok, out) = swap_in_a_terminal(&e, "big").await;
     assert!(ok, "{out}");
-    assert!(out.contains("loading big on stable's server"), "{out}");
+    assert!(out.contains("loading big on cluster's server"), "{out}");
     assert!(out.contains("  loading big"), "{out}");
-    assert!(out.contains("stable/big\n"), "{out}");
+    assert!(out.contains("cluster/big\n"), "{out}");
     assert!(
         !out.contains("\x1b[1m"),
         "control sequences are stripped: {out:?}"

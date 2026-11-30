@@ -1,11 +1,11 @@
 #!/bin/sh
 # Sign and notarize the macOS binaries of a CodeSmith draft release, rewrite
 # the macOS lines of SHA256SUMS, and replace both on the draft. Run this on
-# skeptic-macmini, the Mac that holds the Developer ID key; nothing here
+# the mini, the Mac that holds the Developer ID key; nothing here
 # needs (or should be given) CI secrets.
 #
 # It does not run minisign: the minisign key lives on another Mac
-# (Skeptic-Mac). Afterwards the draft's SHA256SUMS is final but unsigned, and
+# (the minisign Mac). Afterwards the draft's SHA256SUMS is final but unsigned, and
 # the next step is scripts/sign-release.sh TAG on that Mac. The draft stays a
 # draft; publish it only after sign-release.sh has uploaded
 # SHA256SUMS.minisig (RELEASING.md).
@@ -214,4 +214,4 @@ if gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' \
     gh release delete-asset "$tag" SHA256SUMS.minisig --repo "$repo" --yes
 fi
 say "done: the draft $tag has the signed macOS tarballs and the final SHA256SUMS, still unsigned."
-say "next: run \`scripts/sign-release.sh $tag\` on the minisign Mac (Skeptic-Mac); publish only after that"
+say "next: run \`scripts/sign-release.sh $tag\` on the minisign Mac; publish only after that"
