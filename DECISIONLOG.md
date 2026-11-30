@@ -845,6 +845,21 @@ mode and `--mode summary` says it isn't built yet. Imported turns are
 marked with `<user>` and `<assistant>` tags inside the wrapper, escaped
 like the rest, so no text in them can pass as a role marker.
 
+Step 3 (2026-11-30) adds the Claude Code store and `/context-import` in
+the UI:
+- the store's read is asked through the session's own permission gate
+  before anything in it is opened, once per import: picking a session
+  from the list doesn't ask again, and a `read` rule on a transcript is
+  checked when it's opened. "Always" saves it for the project. Headless,
+  only a configured rule allows it, and the refusal names the rule;
+- `codesmith context stores` doesn't count a store it would have to ask
+  for;
+- a session is listed when its first and last 64 KiB hold a
+  conversation, or when they're cut through one huge line (reading it
+  tells), so a session whose ends are a giant paste isn't hidden;
+- the UI's mode picker offers only the built modes that fit (last N, and
+  full when it fits); summary joins it when step 2 lands.
+
 Design: [`docs/design/context-import.md`](docs/design/context-import.md).
 
 - **Why:** moving between tools shouldn't mean losing the conversation.

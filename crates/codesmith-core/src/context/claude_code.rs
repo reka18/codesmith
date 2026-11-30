@@ -1,0 +1,884 @@
+//! The Claude Code context store: the transcripts Claude Code keeps under
+//! `~/.claude/projects/<project>/<session id>.jsonl` (`$CLAUDE_CONFIG_DIR`
+//! moves the whole tree).
+//!
+//! Anthropic documents where the transcripts live but calls their line
+//! format internal, so this reader is defensive throughout:
+//!
+//! - **Only files it found by listing the root:** `<project>/<id>.jsonl`,
+//!   one level down, never through a symlink (a linked project folder or
+//!   file is skipped; a file is opened with `O_NOFOLLOW`). Paths a line
+//!   names (attachments, other sessions) are never opened. Set-aside copies
+//!   (`*.orphaned-*`, `*.superseded-*`), old sub-agent files (`agent-*`)
+//!   and the sub-agent folders aren't listed. Nothing is ever written.
+//! - **Bounded:** a file over `limits.file_bytes` is refused before it is
+//!   read, with its size; a line over `limits.line_bytes` keeps its place
+//!   in the conversation's chain but its content is skipped and counted;
+//!   JSON nested past `serde_json`'s limit is skipped; listing reads at
+//!   most `limits.slice` from each end of the newest `limits.sessions`
+//!   files.
+//! - **Tolerant:** a line that isn't JSON, a field of the wrong type, an
+//!   unknown line kind or block type, invalid UTF-8 and an incomplete last
+//!   line (Claude Code still writing) are skipped and counted, never fatal.
+//!
+//! What is read: the chain from the newest main-thread `user` or
+//! `assistant` line back through `parentUuid` (as `claude --resume`
+//! rebuilds it), with cycles cut. It stops at a compaction boundary, where
+//! the summary Claude Code wrote (`isCompactSummary`) stands for what came
+//! before. Text, tool calls with their results, a `Task`/`Agent` sub-agent
+//! as its task and answer, and images named (their data dropped). Left out:
+//! `isMeta` lines (Claude Code's injected caveats and command output), the
+//! slash commands and their local output, API error notices, `thinking`
+//! blocks, sidechain lines, `attachment` and `system` lines and every
+//! metadata kind but the titles. The title is the `custom-title`, else the
+//! `ai-title`, else the latest `summary` line, else the first prompt.
+
+use super::{Block, ContextStore, Entry, Env, Limits, SessionRef, Transcript, Who};
+use anyhow::{anyhow, Result};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+pub struct ClaudeCode;
+
+pub const ID: &str = "claude-code";
+
+/// At most this many folder entries are looked at in a listing, so a
+/// store with a pathological number of files is still listed quickly.
+const MAX_ENTRIES: usize = 200_000;
+
+/// Line kinds Claude Code writes that aren't the conversation: skipped
+/// without being counted. Any other kind is counted as unknown.
+const KNOWN: &[&str] = &[
+    "user",
+    "assistant",
+    "system",
+    "attachment",
+    "progress",
+    "summary",
+    "custom-title",
+    "ai-title",
+    "tag",
+    "last-prompt",
+    "file-history-snapshot",
+    "queue-operation",
+    "continued-in",
+    "agent-name",
+    "agent-color",
+    "agent-setting",
+    "mode",
+    "pr-link",
+    "worktree-state",
+];
+
+/// The tools whose result is a sub-agent's answer.
+const SUBAGENT_TOOLS: &[&str] = &["Task", "Agent"];
+
+impl ContextStore for ClaudeCode {
+    fn id(&self) -> &'static str {
+        ID
+    }
+
+    fn name(&self) -> &str {
+        "Claude Code"
+    }
+
+    /// `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects` (on
+    /// Windows too: `%USERPROFILE%\.claude`). The variable moves the whole
+    /// tree, so it replaces the default rather than joining it.
+    fn roots(&self, env: &Env) -> Vec<PathBuf> {
+        let config = env
+            .var("CLAUDE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| env.home.join(".claude"));
+        vec![config.join("projects")]
+    }
+
+    fn list(&self, root: &Path, limits: &Limits) -> Result<Vec<SessionRef>> {
+        self.list_where(root, limits, &|_| true)
+    }
+
+    fn list_where(
+        &self,
+        root: &Path,
+        limits: &Limits,
+        may_read: &dyn Fn(&Path) -> bool,
+    ) -> Result<Vec<SessionRef>> {
+        list_root(root, limits, may_read)
+    }
+
+    fn read(&self, session: &SessionRef, limits: &Limits) -> Result<Transcript> {
+        read_session(session, limits)
+    }
+}
+
+/// A session id as Claude Code names its files: letters, digits, `-` and
+/// `_`, at most 128 characters.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The session id of a transcript's file name, if it is one this reader
+/// lists: `<id>.jsonl`, not a set-aside copy or an old sub-agent file.
+pub fn session_file_id(name: &str) -> Option<&str> {
+    let id = name.strip_suffix(".jsonl")?;
+    if id.starts_with("agent-") || !valid_id(id) {
+        return None;
+    }
+    Some(id)
+}
+
+/// A JSON value of the expected type, or nothing (a field of the wrong
+/// type is the same as a missing one).
+struct Loose<T>(Option<T>);
+
+impl<T> Default for Loose<T> {
+    fn default() -> Self {
+        Loose(None)
+    }
+}
+
+impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Loose<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        Ok(Loose(serde_json::from_value(v).ok()))
+    }
+}
+
+/// A line's top-level fields, without its `message` (never parsed here,
+/// so a huge line costs no allocation beyond these).
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Head {
+    #[serde(rename = "type")]
+    kind: Loose<String>,
+    uuid: Loose<String>,
+    parent_uuid: Loose<String>,
+    is_sidechain: Loose<bool>,
+    is_meta: Loose<bool>,
+    is_compact_summary: Loose<bool>,
+    is_api_error_message: Loose<bool>,
+    timestamp: Loose<String>,
+    cwd: Loose<String>,
+    version: Loose<String>,
+    custom_title: Loose<String>,
+    ai_title: Loose<String>,
+    summary: Loose<String>,
+    continued_in_session_id: Loose<String>,
+}
+
+fn parse_head(line: &[u8]) -> Option<Head> {
+    // Only an object: a struct also takes an array.
+    if line.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return None;
+    }
+    serde_json::from_slice(line).ok()
+}
+
+/// Milliseconds of an RFC 3339 timestamp.
+fn millis(t: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(t)
+        .ok()
+        .map(|d| d.timestamp_millis())
+}
+
+/// The lines of `buf`, each with whether it ended with a newline. `\r`
+/// before a newline is dropped.
+fn lines(buf: &[u8]) -> impl Iterator<Item = (&[u8], bool)> {
+    let ends = buf.last() == Some(&b'\n');
+    let n = buf.split(|b| *b == b'\n').count();
+    buf.split(|b| *b == b'\n')
+        .enumerate()
+        .map(move |(i, l)| {
+            let complete = i + 1 < n || ends;
+            (l.strip_suffix(b"\r").unwrap_or(l), complete)
+        })
+        .filter(|(l, _)| !l.iter().all(u8::is_ascii_whitespace))
+}
+
+/// Text Claude Code puts in a user line itself: a slash command's name
+/// and arguments, its local output, the caveat before them.
+fn injected(text: &str) -> bool {
+    let t = text.trim_start();
+    [
+        "<command-name>",
+        "<command-message>",
+        "<command-args>",
+        "<local-command-stdout>",
+        "<local-command-stderr>",
+        "<local-command-caveat>",
+    ]
+    .iter()
+    .any(|p| t.starts_with(p))
+}
+
+/// What one line said, as far as the chain needs.
+struct Line {
+    start: usize,
+    end: usize,
+    kind: Option<String>,
+    uuid: Option<String>,
+    parent: Option<String>,
+    sidechain: bool,
+    /// Left out by design: Claude Code's own text.
+    own: bool,
+    compact_summary: bool,
+    time: Option<i64>,
+    /// Over the line limit: its place is kept, its content skipped.
+    big: bool,
+}
+
+impl Line {
+    fn conversational(&self) -> bool {
+        matches!(self.kind.as_deref(), Some("user" | "assistant"))
+            && self.uuid.is_some()
+            && !self.sidechain
+    }
+}
+
+/// Titles and folders a session's lines carry.
+#[derive(Default)]
+struct Meta {
+    custom_title: Option<String>,
+    ai_title: Option<String>,
+    summary: Option<String>,
+    cwd: Option<String>,
+    version: Option<String>,
+    created: Option<i64>,
+    updated: Option<i64>,
+    continued_in: Option<String>,
+}
+
+impl Meta {
+    /// Take what `h` says: titles and the update time from the latest
+    /// line, the folder and creation time from the first.
+    fn take(&mut self, h: &Head) {
+        if let Some(t) = h.custom_title.0.as_deref().filter(|t| !t.trim().is_empty()) {
+            self.custom_title = Some(t.to_string());
+        }
+        if let Some(t) = h.ai_title.0.as_deref().filter(|t| !t.trim().is_empty()) {
+            self.ai_title = Some(t.to_string());
+        }
+        if h.kind.0.as_deref() == Some("summary") {
+            if let Some(t) = h.summary.0.as_deref().filter(|t| !t.trim().is_empty()) {
+                self.summary = Some(t.to_string());
+            }
+        }
+        if self.cwd.is_none() {
+            self.cwd = h.cwd.0.clone().filter(|c| !c.is_empty());
+        }
+        if let Some(v) = &h.version.0 {
+            self.version = Some(v.clone());
+        }
+        if let Some(t) = h.timestamp.0.as_deref().and_then(millis) {
+            self.created.get_or_insert(t);
+            self.updated = Some(self.updated.map_or(t, |u| u.max(t)));
+        }
+        if let Some(s) = &h.continued_in_session_id.0 {
+            self.continued_in = Some(s.clone());
+        }
+    }
+
+    fn title(&self) -> Option<String> {
+        self.custom_title
+            .clone()
+            .or_else(|| self.ai_title.clone())
+            .or_else(|| self.summary.clone())
+    }
+}
+
+/// A title from a first prompt: its first line, at most 100 characters.
+fn prompt_title(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut t: String = line.chars().take(100).collect();
+    if line.chars().count() > 100 {
+        t.push('…');
+    }
+    Some(t)
+}
+
+/// The text a user line's `message` holds that the user wrote (not tool
+/// results, not Claude Code's own text).
+fn user_text(v: &Value) -> Option<String> {
+    let content = v.get("message")?.get("content")?;
+    let texts: Vec<&str> = match content {
+        Value::String(s) => vec![s.as_str()],
+        Value::Array(a) => a
+            .iter()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect(),
+        _ => vec![],
+    };
+    texts
+        .into_iter()
+        .find(|t| !t.trim().is_empty() && !injected(t))
+        .map(str::to_string)
+}
+
+// ---- listing ----
+
+struct Candidate {
+    id: String,
+    path: PathBuf,
+    bytes: u64,
+    modified: i64,
+}
+
+fn list_root(
+    root: &Path,
+    limits: &Limits,
+    may_read: &dyn Fn(&Path) -> bool,
+) -> Result<Vec<SessionRef>> {
+    let projects =
+        std::fs::read_dir(root).map_err(|e| anyhow!("listing {}: {e}", root.display()))?;
+    let mut found: Vec<Candidate> = Vec::new();
+    let mut seen = 0usize;
+    'projects: for p in projects.flatten() {
+        // `file_type` doesn't follow a link: a linked folder is skipped.
+        if !p.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(p.path()) else {
+            continue;
+        };
+        for f in files.flatten() {
+            seen += 1;
+            if seen > MAX_ENTRIES {
+                break 'projects;
+            }
+            if !f.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let name = f.file_name();
+            let Some(id) = name.to_str().and_then(session_file_id) else {
+                continue;
+            };
+            let Ok(meta) = f.metadata() else {
+                continue;
+            };
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as i64);
+            found.push(Candidate {
+                id: id.to_string(),
+                path: f.path(),
+                bytes: meta.len(),
+                modified,
+            });
+        }
+    }
+    // The newest first, by the file's time: only those are opened.
+    found.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.id.cmp(&b.id)));
+    let mut out = Vec::new();
+    for c in found {
+        if out.len() >= limits.sessions {
+            break;
+        }
+        if !may_read(&c.path) {
+            continue;
+        }
+        if let Some(s) = list_one(&c, limits) {
+            out.push(s);
+        }
+    }
+    // A session continued in another shows as its successor.
+    let ids: HashSet<String> = out.iter().map(|s| s.id.clone()).collect();
+    out.retain(|s| {
+        s.parent
+            .as_deref()
+            .and_then(|p| p.strip_prefix("continued-in:"))
+            .is_none_or(|next| !ids.contains(next))
+    });
+    for s in &mut out {
+        if s.parent
+            .as_deref()
+            .is_some_and(|p| p.starts_with("continued-in:"))
+        {
+            s.parent = None;
+        }
+    }
+    Ok(out)
+}
+
+/// The first and last `slice` bytes of a file (the whole file when it is
+/// at most twice that), never following a link.
+fn slices(path: &Path, slice: u64) -> Result<(Vec<u8>, Option<Vec<u8>>, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let (mut f, meta) = super::open_regular(path)?;
+    let len = meta.len();
+    let mut head = Vec::new();
+    (&mut f).take(slice.min(len)).read_to_end(&mut head)?;
+    #[cfg(test)]
+    super::probe::read(head.len() as u64);
+    if len <= slice.saturating_mul(2) {
+        // Read the rest (at most `slice` more) as the same buffer.
+        let mut rest = Vec::new();
+        f.take(slice).read_to_end(&mut rest)?;
+        #[cfg(test)]
+        super::probe::read(rest.len() as u64);
+        head.extend(rest);
+        return Ok((head, None, len));
+    }
+    f.seek(SeekFrom::Start(len - slice))?;
+    let mut tail = Vec::new();
+    f.take(slice).read_to_end(&mut tail)?;
+    #[cfg(test)]
+    super::probe::read(tail.len() as u64);
+    Ok((head, Some(tail), len))
+}
+
+/// One file's listing, from the slices: `None` when it holds no main
+/// conversation in them (only metadata, or an old sub-agent's lines).
+fn list_one(c: &Candidate, limits: &Limits) -> Option<SessionRef> {
+    let (head, tail, _) = slices(&c.path, limits.slice).ok()?;
+    let mut meta = Meta::default();
+    let mut first_prompt: Option<String> = None;
+    let mut conversation = false;
+    // A line the slices cut or that is over the limit: what it is isn't
+    // known, so the file may still hold a conversation.
+    let mut unread = false;
+    let mut take = |buf: &[u8], drop_first: bool, drop_last: bool, meta: &mut Meta| {
+        let mut ls: Vec<(&[u8], bool)> = lines(buf).collect();
+        if drop_first && !ls.is_empty() {
+            ls.remove(0);
+            unread = true;
+        }
+        for (l, complete) in ls {
+            if (drop_last && !complete) || l.len() > limits.line_bytes {
+                unread = true;
+                continue;
+            }
+            let Some(h) = parse_head(l) else {
+                continue;
+            };
+            meta.take(&h);
+            let kind = h.kind.0.as_deref();
+            if !matches!(kind, Some("user" | "assistant")) || h.uuid.0.is_none() {
+                continue;
+            }
+            // An old sub-agent's lines, in its own file or this one.
+            if h.is_sidechain.0 == Some(true) {
+                continue;
+            }
+            conversation = true;
+            if first_prompt.is_none()
+                && kind == Some("user")
+                && h.is_meta.0 != Some(true)
+                && h.is_compact_summary.0 != Some(true)
+            {
+                first_prompt = serde_json::from_slice::<Value>(l)
+                    .ok()
+                    .as_ref()
+                    .and_then(user_text)
+                    .and_then(|t| prompt_title(&t));
+            }
+        }
+    };
+    // A head slice cut mid-line ends with an incomplete line; a tail slice
+    // starts with one.
+    take(&head, false, tail.is_some(), &mut meta);
+    if let Some(t) = &tail {
+        // The first line's folder and time, the latest titles.
+        let cwd = meta.cwd.take();
+        let (custom, ai, summary) = (
+            meta.custom_title.take(),
+            meta.ai_title.take(),
+            meta.summary.take(),
+        );
+        take(t, true, false, &mut meta);
+        meta.cwd = cwd.or(meta.cwd.take());
+        meta.custom_title = meta.custom_title.take().or(custom);
+        meta.ai_title = meta.ai_title.take().or(ai);
+        meta.summary = meta.summary.take().or(summary);
+    }
+    // Only metadata, or only a sub-agent's lines, in a file read whole
+    // (one with lines the slices cut is listed: reading it tells).
+    if !conversation && !unread {
+        return None;
+    }
+    Some(SessionRef {
+        store: ID,
+        id: c.id.clone(),
+        path: c.path.clone(),
+        cwd: meta.cwd.clone().map(PathBuf::from),
+        title: meta.title().or(first_prompt),
+        created: meta.created,
+        updated: meta.updated.unwrap_or(c.modified).max(0),
+        bytes: c.bytes,
+        // Marks a stub continued elsewhere, for `list_root` to hide.
+        parent: meta.continued_in.map(|n| format!("continued-in:{n}")),
+    })
+}
+
+// ---- reading ----
+
+fn read_session(session: &SessionRef, limits: &Limits) -> Result<Transcript> {
+    let path = &session.path;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(session_file_id);
+    if name.is_none() {
+        return Err(anyhow!("{} isn't a Claude Code transcript", path.display()));
+    }
+    // The project folder itself must not be a link (the file is opened
+    // with `O_NOFOLLOW`).
+    if let Some(dir) = path.parent() {
+        if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(anyhow!("{} is reached through a link", path.display()));
+        }
+    }
+    let buf = super::read_bounded(path, limits)?;
+    let mut skipped: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut meta = Meta::default();
+    let mut all: Vec<Line> = Vec::new();
+    for (l, complete) in lines(&buf) {
+        let start = offset_of(&buf, l);
+        let end = start + l.len();
+        let Some(h) = parse_head(l) else {
+            let why = if complete {
+                if l.len() > limits.line_bytes {
+                    "over the size limit"
+                } else {
+                    "malformed"
+                }
+            } else {
+                "incomplete last line"
+            };
+            *skipped.entry(why).or_default() += 1;
+            continue;
+        };
+        meta.take(&h);
+        let kind = h.kind.0.clone();
+        match kind.as_deref() {
+            None => *skipped.entry("malformed").or_default() += 1,
+            Some(k) if !KNOWN.contains(&k) => *skipped.entry("unknown kind").or_default() += 1,
+            _ => {}
+        }
+        let big = l.len() > limits.line_bytes;
+        all.push(Line {
+            start,
+            end,
+            own: h.is_meta.0 == Some(true) || h.is_api_error_message.0 == Some(true),
+            compact_summary: h.is_compact_summary.0 == Some(true),
+            sidechain: h.is_sidechain.0 == Some(true),
+            time: h.timestamp.0.as_deref().and_then(millis),
+            kind,
+            uuid: h.uuid.0,
+            parent: h.parent_uuid.0,
+            big,
+        });
+    }
+    let chain = chain(&all, &mut skipped);
+    let mut b = Builder::default();
+    let mut first_prompt = None;
+    for i in chain {
+        let line = &all[i];
+        if !line.conversational() || line.own {
+            continue;
+        }
+        if line.big {
+            *skipped.entry("over the size limit").or_default() += 1;
+            continue;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(&buf[line.start..line.end]) else {
+            *skipped.entry("malformed").or_default() += 1;
+            continue;
+        };
+        if line.kind.as_deref() == Some("user") {
+            if line.compact_summary {
+                if let Some(s) = content_text(v.get("message").and_then(|m| m.get("content"))) {
+                    b.entries.push(Entry {
+                        who: Who::User,
+                        time: line.time,
+                        blocks: vec![Block::Summary(s)],
+                    });
+                }
+                continue;
+            }
+            if first_prompt.is_none() {
+                first_prompt = user_text(&v);
+            }
+            b.user(&v, line.time);
+        } else {
+            b.assistant(&v, line.time);
+        }
+    }
+    let mut s = session.clone();
+    s.cwd = meta.cwd.clone().map(PathBuf::from).or(s.cwd);
+    s.title = meta
+        .title()
+        .or_else(|| first_prompt.as_deref().and_then(prompt_title))
+        .or(s.title);
+    s.created = meta.created.or(s.created);
+    s.updated = meta.updated.unwrap_or(s.updated);
+    s.bytes = buf.len() as u64;
+    s.parent = None;
+    Ok(Transcript {
+        session: s,
+        tool_version: meta.version,
+        turns: b.entries,
+        skipped,
+    })
+}
+
+/// Where `part`, a slice of `buf`, starts in it.
+fn offset_of(buf: &[u8], part: &[u8]) -> usize {
+    part.as_ptr() as usize - buf.as_ptr() as usize
+}
+
+/// The main conversation: from the newest main-thread `user` or
+/// `assistant` line back through `parentUuid` over lines of any kind
+/// (a `system` or `progress` line can sit between two messages), oldest
+/// first. A cycle ends it; so does a parent that isn't in the file
+/// (counted), and the null parent at a compaction boundary.
+fn chain(all: &[Line], skipped: &mut BTreeMap<&'static str, usize>) -> Vec<usize> {
+    let mut by_id: HashMap<&str, usize> = HashMap::new();
+    for (i, l) in all.iter().enumerate() {
+        if let Some(u) = &l.uuid {
+            by_id.insert(u.as_str(), i);
+        }
+    }
+    let Some(mut at) = all.iter().rposition(Line::conversational) else {
+        return Vec::new();
+    };
+    let mut out = vec![at];
+    let mut seen: HashSet<usize> = HashSet::from([at]);
+    while let Some(parent) = all[at].parent.as_deref() {
+        match by_id.get(parent) {
+            Some(&p) if seen.insert(p) => {
+                out.push(p);
+                at = p;
+            }
+            Some(_) => {
+                *skipped.entry("a cycle in the chain").or_default() += 1;
+                break;
+            }
+            None => {
+                *skipped.entry("earlier lines missing").or_default() += 1;
+                break;
+            }
+        }
+    }
+    out.reverse();
+    out
+}
+
+/// The text of a message's `content`: a string, or its text blocks.
+fn content_text(content: Option<&Value>) -> Option<String> {
+    let t = match content? {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a
+            .iter()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    (!t.trim().is_empty()).then_some(t)
+}
+
+/// A tool result's `content` as text: a string, or text blocks with any
+/// images named.
+fn result_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|b| match b.get("type").and_then(Value::as_str) {
+                Some("text") => b.get("text").and_then(Value::as_str).map(str::to_string),
+                Some("image") => Some(format!("[image: {}]", media_type(b))),
+                Some("document") => Some(format!("[file: {}]", media_type(b))),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    }
+}
+
+fn media_type(block: &Value) -> String {
+    block
+        .get("source")
+        .and_then(|s| s.get("media_type"))
+        .and_then(Value::as_str)
+        .unwrap_or("image")
+        .to_string()
+}
+
+/// Builds entries, placing each tool result after its call (a sub-agent's
+/// call and answer as one block).
+#[derive(Default)]
+struct Builder {
+    entries: Vec<Entry>,
+    /// Calls waiting for a result, by id: (entry, block, name, input).
+    calls: HashMap<String, (usize, usize, String, Value)>,
+}
+
+fn blocks_of(v: &Value) -> Vec<Value> {
+    match v.get("message").and_then(|m| m.get("content")) {
+        Some(Value::String(s)) => vec![serde_json::json!({"type": "text", "text": s})],
+        Some(Value::Array(a)) => a.clone(),
+        _ => vec![],
+    }
+}
+
+impl Builder {
+    fn assistant(&mut self, v: &Value, time: Option<i64>) {
+        let at = self.entries.len();
+        let mut blocks = Vec::new();
+        let mut results = Vec::new();
+        for b in blocks_of(v) {
+            let kind = b.get("type").and_then(Value::as_str).unwrap_or_default();
+            match kind {
+                "text" => {
+                    if let Some(t) = b.get("text").and_then(Value::as_str) {
+                        if !t.trim().is_empty() {
+                            blocks.push(Block::Text(t.to_string()));
+                        }
+                    }
+                }
+                "tool_use" | "server_tool_use" | "mcp_tool_use" => {
+                    let name = b
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool")
+                        .to_string();
+                    let input = b.get("input").cloned().unwrap_or(Value::Null);
+                    if let Some(id) = b.get("id").and_then(Value::as_str) {
+                        self.calls.insert(
+                            id.to_string(),
+                            (at, blocks.len(), name.clone(), input.clone()),
+                        );
+                    }
+                    blocks.push(Block::ToolCall {
+                        name,
+                        input: input.to_string(),
+                    });
+                }
+                k if k.ends_with("_tool_result") => results.push(b.clone()),
+                "image" => blocks.push(Block::Image {
+                    mime: media_type(&b),
+                    name: None,
+                    data: None,
+                }),
+                // `thinking`, `redacted_thinking` and kinds this reader
+                // doesn't know.
+                _ => {}
+            }
+        }
+        if !blocks.is_empty() {
+            self.entries.push(Entry {
+                who: Who::Assistant,
+                time,
+                blocks,
+            });
+        }
+        for r in results {
+            self.result(&r);
+        }
+    }
+
+    fn user(&mut self, v: &Value, time: Option<i64>) {
+        let mut blocks = Vec::new();
+        let mut results = Vec::new();
+        for b in blocks_of(v) {
+            match b.get("type").and_then(Value::as_str).unwrap_or_default() {
+                "text" => {
+                    if let Some(t) = b.get("text").and_then(Value::as_str) {
+                        if !t.trim().is_empty() && !injected(t) {
+                            blocks.push(Block::Text(t.to_string()));
+                        }
+                    }
+                }
+                "tool_result" => results.push(b.clone()),
+                "image" => blocks.push(Block::Image {
+                    mime: media_type(&b),
+                    name: None,
+                    data: None,
+                }),
+                "document" => blocks.push(Block::Image {
+                    mime: media_type(&b),
+                    name: b.get("title").and_then(Value::as_str).map(str::to_string),
+                    data: None,
+                }),
+                _ => {}
+            }
+        }
+        // Results first: they answer the turn before this prompt.
+        for r in results {
+            self.result(&r);
+        }
+        if !blocks.is_empty() {
+            self.entries.push(Entry {
+                who: Who::User,
+                time,
+                blocks,
+            });
+        }
+    }
+
+    /// A tool's result, after its call (a sub-agent's as one block).
+    fn result(&mut self, b: &Value) {
+        let id = b
+            .get("tool_use_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let error = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+        let output = result_text(b.get("content"));
+        let Some((e, at, name, input)) = self.calls.remove(id) else {
+            // A result whose call isn't on the chain: kept with the latest
+            // answer.
+            let block = Block::ToolResult {
+                name: None,
+                output,
+                error,
+            };
+            match self.entries.last_mut() {
+                Some(last) if last.who == Who::Assistant => last.blocks.push(block),
+                _ => self.entries.push(Entry {
+                    who: Who::Assistant,
+                    time: None,
+                    blocks: vec![block],
+                }),
+            }
+            return;
+        };
+        let blocks = &mut self.entries[e].blocks;
+        if SUBAGENT_TOOLS.contains(&name.as_str()) && !error {
+            let task = ["description", "prompt"]
+                .iter()
+                .find_map(|k| input.get(*k).and_then(Value::as_str))
+                .map(str::to_string)
+                .unwrap_or_else(|| input.to_string());
+            blocks[at] = Block::SubAgent {
+                task,
+                result: output,
+            };
+            return;
+        }
+        blocks.insert(
+            at + 1,
+            Block::ToolResult {
+                name: Some(name),
+                output,
+                error,
+            },
+        );
+        for (e2, b2, ..) in self.calls.values_mut() {
+            if *e2 == e && *b2 > at {
+                *b2 += 1;
+            }
+        }
+    }
+}

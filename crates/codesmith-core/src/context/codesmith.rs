@@ -66,6 +66,12 @@ impl ContextStore for CodeSmith {
             read_export(&session.path, limits)
         }
     }
+
+    /// CodeSmith's own data: no ask (an export file you name is yours to
+    /// read).
+    fn asks(&self) -> bool {
+        false
+    }
 }
 
 /// Whether `path` is an SQLite database (by its header), not an export.

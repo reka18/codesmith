@@ -21,6 +21,7 @@ mod browse_host;
 mod browser;
 mod bus_host;
 mod complete;
+mod context_host;
 mod diff;
 mod diff_draw;
 mod diff_source;
@@ -224,6 +225,8 @@ struct Runner {
     bus_running: Option<codesmith_core::bus::Message>,
     /// `/bus pause`.
     bus_paused: bool,
+    /// The `/context-import` in progress.
+    context_flow: context_host::Flow,
     /// The session, title, agent and model the bus last heard about.
     bus_seen: Option<(String, Option<String>, String, String)>,
     /// Remote access: phones follow this UI's sessions through the hub.
@@ -851,6 +854,7 @@ impl Runner {
                     .collect();
                 self.app.modal = Some(Modal::Picker(Picker::new(Pick::Session, "Sessions", items)));
             }
+            "context-import" if self.idle_or_say() => self.context_import(args)?,
             "open" | "projects" | "project" => self.open_browser(),
             "worktrees" => self.open_worktrees(),
             "fork" if self.idle_or_say() => {
@@ -1483,6 +1487,9 @@ impl Runner {
                 }
             }
             Pick::DiffSource | Pick::DiffBase => self.app.diff_picked(kind, &id),
+            Pick::ContextStore => self.context_store_picked(&id)?,
+            Pick::ContextSession => self.context_session_picked(&id)?,
+            Pick::ContextMode if self.idle_or_say() => self.context_mode_picked(&id)?,
             // The app runs what the palette chose.
             Pick::Command
             | Pick::Session
@@ -1490,7 +1497,8 @@ impl Runner {
             | Pick::Agent
             | Pick::Model
             | Pick::Provider
-            | Pick::Effort => {}
+            | Pick::Effort
+            | Pick::ContextMode => {}
         }
         Ok(())
     }
@@ -2435,6 +2443,7 @@ impl Runner {
             }
             Ev::Remote(r) => self.on_remote(*r).await,
             Ev::Bus(m) => self.on_bus(*m),
+            Ev::Context(l) => self.on_context(*l),
             Ev::BusStatus(st) => self.on_bus_status(st),
             Ev::Diff(r) => self.app.diff_answer(*r),
             Ev::Browse(r) => {
@@ -2888,6 +2897,7 @@ async fn run_in(
         bus_queue: Default::default(),
         bus_running: None,
         bus_paused: false,
+        context_flow: Default::default(),
         bus_seen: None,
         outside: outside::Outside::new(tui.terminal_title, tui.attention.clone(), &|k| {
             std::env::var(k).ok()
@@ -3166,6 +3176,7 @@ const BUILTINS: &[(&str, bool)] = &[
     ("redo", false),
     ("compact", false),
     ("export", false),
+    ("context-import", true),
     ("login", false),
     ("agent", true),
     ("model", true),

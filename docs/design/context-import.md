@@ -1,11 +1,13 @@
 # Design: importing and exporting session context
 
-Status: **approved; step 1 of the [order](#order) (the core) built.**
+Status: **approved; steps 1 and 3 of the [order](#order) built.**
 Built: the `context/` module, the CodeSmith store, the normalised form,
 the redaction detector (on for `/export` and `session export` too), the
 `import` record, and `codesmith context stores|list|show|import` in
-last-N and full modes. Until summary mode (step 2) is built, last N is the
-CLI's default mode and `--mode summary` says it isn't built.
+last-N and full modes (step 1); the Claude Code store with its permission
+ask, the guard additions, and `/context-import` in the UI (step 3). Until
+summary mode (step 2) is built, last N is the default mode, `--mode
+summary` says it isn't built, and the UI's mode picker doesn't offer it.
 Decision: [D40](../../DECISIONLOG.md#d40).
 
 `/context-import` brings the conversation from another tool's session, or
@@ -213,8 +215,11 @@ Anthropic documents where transcripts live but calls the line format
 internal, liable to change in any release ([sessions docs][cc-sessions]).
 The reader is therefore tolerant, and pinned by fixtures to the versions it
 was checked against. CodeSmith already reads and writes these files for the
-`claude-agent` provider (`codesmith-ai/src/claude_agent/store.rs`), and
-the reader reuses that code's root, project-folder and chain logic.
+`claude-agent` provider (`codesmith-ai/src/claude_agent/store.rs`). The
+reader (`context/claude_code.rs`) has its own listing and chain code: the
+provider's store resumes sessions CodeSmith wrote, while the reader must
+take any session, bounded, and keep a line over the size limit in the
+chain without parsing it.
 
 - **Location:** `~/.claude/projects/<project>/<session id>.jsonl`
   (`%USERPROFILE%\.claude` on Windows); `$CLAUDE_CONFIG_DIR` moves the

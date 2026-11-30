@@ -7,6 +7,23 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **Import a Claude Code session.** `/context-import` brings another
+  session's conversation into the current one: pick Claude Code or
+  CodeSmith, then a session (this folder's first; type to search titles
+  and folders), see a preview, and choose the last N turns or, when it
+  fits, the full conversation. `/context-import claude-code:latest
+  [--mode last|full] [--turns N]` does it in one go, and `codesmith
+  context list|show|import` read `claude-code:` sessions too. Reading
+  `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR`) asks first, as any read
+  outside the project does; headless, it needs a configured rule and says
+  which. The transcripts are read defensively and never written: unknown,
+  malformed and cut-off lines are skipped and counted, oversized files
+  and lines refused, links out of the folder never followed. Thinking,
+  Claude Code's own injected text and its settings are left out, and
+  everything imported is redacted and wrapped as data. Codex's,
+  OpenCode's and Pi's `auth.json` are now secret-guarded reads. See
+  [importing context](docs/sessions.md#importing-context).
+  ([D40](DECISIONLOG.md#d40))
 - **Remote access: no watch-only grant.** A paired phone controls the
   sessions it's granted. The pairing prompt is `[y] yes  [a] all sessions
   on this machine  [n] no`, and `w` refuses. `codesmith remote pair

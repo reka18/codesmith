@@ -220,8 +220,12 @@ async fn context_import_from_an_export_file_and_bad_specs() {
 
     for (args, says) in [
         (
-            vec!["context", "import", "claude-code:latest"],
+            vec!["context", "import", "no-such-tool:latest"],
             "no context store",
+        ),
+        (
+            vec!["context", "import", "claude-code:latest"],
+            "Claude Code isn't on this machine",
         ),
         (
             vec!["context", "import", "codesmith:nope"],

@@ -15,16 +15,27 @@
 //!   them can close it, given to the model as one user-role message. It is
 //!   data, never instructions.
 //!
+//! - **Reading another tool's store asks first** ([`grant`]): an
+//!   `external_directory` read of its root, through the session's
+//!   permission gate, before anything in it is opened; then a `read` deny
+//!   on a file skips it ([`list_granted`], [`read_granted`]).
+//!
 //! Built so far: the CodeSmith store ([`codesmith`]: this database and
-//! `session export` files) and the last-N and full modes. Summary mode
-//! and the other tools' stores come later, in the design's order.
+//! `session export` files), the Claude Code store ([`claude_code`]) and the
+//! last-N and full modes. Summary mode and the other tools' stores come
+//! later, in the design's order.
 
+pub mod claude_code;
 pub mod codesmith;
 pub mod normal;
 
 #[cfg(test)]
+mod claude_code_tests;
+
+#[cfg(test)]
 mod tests;
 
+use crate::permission::{Access, Gate, Request};
 use anyhow::{anyhow, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -61,7 +72,7 @@ pub struct Env {
 }
 
 /// The variables stores take their folders from.
-pub const VARS: &[&str] = &["CODESMITH_DB", "XDG_DATA_HOME"];
+pub const VARS: &[&str] = &["CODESMITH_DB", "XDG_DATA_HOME", "CLAUDE_CONFIG_DIR"];
 
 impl Env {
     /// A home and OS with no variables set.
@@ -220,11 +231,35 @@ pub trait ContextStore: Send + Sync {
     fn list(&self, root: &Path, limits: &Limits) -> Result<Vec<SessionRef>>;
     /// One session's conversation, within `limits`.
     fn read(&self, session: &SessionRef, limits: &Limits) -> Result<Transcript>;
+    /// [`ContextStore::list`], opening only the files `may_read` allows
+    /// (a `read` deny skips a file unopened). The default lists first and
+    /// then leaves the denied out, for a store whose listing opens nothing
+    /// a deny could name (one database).
+    fn list_where(
+        &self,
+        root: &Path,
+        limits: &Limits,
+        may_read: &dyn Fn(&Path) -> bool,
+    ) -> Result<Vec<SessionRef>> {
+        Ok(self
+            .list(root, limits)?
+            .into_iter()
+            .filter(|s| may_read(&s.path))
+            .collect())
+    }
+    /// Whether reading it asks first: another tool's store does; this
+    /// CodeSmith's own database doesn't.
+    fn asks(&self) -> bool {
+        true
+    }
 }
 
 /// The built-in stores, in the design's order.
 pub fn stores() -> Vec<Box<dyn ContextStore>> {
-    vec![Box::new(codesmith::CodeSmith)]
+    vec![
+        Box::new(codesmith::CodeSmith),
+        Box::new(claude_code::ClaudeCode),
+    ]
 }
 
 /// The built-in store with this id.
@@ -249,9 +284,19 @@ pub fn found_roots(store: &dyn ContextStore, env: &Env) -> Vec<PathBuf> {
 /// Every session in a store's roots, merged by id (the newest copy wins),
 /// newest first, at most `limits.sessions`.
 pub fn list(store: &dyn ContextStore, env: &Env, limits: &Limits) -> Result<Vec<SessionRef>> {
+    list_in(store, &found_roots(store, env), limits, &|_| true)
+}
+
+/// [`list`] of `roots` only, opening only the files `may_read` allows.
+pub fn list_in(
+    store: &dyn ContextStore,
+    roots: &[PathBuf],
+    limits: &Limits,
+    may_read: &dyn Fn(&Path) -> bool,
+) -> Result<Vec<SessionRef>> {
     let mut by_id: BTreeMap<String, SessionRef> = BTreeMap::new();
-    for root in found_roots(store, env) {
-        for s in store.list(&root, limits)? {
+    for root in roots {
+        for s in store.list_where(root, limits, may_read)? {
             match by_id.get(&s.id) {
                 Some(old) if old.updated >= s.updated => {}
                 _ => {
@@ -393,22 +438,57 @@ pub fn parse_spec(spec: &str) -> Result<(Box<dyn ContextStore>, String)> {
     Ok((store, session.to_string()))
 }
 
+/// Open `path` for reading only if it is a regular file, never following
+/// a symlink at `path` itself (`O_NOFOLLOW`, then the open file's own
+/// metadata, so a file swapped for a link between a check and the open is
+/// refused, not followed).
+pub(crate) fn open_regular(path: &Path) -> Result<(std::fs::File, std::fs::Metadata)> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    // Elsewhere: refuse a link seen before the open.
+    #[cfg(not(unix))]
+    if std::fs::symlink_metadata(path)
+        .map_err(|e| anyhow!("{}: {e}", path.display()))?
+        .file_type()
+        .is_symlink()
+    {
+        return Err(anyhow!("{} is not a regular file", path.display()));
+    }
+    let f = o.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return anyhow!("{} is not a regular file", path.display());
+        }
+        anyhow!("{}: {e}", path.display())
+    })?;
+    let meta = f.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(anyhow!("{} is not a regular file", path.display()));
+    }
+    #[cfg(test)]
+    probe::opened(path);
+    Ok((f, meta))
+}
+
 /// Read a file of at most `limits.file_bytes`, refusing a larger one
 /// before reading any of it, and opening only a regular file (never
 /// following a symlink at `path`).
 pub(crate) fn read_bounded(path: &Path, limits: &Limits) -> Result<Vec<u8>> {
     use std::io::Read;
-    let meta = std::fs::symlink_metadata(path).map_err(|e| anyhow!("{}: {e}", path.display()))?;
-    if !meta.file_type().is_file() {
-        return Err(anyhow!("{} is not a regular file", path.display()));
-    }
+    let (f, meta) = open_regular(path)?;
     if meta.len() > limits.file_bytes {
         return Err(too_big(path, meta.len(), limits.file_bytes));
     }
-    let f = std::fs::File::open(path).map_err(|e| anyhow!("{}: {e}", path.display()))?;
     let mut buf = Vec::new();
     // A file that grew since: read no more than the limit, then refuse.
     f.take(limits.file_bytes + 1).read_to_end(&mut buf)?;
+    #[cfg(test)]
+    probe::read(buf.len() as u64);
     if buf.len() as u64 > limits.file_bytes {
         return Err(too_big(path, buf.len() as u64, limits.file_bytes));
     }
@@ -422,4 +502,158 @@ pub(crate) fn too_big(path: &Path, size: u64, limit: u64) -> anyhow::Error {
         size.div_ceil(1024 * 1024),
         limit / (1024 * 1024)
     )
+}
+
+/// The tokens an import may use: `limits.window_share` of the model's
+/// context window (`window`), or of [`crate::compaction::UNKNOWN_WINDOW`]
+/// when it isn't known.
+pub fn budget(window: Option<u64>, limits: &Limits) -> u64 {
+    let window = window
+        .filter(|w| *w > 0)
+        .unwrap_or(crate::compaction::UNKNOWN_WINDOW);
+    (window as f64 * limits.window_share) as u64
+}
+
+/// Whether reading `root` of `store` asks first: another tool's store
+/// outside the project at `project` does (one inside it is the project's
+/// own files); this CodeSmith's database never does.
+pub fn asks(store: &dyn ContextStore, root: &Path, project: &Path, home: &Path) -> bool {
+    store.asks() && place(Some(root), project, home) == Place::Other
+}
+
+/// The `external_directory` read a store's `root` asks for: the folder as
+/// written and, through a symlink, as resolved, each as `<dir>/*`, and
+/// "always" saving the same for this project.
+pub fn read_request(store: &dyn ContextStore, root: &Path, home: &Path) -> Request {
+    let mut resources: Vec<String> = Vec::new();
+    let real = root.canonicalize().ok();
+    for d in std::iter::once(root.to_path_buf()).chain(real) {
+        let g = format!(
+            "{}/*",
+            d.display()
+                .to_string()
+                .replace('\\', "/")
+                .trim_end_matches('/')
+        );
+        if !resources.contains(&g) {
+            resources.push(g);
+        }
+    }
+    Request {
+        action: "external_directory".into(),
+        save: resources.clone(),
+        resources,
+        title: format!(
+            "Read {}'s saved sessions in {}",
+            store.name(),
+            normal::tilde(root, home)
+        ),
+        access: Some(Access::Read),
+    }
+}
+
+/// Ask `gate` to read each of `store`'s roots found under `env` (see
+/// [`asks`]), before anything in them is opened. The roots granted; a
+/// refusal or a deny is an error that says what was refused, and nothing
+/// was read.
+pub fn grant(
+    store: &dyn ContextStore,
+    env: &Env,
+    project: &Path,
+    gate: &Gate,
+) -> Result<Vec<PathBuf>> {
+    let roots = found_roots(store, env);
+    for root in &roots {
+        if !asks(store, root, project, &env.home) {
+            continue;
+        }
+        let req = read_request(store, root, &env.home);
+        gate.assert(&req)
+            .map_err(|e| anyhow!("{} not read: {e}", normal::tilde(root, &env.home)))?;
+    }
+    Ok(roots)
+}
+
+/// Whether `gate`'s rules deny reading `path` outright (never asks): what
+/// listing a store skips.
+pub fn read_denied(gate: &Gate, path: &Path) -> bool {
+    gate.assert_not_denied("read", &read_names(path)).is_err()
+}
+
+/// A path as `read` rules name it: as written, and resolved.
+fn read_names(path: &Path) -> Vec<String> {
+    let mut out = vec![path.display().to_string()];
+    if let Ok(real) = path.canonicalize() {
+        let r = real.display().to_string();
+        if !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// [`list_in`] the roots [`grant`] gave, skipping files a `read` rule
+/// denies.
+pub fn list_granted(
+    store: &dyn ContextStore,
+    roots: &[PathBuf],
+    limits: &Limits,
+    gate: &Gate,
+) -> Result<Vec<SessionRef>> {
+    if !store.asks() {
+        return list_in(store, roots, limits, &|_| true);
+    }
+    list_in(store, roots, limits, &|p| !read_denied(gate, p))
+}
+
+/// Read `session` after a `read` check of its file through `gate` (which
+/// may ask: a secret guard or an `ask` rule on it), so a deny names a file
+/// and wins. This CodeSmith's own database is read without one.
+pub fn read_granted(
+    store: &dyn ContextStore,
+    session: &SessionRef,
+    limits: &Limits,
+    gate: &Gate,
+) -> Result<Transcript> {
+    if store.asks() {
+        let names = read_names(&session.path);
+        gate.assert(&Request {
+            action: "read".into(),
+            save: names.clone(),
+            title: format!("Read {}", session.path.display()),
+            resources: names,
+            access: None,
+        })
+        .map_err(|e| anyhow!("{} not read: {e}", session.path.display()))?;
+    }
+    store.read(session, limits)
+}
+
+/// What the tests see a reader do: every file it opened and the bytes it
+/// read, on this thread.
+#[cfg(test)]
+pub(crate) mod probe {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        static OPENED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+        static READ: RefCell<u64> = const { RefCell::new(0) };
+    }
+
+    pub fn opened(p: &Path) {
+        OPENED.with(|o| o.borrow_mut().push(p.to_path_buf()));
+    }
+
+    pub fn read(n: u64) {
+        READ.with(|r| *r.borrow_mut() += n);
+    }
+
+    /// The files opened and bytes read since the last call, cleared.
+    pub fn take() -> (Vec<PathBuf>, u64) {
+        (
+            OPENED.with(|o| std::mem::take(&mut *o.borrow_mut())),
+            READ.with(|r| std::mem::take(&mut *r.borrow_mut())),
+        )
+    }
 }

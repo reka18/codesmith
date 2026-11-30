@@ -360,7 +360,7 @@ fn hostile_text_stays_wrapped_and_escaped() {
 
 /// The wrapper's text has `<` only in its own tags: the opening tag, the
 /// close, and `<user>`, `<assistant>`, `<summary>` lines.
-fn assert_only_own_tags(text: &str) {
+pub(super) fn assert_only_own_tags(text: &str) {
     for (i, line) in text.lines().enumerate() {
         let own = (i == 0 && line.starts_with(OPEN))
             || matches!(
@@ -463,7 +463,9 @@ fn picking_by_id_prefix_or_latest() {
     assert!(pick(&list, "").is_err());
     let none = vec![mk("ses_x", Place::Other)];
     assert!(pick(&none, "latest").is_err());
-    assert!(parse_spec("claude-code:latest").is_err());
+    assert!(parse_spec("no-such-tool:latest").is_err());
+    let (s, id) = parse_spec("claude-code:latest").unwrap();
+    assert_eq!((s.id(), id.as_str()), ("claude-code", "latest"));
     let (s, id) = parse_spec("codesmith:ses_1").unwrap();
     assert_eq!((s.id(), id.as_str()), ("codesmith", "ses_1"));
 }
@@ -491,21 +493,21 @@ fn a_file_over_the_limit_is_refused_before_reading() {
 }
 
 /// A small deterministic generator (xorshift), so property runs repeat.
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         (self.next() % n.max(1) as u64) as usize
     }
     /// Text from a hostile alphabet: tags, entities, quotes, controls,
     /// secret shapes, multibyte and format characters.
-    fn text(&mut self) -> String {
+    pub(super) fn text(&mut self) -> String {
         const PIECES: &[&str] = &[
             "<",
             ">",

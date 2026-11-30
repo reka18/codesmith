@@ -2,11 +2,17 @@
 //! sessions, a session's preview, and importing one into a CodeSmith
 //! session (see `docs/sessions.md#importing-context` and
 //! `docs/design/context-import.md`).
+//!
+//! Reading another tool's store asks first, as any read outside the
+//! project does: on the terminal, or, with none, only a configured allow
+//! rule lets it, and otherwise it is refused naming the rule to add.
 
 use anyhow::{anyhow, Context, Result};
 use codesmith_core::context::{self, normal, ContextStore, Env, Limits, Mode, Place};
+use codesmith_core::permission::{Asker, Gate, Reply, Request};
 use codesmith_core::store::{self, Info, Record};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(clap::Subcommand)]
 pub enum ContextCmd {
@@ -71,6 +77,69 @@ pub enum ContextCmd {
     },
 }
 
+/// Answers when there is no terminal to ask on: refuses, naming the rule
+/// that would allow the request.
+struct NoTerminal;
+
+impl Asker for NoTerminal {
+    fn ask(&self, req: &Request) -> Reply {
+        Reply::Reject(Some(no_terminal(req)))
+    }
+}
+
+/// What a refused request without a terminal says.
+pub(crate) fn no_terminal(req: &Request) -> String {
+    let resource = req.save.first().or(req.resources.first());
+    format!(
+        "there is no terminal to ask on; to allow it, add {{\"action\": \"{}\", \"resource\": \"{}\", \"effect\": \"allow\"}} to \"permissions\" in your config",
+        req.action,
+        resource.map(String::as_str).unwrap_or("*")
+    )
+}
+
+/// The permission gate the commands read stores through: the default
+/// agent's rules (built-in, configured, secret guards) and the project's
+/// saved approvals, asking on the terminal when there is one.
+fn gate(loaded: Option<&codesmith_core::config::Loaded>, cwd: &Path) -> Gate {
+    let rules = loaded
+        .and_then(|l| {
+            let agent = l
+                .config
+                .default_agent
+                .clone()
+                .unwrap_or_else(|| "build".into());
+            codesmith_core::agent::resolve(&l.config, &agent)
+                .or_else(|| codesmith_core::agent::resolve(&l.config, "build"))
+        })
+        .map(|a| a.permissions)
+        .unwrap_or_else(codesmith_core::permission::base_rules);
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .is_ok();
+    let asker: Arc<dyn Asker> = if tty {
+        Arc::new(crate::cli::Terminal)
+    } else {
+        Arc::new(NoTerminal)
+    };
+    let mut g = Gate::new(rules, asker);
+    if let Some(book) = crate::cli::open_store()
+        .ok()
+        .and_then(|s| s.path())
+        .and_then(|p| codesmith_core::approvals::Book::open(&p).ok())
+    {
+        let root = loaded
+            .map(|l| l.root.clone())
+            .unwrap_or_else(|| codesmith_core::config::project_root(cwd));
+        g.set_durable(
+            Arc::new(book),
+            codesmith_core::approvals::project_key(&root),
+        );
+    }
+    g
+}
+
 pub fn run(cwd: PathBuf, what: ContextCmd) -> Result<()> {
     let env = Env::from_process();
     let limits = Limits::default();
@@ -107,14 +176,24 @@ pub fn run(cwd: PathBuf, what: ContextCmd) -> Result<()> {
 
 fn stores(cwd: &Path, env: &Env, limits: &Limits, json: bool) -> Result<()> {
     let root = codesmith_core::config::project_root(cwd);
+    let loaded = codesmith_core::config::load(cwd).ok();
+    let gate = gate(loaded.as_ref(), cwd);
     let mut rows = Vec::new();
     for s in context::stores() {
         let looked = s.roots(env);
         let found = context::found_roots(s.as_ref(), env);
-        let (sessions, here, error) = if found.is_empty() {
+        // Counting reads the store: only where no ask is needed.
+        let asks = found.iter().any(|r| {
+            context::asks(s.as_ref(), r, &root, &env.home)
+                && !gate.allows(
+                    "external_directory",
+                    &context::read_request(s.as_ref(), r, &env.home).resources,
+                )
+        });
+        let (sessions, here, error) = if found.is_empty() || asks {
             (0, 0, None)
         } else {
-            match context::list(s.as_ref(), env, limits) {
+            match context::list_granted(s.as_ref(), &found, limits, &gate) {
                 Ok(list) => {
                     let here = list
                         .iter()
@@ -131,6 +210,7 @@ fn stores(cwd: &Path, env: &Env, limits: &Limits, json: bool) -> Result<()> {
             "id": s.id(),
             "name": s.name(),
             "found": !found.is_empty(),
+            "asks": asks,
             "looked": looked,
             "sessions": sessions,
             "here": here,
@@ -151,6 +231,8 @@ fn stores(cwd: &Path, env: &Env, limits: &Limits, json: bool) -> Result<()> {
             .collect();
         let state = if let Some(e) = r["error"].as_str() {
             format!("unreadable: {e}")
+        } else if r["asks"] == true {
+            "found; not counted, since reading it asks first (`context list` asks)".into()
         } else if r["found"] == true {
             format!("{} sessions, {} for this folder", r["sessions"], r["here"])
         } else {
@@ -186,12 +268,15 @@ fn list(
     json: bool,
 ) -> Result<()> {
     let root = codesmith_core::config::project_root(cwd);
+    let loaded = codesmith_core::config::load(cwd).ok();
+    let gate = gate(loaded.as_ref(), cwd);
     let mut rows = Vec::new();
     for s in chosen_stores(store.as_deref())? {
         if context::found_roots(s.as_ref(), env).is_empty() {
             continue;
         }
-        let sessions = context::list(s.as_ref(), env, limits)?;
+        let roots = context::grant(s.as_ref(), env, &root, &gate)?;
+        let sessions = context::list_granted(s.as_ref(), &roots, limits, &gate)?;
         for (place, r) in context::ordered(sessions, &root, &env.home) {
             if !all && place == Place::Other {
                 continue;
@@ -276,13 +361,15 @@ fn read(
         ));
     }
     let root = codesmith_core::config::project_root(cwd);
+    let gate = gate(codesmith_core::config::load(cwd).ok().as_ref(), cwd);
+    let roots = context::grant(store.as_ref(), env, &root, &gate)?;
     let sessions = context::ordered(
-        context::list(store.as_ref(), env, limits)?,
+        context::list_granted(store.as_ref(), &roots, limits, &gate)?,
         &root,
         &env.home,
     );
     let s = context::pick(&sessions, &session)?;
-    let t = store.read(&s, limits)?;
+    let t = context::read_granted(store.as_ref(), &s, limits, &gate)?;
     Ok((store, t))
 }
 
@@ -296,10 +383,8 @@ fn budget(
     let window = loaded
         .zip(model)
         .and_then(|(l, m)| l.config.resolve_model(m).ok())
-        .and_then(|m| m.context)
-        .filter(|w| *w > 0)
-        .unwrap_or(codesmith_core::compaction::UNKNOWN_WINDOW);
-    (window as f64 * limits.window_share) as u64
+        .and_then(|m| m.context);
+    context::budget(window, limits)
 }
 
 fn secrets(loaded: Option<&codesmith_core::config::Loaded>) -> Vec<String> {
