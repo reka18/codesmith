@@ -3,7 +3,8 @@
 //! (minisign, on the minisign Mac), `scripts/sign-macos.sh` (Developer ID and
 //! notarization, on the mini), the preflight of
 //! `scripts/release.sh --draft-upload` and of `scripts/ship-release.sh`, and
-//! `scripts/update-apt.sh` (the apt repository's packages).
+//! `scripts/update-apt.sh` (the apt repository's packages). It also checks
+//! that names taken out of this public repository stay out.
 //!
 //! Each test copies the script into a temp "checkout" and runs it with a
 //! `PATH` of stand-in `gh`, `minisign`, `codesign` and `xcrun` ahead of the
@@ -340,6 +341,119 @@ fn sha256(p: &Path) -> String {
     use sha2::{Digest, Sha256};
     let d = Sha256::digest(fs::read(p).unwrap());
     d.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Neutral names
+
+/// Names this public repository must not carry, taken out of its code and
+/// tests: the maintainer's name, machines and devices, a private tailbus
+/// agent, private model builds and a real tailnet address. Each is written
+/// backwards so this file doesn't match itself, and matching ignores case.
+const REMOVED_NAMES: &[&str] = &[
+    "enohpi s'yar",
+    "cam s’yar",
+    "s99%08%2e%yar",
+    "cam-syar",
+    "@elbicurc",
+    "cam-elbats",
+    "cam-citpeks",
+    "1p3k-imik",
+    "e5.3qo",
+    "2v-citereh",
+    "qsm-tib43.2",
+    "44.731.27.001",
+    ",yar lla(",
+    "camkr",
+    "senrak",
+    "/yar/sresu/",
+];
+
+/// The mobile app team's test data, copied byte for byte and pinned
+/// (`crates/codesmith-core/src/remote/testdata/README.md`), which still has
+/// some of the names. It isn't edited here.
+const PINNED_TESTDATA: &str = "crates/codesmith-core/src/remote/testdata/";
+
+/// Whether a tracked file may still hold a removed name: the pinned test
+/// data, and the docs, which are cleaned on their own.
+fn may_hold_removed_names(path: &str) -> bool {
+    path.starts_with("docs/") || (path.starts_with(PINNED_TESTDATA) && path.ends_with(".json"))
+}
+
+/// Whether `text` (lowercased) has `name` where a word starts, so that a
+/// name doesn't match the end of a longer word.
+fn has_name(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(i, _)| {
+        !text[..i]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric)
+    })
+}
+
+/// Each removed name found in the tracked file `path`, as `path: name`.
+fn removed_names_in(root: &Path, path: &str, names: &[String]) -> Vec<String> {
+    // A file deleted in the working tree but still tracked has nothing.
+    let Ok(bytes) = fs::read(root.join(path)) else {
+        return vec![];
+    };
+    let text = String::from_utf8_lossy(&bytes).to_lowercase();
+    names
+        .iter()
+        .filter(|n| has_name(&text, n))
+        .map(|n| format!("{path}: {n}"))
+        .collect()
+}
+
+/// Personal names, real hostnames and private model ids stay out of the
+/// repository once removed: every tracked file outside the docs and the
+/// pinned test data is checked.
+#[test]
+fn names_taken_out_of_the_public_repository_stay_out() {
+    let names: Vec<String> = REMOVED_NAMES
+        .iter()
+        .map(|n| n.chars().rev().collect())
+        .collect();
+    assert!(has_name("on my-mac.", "my-mac") && has_name("my-mac", "my-mac"));
+    assert!(!has_name("an array's book", "ray's book"));
+
+    let root = repo_root();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["ls-files", "-z"])
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git ls-files: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let files: Vec<String> = out
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect();
+    assert!(files.len() > 500, "only {} tracked files", files.len());
+
+    // The check finds names where they are: the pinned pairing vectors
+    // still have the maintainer's machine name.
+    let pinned = format!("{PINNED_TESTDATA}pairing.json");
+    assert!(files.contains(&pinned), "{pinned} is tracked");
+    assert!(!removed_names_in(&root, &pinned, &names).is_empty());
+
+    let found: Vec<String> = files
+        .iter()
+        .filter(|p| !may_hold_removed_names(p))
+        .flat_map(|p| removed_names_in(&root, p, &names))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "use neutral names (\"My iPhone\", helper@other-mac, my-mac, \
+         big-model-2bit, /Users/you, 192.0.2.x):\n{}",
+        found.join("\n")
+    );
 }
 
 // ---------------------------------------------------------------------------
