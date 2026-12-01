@@ -7,18 +7,11 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
-- **Security: CodeSmith's own git no longer runs a program named by a
-  repository's remote settings.** Git takes the first value of
-  `remote.*.uploadpack`, `remote.*.receivepack` and `core.gitProxy`, so the
-  override CodeSmith added lost to a repository's own. Now CodeSmith's
-  local git calls (snapshots, diffs, `/review`, worktrees) can use no
-  transport at all, the reference cache uses only git's built-in ones and
-  clones a checkout that sets one of those again, and diffs and status no
-  longer look inside submodules, whose own config could name a program. On
-  a git older than 2.31, CodeSmith's git refuses to run in a repository
-  whose own config names a program instead of running it. See
-  [CodeSmith's own git](docs/configuration.md#codesmiths-own-git).
-  ([D74](DECISIONLOG.md#d74))
+- **Security: CodeSmith's own git never runs a program that a
+  repository's own config names.** ([D74](DECISIONLOG.md#d74))
+- **CodeSmith's own fetches keep the credential helper Apple's git sets**
+  (`osxkeychain`), so the reference cache can fetch a private repository
+  with your keychain login. ([D74](DECISIONLOG.md#d74))
 - **The sandbox honours a `GNUPGHOME` set on the command line.**
   `GNUPGHOME=~/work-gnupg git commit -S`, `export GNUPGHOME=…` and `env
   GNUPGHOME=…` now get what the environment's GPG home gets: its

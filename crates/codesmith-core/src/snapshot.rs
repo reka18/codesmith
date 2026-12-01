@@ -267,17 +267,10 @@ impl Snapshots {
 
     /// A unified diff between two trees.
     pub fn diff(&self, from: &str, to: &str) -> Result<String> {
-        let [ext, textconv, submodules] = crate::git::DIFF_SAFETY;
-        self.git(&[
-            "diff",
-            ext,
-            textconv,
-            submodules,
-            "--no-renames",
-            "--no-color",
-            from,
-            to,
-        ])
+        let mut args = vec!["diff"];
+        args.extend(crate::git::DIFF_SAFETY);
+        args.extend(["--no-renames", "--no-color", from, to]);
+        self.git(&args)
     }
 
     /// Make the working tree match `tree` for every path changed since, and

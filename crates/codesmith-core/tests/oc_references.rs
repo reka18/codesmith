@@ -854,8 +854,11 @@ fn a_checkout_naming_an_uploadpack_is_cloned_again_without_running_it() {
     }
 }
 
-/// A remote helper or a rewritten URL in a checkout's config starts no
-/// program on refresh: only git's own transports are allowed.
+/// A remote helper, an `ext::` rewrite or an alternate-refs command in a
+/// checkout's config doesn't break or hijack the refresh. This guards
+/// the cache's path end to end; whether a helper found on `PATH` could
+/// start is shown by the builder's own `no_remote_helper_runs`, which
+/// puts one there (this test can't change the cache's `PATH`).
 #[cfg(unix)]
 #[test]
 fn a_checkout_naming_a_remote_helper_runs_nothing_on_refresh() {

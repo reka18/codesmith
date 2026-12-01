@@ -117,23 +117,14 @@ fn bounded_diff(
     to: &str,
     paths: &[String],
 ) -> anyhow::Result<(String, bool)> {
-    let [ext, textconv, submodules] = crate::git::DIFF_SAFETY;
     let mut c = snaps.command();
-    c.args([
-        "diff",
-        ext,
-        textconv,
-        submodules,
-        "--no-renames",
-        "--no-color",
-        from,
-        to,
-        "--",
-    ])
-    .args(paths.iter().map(|p| format!(":(literal){p}")))
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::null())
-    .stdin(std::process::Stdio::null());
+    c.arg("diff")
+        .args(crate::git::DIFF_SAFETY)
+        .args(["--no-renames", "--no-color", from, to, "--"])
+        .args(paths.iter().map(|p| format!(":(literal){p}")))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .stdin(std::process::Stdio::null());
     let mut child = c.spawn()?;
     let mut out = Vec::new();
     if let Some(o) = child.stdout.take() {
