@@ -102,6 +102,14 @@ a short `kind = "telchar"` table, which takes its arguments, environment,
 options and usage from tailbus's own defaults for Telchar; the full table
 below spells out what those amount to.
 
+`kind = "telchar"` needs tailbus X or later. Until then, `bridge init`
+(which checks `tailbus --version`) writes the kind of Telchar's old name, <!-- REMOVE-IN-1.1 (D76) -->
+`kind = "codesmith"`, beside `command` naming `telchar`: a table's own <!-- REMOVE-IN-1.1 (D76) -->
+`command` overrides its kind's, so tailbus runs Telchar with the old <!-- REMOVE-IN-1.1 (D76) -->
+defaults, and Telchar 1.0 reads their `CODESMITH_DB` as `TELCHAR_DB`. <!-- REMOVE-IN-1.1 (D76) -->
+Change it to `kind = "telchar"` once your tailbus has it: Telchar 1.1
+reads only the new names.
+
 ### A session you have open
 
 1. In the Telchar session, share it:

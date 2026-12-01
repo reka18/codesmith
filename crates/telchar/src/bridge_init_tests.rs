@@ -9,6 +9,7 @@ fn headless() -> Bridge {
         workdir: "/b/coder/workspace".into(),
         home: "/b/coder/home".into(),
         path: "/opt/homebrew/bin:/usr/bin:/bin".into(),
+        kind: "telchar",
         mode: Mode::Headless {
             model: "fireworks/kimi#high".into(),
             efforts: vec!["low".into(), "high".into()],
@@ -22,6 +23,7 @@ fn headless() -> Bridge {
 
 fn relay() -> Bridge {
     Bridge {
+        kind: "telchar",
         mode: Mode::Relay {
             share: "reviewer".into(),
         },
@@ -545,4 +547,29 @@ fn bifrost_is_offered_to_a_bridge_with_its_key_variable() {
         cli::key_var(&cfg, telchar_core::providers::bifrost::ID).as_deref(),
         Some("BIFROST_API_KEY")
     );
+}
+
+/// Until tailbus ships the `telchar` kind, a headless table names the old
+/// kind (which runs the table's `command`, Telchar) and says what to change
+/// later; with that tailbus, `telchar`. REMOVE-IN-1.1 (D76)
+#[test]
+fn the_headless_kind_follows_the_installed_tailbus() {
+    let old = ["code", "smith"].concat();
+    assert_eq!(headless_kind(None), old);
+    assert_eq!(headless_kind(Some("tailbus 0.2.4")), old);
+    assert_eq!(headless_kind(Some("garbage")), old);
+    if let Some(since) = TELCHAR_KIND_SINCE {
+        assert_eq!(headless_kind(Some(&format!("tailbus {since}"))), "telchar");
+        assert_eq!(headless_kind(Some("tailbus 999.0.0")), "telchar");
+    }
+    let mut b = headless();
+    b.kind = headless_kind(None);
+    let text = toml_block(&b);
+    let doc = parse(&text);
+    let t = &doc["bridges"]["coder"];
+    assert_eq!(t["kind"].as_str(), Some(old.as_str()));
+    assert_eq!(t["command"].as_str(), Some("/opt/homebrew/bin/telchar"));
+    assert!(text.contains("# kind = \"telchar\" once it does"), "{text}");
+    // The new kind gets no such note.
+    assert!(!toml_block(&headless()).contains("once it does"));
 }

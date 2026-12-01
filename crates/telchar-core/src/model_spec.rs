@@ -748,7 +748,8 @@ pub fn save_global_model(
     spec: &str,
     replace: Option<&str>,
 ) -> Result<std::path::PathBuf> {
-    let path = crate::config::NAMES
+    // REMOVE-IN-1.1 (D76): `crate::config::NAMES`.
+    let path = crate::legacy::config_names(dir)
         .iter()
         .map(|n| dir.join(n))
         .find(|p| p.exists())

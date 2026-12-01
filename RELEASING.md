@@ -409,6 +409,11 @@ the old key can't tell its signatures from yours.
 
 ## Checklist
 
+**1.0.0 waits for tailbus** ([D76](DECISIONLOG.md#d76)): release it once
+tailbus has shipped its `telchar` kind (tailbus X). Then set
+`TELCHAR_KIND_SINCE` in `crates/telchar/src/bridge_init.rs` to that version,
+and fill in X in `docs/tailbus.md` and the changelog.
+
 In this order. Each step says which Mac it runs on. The release is a draft
 from step 4 until step 8, unsigned until step 6 finishes, and published only
 in step 8, after both signing steps.
@@ -529,9 +534,10 @@ git commit -m "telchar 1.0.0, renamed" && git push
 ```
 
 On a Mac with 0.8 installed, `brew update && brew upgrade` should then
-install `telchar`, and the old command be gone. With 1.1.0, delete
-`formula_renames.json` from the tap, and the old package's versions from
-the apt repository.
+install `telchar`, and the old command be gone. Keep `formula_renames.json`
+for good: Homebrew moves an old install only while the entry is there, and
+it costs nothing. With 1.1.0, remove the old formula file if it's still in
+the tap, and the old package's versions from the apt repository.
 
 ## apt repository
 

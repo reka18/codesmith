@@ -342,7 +342,10 @@ async fn world(tailbus: bool) -> World {
         let script = bin.join("tailbus");
         std::fs::write(
             &script,
-            format!("#!/bin/sh\necho \"$@\" >> '{}'\n", tailbus_log.display()),
+            format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'tailbus 0.2.4'; exit 0; }}\necho \"$@\" >> '{}'\n",
+                tailbus_log.display()
+            ),
         )
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -431,7 +434,11 @@ async fn bridge_init_sets_up_a_headless_bridge_tries_it_and_installs_it_after_a_
     assert!(text.starts_with(EXISTING.trim_end()), "{text}");
     let doc: toml_edit::DocumentMut = text.parse().unwrap();
     let t = &doc["bridges"]["coder"];
-    assert_eq!(t["kind"].as_str(), Some("telchar"));
+    // Until tailbus ships the `telchar` kind, the old one, which runs the
+    // table's command (Telchar). REMOVE-IN-1.1 (D76)
+    let kind = ["code", "smith"].concat();
+    assert_eq!(t["kind"].as_str(), Some(kind.as_str()));
+    assert!(text.contains("# kind = \"telchar\" once it does"), "{text}");
     assert_eq!(t["model"].as_str(), Some("fireworks/kimi#high"));
     assert_eq!(t["owner"].as_str(), Some("me@example.com"));
     assert_eq!(

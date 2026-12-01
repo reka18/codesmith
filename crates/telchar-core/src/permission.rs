@@ -1021,6 +1021,18 @@ pub fn secret_guards() -> Vec<Rule> {
             }
         }
     }
+    // A daemon of the old name still running: its runtime folders hold tokens
+    // too. REMOVE-IN-1.1 (D76)
+    for d in crate::legacy::old_runtime_paths() {
+        for action in ["read", "edit"] {
+            for p in [d.clone(), format!("{d}/*")] {
+                let r = Rule::new(action, &p, Effect::Ask).into_guard();
+                if !rules.contains(&r) {
+                    rules.push(r);
+                }
+            }
+        }
+    }
     // Codex's, OpenCode's and Pi's logins in a folder a variable names.
     for (var, file) in OTHER_TOOL_LOGIN_VARS {
         let dirs: Vec<std::path::PathBuf> = std::env::var_os(var)

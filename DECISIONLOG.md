@@ -121,12 +121,21 @@ repository's `.telchar/`, `TELCHAR_*`. The phone app is Telchar too
   above (the app team decides any change), the app team's fixtures copied
   byte for byte, and the default relay's host name. A test fails on the old
   name anywhere else.
-- **The order:** 1.0.0 migrates and keeps the marked compatibility. 1.1.0
-  removes every `REMOVE-IN-1.1 (D76)` line and file, the tap's old formula
-  and its `formula_renames.json` entry, and the old package's versions in
-  the apt repository; the test's exceptions shrink to history and others'
-  names. The app and tailbus drop their old-name aliases on their own
-  schedules.
+- **The order:** 1.0.0 migrates and keeps the marked compatibility; it
+  waits for the tailbus release with the `telchar` kind (until then `bridge
+  init` writes the old kind with `command` naming `telchar`). 1.1.0 removes
+  every `REMOVE-IN-1.1 (D76)` line and file, the tap's old formula file if
+  it's still there (the tap's `formula_renames.json` stays for good:
+  Homebrew migrates only while it exists), and the old package's versions
+  in the apt repository; the test's exceptions shrink to history and
+  others' names. The app and tailbus drop their old-name aliases on their
+  own schedules.
+- **Review fixes (2026-12-01):** a folder that can't be moved, or a config
+  folder that's a symlink, is used where it is (never a fresh folder beside
+  it), with a notice every run; rules and settings naming the old tool
+  apply to the new one too, so a deny keeps denying; an old daemon's
+  runtime folders are guarded and protected; a `CODESMITH_DB` naming the
+  old data folder follows the move.
 - **Why:** the name "Codesmith" is taken by a coding-education company and
   an App Store app. The phone app was renamed Telchar, and the project
   follows it.
@@ -1068,7 +1077,7 @@ client skipped it. A phone that resumed from a partial snapshot, which has
 no prompt cards, never showed the request the turn was waiting on.
 
 The machine is right and the rule was wrong. As the app team implemented
-it, and as [`remote_events.json`](crates/codesmith-core/src/remote/testdata/README.md)
+it, and as [`remote_events.json`](crates/telchar-core/src/remote/testdata/README.md)
 pins it from their commit `3fbf13c`:
 
 - **A `question` or `permission` without a usable id** (none, or one that

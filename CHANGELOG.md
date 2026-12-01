@@ -13,7 +13,10 @@ behind it, in
   [reka18/telchar-code](https://github.com/reka18/telchar-code); the
   Homebrew formula is `reka18/tap/telchar` and the apt package `telchar`.
   Upgrading from 0.8 takes one reinstall (`codesmith upgrade` can't cross
-  the rename):
+  the rename). **First,** while the `codesmith` command is still there
+  (the reinstall removes it): stop its remote access if it's on
+  (`codesmith remote stop`), and quit every CodeSmith session. **Then**
+  reinstall:
   - Homebrew: `brew update && brew upgrade` (the tap renames the formula,
     so this installs `telchar` and removes `codesmith`); or
     `brew uninstall codesmith && brew install reka18/tap/telchar`.
@@ -21,29 +24,41 @@ behind it, in
     `codesmith` package).
   - install.sh: run it again from its new address
     (`curl -fsSL https://raw.githubusercontent.com/reka18/telchar-code/main/install.sh | sh`);
-    it removes the `codesmith` binary it had installed.
+    it removes the `codesmith` binary it had installed (it reads
+    `CODESMITH_INSTALL_DIR` too, in 1.0).
   - cargo: `cargo uninstall codesmith && cargo install --locked --git https://github.com/reka18/telchar-code telchar`.
 
-  Quit CodeSmith first, and stop its remote access (`codesmith remote
-  stop`) if it's on. On the first run, Telchar moves `~/.config/codesmith`
-  to `~/.config/telchar` and the data folder (`~/.local/share/codesmith`)
-  to `…/telchar`, renaming `codesmith.json[c]` to `telchar.json[c]` and
+  On the first run, Telchar moves `~/.config/codesmith` to
+  `~/.config/telchar` and the data folder (`~/.local/share/codesmith`) to
+  `…/telchar`, renaming `codesmith.json[c]` to `telchar.json[c]` and
   `codesmith.db` to `telchar.db`, so your config, logins, sessions and
   paired phones carry over; it prints what moved. If a Telchar folder is
   already there it's used, and the old one is named so you can remove it.
-  For this release only (until 1.1), Telchar also reads:
+  A folder that can't be moved, or a config folder that's a symlink, is
+  used where it is, with a notice every run until it's sorted out. For this
+  release only (until 1.1), Telchar also reads:
   - `CODESMITH_*` variables, as `TELCHAR_*` when those are unset, with a
-    warning naming them;
+    warning naming them (`CODESMITH_DB` naming the old data folder follows
+    the move);
   - a repository's `.codesmith/` folder when it has no `.telchar/`, with a
-    notice once per project.
+    notice once per project;
+  - rules and settings that name CodeSmith's tool (`"plugins":
+    {"codesmith": false}`, an action `codesmith`, a shell rule like
+    `codesmith *`): they apply to `telchar` too, so a deny keeps denying,
+    with a warning naming the file and line.
 
   Change by hand: shell profiles and scripts that set `CODESMITH_*`
   (rename them `TELCHAR_*`); scripts, aliases and editor settings that run
-  `codesmith`; tailbus bridges of kind `codesmith` (kind `telchar`, with
-  `TELCHAR_DB`, or run `telchar bridge init` again); a repository's
-  `.codesmith/` (`git mv .codesmith .telchar`). `~/.local/state/codesmith`
-  and `~/.cache/codesmith` hold nothing you need and can be deleted.
-  Pairing links still start `codesmith://` until the Telchar app reads
+  `codesmith`; config rules and settings that name `codesmith`; scripts that
+  check the shell marker `$CODESMITH` (commands Telchar runs get
+  `TELCHAR=1`); MCP servers that read `_meta["codesmith/sessionId"]` (now
+  `telchar/sessionId`); a repository's `.codesmith/` (`git mv .codesmith
+  .telchar`). tailbus bridges: `kind = "telchar"` needs tailbus X or later;
+  until then keep `kind = "codesmith"` with `command` naming `telchar`
+  (a table's `command` overrides its kind's, and `telchar bridge init`
+  writes that for an older tailbus). `~/.local/state/codesmith` and
+  `~/.cache/codesmith` hold nothing you need and can be deleted. Pairing
+  links still start `codesmith://` until the Telchar app reads
   `telchar://`; Telchar reads both. ([D76](DECISIONLOG.md#d76))
 - **Security: Telchar's own git never runs a program that a
   repository's own config names.** See

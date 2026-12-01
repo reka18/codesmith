@@ -750,3 +750,232 @@ fn adopting_moves_old_variables_out_of_the_environment() {
         "{text}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Review fixes: a failed move, a symlinked folder, the old tool's name.
+
+/// A rename that fails for folders as a busy mount point or a locked
+/// folder does.
+fn busy(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()) {
+        return Err(io::Error::other("Resource busy"));
+    }
+    fs::rename(from, to)
+}
+
+/// Regression: a data move that failed was followed by the first write
+/// making a fresh Telchar folder, after which the old one (with the
+/// logins, sessions and remote key) was "not used". Now the old folder is
+/// used where it is until the move succeeds, and nothing new is made.
+#[test]
+fn a_failed_move_uses_the_old_folder_in_place_and_never_becomes_both() {
+    let h = Home::new();
+    h.old_install();
+    let plan = h.plan();
+    for _ in 0..3 {
+        let r = migrate(&plan, &busy);
+        assert_eq!(r.failed.len(), 2, "{r:?}");
+        assert!(r.both.is_empty(), "{r:?}");
+        let place = in_place_for(&plan, &r);
+        assert_eq!(place.data, Some(h.p(".local/share/codesmith")));
+        assert_eq!(place.config, Some(h.p(".config/codesmith")));
+        // Where the session database and config files are read there.
+        assert_eq!(db_file(place.data.as_deref().unwrap()), "codesmith.db");
+        assert_eq!(
+            config_names(place.config.as_deref().unwrap())[0],
+            "codesmith.json"
+        );
+        assert!(!h.has(".local/share/telchar") && !h.has(".config/telchar"));
+        let s = summary(&r).unwrap();
+        assert!(s.contains("uses it where it is"), "{s}");
+        assert!(!s.contains("is not used"), "{s}");
+    }
+    // Once the move can be made, it is, whole.
+    let r = migrate(&plan, &plain_rename);
+    assert!(r.failed.is_empty() && r.both.is_empty(), "{r:?}");
+    h.assert_migrated();
+    assert_eq!(in_place_for(&plan, &r), InPlace::default());
+}
+
+/// A config folder that's a symlink (dotfiles) is read through the link
+/// under its old names, so its rules (denies included) still apply.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_config_folder_is_read_where_it_points() {
+    let h = Home::new();
+    let dotfiles = h.p("dotfiles/codesmith");
+    fs::create_dir_all(&dotfiles).unwrap();
+    fs::write(dotfiles.join("codesmith.json"), "mine").unwrap();
+    std::os::unix::fs::symlink(&dotfiles, h.p(".config/codesmith")).unwrap();
+    let plan = h.plan();
+    for _ in 0..2 {
+        let r = migrate(&plan, &plain_rename);
+        let place = in_place_for(&plan, &r);
+        assert_eq!(place.config, Some(h.p(".config/codesmith")));
+        assert_eq!(place.data, None);
+        assert!(summary(&r).unwrap().contains("read where it points"));
+    }
+    assert!(dotfiles.join("codesmith.json").exists() && !h.has(".config/telchar"));
+    // A Telchar folder made since: it's used, not the link.
+    fs::create_dir_all(h.p(".config/telchar")).unwrap();
+    let r = migrate(&plan, &plain_rename);
+    assert_eq!(in_place_for(&plan, &r).config, None);
+}
+
+#[test]
+fn config_and_database_names_follow_the_folder() {
+    assert_eq!(
+        config_names(Path::new("/h/.config/telchar")),
+        ["telchar.json", "telchar.jsonc"]
+    );
+    assert_eq!(
+        config_names(Path::new("/h/.config/codesmith")),
+        [
+            "codesmith.json",
+            "codesmith.jsonc",
+            "telchar.json",
+            "telchar.jsonc"
+        ]
+    );
+    assert_eq!(db_file(Path::new("/d/telchar")), "telchar.db");
+    assert_eq!(db_file(Path::new("/d/codesmith")), "codesmith.db");
+}
+
+/// `CODESMITH_DB` set to the old default: after the move it names nothing;
+/// it's read as the moved file, and only then.
+#[test]
+fn an_old_database_variable_follows_the_move() {
+    let h = Home::new();
+    h.old_install();
+    let mut plan = h.plan();
+    let old_db = h.p(".local/share/codesmith/codesmith.db");
+    plan.db = Some(old_db.clone());
+    // Before the move: it's there, nothing to change.
+    assert_eq!(redirect_db(&old_db, &plan), None);
+    migrate(&plan, &plain_rename);
+    assert_eq!(
+        redirect_db(&old_db, &plan),
+        Some(h.p(".local/share/telchar/telchar.db"))
+    );
+    // Elsewhere: never changed.
+    assert_eq!(redirect_db(&h.p("elsewhere/codesmith.db"), &plan), None);
+    // A path under the old folder, kept as it is relative to it.
+    assert_eq!(
+        redirect_db(&h.p(".local/share/codesmith/sub/x.db"), &plan),
+        None,
+        "its folder doesn't exist"
+    );
+}
+
+#[test]
+fn rules_naming_the_old_tool_also_apply_to_the_new_one() {
+    let mut v = serde_json::json!({
+        "plugins": {"codesmith": false},
+        "permissions": [
+            {"action": "shell", "resource": "rm *", "effect": "deny"},
+            {"action": "codesmith", "resource": "*", "effect": "deny"},
+            {"action": "shell", "resource": "CodeSmith *", "effect": "deny"},
+            {"action": "read", "resource": "~/.config/codesmith/*", "effect": "allow"},
+            {"action": "shell", "resource": "*", "effect": "allow"}
+        ],
+        "agents": {"build": {"permissions": [{"action": "shell", "resource": "codesmith models swap*", "effect": "deny"}]}},
+        "policies": [{"action": "codesmith", "resource": "*", "effect": "deny"}]
+    });
+    assert_eq!(alias_old_tool(&mut v), 6);
+    assert_eq!(v["plugins"]["telchar"], false);
+    assert_eq!(v["plugins"]["codesmith"], false);
+    let rules: Vec<String> = v["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| format!("{} {} {}", r["action"], r["resource"], r["effect"]))
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            r#""shell" "rm *" "deny""#,
+            r#""codesmith" "*" "deny""#,
+            r#""telchar" "*" "deny""#,
+            r#""shell" "CodeSmith *" "deny""#,
+            r#""shell" "telchar *" "deny""#,
+            r#""read" "~/.config/codesmith/*" "allow""#,
+            r#""read" "~/.config/telchar/*" "allow""#,
+            r#""shell" "*" "allow""#,
+        ]
+    );
+    assert_eq!(
+        v["agents"]["build"]["permissions"][1]["resource"],
+        "telchar models swap*"
+    );
+    assert_eq!(v["policies"][1]["action"], "telchar");
+    // A new-name setting is never overwritten, and nothing else changes.
+    let mut v = serde_json::json!({"plugins": {"codesmith": false, "telchar": {"x": 1}}, "model": "codesmith/m"});
+    assert_eq!(alias_old_tool(&mut v), 0);
+    assert_eq!(v["plugins"]["telchar"]["x"], 1);
+    assert_eq!(v["model"], "codesmith/m");
+}
+
+#[test]
+fn the_old_tool_warning_names_the_lines() {
+    let text =
+        "{\n  \"plugins\": {\"codesmith\": false},\n  \"x\": 1,\n  \"y\": \"CODESMITH *\"\n}";
+    assert_eq!(old_name_lines(text), [2, 4]);
+    let w = old_tool_warning("/c/telchar.json", &[2, 4]);
+    assert!(w.contains("/c/telchar.json line 2, 4"), "{w}");
+    assert!(w.contains("from 1.1"), "{w}");
+    assert!(!old_tool_warning("x", &[]).contains("line"));
+}
+
+#[test]
+fn an_old_daemons_runtime_folders_are_listed() {
+    let p = old_runtime_paths();
+    assert!(p.iter().any(|x| x.ends_with("/codesmith/shelld")), "{p:?}");
+    assert!(p.iter().any(|x| x.ends_with("/codesmith/remote*")), "{p:?}");
+    #[cfg(unix)]
+    {
+        let uid = crate::daemon::fs::euid();
+        for kind in ["remote", "bus", "shelld"] {
+            let name = format!("/codesmith-{kind}-{uid}");
+            assert!(p.iter().any(|x| x.ends_with(&name)), "{name}: {p:?}");
+        }
+    }
+}
+
+/// A CodeSmith daemon still running keeps tokens in its runtime folders:
+/// the agent's reads and edits of them ask, and the sandbox protects its
+/// state folder's (and, on macOS, all of them).
+#[test]
+fn an_old_daemons_runtime_folders_are_guarded_and_protected() {
+    let guards = crate::permission::secret_guards();
+    let (protected, _) = crate::sandbox::protected(&[]);
+    for p in old_runtime_paths() {
+        for action in ["read", "edit"] {
+            assert!(
+                guards
+                    .iter()
+                    .any(|r| r.action == action && r.resource == format!("{p}/*")),
+                "{action} {p}"
+            );
+        }
+        let in_state = p.contains("/codesmith/");
+        if in_state || cfg!(target_os = "macos") {
+            // As written, or with its folder resolved (`/tmp` on macOS).
+            let path = Path::new(&p);
+            let resolved = path
+                .ancestors()
+                .find_map(|a| Some((a, a.canonicalize().ok()?)))
+                .map(|(a, real)| {
+                    let rest = path.strip_prefix(a).unwrap();
+                    if rest.as_os_str().is_empty() {
+                        real.display().to_string()
+                    } else {
+                        real.join(rest).display().to_string()
+                    }
+                });
+            assert!(
+                protected.contains(&p) || resolved.is_some_and(|r| protected.contains(&r)),
+                "{p}: {protected:?}"
+            );
+        }
+    }
+}

@@ -600,6 +600,16 @@ fn own_protected(tmp_root: &Path) -> Vec<String> {
             format!("{}/remote", d.display()),
         ]);
     }
+    // A daemon of the old name still running: its runtime folders. On Linux only
+    // its state folder's: protecting entries of the runtime or temp folder
+    // would split them into one Landlock rule each (the secret-file guards
+    // still cover them there). REMOVE-IN-1.1 (D76)
+    let old_state = crate::legacy::Place::beside(&state).old;
+    out.extend(
+        crate::legacy::old_runtime_paths()
+            .into_iter()
+            .filter(|p| cfg!(target_os = "macos") || Path::new(p).starts_with(&old_state)),
+    );
     if cfg!(target_os = "macos") {
         // The session temp folders' lock files: a command holding one
         // could keep a folder from being removed, or stall another

@@ -122,6 +122,49 @@ pub(crate) struct Bridge {
     pub home: PathBuf,
     pub path: String,
     pub mode: Mode,
+    /// A headless bridge's tailbus kind ([`headless_kind`]).
+    pub kind: &'static str,
+}
+
+/// The first tailbus release with the `telchar` kind (D76). `None` until
+/// it ships: then its version, as `tailbus --version` prints it.
+// TODO(D76): fill in tailbus's release X.
+pub(crate) const TELCHAR_KIND_SINCE: Option<&str> = None;
+
+/// The kind a headless bridge's table names, for the tailbus installed
+/// (its `--version` line, if it ran): `telchar` from
+/// [`TELCHAR_KIND_SINCE`] on; before that, the kind of the old name, whose
+/// defaults run the table's `command` (Telchar) as they ran the old one, its
+/// `CODESMITH_DB` read as `TELCHAR_DB` for this release. REMOVE-IN-1.1 (D76)
+pub(crate) fn headless_kind(tailbus_version: Option<&str>) -> &'static str {
+    fn parse(v: &str) -> Option<(u64, u64, u64)> {
+        let v = v.split_whitespace().last()?.trim_start_matches('v');
+        let mut p = v.split(['.', '-', '+']).map(|x| x.parse::<u64>().ok());
+        Some((p.next()??, p.next()??, p.next()??))
+    }
+    match (
+        TELCHAR_KIND_SINCE.and_then(parse),
+        tailbus_version.and_then(parse),
+    ) {
+        (Some(since), Some(have)) if have >= since => "telchar",
+        _ => OLD_KIND,
+    }
+}
+
+/// The kind tailbus ships for the old name. REMOVE-IN-1.1 (D76)
+const OLD_KIND: &str = "codesmith"; // REMOVE-IN-1.1 (D76)
+
+/// The installed tailbus's `--version` line, if it runs.
+fn tailbus_version() -> Option<String> {
+    let t = which("tailbus")?;
+    let out = std::process::Command::new(t)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    s.lines().next().map(str::to_string)
 }
 
 /// How long the relay waits, and the bridge with it.
@@ -132,7 +175,12 @@ pub(crate) fn toml_block(b: &Bridge) -> String {
     let p = |p: &Path| toml_str(&p.display().to_string());
     let mut out = format!("[bridges.{}]\n", b.name);
     if matches!(b.mode, Mode::Headless { .. }) {
-        out.push_str("kind = \"telchar\"\n");
+        out.push_str(&format!("kind = {}\n", toml_str(b.kind)));
+        if b.kind != "telchar" {
+            out.push_str(
+                "# This tailbus has no `telchar` kind yet: change the line above to\n# kind = \"telchar\" once it does (from Telchar 1.1 it must).\n",
+            );
+        }
     }
     out.push_str(&format!("owner = {}\n", toml_str(&b.owner)));
     out.push_str(&format!("command = {}\n", p(&b.command)));
@@ -671,6 +719,7 @@ pub async fn run(cwd: &Path, name: &str, dir: Option<PathBuf>) -> Result<()> {
         home: bridge_home,
         path: agent_path(&dirs),
         mode,
+        kind: headless_kind(tailbus_version().as_deref()),
     };
 
     // The try, as tailbus will run it.

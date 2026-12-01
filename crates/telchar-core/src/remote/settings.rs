@@ -150,7 +150,8 @@ impl Settings {
 /// The global config file in `dir`, if there is one (`telchar.json`
 /// before `telchar.jsonc`, as the config loader reads them).
 pub fn global_files(dir: &Path) -> Vec<std::path::PathBuf> {
-    crate::config::NAMES
+    // REMOVE-IN-1.1 (D76): `crate::config::NAMES`.
+    crate::legacy::config_names(dir)
         .iter()
         .map(|n| dir.join(n))
         .filter(|p| p.is_file())

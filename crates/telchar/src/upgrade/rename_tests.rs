@@ -147,4 +147,36 @@ fn install_sh_replaces_a_codesmith_08_install_and_leaves_no_codesmith_command() 
     assert!(ok, "{err}");
     assert!(dir.path().join("target").exists(), "{err}");
     assert!(std::fs::symlink_metadata(dir.path().join("bin/codesmith")).is_ok());
+    assert!(err.contains("is a link, so it was left"), "{err}");
+
+    // Installed by 0.8 into its own variable's folder: found and removed
+    // there.
+    let (ok, err, dir) = run_install_sh_with(
+        with_old("codesmith 0.8.0"),
+        &server,
+        &key,
+        Some(good),
+        "1.0.0",
+        "CODESMITH_INSTALL_DIR",
+    );
+    assert!(ok, "{err}");
+    assert!(dir.path().join("bin/telchar").exists(), "{err}");
+    assert!(!dir.path().join("bin/codesmith").exists(), "{err}");
+
+    // One that never answers is stopped, and left.
+    let dir = with_old("unused");
+    std::fs::write(
+        dir.path().join("bin/codesmith"),
+        "#!/bin/sh\nsleep 60\necho 'codesmith 0.8.0'\n",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let (ok, err, dir) = run_install_sh_in(dir, &server, &key, Some(good), "1.0.0");
+    assert!(ok, "{err}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(40),
+        "{err}"
+    );
+    assert!(dir.path().join("bin/codesmith").exists(), "{err}");
+    assert!(err.contains("is not CodeSmith"), "{err}");
 }

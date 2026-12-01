@@ -2607,6 +2607,8 @@ const OLD_NAME_HISTORY: &[&str] = &["CHANGELOG.md", "DECISIONLOG.md", "LICENSE"]
 const OLD_NAME_THEIRS: &[&str] = &[
     "crates/telchar-core/src/remote/testdata/pairing.json",
     "crates/telchar-core/src/remote/testdata/remote_events.json",
+    // Ours, but the apps pin a copy: changed only as agreed with them.
+    "crates/telchar-core/src/remote/testdata/remote_frames.json",
 ];
 
 /// Names others own, kept until they change them: the remote protocol's
@@ -2620,6 +2622,8 @@ fn old_names_kept() -> Vec<String> {
         format!("{o}-pair-check/1"),
         format!("relay-us.{o}.skepticdogsoftware.com"),
         format!("relay-eu.{o}.skepticdogsoftware.com"),
+        // The text of remote_frames.json, whose copy the apps pin.
+        format!("{o}'s framed event stream"),
     ]
 }
 

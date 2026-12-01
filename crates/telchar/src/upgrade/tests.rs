@@ -1168,6 +1168,18 @@ fn run_install_sh_in(
     minisign: Option<&str>,
     version: &str,
 ) -> (bool, String, tempfile::TempDir) {
+    run_install_sh_with(dir, server, keys, minisign, version, "TELCHAR_INSTALL_DIR")
+}
+
+/// [`run_install_sh_in`], naming `dir`'s `bin` in the variable `install_var`.
+fn run_install_sh_with(
+    dir: tempfile::TempDir,
+    server: &Server,
+    keys: &str,
+    minisign: Option<&str>,
+    version: &str,
+    install_var: &str,
+) -> (bool, String, tempfile::TempDir) {
     let script: String = install_sh()
         .lines()
         .map(|l| {
@@ -1201,7 +1213,7 @@ fn run_install_sh_in(
         .env("PATH", path)
         .env("HOME", dir.path())
         .env("TELCHAR_VERSION", version)
-        .env("TELCHAR_INSTALL_DIR", dir.path().join("bin"))
+        .env(install_var, dir.path().join("bin"))
         .env(
             "TELCHAR_BASE_URL",
             format!("{}/download/v{version}", server.base),

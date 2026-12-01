@@ -1,4 +1,4 @@
-# Test data shared with the Telchar app
+# Test data shared with the phone apps
 
 ## From the app
 

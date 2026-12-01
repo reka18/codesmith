@@ -6,6 +6,7 @@
 # Environment:
 #   TELCHAR_VERSION      version to install, e.g. 0.1.0 (default: latest release)
 #   TELCHAR_INSTALL_DIR  where to put the binary (default: ~/.local/bin)
+#                          (CODESMITH_INSTALL_DIR too, in 1.0)  # REMOVE-IN-1.1 (D76)
 #   TELCHAR_NO_PROMPT    set to skip waiting for Enter after the banner
 #   TELCHAR_BASE_URL     where release files live (default: GitHub Releases;
 #                          useful for mirrors and testing)
@@ -23,7 +24,8 @@ REPO="reka18/telchar-code"
 # The minisign public keys that sign releases, space-separated: the same list
 # as crates/telchar/src/release_key.pub (a test keeps the two equal).
 RELEASE_KEYS="RWTFKe6qhvSs57s1pw5x6aJRK0jdZr42tg1NgNp3a9rAJ3HersFsRoMV"
-INSTALL_DIR="${TELCHAR_INSTALL_DIR:-${HOME}/.local/bin}"
+# CODESMITH_INSTALL_DIR, its name before 1.0.0, is still read.  # REMOVE-IN-1.1 (D76)
+INSTALL_DIR="${TELCHAR_INSTALL_DIR:-${CODESMITH_INSTALL_DIR:-${HOME}/.local/bin}}"  # REMOVE-IN-1.1 (D76)
 
 say() { printf 'telchar-install: %s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
@@ -241,14 +243,36 @@ banner() {
     fi
 }
 
-# CodeSmith was renamed Telchar in 1.0.0, and no `codesmith` command is REMOVE-IN-1.1 (D76)
-# kept: remove the one an earlier run of this script installed beside it,
-# once it says it is CodeSmith. Anything else of that name is left, with a REMOVE-IN-1.1 (D76)
-# note. REMOVE-IN-1.1 (D76): remove.
+# The first line `$1 --version` prints, or nothing if it takes more than
+# five seconds (it's then stopped).  # REMOVE-IN-1.1 (D76)
+version_line() {  # REMOVE-IN-1.1 (D76)
+    out="${tmp}/version"
+    "$1" --version >"$out" 2>/dev/null </dev/null &
+    pid=$!
+    n=0
+    while kill -0 "$pid" 2>/dev/null; do
+        n=$((n + 1))
+        if [ "$n" -gt 5 ]; then
+            kill "$pid" 2>/dev/null || true
+            break
+        fi
+        sleep 1
+    done
+    wait "$pid" 2>/dev/null || true
+    head -n 1 "$out" 2>/dev/null || true
+}
+
+# No `codesmith` command is kept from 1.0.0: remove the one an earlier run  # REMOVE-IN-1.1 (D76)
+# of this script installed, once it says it is CodeSmith. A link of that  # REMOVE-IN-1.1 (D76)
+# name, or another program, is left with a note.  # REMOVE-IN-1.1 (D76)
 remove_codesmith() {  # REMOVE-IN-1.1 (D76)
     old="${INSTALL_DIR}/codesmith"  # REMOVE-IN-1.1 (D76)
-    [ -f "$old" ] && [ ! -L "$old" ] || return 0
-    case $("$old" --version 2>/dev/null | head -n 1) in
+    if [ -L "$old" ]; then
+        say "note: ${old} is a link, so it was left; remove it if it points to CodeSmith (now Telchar)"  # REMOVE-IN-1.1 (D76)
+        return 0
+    fi
+    [ -f "$old" ] || return 0
+    case $(version_line "$old") in
         "codesmith "[0-9]*)  # REMOVE-IN-1.1 (D76)
             rm -f "$old" && say "removed ${old}: CodeSmith is now Telchar (run telchar)"  # REMOVE-IN-1.1 (D76)
             ;;

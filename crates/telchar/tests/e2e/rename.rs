@@ -181,3 +181,88 @@ async fn telchar_version_says_telchar() {
         out.both()
     );
 }
+
+/// Regression: a data folder that couldn't be moved (here locked with
+/// `chflags uchg`) was left behind while the next write started a new,
+/// empty Telchar folder, splitting logins and sessions. Now the old folder
+/// is used where it is, the failure is shown every run, and nothing new is
+/// made until the move succeeds.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_data_folder_that_cant_move_is_used_where_it_is() {
+    struct Unlock(std::path::PathBuf);
+    impl Drop for Unlock {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("chflags")
+                .arg("nouchg")
+                .arg(&self.0)
+                .status();
+        }
+    }
+    let e = Env::new();
+    old_home(&e);
+    let old = e.data.join("codesmith");
+    let ok = std::process::Command::new("chflags")
+        .arg("uchg")
+        .arg(&old)
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!("skipped: chflags failed");
+        return;
+    }
+    let unlock = Unlock(old.clone());
+    for args in [
+        &["debug", "paths"][..],
+        &["session", "list"],
+        &["debug", "paths"],
+    ] {
+        let out = run_plain(&e, args, &[]).await;
+        assert!(out.stderr.contains("uses it where it is"), "{}", out.both());
+        assert!(!out.stderr.contains("is not used"), "{}", out.both());
+        if args[0] == "debug" {
+            out.ok();
+            let data = format!("data    {}", old.display());
+            assert!(out.stdout.contains(&data), "{}", out.both());
+            assert!(out.stdout.contains("codesmith.db"), "{}", out.both());
+        }
+        assert!(!e.data.join("telchar").exists(), "{}", out.both());
+    }
+    drop(unlock);
+    let out = run_plain(&e, &["debug", "paths"], &[]).await;
+    out.ok();
+    assert!(out.stderr.contains("Moved:"), "{}", out.both());
+    assert!(e.data.join("telchar/auth.json").exists());
+    assert!(!old.exists());
+}
+
+/// A config folder that's a symlink (dotfiles) is read where it points,
+/// old names included, so its settings and denies still apply; the notice
+/// shows every run while the link is there.
+#[tokio::test]
+async fn a_symlinked_config_folder_is_read_through_the_link() {
+    let e = Env::new();
+    let dotfiles = e.root.join("dotfiles");
+    write(
+        &dotfiles.join("codesmith.json"),
+        r#"{"model": "link/test-model"}"#,
+    );
+    std::fs::create_dir_all(e.home.join(".config")).unwrap();
+    std::os::unix::fs::symlink(&dotfiles, e.home.join(".config/codesmith")).unwrap();
+    for _ in 0..2 {
+        let out = run_plain(&e, &["debug", "config"], &[]).await;
+        out.ok();
+        assert!(
+            out.stdout.contains("model: link/test-model"),
+            "{}",
+            out.both()
+        );
+        assert!(
+            out.stderr.contains("read where it points"),
+            "{}",
+            out.both()
+        );
+    }
+    assert!(!e.home.join(".config/telchar").exists());
+    assert!(!dotfiles.join("telchar.json").exists());
+}
