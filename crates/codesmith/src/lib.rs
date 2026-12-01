@@ -34,6 +34,7 @@ mod pair_tty;
 mod remotectl;
 mod render;
 mod serve;
+mod sessionctl;
 mod tui;
 mod upgrade;
 

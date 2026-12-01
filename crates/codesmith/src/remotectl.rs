@@ -283,10 +283,23 @@ async fn revoke(query: &str) -> Result<()> {
 
 /// The title of session `id`, from the session store.
 fn session_title(id: &str) -> Result<Option<String>> {
-    let s = crate::cli::open_store()?;
+    title_in(&codesmith_core::store::location(), id)
+}
+
+/// The title of session `id` in the session database at `loc`, which
+/// is only read: a missing one is said, not created (D73).
+fn title_in(loc: &codesmith_core::store::Location, id: &str) -> Result<Option<String>> {
+    use crate::sessionctl;
+    let Some(s) = sessionctl::open_existing(loc)? else {
+        return Err(anyhow!(
+            "there's no session {}: {}",
+            sessionctl::one_line(id),
+            sessionctl::missing(loc)
+        ));
+    };
     match s.get(id)? {
         Some(info) => Ok(info.title),
-        None => Err(anyhow!("there's no session {id}")),
+        None => Err(anyhow!("there's no session {}", sessionctl::one_line(id))),
     }
 }
 
@@ -355,4 +368,61 @@ async fn pair(session: Option<String>, title: Option<String>, all: bool) -> Resu
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::title_in;
+    use codesmith_core::store::{Info, Location, Store};
+
+    fn at(path: std::path::PathBuf) -> Location {
+        Location {
+            path,
+            from_env: true,
+        }
+    }
+
+    /// Regression: `remote pair --session ID` looked the title up through
+    /// a database it created, then said there was no session.
+    #[test]
+    fn a_missing_database_is_named_and_not_created() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("ünï \u{202e}run/codesmith.db");
+        let e = title_in(&at(path.clone()), "ses_x\nfake").unwrap_err();
+        let e = format!("{e:#}");
+        assert!(
+            e.starts_with("there's no session ses_x\\nfake: there's no session database at "),
+            "{e}"
+        );
+        assert!(e.contains("(set by CODESMITH_DB)"), "{e}");
+        assert!(!e.contains('\n') && !e.contains('\u{202e}'), "{e:?}");
+        assert!(!path.exists());
+        assert!(!path.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn an_existing_database_gives_the_title_or_says_there_is_no_session() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("codesmith.db");
+        Store::open(&path)
+            .unwrap()
+            .create(&Info {
+                id: "ses_a".into(),
+                directory: "/p".into(),
+                title: Some("Täst".into()),
+                agent: "build".into(),
+                model: "fake/m".into(),
+                parent_id: None,
+                created: 1,
+                updated: 1,
+                usage: Default::default(),
+            })
+            .unwrap();
+        assert_eq!(
+            title_in(&at(path.clone()), "ses_a").unwrap().as_deref(),
+            Some("Täst")
+        );
+        let e = title_in(&at(path), "ses_b").unwrap_err().to_string();
+        assert_eq!(e, "there's no session ses_b");
+    }
 }

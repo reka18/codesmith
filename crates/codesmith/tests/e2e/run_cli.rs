@@ -484,12 +484,27 @@ async fn unknown_commands_and_missing_sessions_fail_cleanly() {
 /// Regression: processes opening a new session database at the same moment
 /// (the UI and its automation scheduler on first run) failed with
 /// "database is locked", and the UI then ran without saving its session.
+/// `session import` creates the database (`session list` used to, but a
+/// command that only reads no longer does).
 #[tokio::test(flavor = "multi_thread")]
 async fn processes_opening_a_new_database_together_all_succeed() {
     for _ in 0..6 {
         let e = Env::new();
-        let runs: Vec<_> = (0..6)
-            .map(|_| e.command(&["session", "list", "--json"]).spawn().unwrap())
+        let files: Vec<String> = (0..6)
+            .map(|n| {
+                let info = json!({"id": format!("ses_{n}"), "directory": e.project.display().to_string(),
+                    "title": null, "agent": "build", "model": "fake/m", "parent_id": null,
+                    "created": n, "updated": n,
+                    "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0}});
+                let f = e.root.join(format!("export{n}.json"));
+                std::fs::write(&f, json!({"info": info, "entries": []}).to_string()).unwrap();
+                f.display().to_string()
+            })
+            .collect();
+        assert!(!e.db.exists());
+        let runs: Vec<_> = files
+            .iter()
+            .map(|f| e.command(&["session", "import", f]).spawn().unwrap())
             .collect();
         for r in runs {
             let out = r.wait_with_output().await.unwrap();
@@ -499,6 +514,7 @@ async fn processes_opening_a_new_database_together_all_succeed() {
                 String::from_utf8_lossy(&out.stderr)
             );
         }
+        assert_eq!(e.store().list(None, false).unwrap().len(), 6);
     }
 }
 
