@@ -53,7 +53,7 @@ behind it, in
   check the shell marker `$CODESMITH` (commands Telchar runs get
   `TELCHAR=1`); MCP servers that read `_meta["codesmith/sessionId"]` (now
   `telchar/sessionId`); a repository's `.codesmith/` (`git mv .codesmith
-  .telchar`). tailbus bridges: `kind = "telchar"` needs tailbus X or later;
+  .telchar`). tailbus bridges: `kind = "telchar"` needs tailbus 0.2.5 or later;
   until then keep `kind = "codesmith"` with `command` naming `telchar`
   (a table's `command` overrides its kind's, and `telchar bridge init`
   writes that for an older tailbus). `~/.local/state/codesmith` and
@@ -65,8 +65,8 @@ behind it, in
   special file, or a file over 20 MiB fails the run with exit 1 and a
   message naming the file and why. A symlink is followed and the file it
   points to is checked. A bridge should hand a run each attachment with
-  `-f`; until tailbus can, `attachments = "inline"` puts text attachments
-  in the message (see [tailbus](docs/tailbus.md#attachments)). Every agent that can read
+  `-f`, as tailbus 0.2.5's `telchar` kind does; on an older tailbus,
+  `attachments = "inline"` puts text attachments in the message (see [tailbus](docs/tailbus.md#attachments)). Every agent that can read
   a file is also told to stop when a brief or attachment it was given
   can't be read. ([D77](DECISIONLOG.md#d77))
 - **`telchar run -f` files get the secret-file guard.** A file a built-in
