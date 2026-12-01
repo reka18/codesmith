@@ -60,8 +60,8 @@ Only to:
   change one. When a project's `rust-toolchain.toml` needs a new toolchain,
   run `rustup` yourself, or add `~/.rustup` (or your `RUSTUP_HOME`) to
   `sandbox.write`;
-- GPG's `trustdb.gpg` and `random_seed`, which `gpg` opens for writing even
-  to sign;
+- GPG's `trustdb.gpg` and `random_seed`, which `gpg` opens for writing to
+  check a signature or a key, in its home folder (see [Agents](#agents));
 - the folders in `sandbox.write`;
 - folders outside the project you approved for writing: a folder the
   command names that you allowed (`external_directory`), a folder an
@@ -86,8 +86,10 @@ protected list, which is never read or written:
   `~/.docker/config.json`, `~/.kube/config`, `~/.npmrc`, `~/.pypirc`, Claude
   Code's `~/.claude/.credentials.json`;
 - GPG's private keys and revocation certificates
-  (`~/.gnupg/private-keys-v1.d`, `secring.gpg`, `openpgp-revocs.d`); the
-  public keyring and trust database stay readable;
+  (`~/.gnupg/private-keys-v1.d`, `secring.gpg`, `openpgp-revocs.d`), and
+  the same files in a home folder `GNUPGHOME` names outside the folders
+  commands may write (see [Agents](#agents)); the public keyring and trust
+  database stay readable;
 - on macOS, the keychain files (`~/Library/Keychains`,
   `/Library/Keychains`);
 - [tailbus](tailbus.md)'s store, where it keeps every agent's messages:
@@ -133,6 +135,61 @@ than their key files. A command may connect to `SSH_AUTH_SOCK` and to GPG's
 agent socket, whatever the network setting. A key must be in the agent: an
 agent the command would start itself runs in the sandbox too, and can't read
 the key files.
+
+GPG's home folder is `GNUPGHOME` from the session's environment, else
+`~/.gnupg`, and also any `GNUPGHOME` the command line sets:
+`GNUPGHOME=~/work-gnupg git commit -S`, `export GNUPGHOME=…; git …`, `env
+GNUPGHOME=… git …`, written as a plain path (`~` and `$HOME` count; a
+relative one only before any `cd`). Each such home outside the folders the
+command may write gets the same: its agent's sockets, `trustdb.gpg` and
+`random_seed` (never through a symlink), with its private keys and
+revocation certificates protected (and, when those are symlinks, what they
+point to). Nothing else there is writable: a writable `gpg-agent.conf` could
+make the agent run a program outside the sandbox. A `GNUPGHOME` that would
+let a command write more is refused before the command runs, with the
+reason: `/`, your home folder or above it, a shared temp folder, a protected
+path, a symlink to any of these, or, outside the folders the command may
+write, a folder that isn't a GPG home (no keyring or `trustdb.gpg`) or whose
+`trustdb.gpg` or `random_seed` is a symlink. A value only known when the
+command runs (`GNUPGHOME=$(mktemp -d)`) gets nothing.
+
+A home in the project, the session's temp folder or another folder the
+command may write (a test's throwaway home) is just files in that folder:
+its private keys are **not** protected, GPG works there as in any folder
+the command may write, and on macOS a command can make a key there and
+start its agent. (Protecting the keys there wouldn't keep them from the
+command, which could move the folder they're in, and an agent started in
+the sandbox couldn't read them.) Keep keys you care about in a home
+outside the write folders, such as `~/.gnupg` or a folder of your own
+tools: its keys stay protected. On Linux, GPG puts the agent's socket for
+such a home in `/run/user/<uid>/gnupg`, which commands can't write, so its
+agent must already be running too.
+
+For any other home, a command can't start `gpg-agent`: the agent's lock
+file and socket would go in the home folder, which isn't writable, and an
+agent started in the sandbox couldn't read the keys and would keep running
+that way after the command, for your own `gpg` too. So the agent must
+already be running. When it isn't, the command fails with a note saying so;
+start it in your own terminal with `GNUPGHOME=<home> gpg-connect-agent /bye`
+(a key with a passphrase also needs it unlocked, as with `ssh-add`) and run
+the command again. CodeSmith never offers a GPG folder for writing,
+whether or not someone could be asked; a command that writes anything else
+there (`gpg-agent.conf`, `gpg.conf`, a keyring) gets a note that the
+folder isn't writable from the sandbox.
+
+The same goes for a home CodeSmith can't see on the command line, such as
+a `GNUPGHOME` set inside a script the command runs. Its keys aren't
+protected, so an agent started there in the sandbox could read them. When
+GPG is refused one of its lock files (`.#lk0x…`, `pubring.kbx.lock`,
+`trustdb.gpg.lock`) or sockets (`S.gpg-agent`) there, the note names the
+folder that file is in as the GPG home and says to start its agent outside
+CodeSmith; the folder isn't offered. Any other refused write in the same
+command is handled as usual, with the GPG note after it.
+
+A GPG home's private keys are protected only when it's the environment's or
+the command line names it. To keep a home's keys out of reach of every
+command, add a `read` deny rule for it (`{"action": "read", "resource":
+"/path/to/gnupg/private-keys-v1.d", "effect": "deny"}`).
 
 ### Network
 
@@ -371,6 +428,17 @@ parameters too. Folders an approval adds for one command aren't shown.
 - **`git commit -S` or `ssh` asks for a passphrase or can't find the key.**
   The key must be in the agent (`ssh-add`, or a GPG agent already running
   with the key unlocked). The sandbox protects the key files themselves.
+  `gpg: can't connect to the gpg-agent` or `No agent running` means no agent
+  is running for that GPG home: start one outside CodeSmith (see
+  [Agents](#agents)), and don't switch to another key or signing method.
+- **`gpg: can't allocate lock for '…/pubring.kbx'`** (GnuPG 2.4 on Linux,
+  for one). That GnuPG makes lock files next to its keyring even to sign,
+  and a command may only write `trustdb.gpg` and `random_seed` in the GPG
+  home (a writable GPG folder would let a command change the agent's
+  configuration). Keep the keyring in keyboxd (`use-keyboxd` in the home's
+  `common.conf`, GnuPG 2.4.1 or later, with keyboxd running), or add
+  `lock-never` to the home's `gpg.conf` if nothing else writes that keyring
+  at the same time. macOS's GnuPG 2.5 doesn't lock to sign.
 - **A tool needs a keychain item.** Keychain files are protected; access
   through the macOS security service follows the keychain's own access
   rules, and `security find-generic-password` and the like ask first (see

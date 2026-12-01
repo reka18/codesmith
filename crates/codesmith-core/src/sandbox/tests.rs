@@ -36,6 +36,7 @@ fn defaults_are_on_with_the_network_open_and_caches_writable() {
         grants: &[],
         rules: &[],
         env: None,
+        gpg_homes: &[],
     })
     .unwrap();
     assert_eq!(p.network, Network::All);
@@ -53,6 +54,7 @@ fn defaults_are_on_with_the_network_open_and_caches_writable() {
         grants: &[],
         rules: &[],
         env: None,
+        gpg_homes: &[],
     })
     .unwrap();
     for c in &caches {
@@ -246,6 +248,7 @@ fn a_profile_never_holds_a_folder_as_text() {
         sockets: vec![PathBuf::from("/s/sock")],
         tmpdir: PathBuf::from("/t"),
         network: Network::None,
+        gpg_homes: vec![],
     };
     let (text, params) = macos::profile(&p).unwrap();
     assert!(!text.contains("(allow default)"), "{text}");
@@ -597,6 +600,7 @@ fn write_advice_for_a_split_folder_names_what_to_make() {
             grants: &[],
             rules: &[],
             env: None,
+            gpg_homes: &[],
         })
         .unwrap()
     };
@@ -957,13 +961,13 @@ fn jobs_default_to_the_settings_in_force() {
 
 /// Every permission rule allows everything; whatever is asked (only the
 /// sandbox's rerun) is refused, as with nobody to ask.
-fn allow_all() -> (Env, Arc<Recorder>) {
+pub(super) fn allow_all() -> (Env, Arc<Recorder>) {
     let (env, rec) = Env::recording(vec![Rule::new("*", "*", Effect::Allow)]);
     rec.deny_action("external_directory");
     (env, rec)
 }
 
-fn supported() -> bool {
+pub(super) fn supported() -> bool {
     support() == Support::Yes
 }
 
@@ -984,7 +988,7 @@ async fn sh(ctx: &crate::tool::Ctx<'_>, command: &str) -> Result<String, String>
 
 /// Run `command`; on a machine that can't sandbox, check it was refused
 /// and say so (`None`).
-async fn sandboxed(ctx: &crate::tool::Ctx<'_>, command: &str) -> Option<String> {
+pub(super) async fn sandboxed(ctx: &crate::tool::Ctx<'_>, command: &str) -> Option<String> {
     let r = sh(ctx, command).await;
     if !supported() {
         let e = r.expect_err("refused where the sandbox can't work");
@@ -1031,7 +1035,7 @@ async fn escape_an_unknown_program() {
     }
 }
 
-fn git_ok() -> bool {
+pub(super) fn git_ok() -> bool {
     std::process::Command::new("sh")
         .args(["-c", "git --version"])
         .output()
@@ -1040,9 +1044,9 @@ fn git_ok() -> bool {
 
 /// Plain git for tests: no user or system config, no signing, no
 /// background maintenance.
-const GIT: &str = "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=0 git -c maintenance.auto=false -c gc.auto=0 -c commit.gpgsign=false -c user.name=T -c user.email=t@example.com";
+pub(super) const GIT: &str = "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=0 git -c maintenance.auto=false -c gc.auto=0 -c commit.gpgsign=false -c user.name=T -c user.email=t@example.com";
 
-fn git_here(dir: &Path, args: &str) {
+pub(super) fn git_here(dir: &Path, args: &str) {
     let st = std::process::Command::new("sh")
         .arg("-c")
         .arg(format!("{GIT} {args}"))
@@ -1192,7 +1196,7 @@ fn connect_tcp(perl: &str, port: u16) -> String {
     )
 }
 
-fn env_with(extra: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+pub(super) fn env_with(extra: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
     let mut m: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     for (k, v) in extra {
         m.insert(k.to_string(), v.to_string());
@@ -2053,6 +2057,7 @@ fn bus_policy(r: &BusRig, network: Network) -> Policy {
         protected,
         readable,
         sockets: vec![],
+        gpg_homes: vec![],
         tmpdir: r.session_tmp.clone(),
     }
 }

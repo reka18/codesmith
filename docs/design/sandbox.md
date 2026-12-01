@@ -20,7 +20,13 @@ the reasons):
 - the failure-to-prompt rerun is always asked, even where a rule allows the
   folder, and offers one folder per command;
 - Rustup's toolchains aren't a default write folder; `CARGO_TARGET_DIR` is
-  when set; GPG's `trustdb.gpg` and `random_seed` are writable;
+  when set; GPG's `trustdb.gpg` and `random_seed` are writable, in the
+  environment's GPG home and in a `GNUPGHOME` the command line sets, whose
+  private keys are protected too, unless the home is inside a write folder,
+  where it's just files in that folder; a GPG lock file or socket refused
+  anywhere is never offered as a folder, and the note names the home its
+  path is in (hostile values refuse the command;
+  [D15](../../DECISIONLOG.md#d15));
 - a linked worktree's git folders are writable;
 - `/tmp`, macOS's per-user temp folder and `/dev/shm` aren't writable by
   default;

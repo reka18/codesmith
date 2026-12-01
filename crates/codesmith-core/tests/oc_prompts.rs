@@ -26,9 +26,10 @@ const META: &str = include_str!("../src/prompt/meta.txt");
 const ANTHROPIC: &str = include_str!("../src/prompt/anthropic.txt");
 
 /// A base prompt with what every base prompt ends with for `tools` (the
-/// guidance on separate checkouts when the shell is offered).
+/// guidance on separate checkouts and signed commits when the shell is
+/// offered).
 fn guided(base: String, tools: &[&str]) -> String {
-    match prompt::checkouts(tools) {
+    match prompt::shell_guidance(tools) {
         Some(g) => format!("{}\n\n{g}", base.trim_end()),
         None => base,
     }

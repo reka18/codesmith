@@ -7,6 +7,28 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **The sandbox honours a `GNUPGHOME` set on the command line.**
+  `GNUPGHOME=~/work-gnupg git commit -S`, `export GNUPGHOME=…` and `env
+  GNUPGHOME=…` now get what the environment's GPG home gets: its
+  `trustdb.gpg` and `random_seed` are writable (so verifying a signature
+  no longer stops on `trustdb.gpg`), and its private keys and revocation
+  certificates are protected, as are those of a `GNUPGHOME` in the
+  session's environment, symlinked key folders included. A home inside a
+  folder commands may write (a test's, in the project) is unchanged:
+  just files in that folder, its keys not protected. A value that would
+  let a command write more (`/`, the home folder, a shared temp folder,
+  a protected path, a link to one, a folder that isn't a GPG home)
+  refuses the command and says why. When GPG can't start its agent in
+  the sandbox, the output says to start it outside CodeSmith
+  (`gpg-connect-agent /bye`) instead of offering the GPG folder for
+  writing, also for a home set inside a script, which the note names
+  from the refused lock file's path; when it can't lock its keyring
+  (GnuPG 2.4 on Linux locks it even to sign), it says how to avoid the
+  lock; any other write refused there says the folder isn't writable
+  from the sandbox. Every agent with the shell is told to stop and
+  report a commit it can't sign as configured, never to sign with
+  another key or method, turn signing off, or push such commits. See
+  [Agents](docs/sandbox.md#agents). ([D15](DECISIONLOG.md#d15))
 - **The agent can't read tailbus's store.** tailbus keeps every agent's
   messages in its state folder (`~/.local/state/tailbus`, or where
   `$TAILBUS_HOME` or `$XDG_STATE_HOME` puts it). Reading or editing

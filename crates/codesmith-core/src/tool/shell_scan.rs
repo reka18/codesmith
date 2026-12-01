@@ -74,6 +74,10 @@
 
 mod targets;
 
+#[cfg(test)]
+#[path = "shell_scan/gnupg_tests.rs"]
+mod gnupg_tests;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -2148,6 +2152,7 @@ impl<'a> Scanner<'a> {
         if COMMAND_VARS.contains(&name)
             || name.starts_with("GIT_CONFIG_")
             || targets::GIT_DIR_VARS.contains(&name)
+            || name == "GNUPGHOME"
         {
             self.shared
                 .command_vars
@@ -2830,6 +2835,13 @@ pub struct Analysis {
     pub unknown_target: Option<String>,
     /// Every such path, as written (the first is [`Self::unknown_target`]).
     pub unknown_targets: Vec<String>,
+    /// GPG home folders the line sets: `GNUPGHOME=…` before a command, or
+    /// in `export`, `declare`, `env`, `sudo` and the like. `path` is the
+    /// value when the shell gives it a fixed one (a static word, with a
+    /// leading `~` or `$HOME` for the home folder), `None` when only the
+    /// run knows it. The sandbox gives GPG its access there (see
+    /// `crate::sandbox::gpg_home_problem`).
+    pub gnupg_homes: Vec<Write>,
 }
 
 /// A file a redirect writes to.
@@ -3749,6 +3761,7 @@ fn run_string(
     out.unknown_cwd |= inner.unknown_cwd;
     out.mutating |= inner.mutating;
     out.unknown_targets.extend(inner.unknown_targets);
+    out.gnupg_homes.extend(inner.gnupg_homes);
     if let Some(d) = inner.dynamic {
         mark_dynamic(out, &d);
     }
@@ -4884,7 +4897,29 @@ fn command_var(
     else {
         return Ok(());
     };
+    let append = name.ends_with('+');
     let name = name.trim_end_matches('+');
+    if name == "GNUPGHOME" {
+        // `GNUPGHOME=~/work-gnupg git commit -S`: GPG's home for it.
+        let v = value.split_once('=').map_or("", |(_, v)| v);
+        let path = if append {
+            None
+        } else {
+            gnupg_home_value(raw, v)
+        };
+        if !out
+            .gnupg_homes
+            .iter()
+            .any(|h| h.raw == raw_value && h.path == path)
+        {
+            out.gnupg_homes.push(Write {
+                raw: raw_value.to_string(),
+                path,
+                cwd: None,
+            });
+        }
+        return Ok(());
+    }
     if targets::GIT_DIR_VARS.contains(&name) {
         // `GIT_DIR=../x git commit`: git works on that repository.
         let v = value.split_once('=').map_or("", |(_, v)| v);
@@ -4914,6 +4949,58 @@ fn command_var(
         depth,
         out,
     )
+}
+
+/// The folder a `GNUPGHOME=` assignment gives GPG, `raw` the whole word
+/// as written and `value` the value with quotes removed: the value of a
+/// static word, with a leading unquoted `~` or `~/`, or `$HOME`/`${HOME}`,
+/// standing for the home folder. `None` for anything only the run knows
+/// (`$(…)`, other variables, `~user`) and for globs.
+fn gnupg_home_value(raw: &str, value: &str) -> Option<String> {
+    let home = || dirs::home_dir().map(|h| h.display().to_string());
+    if value.contains(['*', '?', '[']) {
+        return None;
+    }
+    // The value as written, when the name is (`GNUPGHOME=…`, not
+    // `'GNUPGHOME=…'`).
+    let raw_value = raw.strip_prefix("GNUPGHOME=");
+    if is_static_word(raw) {
+        let tilde = raw_value.is_some_and(|r| r.starts_with('~'));
+        if !tilde {
+            return Some(value.to_string());
+        }
+        if !raw_value.is_some_and(plain_tilde) {
+            return None;
+        }
+        return match value.strip_prefix('~') {
+            Some("") => home(),
+            Some(rest) if rest.starts_with('/') => Some(format!("{}{rest}", home()?)),
+            _ => None,
+        };
+    }
+    // `$HOME/x`, `"$HOME/x"`, `${HOME}/x`: the rest static.
+    let raw = raw_value?;
+    for var in ["${HOME}", "$HOME"] {
+        let (open, rest) = match raw.strip_prefix(var) {
+            Some(r) => ("", r),
+            None => match raw.strip_prefix('"').and_then(|r| r.strip_prefix(var)) {
+                Some(r) => ("\"", r),
+                None => continue,
+            },
+        };
+        if !(rest.is_empty() || rest.starts_with(['/', '"'])) {
+            continue;
+        }
+        if !is_static_word(&format!("{open}{rest}")) {
+            return None;
+        }
+        let tail = value.strip_prefix(var)?;
+        if tail.contains(['$', '`']) {
+            return None;
+        }
+        return Some(format!("{}{tail}", home()?));
+    }
+    None
 }
 
 /// Whether Dash running the command name `raw` (from `(( $x ))`, which it
