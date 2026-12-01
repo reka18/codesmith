@@ -27,10 +27,10 @@
 //!   value for it, else neutralized; the overrides go in
 //!   `GIT_CONFIG_COUNT`, which takes names and values apart, so no
 //!   subsection name can confuse them;
-//! - the config is read byte for byte (`git config --show-scope -z
-//!   --list`, matched here, not by git's locale-dependent regex), and an
-//!   override names exactly the key the repository set, so a subsection
-//!   that is empty or not valid UTF-8 is handled like any other;
+//! - the whole config is read with `-z` (`git config --show-scope -z
+//!   --list`) and keys are matched here byte for byte, under any
+//!   subsection name; an override names exactly the key the repository
+//!   set;
 //! - transports are limited with `GIT_ALLOW_PROTOCOL`, which overrides
 //!   every `protocol.*.allow` setting: a local command ([`command`],
 //!   [`command_in`]) may use none at all (so a partial clone's lazy fetch,
@@ -285,9 +285,8 @@ type Plan = Result<Vec<Setting>, String>;
 /// Every scope's settings, as `git config --show-scope -z --list` lists
 /// them, byte for byte; `None` when they couldn't be listed.
 ///
-/// The whole config is listed and matched here: `--get-regexp` would
-/// match with the user's locale, and under a UTF-8 one skips a key
-/// holding a byte that isn't valid UTF-8.
+/// The whole config is listed, and [`plan_all`] matches its keys byte
+/// for byte, under any subsection name.
 ///
 /// The listing runs on every command and is not cached: which files git
 /// reads is not knowable from their stamps alone. An `includeIf

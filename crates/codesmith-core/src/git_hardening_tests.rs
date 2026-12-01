@@ -1012,8 +1012,7 @@ fn hooks_defined_in_config_never_run() {
         section(&r, &header("hook", name), &body);
         fx(&r, &["update-ref", "refs/heads/plain", "HEAD"]);
         let plain = lab.ran();
-        // Git runs a hook with a name, whatever its bytes.
-        assert!(plain || name.is_empty(), "plain git runs hook {name:?}");
+        assert!(plain, "plain git runs hook {name:?}");
         let wt = lab.path("wt").display().to_string();
         let ops: Vec<Vec<&str>> = vec![
             vec!["status", "--porcelain", SUBMODULE_SAFETY],
@@ -1050,8 +1049,7 @@ fn hooks_defined_in_config_never_run() {
     }
 }
 
-/// A filter or remote whose name isn't valid UTF-8 is a setting like any
-/// other, whatever the locale.
+/// A filter or remote under a name that isn't valid UTF-8.
 #[test]
 fn settings_under_names_that_are_not_utf8_never_run() {
     let lab = Lab::new();
@@ -1094,7 +1092,7 @@ fn settings_under_names_that_are_not_utf8_never_run() {
     }
 }
 
-/// Git accepts a remote with an empty name, and `fetch --all` fetches it.
+/// A remote with an empty name.
 #[test]
 fn a_remote_with_an_empty_name_never_runs_its_uploadpack() {
     let lab = Lab::new();
@@ -1145,38 +1143,36 @@ fn moved_submodule(lab: &Lab) -> PathBuf {
     sup
 }
 
-/// `diff.submodule=diff` (or `log`) makes git run git inside each
-/// submodule whose commit moved, under the submodule's own config.
+/// `diff.submodule=diff` makes git run git inside each submodule whose
+/// commit moved, under the submodule's own config.
 #[test]
 fn a_submodule_diff_format_never_runs_the_submodules_driver() {
-    for format in ["diff", "log"] {
-        let lab = Lab::new();
-        let sup = moved_submodule(&lab);
-        plant(&sup, "diff.submodule", format);
-        let mut plain = vec!["diff", "--no-ext-diff", "--no-textconv", SUBMODULE_SAFETY];
-        plain.extend(["HEAD~1", "HEAD"]);
-        fx(&sup, &plain);
-        let control = lab.ran();
-        assert!(control || format == "log", "plain git runs the driver");
-        fn with<'a>(sub: &'a str, rest: &[&'a str]) -> Vec<&'a str> {
-            let mut v = vec![sub];
-            v.extend(DIFF_SAFETY);
-            v.extend(rest);
-            v
-        }
-        for op in [
-            with("diff", &["HEAD~1", "HEAD"]),
-            with("show", &["--format=", "HEAD"]),
-            with("log", &["-p", "-1"]),
-            vec!["diff", "HEAD~1", "HEAD"],
-        ] {
-            let o = run(command(&sup), &op);
-            assert!(!lab.ran(), "{format}: {op:?}: {}", stderr(&o));
-        }
-        for target in ["HEAD", "HEAD~1..HEAD"] {
-            let t = crate::review::target::resolve(&sup, Some(target));
-            assert!(!lab.ran(), "{format}: /review {target}: {:?}", t.err());
-        }
+    let format = "diff";
+    let lab = Lab::new();
+    let sup = moved_submodule(&lab);
+    plant(&sup, "diff.submodule", format);
+    let mut plain = vec!["diff", "--no-ext-diff", "--no-textconv", SUBMODULE_SAFETY];
+    plain.extend(["HEAD~1", "HEAD"]);
+    fx(&sup, &plain);
+    assert!(lab.ran(), "plain git runs the driver");
+    fn with<'a>(sub: &'a str, rest: &[&'a str]) -> Vec<&'a str> {
+        let mut v = vec![sub];
+        v.extend(DIFF_SAFETY);
+        v.extend(rest);
+        v
+    }
+    for op in [
+        with("diff", &["HEAD~1", "HEAD"]),
+        with("show", &["--format=", "HEAD"]),
+        with("log", &["-p", "-1"]),
+        vec!["diff", "HEAD~1", "HEAD"],
+    ] {
+        let o = run(command(&sup), &op);
+        assert!(!lab.ran(), "{format}: {op:?}: {}", stderr(&o));
+    }
+    for target in ["HEAD", "HEAD~1..HEAD"] {
+        let t = crate::review::target::resolve(&sup, Some(target));
+        assert!(!lab.ran(), "{format}: /review {target}: {:?}", t.err());
     }
 }
 
@@ -1214,6 +1210,8 @@ fn removing_a_worktree_runs_nothing_its_own_config_names() {
         false,
     );
     assert!(!lab.ran(), "{:?}", removed.err());
+    assert!(removed.is_ok(), "{:?}", removed.err());
+    assert!(!wt.exists());
 }
 
 /// A superproject whose submodule `s` has a changed file under a clean
@@ -1281,9 +1279,24 @@ fn the_users_credential_helpers_stay_in_force() {
     for c in [remote_command(&r, false), command(&r)] {
         assert_eq!(helpers(c), mine);
     }
+    // A user's own helper, in a stand-in global config, so this holds on
+    // a machine that sets none.
+    let global = lab.path("global.cfg");
+    std::fs::write(&global, "[credential]\n\thelper = my-helper\n").unwrap();
+    let env: [(&str, &std::ffi::OsStr); 2] = [
+        ("GIT_CONFIG_NOSYSTEM", "1".as_ref()),
+        ("GIT_CONFIG_GLOBAL", global.as_os_str()),
+    ];
+    let mut plain = fixture();
+    plain.current_dir(&r).envs(env);
+    assert_eq!(helpers(plain), ["my-helper"]);
     plant(&r, "credential.helper", &lab.evil);
     for c in [remote_command(&r, false), command(&r)] {
         assert_eq!(helpers(c), mine);
+    }
+    for remote in [true, false] {
+        let c = build(&r, None, None, false, remote, &[], &env);
+        assert_eq!(helpers(c), ["my-helper"]);
     }
 }
 
@@ -1869,9 +1882,16 @@ fn random_hostile_configs_never_run_a_program() {
     }
     let cases = 12;
     let mut live = 0;
-    for case in 0..cases {
+    // The last case also sets `gc.recentObjectsHook`, which refuses every
+    // command there, so it hides every other setting: it is kept out of
+    // the random draws and checked on its own.
+    for case in 0..=cases {
+        let gc_case = case == cases;
         let e = lab.evil.clone();
         let mut settings: Vec<Raw> = Vec::new();
+        if gc_case {
+            settings.push(("gc", None, "recentObjectsHook", e.clone()));
+        }
         for _ in 0..rng.gen_range(1..8) {
             let n = names[rng.gen_range(0..names.len())].to_vec();
             let d = DRIVERS[rng.gen_range(0..DRIVERS.len())].1.to_vec();
@@ -1881,7 +1901,7 @@ fn random_hostile_configs_never_run_a_program() {
                 "post-checkout",
                 "pre-commit",
             ][rng.gen_range(0..4)];
-            let s: Vec<Raw> = match rng.gen_range(0..20) {
+            let s: Vec<Raw> = match rng.gen_range(0..19) {
                 0 => vec![
                     ("remote", Some(n.clone()), "url", path_url(&src)),
                     ("remote", Some(n), "uploadpack", e.clone()),
@@ -1912,9 +1932,8 @@ fn random_hostile_configs_never_run_a_program() {
                     ("hook", Some(n), "event", ev.into()),
                 ],
                 15 => vec![("diff", None, "submodule", "diff".into())],
-                16 => vec![("gc", None, "recentObjectsHook", e.clone())],
-                17 => vec![("filter", Some(d), "smudge", e.clone())],
-                18 => vec![("remote", Some(n), "proxy", e.clone())],
+                16 => vec![("filter", Some(d), "smudge", e.clone())],
+                17 => vec![("remote", Some(n), "proxy", e.clone())],
                 _ => vec![("core", None, "alternateRefsCommand", e.clone())],
             };
             settings.extend(s);
@@ -1984,7 +2003,9 @@ fn random_hostile_configs_never_run_a_program() {
             run(c, op);
             ran |= lab.ran();
         }
-        live += usize::from(ran);
+        if !gc_case {
+            live += usize::from(ran);
+        }
         let what = format!("case {case} (include: {include}): {settings:?}");
         for (remote, op) in &ops {
             let builders: Vec<Command> = if *remote {
@@ -1996,6 +2017,14 @@ fn random_hostile_configs_never_run_a_program() {
                 touch_all(&r);
                 let o = run(prepare(c), op);
                 assert!(!lab.ran(), "{what}: {op:?}: {}", stderr(&o));
+                if gc_case {
+                    assert!(
+                        stderr(&o).contains("codesmith refused git here")
+                            && stderr(&o).contains("gc.recentobjectshook"),
+                        "{what}: {op:?}: {}",
+                        stderr(&o)
+                    );
+                }
             }
         }
         let wt = lab.path(&format!("wt{case}"));

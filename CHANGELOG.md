@@ -8,7 +8,9 @@ All notable changes to CodeSmith are listed here. Versions follow
 ## Unreleased
 
 - **Security: CodeSmith's own git never runs a program that a
-  repository's own config names.** ([D74](DECISIONLOG.md#d74))
+  repository's own config names.** See
+  [CodeSmith's own git](docs/configuration.md#codesmiths-own-git).
+  ([D74](DECISIONLOG.md#d74))
 - **CodeSmith's own fetches keep the credential helper Apple's git sets**
   (`osxkeychain`), so the reference cache can fetch a private repository
   with your keychain login. ([D74](DECISIONLOG.md#d74))

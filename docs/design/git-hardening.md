@@ -1,7 +1,7 @@
 # Design: CodeSmith's own git
 
-Status: **built** (D74; gaps closed in a follow-up, issues #92 and #93). The user-facing summary is in
-[configuration.md](../configuration.md#codesmiths-own-git); the code is
+Status: **built** (D74, with follow-ups for issues #92 and #93). The
+user-facing summary is in [configuration.md](../configuration.md#codesmiths-own-git); the code is
 `crates/codesmith-core/src/git.rs`, and its tests are in
 `git_hardening_tests.rs` next to it.
 
@@ -31,11 +31,10 @@ git reads the key:
 - **Last value wins** (most single-valued keys). The builder lists every
   scope's settings (`git config --show-scope -z --list`, which follows
   includes and reports an included value in the scope of the file that
-  includes it) and picks the dangerous ones itself, byte for byte. It
-  splits each key as git does: the section before the first dot, the name
-  after the last, and the subsection between, which may be empty or hold
-  bytes that aren't valid UTF-8. (`--get-regexp` would match with the
-  user's locale, and a UTF-8 locale skips such a key.) For each setting
+  includes it) with `-z`, and matches the keys itself, byte for byte,
+  under any subsection name. It splits each key as git does: the section
+  before the first dot, the name after the last, and the subsection
+  between. For each setting
   the repository sets, it passes the user's own values, or a neutral one,
   through `GIT_CONFIG_COUNT`, naming exactly the key the repository set.
   Those come after the repository's and win. `GIT_CONFIG_COUNT` keeps
@@ -55,8 +54,7 @@ git reads the key:
   given, using the first"). These keys only matter to a command that
   reaches a transport. A local command can't reach one, so it runs as
   usual. A `remote_command` in a repository whose own config sets one is
-  refused before git starts. A remote with an empty name (`[remote ""]`)
-  counts like any other.
+  refused before git starts, whatever the remote's name.
 - **Every value runs** (`gc.recentObjectsHook`): no value resets the list,
   so any command in a repository whose own config sets it is refused.
 - **Hooks defined in config** (`hook.<name>.command`, `.event`,
@@ -99,7 +97,7 @@ program; "—" means none of them can.
 
 | Setting | Runs | Reached by | Git reads | Neutralised by | Test |
 |---|---|---|---|---|---|
-| `remote.<name>.uploadpack` (any name, even empty or not UTF-8) | the fetch server program | fetch, ls-remote, a partial clone's lazy fetch | first value | local: no transport; remote: refused | `a_hardened_fetch_never_runs_the_repositorys_uploadpack`, `an_uploadpack_under_any_remote_name_is_refused`, `an_uploadpack_under_a_remote_named_by_its_url_is_refused`, `a_remote_with_an_empty_name_never_runs_its_uploadpack`, `settings_under_names_that_are_not_utf8_never_run`, `a_local_command_never_fetches_a_missing_object` |
+| `remote.<name>.uploadpack` | the fetch server program | fetch, ls-remote, a partial clone's lazy fetch | first value | local: no transport; remote: refused | `a_hardened_fetch_never_runs_the_repositorys_uploadpack`, `an_uploadpack_under_any_remote_name_is_refused`, `an_uploadpack_under_a_remote_named_by_its_url_is_refused`, `a_remote_with_an_empty_name_never_runs_its_uploadpack`, `settings_under_names_that_are_not_utf8_never_run`, `a_local_command_never_fetches_a_missing_object` |
 | `remote.<name>.receivepack` | the push server program | push (CodeSmith doesn't push) | first value | local: no transport; remote: refused | `a_hardened_push_never_runs_the_repositorys_receivepack` |
 | `core.gitProxy` | a proxy for `git://` | fetch over `git://` | first match | local: no transport; remote: refused | `a_hardened_fetch_never_runs_the_repositorys_git_proxy` |
 | `core.sshCommand` | ssh | fetch over ssh | last value | override | `a_hardened_fetch_runs_the_users_ssh_not_the_repositorys` |
