@@ -60,6 +60,12 @@ behind it, in
   `~/.cache/codesmith` hold nothing you need and can be deleted. Pairing
   links now start `telchar://` (the Telchar app reads both); Telchar 1.0
   still reads `codesmith://` links. ([D76](DECISIONLOG.md#d76))
+- **A guide to running headless:** [docs/headless.md](docs/headless.md)
+  covers running Telchar with nobody to answer it (a tailbus bridge, CI,
+  cron, scripts): what `--auto` does and doesn't approve, the unit's own
+  home and config, signing commits through a GPG agent with a subkey of
+  its own, folders, the step limit and resuming, secrets, exit codes, and
+  a setup checklist.
 - **Security: Telchar's own git never runs a program that a
   repository's own config names.** See
   [Telchar's own git](docs/configuration.md#telchars-own-git).
