@@ -790,22 +790,22 @@ fn editors_never_run() {
             .current_dir(&r)
             .env_remove("GIT_EDITOR")
             .env_remove("GIT_SEQUENCE_EDITOR");
-        let commit = [
+        // An identity on the command line: a machine without one (CI)
+        // stops both before the editor.
+        let mut op = vec![
             "-c",
             "user.name=t",
             "-c",
             "user.email=t@t",
             "-c",
             "commit.gpgsign=false",
-            "commit",
-            "--allow-empty",
         ];
-        let rebase = ["rebase", "-i", "--root"];
-        let op: &[&str] = if key == "core.editor" {
-            &commit
+        if key == "core.editor" {
+            op.extend(["commit", "--allow-empty"]);
         } else {
-            &rebase
-        };
+            op.extend(["rebase", "-i", "--root"]);
+        }
+        let op = &op[..];
         run(plain, op);
         assert!(lab.ran(), "plain git runs {key}");
         let o = run(command(&r), op);
