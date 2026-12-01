@@ -26,7 +26,10 @@ CI or a bridge there's no terminal, and then:
   project, reading [secret files](permissions.md#secret-files) and
   generating images or videos (see [Defaults](permissions.md#defaults)).
   Everything else inside the project, the shell included, is allowed
-  for `build`.
+  for `build`. A shell command whose target is only known at run time
+  (`rm "$f"`, `xargs rm`, `patch -p1 < x.diff`, `git -C "$d"`) counts as
+  outside the project and asks, so headless it's refused unless a rule
+  allows it ([Shell commands](permissions.md#shell-commands)).
 - **The `question` tool isn't offered,** so the model can't stop to ask
   what you meant. Put what it needs in the prompt or the instructions.
 - **A write the sandbox refuses isn't retried.** The command's output
@@ -61,8 +64,8 @@ It never:
 - overrides a `deny` rule, a [policy](permissions.md#policies) or the
   tools `--tools` and `--no-tools` leave out;
 - lets a command read or write a path the
-  [sandbox protects](sandbox.md#read): the operating system refuses the
-  command whatever the rules say. (The `read` tool isn't a command: under
+  [sandbox protects](sandbox.md#read), while the sandbox is on: the
+  operating system refuses the command whatever the rules say. (The `read` tool isn't a command: under
   `--auto` it can read those files unless a rule denies them.);
 - saves anything: no "always" answers, no saved approvals;
 - runs `sudo`, or starts in your home folder or `/` without
@@ -82,9 +85,9 @@ whatever would ask refused.
 
 ## Its own HOME and config
 
-Give a headless unit its own user account, or at least its own `HOME`
-(a tailbus bridge's `home` setting does this). Telchar finds everything
-from `HOME` and the XDG variables:
+Run a headless unit as its own OS user, with its own `HOME` (a tailbus
+bridge's `home` setting sets `HOME`; the OS user is still needed).
+Telchar finds everything from `HOME` and the XDG variables:
 
 | What | Where |
 |---|---|
@@ -104,21 +107,10 @@ the repository is text for the model (`AGENTS.md`, skills, commands);
 you don't trust.
 
 Keep the unit's rules and keys in its global config folder, which only
-the operator edits. The agent's commands can't read or write its config
-files ([protected](sandbox.md#read)); its tools ask before reading them,
-and before writing anything there because it's outside the project, so a
-headless run refuses both unless it has `--auto` (see
-[Secrets](#secrets-and-the-sandbox) for what to deny then). Some settings
+the operator edits. With `--auto`, deny edits to the unit's config folder
+(the rule is under [Secrets](#secrets-and-the-sandbox)). Some settings
 are read only from the global `telchar.json[c]`: `shell.env.pass`,
 `update`, `claude_agent` and a provider's `swap`.
-
-The secret-file guards and the sandbox's protected paths follow `HOME`:
-they cover the unit's `~/.ssh`, `~/.gnupg`, Telchar folders and so on.
-A unit that runs as your own OS user with only another `HOME` is guarded
-around its own home, not yours: your files are outside its project, so
-the rules ask about them (and a headless run refuses that unless
-`--auto`), but the sandbox doesn't protect them. To keep a unit away
-from an account's files, run it as its own OS user.
 
 ## Identity and commit signing
 
@@ -144,18 +136,24 @@ and protects the private keys themselves
 
 - **The key must be usable without a prompt.** Commands run with no
   terminal, so a pinentry can't ask for a passphrase
-  ([details](tools.md#shell)). Either unlock the key once by hand after
-  the agent starts (sign anything with it in a terminal) and set how long
-  the agent keeps it in `/srv/agent/gnupg/gpg-agent.conf`:
+  ([details](tools.md#shell)). Either:
+  - unlock the key once by hand after the agent starts (sign anything
+    with it in a terminal). The agent must then outlive each run: run it
+    as its own long-running service, not started per run. Set how long it
+    keeps the key in `/srv/agent/gnupg/gpg-agent.conf`:
 
-  ```
-  default-cache-ttl 86400   # seconds since the key was last used (GnuPG's default: 600)
-  max-cache-ttl 86400       # seconds since it was unlocked, used or not (default: 7200)
-  ```
+    ```
+    # Seconds since the key was last used (GnuPG's default: 600).
+    default-cache-ttl 86400
+    # Seconds since it was unlocked, used or not (default: 7200).
+    max-cache-ttl 86400
+    ```
 
-  and unlock it again after every restart and every `max-cache-ttl`; or
-  give the unit a key with no passphrase, in a home only it can read (see
-  [below](#a-signing-subkey-for-the-unit)).
+    and unlock it again after every restart of the agent and every
+    `max-cache-ttl`;
+  - or give the unit a key with no passphrase, in a home only it can read
+    (see [below](#a-signing-subkey-for-the-unit)). An agent started per
+    run needs this.
 - **`gpg` must be on the unit's `PATH`** (`/opt/homebrew/bin` with
   Homebrew), or name it with git's `gpg.program`.
 
@@ -186,8 +184,11 @@ the model, not a check. To be sure, have the script that runs the unit
 check what it made before anything is pushed or merged:
 
 ```sh
-git log --format='%h %G? %GK' origin/main..HEAD   # G or U: a good signature; anything else isn't
+git log --format='%h %G? %GF' origin/main..HEAD
 ```
+
+Each line must show `G` or `U` and the fingerprint of the unit's signing
+subkey. Anything else, or another fingerprint, isn't acceptable.
 
 ### A signing subkey for the unit
 
@@ -204,10 +205,14 @@ home made just for it:
 # Where your main key lives:
 gpg --quick-add-key PRIMARY-FINGERPRINT ed25519 sign 1y
 gpg --list-keys --with-subkey-fingerprints PRIMARY-FINGERPRINT   # the new subkey's fingerprint
+umask 077
 gpg --armor --export-secret-subkeys 'SUBKEY-FINGERPRINT!' > unit-subkey.asc
 gpg --armor --export PRIMARY-FINGERPRINT > public.asc            # publish this again (your forge, keyservers)
+# Copy unit-subkey.asc to the unit, then:
+rm unit-subkey.asc
 
 # For the unit, as its user:
+umask 077
 mkdir -m 700 /srv/agent/gnupg
 GNUPGHOME=/srv/agent/gnupg gpg --import unit-subkey.asc
 GNUPGHOME=/srv/agent/gnupg gpg --edit-key PRIMARY-FINGERPRINT trust   # optional: so %G? shows G, not U
@@ -218,16 +223,18 @@ The `!` exports only that subkey's secret: in the unit's home, `gpg -K`
 shows the primary key as `sec#`, present but without its secret. The
 exported subkey keeps your passphrase; `GNUPGHOME=/srv/agent/gnupg gpg
 --passwd PRIMARY-FINGERPRINT` changes it there, to a new one or to none.
-To revoke it later, `gpg --edit-key PRIMARY-FINGERPRINT`, select it with
-`key N`, then `revkey`, and publish your public key again.
+To revoke it later, where your main key lives: `gpg --edit-key
+PRIMARY-FINGERPRINT`, select it with `key N`, then `revkey`, and publish
+your public key again.
 
 The tradeoff: with a key the unit can use on its own, commits are signed
 with no human in the loop. Anything that can run as the unit's user can
 sign as you with that subkey until you revoke it. If that's not
 acceptable, have the unit commit unsigned (`commit.gpgsign false` in its
-own config, so Telchar's rule doesn't stop it) and re-sign the commits
+own config, so Telchar's rule doesn't stop it), re-sign the commits
 yourself after review, with `git rebase --exec 'git commit --amend
---no-edit -S' BASE`.
+--no-edit -S' BASE`, and push them then. The unit won't push unsigned
+commits itself.
 
 ## Folders
 
@@ -300,9 +307,7 @@ starts:
 - a file that can't be read, or that's neither, stops the run before
   anything is sent, with exit code 1.
 
-Telchar reads `-f` files itself, as the unit's user, so a script that
-passes on paths it's given can attach anything that user can read. Check
-them first.
+Pass `-f` only paths you chose yourself.
 
 How a tailbus bridge run gets the attachments of the message it answers
 is in [tailbus](tailbus.md). Improvements there are tracked in
@@ -318,8 +323,8 @@ What stays protected in a headless run:
   included ([Secret files](permissions.md#secret-files)).
 - **Protected paths** (private SSH and GPG keys, cloud credentials,
   Telchar's keys and config, the keychain on macOS, tailbus's store) can't
-  be read or written by any command the agent runs, `--auto` or not
-  ([Read](sandbox.md#read)).
+  be read or written by any command the agent runs, `--auto` or not,
+  while the sandbox is on ([Read](sandbox.md#read)).
 - **Credentials in the environment** don't reach commands: provider key
   variables, any variable named like a key, token or password, and the
   variables your config uses for a credential are removed
@@ -327,10 +332,9 @@ What stays protected in a headless run:
   `SSH_AUTH_SOCK` and `GNUPGHOME` stay, so signing works. `shell.env.pass`
   in the global config passes one through on purpose.
 
-A unit run with `--auto` should deny what it must never read or change:
-`--auto` approves reads and edits outside the project, and that includes
-the unit's own config folder and key files. A `read` deny rule with an
-absolute path is also protected from commands:
+With `--auto`, deny reads of the unit's key files and edits to the unit's
+config folder. A `read` deny rule with an absolute path is also protected
+from commands:
 
 ```jsonc
 {
@@ -358,16 +362,16 @@ Where the provider key goes, best first:
   (`ANTHROPIC_API_KEY` and so on), or `{env:NAME}` or `{file:PATH}` in its
   config ([Substitution](configuration.md#substitution-env-and-file)).
 
-Never put a key in a repository, and don't write one inline in
-`TELCHAR_CONFIG_CONTENT`: that variable isn't a credential by name, so
-commands inherit it.
+Never put a key in a repository. Never put a key in
+`TELCHAR_CONFIG_CONTENT`.
 
 The sandbox needs `sandbox-exec` on macOS and Landlock on Linux. Some
 containers and CI runners hide Landlock, and then Telchar refuses to run
 the agent's commands at all. `telchar debug sandbox` says whether the
 machine can sandbox; `"sandbox": {"unsupported": "run"}` runs commands
 without it, with a notice ([Machines that can't
-sandbox](sandbox.md#machines-that-cant-sandbox)).
+sandbox](sandbox.md#machines-that-cant-sandbox)). Then nothing protects
+those paths from commands: don't combine it with `--auto`.
 
 ## Output and exit codes
 
@@ -387,7 +391,7 @@ For scripts ([`telchar run`](cli.md#telchar-run)):
 |---|---|
 | 0 | The turn finished. The model may still have been refused things, or stopped at the step limit: read the answer. |
 | 1 | An error: before anything was sent (an unknown model, no key, a `-f` file it can't read, `-c` with nothing to continue, starting in the home folder or `/`), from the provider, or the run was stopped (the first Ctrl-C or SIGTERM). The reason is on stderr. |
-| 2 | A flag Telchar doesn't know, or a bad value. |
+| 2 | A flag Telchar doesn't know, or a value it can't parse (an unknown `--format` or `--output`). |
 | 130 | A second Ctrl-C or SIGTERM while the first was being handled. |
 
 Sessions:
@@ -402,9 +406,9 @@ Sessions:
 
 ## Checklist
 
-1. **User and HOME.** Make an OS user for the unit (or at least its own
-   `HOME`), with a working folder that's a repository or a folder of its
-   own, never the home folder or `/`.
+1. **User and HOME.** Make an OS user for the unit, with its own `HOME`
+   and a working folder that's a repository or a folder of its own, never
+   the home folder or `/`.
 2. **Config.** In its global config folder: `"model"`, the
    `permissions` it needs, `agents.<id>.steps` if its work is long, and
    `deny` rules for anything it must never touch, above all if it runs
@@ -428,4 +432,5 @@ Sessions:
    cost and audit.
 9. **Try it** by hand with the unit's environment and no terminal
    (`setsid -w` on Linux, or from the service itself), and check its exit
-   code, its answer and `git log --format='%h %G?'` on what it committed.
+   code, its answer and `git log --format='%h %G? %GF' origin/main..HEAD`
+   (each line `G` or `U` and the unit's subkey fingerprint).
