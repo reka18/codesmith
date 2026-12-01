@@ -75,6 +75,7 @@ mod parity_tabs;
 mod parity_ui;
 pub(crate) mod provider_pick;
 mod remote_host;
+mod replies;
 pub(crate) mod settings;
 mod stash;
 mod swap;
@@ -2652,41 +2653,58 @@ fn spawn_input(tx: UnboundedSender<Ev>) {
     if INPUT_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(move || loop {
-        if INPUT_PAUSED.load(Ordering::SeqCst) {
-            INPUT_IDLE.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(20));
-            continue;
-        }
-        INPUT_IDLE.store(false, Ordering::SeqCst);
-        // Polled, so a pause is seen within one wait.
-        match event::poll(Duration::from_millis(50)) {
-            Ok(true) => {}
-            Ok(false) => continue,
-            Err(_) => break,
-        }
-        if INPUT_PAUSED.load(Ordering::SeqCst) {
-            continue;
-        }
-        let ev = match event::read() {
-            Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => Ev::Key(k),
-            Ok(Event::Paste(s)) => Ev::Paste(s),
-            // Only the wheel does something yet; presses, drags and moves
-            // are dropped here, so a moving pointer costs no frames.
-            Ok(Event::Mouse(m)) => match wheel(&m) {
-                Some(w) => w,
-                None => continue,
-            },
-            Ok(Event::Resize(..)) => Ev::Resize,
-            Ok(Event::FocusGained) => Ev::Focus(true),
-            Ok(Event::FocusLost) => Ev::Focus(false),
-            Ok(_) => continue,
-            Err(_) => break,
+    std::thread::spawn(move || {
+        // Late terminal replies (a color answer after the query stopped
+        // waiting) are dropped here, never typed into the prompt.
+        let mut replies = replies::Filter::default();
+        let send = |events: Vec<Event>| {
+            for e in events {
+                let ev = match e {
+                    Event::Key(k) if k.kind != KeyEventKind::Release => Ev::Key(k),
+                    Event::Paste(s) => Ev::Paste(s),
+                    // Only the wheel does something yet; presses, drags and
+                    // moves are dropped here, so a moving pointer costs no
+                    // frames.
+                    Event::Mouse(m) => match wheel(&m) {
+                        Some(w) => w,
+                        None => continue,
+                    },
+                    Event::Resize(..) => Ev::Resize,
+                    Event::FocusGained => Ev::Focus(true),
+                    Event::FocusLost => Ev::Focus(false),
+                    _ => continue,
+                };
+                let tx = INPUT_TX.lock().unwrap().clone();
+                // Between two UIs (or after the last) a key goes nowhere.
+                if let Some(tx) = tx {
+                    let _ = tx.send(ev);
+                }
+            }
         };
-        let tx = INPUT_TX.lock().unwrap().clone();
-        // Between two UIs (or after the last) a key goes nowhere.
-        if let Some(tx) = tx {
-            let _ = tx.send(ev);
+        loop {
+            if INPUT_PAUSED.load(Ordering::SeqCst) {
+                INPUT_IDLE.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            INPUT_IDLE.store(false, Ordering::SeqCst);
+            // Polled, so a pause is seen within one wait, and what the
+            // reply filter holds is let go once nothing more comes.
+            match event::poll(replies::GAP) {
+                Ok(true) => {}
+                Ok(false) => {
+                    send(replies.expire(std::time::Instant::now()));
+                    continue;
+                }
+                Err(_) => break,
+            }
+            if INPUT_PAUSED.load(Ordering::SeqCst) {
+                continue;
+            }
+            match event::read() {
+                Ok(e) => send(replies.push(e, std::time::Instant::now())),
+                Err(_) => break,
+            }
         }
     });
 }
@@ -2985,7 +3003,10 @@ async fn run_in(
     if reading {
         pause_input(true);
     }
-    let colors = theme::system::query(Duration::from_millis(200));
+    // Up to a second: a terminal answers the closing device attributes
+    // query at once, so this waits only as long as the colors take
+    // (iTerm2 can take longer than 200 ms for all 18).
+    let colors = theme::system::query(Duration::from_secs(1));
     if reading {
         pause_input(false);
     }

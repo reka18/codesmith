@@ -1943,3 +1943,37 @@ async fn a_run_asks_a_ui_session_over_the_bus_and_waits_for_its_answer() {
     assert!(!tools.contains(&"bus_send".to_string()), "{tools:?}");
     ui.quit().await;
 }
+
+/// Regression (iTerm2, resuming with `-c`): the terminal's answer to the
+/// color query came after Telchar stopped waiting and was typed into the
+/// prompt (`11;rgb:0000/0000/0000`). Late replies are dropped, at start
+/// and when resuming, whole or in two parts; typing after them works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_terminal_color_reply_never_reaches_the_prompt() {
+    let e = Env::new();
+    let m = Model::start(Script::new().titled("Colors").then(
+        "hello",
+        M::tools().and(M::prompt("say hello")),
+        Reply::text("Hello from the scripted model."),
+    ))
+    .await;
+    e.config(&m.url, json!({}));
+    // A fresh start with a turn (so there is a session), then resuming it.
+    for args in ["--prompt 'say hello'", "-c"] {
+        let Some(mut ui) = Ui::start(&e, args) else {
+            return;
+        };
+        ui.wait_for("Hello from the scripted model.").await;
+        ui.send(b"\x1b]11;rgb:0000/0000/0000\x07").await;
+        ui.send(b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\").await;
+        ui.send(b"\x1b").await;
+        ui.send(b"]4;1;rgb:cdcd/0000/0000\x07").await;
+        ui.send(b"x]y").await;
+        ui.wait_for("x]y").await;
+        let shown = ui.term.screen().contents();
+        assert!(!shown.contains("rgb:"), "{args:?}: {shown}");
+        assert!(!shown.contains("11;"), "{args:?}: {shown}");
+        ui.send(b"\x15").await;
+        ui.quit_reading().await;
+    }
+}
