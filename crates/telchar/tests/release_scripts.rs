@@ -462,7 +462,7 @@ fn removed_names_in(root: &Path, path: &str) -> Vec<String> {
     let Ok(bytes) = fs::read(root.join(path)) else {
         return vec![];
     };
-    let text = String::from_utf8_lossy(&bytes).to_lowercase();
+    let text = String::from_utf8_lossy(checked_bytes(path, &bytes)).to_lowercase();
     let names = decoded(REMOVED_NAMES).into_iter().map(|n| (n, false));
     let words = decoded(REMOVED_WORDS)
         .into_iter()
@@ -473,6 +473,61 @@ fn removed_names_in(root: &Path, path: &str) -> Vec<String> {
         .filter(|(n, whole)| has_name(&text, n, *whole))
         .map(|(n, _)| format!("{path}: {n}"))
         .collect()
+}
+
+/// The part of a file that can carry a name. A JPEG's names live in its
+/// metadata (EXIF, XMP, comments), all before the first start-of-scan
+/// marker; what follows is compressed image data, where any three letters
+/// turn up by chance.
+fn checked_bytes<'a>(path: &str, bytes: &'a [u8]) -> &'a [u8] {
+    let jpeg = [".jpg", ".jpeg"]
+        .iter()
+        .any(|ext| path.to_ascii_lowercase().ends_with(ext));
+    if !jpeg || !bytes.starts_with(&[0xFF, 0xD8]) {
+        return bytes;
+    }
+    // Walk the segments: each is FF, a marker and a big-endian length that
+    // counts itself. Stop at start-of-scan (FF DA); a malformed file is
+    // checked whole.
+    let mut i = 2;
+    while i + 4 <= bytes.len() && bytes[i] == 0xFF {
+        if bytes[i + 1] == 0xDA {
+            return &bytes[..i];
+        }
+        let len = usize::from(u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]));
+        i += 2 + len;
+    }
+    bytes
+}
+
+#[test]
+fn a_jpeg_is_checked_by_its_metadata_not_its_image_data() {
+    let segment = |marker: u8, body: &[u8]| {
+        let mut s = vec![0xFF, marker];
+        s.extend_from_slice(&u16::try_from(body.len() + 2).unwrap().to_be_bytes());
+        s.extend_from_slice(body);
+        s
+    };
+    let jpeg = |comment: &[u8], scan: &[u8]| {
+        let mut b = vec![0xFF, 0xD8];
+        b.extend(segment(0xFE, comment));
+        b.extend(segment(0xDA, b"\x01\x01\x00"));
+        b.extend_from_slice(scan);
+        b.extend_from_slice(&[0xFF, 0xD9]);
+        b
+    };
+    let name = b"\x00Name\x00";
+    // In the image data: skipped.
+    let pixels = jpeg(b"made by hand", name);
+    assert!(!String::from_utf8_lossy(checked_bytes("a.jpg", &pixels)).contains("Name"));
+    // In the metadata: checked.
+    let meta = jpeg(b"by Name", b"\x00\x01");
+    assert!(String::from_utf8_lossy(checked_bytes("a.JPEG", &meta)).contains("by Name"));
+    // Not a JPEG, a wrong extension, or a malformed one: checked whole.
+    assert_eq!(checked_bytes("a.txt", &pixels), &pixels[..]);
+    assert_eq!(checked_bytes("a.jpg", b"Name"), b"Name");
+    let truncated = &pixels[..5];
+    assert_eq!(checked_bytes("a.jpg", truncated), truncated);
 }
 
 /// The files the check reads under `root`, relative and with `/`: the
