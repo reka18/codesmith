@@ -304,14 +304,17 @@ starts:
   model to see, fitted to the [media limits](configuration.md#media-limits);
 - any other file must be text, and goes into the message as a `<file
   path="...">` block;
-- a file that can't be read, or that's neither, stops the run before
-  anything is sent, with exit code 1.
+- every file is checked first: one that's missing, a folder, a FIFO or
+  other special file, over 20 MiB, can't be read, or isn't text or media
+  stops the run before anything is sent, with exit code 1 and a message
+  naming the file and why. A symlink is followed and its target checked;
+- a [secret file](permissions.md#secret-files), or a symlink to one, stops
+  the run too, `--auto` or not, unless an allow rule names it.
 
 Pass `-f` only paths you chose yourself.
 
-How a tailbus bridge run gets the attachments of the message it answers
-is in [tailbus](tailbus.md). Improvements there are tracked in
-[#101](https://github.com/reka18/telchar-code/issues/101).
+A tailbus bridge should hand a run each attachment with `-f`; see
+[tailbus](tailbus.md#attachments).
 
 ## Secrets and the sandbox
 

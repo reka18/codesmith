@@ -83,6 +83,19 @@ behind it, in
   closes the popup or a space starts its arguments. A command that is also
   the start of others (`/review` beside a `/review-pr` of your own) comes
   first.
+- **`telchar run -f` checks every file before the model is called, and
+  a bad one stops the run.** A missing file, a folder, a FIFO or other
+  special file, or a file over 20 MiB fails the run with exit 1 and a
+  message naming the file and why. A symlink is followed and the file it
+  points to is checked. A bridge should hand a run each attachment with
+  `-f`; until tailbus can, `attachments = "inline"` puts text attachments
+  in the message (see [tailbus](docs/tailbus.md#attachments)). Every agent that can read
+  a file is also told to stop when a brief or attachment it was given
+  can't be read. ([D77](DECISIONLOG.md#d77))
+- **`telchar run -f` files get the secret-file guard.** A file a built-in
+  guard protects, or a symlink to one, stops the run before anything is
+  sent, even with `--auto`; an allow rule in your config naming the file
+  lifts the guard, as for the read tool. ([D77](DECISIONLOG.md#d77))
 - **A guide to running headless:** [docs/headless.md](docs/headless.md)
   covers running Telchar with nobody to answer it (a tailbus bridge, CI,
   cron, scripts): what `--auto` does and doesn't approve, the unit's own
