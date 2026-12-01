@@ -409,10 +409,9 @@ the old key can't tell its signatures from yours.
 
 ## Checklist
 
-**1.0.0 waits for tailbus** ([D76](DECISIONLOG.md#d76)): release it once
-tailbus has shipped its `telchar` kind (tailbus X). Then set
-`TELCHAR_KIND_SINCE` in `crates/telchar/src/bridge_init.rs` to that version,
-and fill in X in `docs/tailbus.md` and the changelog.
+**tailbus** ([D76](DECISIONLOG.md#d76)): tailbus 0.2.5 shipped the
+`telchar` kind 1.0.0 needed, and `TELCHAR_KIND_SINCE` in
+`crates/telchar/src/bridge_init.rs` names it.
 
 In this order. Each step says which Mac it runs on. The release is a draft
 from step 4 until step 8, unsigned until step 6 finishes, and published only

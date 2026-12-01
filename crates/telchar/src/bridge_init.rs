@@ -126,10 +126,9 @@ pub(crate) struct Bridge {
     pub kind: &'static str,
 }
 
-/// The first tailbus release with the `telchar` kind (D76). `None` until
-/// it ships: then its version, as `tailbus --version` prints it.
-// TODO(D76): fill in tailbus's release X.
-pub(crate) const TELCHAR_KIND_SINCE: Option<&str> = None;
+/// The first tailbus release with the `telchar` kind (D76), as `tailbus
+/// --version` prints it.
+pub(crate) const TELCHAR_KIND_SINCE: Option<&str> = Some("0.2.5");
 
 /// The kind a headless bridge's table names, for the tailbus installed
 /// (its `--version` line, if it ran): `telchar` from
