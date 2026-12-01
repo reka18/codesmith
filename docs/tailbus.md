@@ -153,6 +153,13 @@ config, keys and session store of the process that shared it. Nobody is
 there to answer a permission prompt then, so anything a rule would ask about
 is refused. Opening the session later shows the exchange.
 
+tailbus copies a message's attachments into the bridge's run folder,
+inside its store, and the message names them there. The shared session
+isn't that run, so reading them asks and its sandboxed commands can't: the
+store is [protected](#a-headless-agent) from the agent. Give a relay bridge
+`attachments = "inline"`, which puts each text attachment's text in the
+message.
+
 Only sessions you shared can be reached, and `/bus unshare` closes one
 again. A share outlives the session's process, so a closed session stays
 reachable with `--offline run` until you unshare it.
@@ -232,6 +239,21 @@ bridge's `HOME` is another folder. A run in a folder outside any repository
 prints a warning on stderr and goes ahead; `"repo_warning": false` in the
 bridge home's `codesmith.json` quiets it. A narrowed run (`--tools` or
 `--no-tools`) never joins your [local bus](bus.md).
+
+The agent can't read tailbus's own store (`~/.local/state/tailbus`, or
+wherever `$TAILBUS_HOME` or `$XDG_STATE_HOME` puts it): it holds every
+agent's messages, so its database, log, attachments and the other runs'
+folders are [secret files](permissions.md#secret-files), and
+[protected](sandbox.md#read) from the agent's commands. Reading them asks,
+which a headless run refuses, unless it runs with `--auto`, which lets the
+`read` tool through (the sandbox still refuses commands). The run's own
+`TMPDIR` and the attachments its message names, which tailbus puts in that
+folder, stay open to it. `tailbus` commands still reach the daemon through
+its socket, but in the sandbox those that open the store's files
+themselves fail: `tailbus call` printing a reply too long for a message
+(tailbus keeps it as an attachment), `send` or `call` with `--attach` or a
+message over 64 KiB, and reading the attachments that `inbox` or `recv`
+name.
 
 #### Signing in, the model and the effort
 

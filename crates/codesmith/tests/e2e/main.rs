@@ -94,5 +94,6 @@ mod sandbox;
 mod serve;
 mod session_audit;
 mod swap;
+mod tailbus_store;
 mod tui;
 mod worktree;

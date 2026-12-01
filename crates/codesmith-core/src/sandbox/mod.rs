@@ -10,8 +10,9 @@
 //!   (`TMPDIR`), CodeSmith's scratch and tool-output folders, the package
 //!   caches, `sandbox.write`, and the folders approved for that command;
 //! - **reads** everywhere but the protected paths: the secret-file guards'
-//!   folders and files ([`crate::permission::secret_guards`]), CodeSmith's
-//!   own key and runtime files, and what a `read` deny rule names;
+//!   folders and files ([`crate::permission::secret_guards`], tailbus's
+//!   store among them), CodeSmith's own key and runtime files, and what a
+//!   `read` deny rule names;
 //! - **network** `all` (the default) or `none` (Unix sockets only).
 //!
 //! macOS runs each command under `sandbox-exec` with a profile made for it
@@ -230,7 +231,9 @@ pub struct Policy {
     /// [`Refusal::Gpg`]).
     #[serde(default)]
     pub gpg_homes: Vec<PathBuf>,
-    /// The session's own temp folder, `TMPDIR` for the command.
+    /// The session's own temp folder, `TMPDIR` for the command. Never
+    /// protected, even inside a protected path: a tailbus bridge's run has
+    /// its `TMPDIR`, where this folder is made, in tailbus's store.
     pub tmpdir: PathBuf,
 }
 
@@ -242,18 +245,97 @@ impl Policy {
         !self.protects(&p) && self.write.iter().any(|w| p.starts_with(w))
     }
 
-    /// Whether `path` (canonical) is protected and not carved out as
-    /// readable.
+    /// Whether `path` (canonical) is protected (readable carve-outs aside;
+    /// see [`Policy::refuses_read`]). The session's own temp folder never
+    /// is.
     pub fn protects(&self, path: &Path) -> bool {
+        if self.in_tmpdir(path) {
+            return false;
+        }
         let s = path.display().to_string();
         self.protected.iter().any(|p| covers(p, &s))
     }
 
-    /// Whether reading `path` (canonical) is refused.
+    /// Whether `path` is in the session's own temp folder.
+    fn in_tmpdir(&self, path: &Path) -> bool {
+        !self.tmpdir.as_os_str().is_empty() && path.starts_with(&self.tmpdir)
+    }
+
+    /// Whether the session's temp folder is inside a protected path, so
+    /// the sandbox must open it again.
+    pub fn tmpdir_reopened(&self) -> bool {
+        let t = self.tmpdir.display().to_string();
+        !self.tmpdir.as_os_str().is_empty() && self.protected.iter().any(|p| covers(p, &t))
+    }
+
+    /// The folders inside protected paths that lead to something open
+    /// again (a readable carve-out, or a reopened temp folder), outermost
+    /// first: a command may look them up (`cd`, `realpath`), but not list
+    /// or read them.
+    pub fn passages(&self) -> Vec<PathBuf> {
+        // A pattern's fixed part ending in `/` (`~/.ssh/*.pub`) is a folder
+        // whose entries are open: the folder itself leads to them.
+        let mut ends: Vec<(PathBuf, usize)> = self
+            .readable
+            .iter()
+            .map(|r| {
+                let fixed = fixed_prefix(r);
+                (PathBuf::from(fixed), usize::from(!fixed.ends_with('/')))
+            })
+            .collect();
+        if self.tmpdir_reopened() {
+            ends.push((self.tmpdir.clone(), 1));
+        }
+        let mut out: Vec<PathBuf> = Vec::new();
+        for (end, skip) in ends {
+            for a in end.ancestors().skip(skip) {
+                let s = a.display().to_string();
+                if a.parent().is_some()
+                    && self.protected.iter().any(|p| covers(p, &s))
+                    && !out.iter().any(|o| o == a)
+                {
+                    out.push(a.to_path_buf());
+                }
+            }
+        }
+        out.sort_by_key(|p| p.components().count());
+        out
+    }
+
+    /// Whether reading `path` (canonical) is refused: it is protected, and
+    /// no carve-out opens it again, or a protected path inside that
+    /// carve-out ([`Policy::nested`]) covers it.
     pub fn refuses_read(&self, path: &Path) -> bool {
         let s = path.display().to_string();
-        self.protects(path) && !self.readable.iter().any(|p| covers(p, &s))
+        self.protects(path)
+            && (!self.readable.iter().any(|p| covers(p, &s))
+                || self.nested().iter().any(|p| covers(p, &s)))
     }
+
+    /// The protected paths inside a readable carve-out. The more specific
+    /// path wins, so they stay protected: in a tailbus bridge's run, whose
+    /// `TMPDIR` is open again, the session temp folders' lock files
+    /// (`.locks`) are in it.
+    pub fn nested(&self) -> Vec<&str> {
+        nested(&self.protected, &self.readable)
+    }
+}
+
+/// The `protected` patterns inside a `readable` carve-out (see
+/// [`Policy::nested`]): the part before a pattern's first wildcard is
+/// under a carve-out, and longer than it.
+fn nested<'a>(protected: &'a [String], readable: &[String]) -> Vec<&'a str> {
+    protected
+        .iter()
+        .map(String::as_str)
+        .filter(|p| {
+            let f = fixed_prefix(p).trim_end_matches('/');
+            readable.iter().any(|r| {
+                let r_fixed = fixed_prefix(r).trim_end_matches('/');
+                f.len() > r_fixed.len() && covers(r, f)
+            })
+        })
+        .collect()
 }
 
 /// Whether pattern `p` covers `path`: a wildcard pattern matching it, or a
@@ -498,8 +580,9 @@ pub fn write_advice(path: &Path, folder: &Path, facts: &AdviceFacts) -> String {
 /// What the protected list is made from besides the rules: CodeSmith's own
 /// key and runtime files (the remote-access key and database, the shell
 /// daemon's and the bus's runtime folders, which hold their tokens) and,
-/// on macOS, the session temp folders' lock files and the keychains.
-fn own_protected() -> Vec<String> {
+/// on macOS, the lock files of the session temp folders under `tmp_root`
+/// ([`tmp::root`]) and the keychains.
+fn own_protected(tmp_root: &Path) -> Vec<String> {
     let data = crate::paths::data_dir();
     let state = crate::paths::state_dir();
     let mut out = vec![
@@ -516,7 +599,7 @@ fn own_protected() -> Vec<String> {
         // could keep a folder from being removed, or stall another
         // session's commands (see [`tmp`]). Not on Linux, where it would
         // split `/tmp` into one Landlock rule per entry.
-        out.push(tmp::locks_dir(&tmp::root()).display().to_string());
+        out.push(tmp::locks_dir(tmp_root).display().to_string());
         if let Some(h) = dirs::home_dir() {
             out.push(h.join("Library").join("Keychains").display().to_string());
         }
@@ -533,8 +616,26 @@ fn own_protected() -> Vec<String> {
 /// protected (public keyrings and the trust database stay readable).
 /// Guards on file names anywhere (`*.env`, `.git-credentials`) are left
 /// to the permission rules: a sandbox can't express them without refusing
-/// every project's `.env`.
+/// every project's `.env`. Inside tailbus's store, a bridge run's own
+/// `TMPDIR` and attachments stay readable (see [`crate::tailbus_store`]).
 pub fn protected(rules: &[Rule]) -> (Vec<String>, Vec<String>) {
+    protected_from(
+        &crate::permission::secret_guards(),
+        &crate::tailbus_store::find().readable,
+        rules,
+        &tmp::root(),
+    )
+}
+
+/// [`protected`] from the given secret guards, the folders inside
+/// tailbus's store that stay readable, and the root of the session temp
+/// folders ([`tmp::root`]).
+pub fn protected_from(
+    guards: &[Rule],
+    open: &[PathBuf],
+    rules: &[Rule],
+    tmp_root: &Path,
+) -> (Vec<String>, Vec<String>) {
     let homes: Vec<String> = dirs::home_dir()
         .into_iter()
         .flat_map(|h| {
@@ -551,7 +652,6 @@ pub fn protected(rules: &[Rule]) -> (Vec<String>, Vec<String>) {
             v.push(p);
         }
     };
-    let guards = crate::permission::secret_guards();
     let named = guards.iter().chain(rules.iter().filter(|r| {
         r.effect == Effect::Deny && r.action == "read" && !r.builtin && r.policy.is_none()
     }));
@@ -579,10 +679,24 @@ pub fn protected(rules: &[Rule]) -> (Vec<String>, Vec<String>) {
         }
         // `<dir>/*` is the folder: protect it whole (its listing too).
         let res = res.strip_suffix("/*").unwrap_or(res);
+        // A pattern inside a folder already protected whole adds nothing
+        // (tailbus's store's `*.env.example`, which its guards ask about
+        // and its carve-outs open again).
+        let fixed = fixed_prefix(res).trim_end_matches('/');
+        if has_wildcard(res)
+            && prot
+                .iter()
+                .any(|q| !has_wildcard(q) && covers(q, &canonical_pattern(fixed)))
+        {
+            continue;
+        }
         push(&mut prot, res.to_string());
     }
-    for p in own_protected() {
+    for p in own_protected(tmp_root) {
         push(&mut prot, p);
+    }
+    for o in open {
+        push(&mut readable, o.display().to_string());
     }
     (prot, readable)
 }
@@ -1080,6 +1194,29 @@ pub fn cover(root: &Path, protected: &[String], readable: &[String]) -> Vec<Path
     out
 }
 
+/// What Landlock grants a command under `policy` (see [`linux`]): the
+/// paths it may read, and the paths it may read and write. Reads cover
+/// everything but the protected paths, their readable carve-outs
+/// included; writes cover the write folders but the protected paths. The
+/// session's own temp folder is in both, even inside a protected path.
+pub fn landlock_paths(policy: &Policy) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let reopened = policy.tmpdir_reopened();
+    let mut readable = policy.readable.clone();
+    if reopened {
+        readable.push(policy.tmpdir.display().to_string());
+    }
+    let reads = cover(Path::new("/"), &policy.protected, &readable);
+    let mut writes: Vec<PathBuf> = policy
+        .write
+        .iter()
+        .flat_map(|w| cover(w, &policy.protected, &[]))
+        .collect();
+    if reopened {
+        writes.push(policy.tmpdir.clone());
+    }
+    (reads, writes)
+}
+
 /// Whether something a pattern covers may be at or under `dir`.
 fn reaches_under(p: &str, dir: &str) -> bool {
     let d = format!("{}/", dir.trim_end_matches('/'));
@@ -1119,10 +1256,13 @@ fn walk(
     };
     let mut entries: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
     entries.sort();
+    // A protected path inside a carve-out stays protected.
+    let nested = nested(protected, readable);
     for c in entries {
         let s = c.display().to_string();
         let prot = inside_protected || protected.iter().any(|p| covers(p, &s));
-        let carved = readable.iter().any(|p| covers(p, &s));
+        let carved =
+            readable.iter().any(|p| covers(p, &s)) && !nested.iter().any(|p| covers(p, &s));
         let Ok(meta) = std::fs::symlink_metadata(&c) else {
             continue;
         };
@@ -1138,7 +1278,12 @@ fn walk(
             continue;
         }
         if prot && carved {
-            out.push(c);
+            if meta.is_dir() && nested.iter().any(|p| reaches_under(p, &s)) {
+                // Granted entry by entry, but what is protected in it.
+                walk(&c, protected, readable, false, depth + 1, out);
+            } else {
+                out.push(c);
+            }
             continue;
         }
         if meta.is_dir() {
@@ -1533,6 +1678,12 @@ pub fn describe(policy: &Policy) -> String {
         for p in &policy.readable {
             s.push_str(&format!("  {p}\n"));
         }
+    }
+    if policy.tmpdir_reopened() {
+        s.push_str(&format!(
+            "TMPDIR is inside those, and stays readable and writable: {}\n",
+            policy.tmpdir.display()
+        ));
     }
     s.push_str("agent sockets:\n");
     for p in &policy.sockets {
