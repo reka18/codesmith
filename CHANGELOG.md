@@ -70,7 +70,21 @@ behind it, in
   `telchar upgrade` and the Homebrew formula show at the end reads TELCHAR
   over CODE in block letters, as the README's art does, under "Telchar
   Code forged successfully" (or "Telchar Code forge failed"). The command
-  is still `telchar`.
+  is still `telchar`. The busy indicator no longer says "Smithing…", a
+  leftover of the old name; its other forge verbs stay.
+- **A late terminal reply no longer lands in the prompt.** Telchar asks
+  the terminal for its colors at start; an answer that came after it
+  stopped waiting (iTerm2, resuming with `-c`) was typed into the prompt
+  as `11;rgb:0000/0000/0000`. It now waits up to a second (a terminal
+  answers the closing device-attributes query at once, so only as long as
+  the colors take), and the input drops such replies whenever they come,
+  whole or in parts; typing `]` is unaffected.
+- **Models are told which model they are.** The general system prompt
+  now says "You are powered by <model name>." (the configured or catalog
+  name, else the id), as Meta's prompt does, so a model never told
+  otherwise doesn't call itself another (a Qwen fine-tune said it was
+  Claude). It's the same for the whole session, so the prompt prefix stays
+  cached.
 - **No more untested-provider notice.** Telchar no longer warns, at the
   start of a session, in `/login`, in `telchar auth login` or in
   `telchar bridge init`, that a provider hasn't been tested and asks for an

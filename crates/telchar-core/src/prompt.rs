@@ -100,7 +100,7 @@ pub fn base(model_id: &str, tools: &[&str]) -> String {
 /// (`astra` ones their own), Kimi, Arcee Trinity and Meta Muse models get
 /// theirs (Muse's names the model by `name`, its catalog name), Claude
 /// models get the default plus a short appendix, and everything else gets
-/// the default. An agent's own prompt replaces all of these.
+/// the default, which names the model by `name` too. An agent's own prompt replaces all of these.
 pub fn base_named(id: &str, name: &str, tools: &[&str]) -> String {
     with_guidance(lab_prompt(id, name, tools), tools)
 }
@@ -119,7 +119,9 @@ fn lab_prompt(id: &str, name: &str, tools: &[&str]) -> String {
     if id.contains("muse") {
         return render(&META.replace("{{MODEL_NAME}}", name), tools);
     }
-    let base = render(SYSTEM, tools);
+    // The general prompt says which model it is (as Meta's does), so a
+    // model that's never told otherwise doesn't take itself for another.
+    let base = render(&SYSTEM.replace("{{MODEL_NAME}}", name), tools);
     if id.contains("claude") {
         format!("{base}\n\n{}", render(ANTHROPIC, tools).trim_end())
     } else {
