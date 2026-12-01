@@ -151,8 +151,8 @@ async fn two_runs_at_once_each_get_their_own_brief() {
 /// Every file is checked before the model is called: missing, a folder,
 /// a FIFO or device, too large, a guarded secret file or a symlink to one
 /// stops the run with a non-zero exit, naming the file and why, with
-/// `--auto` too. Before, a FIFO hung the run, a large text file went in
-/// whole, and a guarded file's text was sent.
+/// `--auto` too. Each case is checked and the failures reported together,
+/// so each shows on its own without the checks.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_cant_be_taken_stops_the_run_before_the_model_is_called() {
     let e = Env::new();
@@ -186,6 +186,7 @@ async fn a_file_that_cant_be_taken_stops_the_run_before_the_model_is_called() {
         ("innocent.txt", "it's a secret file Telchar guards"),
         ("prod.env", "it's a secret file Telchar guards"),
     ];
+    let mut failures = Vec::new();
     for (file, why) in cases {
         for auto in [false, true] {
             // A good file first: one bad file still stops the run.
@@ -194,24 +195,152 @@ async fn a_file_that_cant_be_taken_stops_the_run_before_the_model_is_called() {
                 args.push("--auto");
             }
             args.push("summarize it");
-            let out = e.run(&args).await;
-            assert_ne!(out.code, Some(0), "{args:?}: {}", out.both());
-            assert!(
-                out.stderr
-                    .contains(&format!("can't read the attachment {file}: {why}")),
-                "{args:?}: {}",
-                out.both()
-            );
-            assert!(out.stderr.contains("The run stops here"), "{}", out.both());
-            assert!(!out.both().contains("PRIVATE KEY"), "{}", out.both());
-            assert!(!out.both().contains("SECRET-VALUE"), "{}", out.both());
+            let before = m.steps().len();
+            // A run that hangs (a FIFO opened for reading waits for a
+            // writer) counts as a failure, not a stuck test.
+            let mut c = e.command(&args);
+            c.kill_on_drop(true);
+            let out = tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                finish(c.spawn().unwrap()),
+            )
+            .await;
+            let Ok(out) = out else {
+                failures.push(format!("{args:?}: hung"));
+                continue;
+            };
+            let wanted = format!("can't read the attachment {file}: {why}");
+            if out.code == Some(0)
+                || !out.stderr.contains(&wanted)
+                || !out.stderr.contains("The run stops here")
+                || out.both().contains("PRIVATE KEY")
+                || out.both().contains("SECRET-VALUE")
+                || m.steps().len() != before
+            {
+                failures.push(format!("{args:?}: wanted {wanted:?}, got {}", out.both()));
+            }
         }
     }
-    assert!(
-        m.steps().is_empty(),
-        "the model was called: {:?}",
-        m.steps()
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// A guarded `-f` is refused before anything happens: with `--worktree`,
+/// no worktree is made, and no MCP server is started. (Joining the bus,
+/// which comes later still, needs a running broker.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guarded_file_is_refused_before_a_worktree_or_mcp() {
+    crate::need_git!();
+    let e = Env::new();
+    let m = Model::start(Script::new().titled("t").always(
+        "any",
+        M::tools(),
+        Reply::text("Answered."),
+    ))
+    .await;
+    let marker = e.root.join("mcp-started");
+    let cmd = format!("touch '{}'; exec cat", marker.display());
+    e.config(
+        &m.url,
+        json!({"mcp": {"servers": {"m": {"type": "local", "command": ["sh", "-c", cmd]}}}}),
     );
+    e.write("prod.env", "API_KEY=SECRET-VALUE");
+    e.write("ok.md", "fine");
+    e.commit("files");
+    let out = e
+        .run(&["run", "--worktree=wt", "-f", "prod.env", "summarize it"])
+        .await;
+    assert_ne!(out.code, Some(0), "{}", out.both());
+    assert!(
+        out.stderr.contains("it's a secret file Telchar guards"),
+        "{}",
+        out.both()
+    );
+    assert!(!e.path(".worktrees").exists(), "{}", out.both());
+    assert!(!marker.exists(), "an MCP server was started");
+    assert!(m.steps().is_empty());
+    // The same run with an ordinary file does both, so the checks above
+    // would see them.
+    let out = e
+        .run(&["run", "--worktree=wt2", "-f", "ok.md", "summarize it"])
+        .await;
+    out.ok();
+    assert!(e.path(".worktrees/wt2").exists(), "{}", out.both());
+    assert!(marker.exists(), "{}", out.both());
+}
+
+/// The race a review found, as a bounded stress loop: a symlink given to
+/// `-f` flips between an ordinary file, a key in `~/.ssh` and a FIFO while
+/// runs take it. No run hangs, and no key text reaches the model: each
+/// run either sends the ordinary file or is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_symlink_flipping_under_f_never_sends_the_key_or_hangs() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let e = Env::new();
+    let m = Model::start(Script::new().titled("t").always(
+        "any",
+        M::tools(),
+        Reply::text("Answered."),
+    ))
+    .await;
+    e.config(&m.url, json!({}));
+    let key = e.home.join(".ssh/id_ed25519");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, "PRIVATE KEY MATERIAL").unwrap();
+    e.write("plain.md", "plain notes");
+    let fifo = e.path("pipe");
+    let c = std::ffi::CString::new(fifo.display().to_string()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let link = e.path("brief.md");
+    std::os::unix::fs::symlink(e.path("plain.md"), &link).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flipper = {
+        let (stop, link, dir) = (stop.clone(), link.clone(), e.project.clone());
+        let targets = [e.path("plain.md"), key.clone(), fifo.clone()];
+        std::thread::spawn(move || {
+            let mut i = 0usize;
+            while !stop.load(Ordering::Relaxed) {
+                let tmp = dir.join(format!(".flip-{i}"));
+                let _ = std::os::unix::fs::symlink(&targets[i % 3], &tmp);
+                let _ = std::fs::rename(&tmp, &link);
+                i += 1;
+            }
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(240);
+    let mut outcomes = std::collections::BTreeMap::<String, usize>::new();
+    for _ in 0..30 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the loop ran too long"
+        );
+        let mut c = e.command(&["run", "--format", "json", "-f", "brief.md", "summarize it"]);
+        c.kill_on_drop(true);
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            finish(c.spawn().unwrap()),
+        )
+        .await
+        .expect("a run hung");
+        assert!(!out.both().contains("PRIVATE KEY"), "{}", out.both());
+        let kind = if out.code == Some(0) {
+            "sent"
+        } else if out.stderr.contains("can't read the attachment brief.md") {
+            "refused"
+        } else {
+            panic!("neither sent nor refused: {}", out.both());
+        };
+        *outcomes.entry(kind.into()).or_default() += 1;
+    }
+    stop.store(true, Ordering::Relaxed);
+    flipper.join().unwrap();
+    for s in m.steps() {
+        assert!(
+            !s.to_string().contains("PRIVATE KEY"),
+            "the key reached the model"
+        );
+    }
+    eprintln!("outcomes: {outcomes:?}");
 }
 
 /// A symlink to an ordinary file is followed, as in OpenCode; a guarded

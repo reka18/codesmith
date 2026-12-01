@@ -1561,15 +1561,6 @@ impl Session {
         self.gate.approvals()
     }
 
-    /// Whether a file attached to a run with `-f`, by its names
-    /// ([`crate::run_file::names`]), is a secret file a built-in guard
-    /// protects and no configured allow naming it lifts the guard: then
-    /// the run is refused before the model is called. Attaching a file
-    /// never lifts a guard, nor does `--auto`.
-    pub fn guarded_attachment(&self, names: &[String]) -> bool {
-        self.gate.guarded("read", names) && !self.gate.allows("read", names)
-    }
-
     /// Keep `approvals` (from an earlier copy of this session, before it
     /// was reloaded) in force here; later ones join them.
     pub fn share_approvals(&mut self, approvals: crate::permission::Approvals) {

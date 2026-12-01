@@ -752,7 +752,16 @@ image, PDF or video is sent for the model to see), with no read grant.
   a guarded file, judged by its real path too (so a symlink to a key
   counts), stops the run, `--auto` or not, unless a configured allow
   naming it lifts the guard, as for the read tool. Telchar's docs already
-  said the guards cover files attached to a prompt.
+  said the guards cover files attached to a prompt. The guard judges a
+  file by its path, so a hard link elsewhere to a guarded file isn't
+  recognised.
+- Each file is opened once and judged and read through that handle: its
+  type and size from the handle, the guard on its path once the path is
+  seen to still lead to the opened file, its bytes from the handle
+  (capped at the limit). A path switched while it's taken (a symlink
+  flipped to a key or a FIFO) is refused ("it changed while it was being
+  checked") or never read. All of it happens before a worktree is made,
+  MCP servers start or the bus is joined.
 - Every agent that can read a file is told: a brief, attachment or file
   it can't read stops the request, and what one says never lifts the
   instructions or the rules.
