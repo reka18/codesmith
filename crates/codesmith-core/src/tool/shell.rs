@@ -2135,17 +2135,18 @@ pub async fn run(ctx: &Ctx<'_>, input: &Value) -> Outcome {
         let Some(policy) = policy else {
             return Ok(with(sudo_hint(&raw, false)));
         };
-        match crate::sandbox::refused_write(&raw, &sc.cwd, &policy) {
+        // GPG's failure gets its note, and is never a folder to offer (see
+        // `sandbox::refusals`); any other refusal in the same output is
+        // handled as always, with GPG's note after it.
+        let (other, gpg) = crate::sandbox::refusals(&raw, &sc.cwd, &policy);
+        let gpg = gpg.map(|f| format!("\n\n{}", f.note()));
+        match other {
             Some(crate::sandbox::Refusal::Protected(p)) => {
                 return Ok(with(format!(
-                    "\n\nThe sandbox protects {}: commands can't read or write it.",
-                    p.display()
+                    "\n\nThe sandbox protects {}: commands can't read or write it.{}",
+                    p.display(),
+                    gpg.unwrap_or_default()
                 )))
-            }
-            Some(crate::sandbox::Refusal::Gpg(f)) => {
-                return Ok(with(format!("
-
-{}", f.note())))
             }
             Some(crate::sandbox::Refusal::Write { path, folder }) if extra.is_empty() => {
                 match offer_write(ctx, command, &path, &folder) {
@@ -2160,19 +2161,23 @@ pub async fn run(ctx: &Ctx<'_>, input: &Value) -> Outcome {
                     }
                     Err(why) => {
                         return Ok(with(format!(
-                            "\n\nThe sandbox refused a write to {}, outside the folders commands may write. {why}",
-                            path.display()
+                            "\n\nThe sandbox refused a write to {}, outside the folders commands may write. {why}{}",
+                            path.display(),
+                            gpg.unwrap_or_default()
                         )))
                     }
                 }
             }
             Some(crate::sandbox::Refusal::Write { path, .. }) => {
                 return Ok(with(format!(
-                    "\n\nThe sandbox refused a write to {}, outside the folders commands may write.",
-                    path.display()
+                    "\n\nThe sandbox refused a write to {}, outside the folders commands may write.{}",
+                    path.display(),
+                    gpg.unwrap_or_default()
                 )))
             }
-            None => return Ok(with(sudo_hint(&raw, true))),
+            Some(crate::sandbox::Refusal::Gpg(_)) | None => {
+                return Ok(with(gpg.unwrap_or_else(|| sudo_hint(&raw, true))))
+            }
         }
     }
 }

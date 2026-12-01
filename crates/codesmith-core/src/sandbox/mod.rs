@@ -658,10 +658,23 @@ pub fn gpg_note(home: &Path) -> String {
         "GPG couldn't reach its agent for {home}. A command in CodeSmith's sandbox can't start \
          gpg-agent (an agent started there couldn't read the private keys, and would go on \
          running that way), so the agent must already be running. Start it outside CodeSmith, \
-         for example with `GNUPGHOME={home} gpg-connect-agent /bye` in your own terminal, and \
+         for example with `GNUPGHOME={word} gpg-connect-agent /bye` in your own terminal, and \
          run the command again. {GPG_DONT_SWAP}",
-        home = home.display()
+        home = home.display(),
+        word = shell_word(&home.display().to_string())
     )
+}
+
+/// `s` as one shell word: as it is when it has nothing the shell treats
+/// specially, else in single quotes. A home named in a note can come
+/// from a command's output; pasted, it must stay one word.
+pub fn shell_word(s: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+:@%,=".contains(c);
+    if !s.is_empty() && s.chars().all(plain) {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
 }
 
 /// Where GPG puts its sockets on Linux (`/run/user/<uid>/gnupg`).
@@ -1023,10 +1036,36 @@ fn reaches_any(protected: &[String], dir: &str) -> bool {
 /// sandbox, and that isn't protected. The folder to offer is the path's
 /// own when it is a folder, else the folder it is in (or the nearest one
 /// that exists).
+///
+/// A GPG failure (see [`refusals`]) comes first.
 pub fn refused_write(output: &str, cwd: &Path, policy: &Policy) -> Option<Refusal> {
-    if let Some(f) = gpg_refusal(output, cwd, policy) {
-        return Some(Refusal::Gpg(f));
+    match refusals(output, cwd, policy) {
+        (_, Some(f)) => Some(Refusal::Gpg(f)),
+        (other, None) => other,
     }
+}
+
+/// What a failed command's output says the sandbox refused, in two parts:
+/// the first refusal that isn't GPG's ([`Refusal::Write`] or
+/// [`Refusal::Protected`], handled as any other), and GPG's failure, if
+/// any (see [`gpg_refusal`]). A command that ran a script setting
+/// `GNUPGHOME` and also wrote somewhere else gets both. GPG's own files
+/// (its lock files and sockets, anywhere) and anything in one of the
+/// policy's GPG homes are never the first part: those folders are never
+/// offered for writing.
+pub fn refusals(
+    output: &str,
+    cwd: &Path,
+    policy: &Policy,
+) -> (Option<Refusal>, Option<GpgFailure>) {
+    (
+        other_refusal(output, cwd, policy),
+        gpg_refusal(output, cwd, policy),
+    )
+}
+
+/// The first refusal in `output` that isn't GPG's (see [`refusals`]).
+fn other_refusal(output: &str, cwd: &Path, policy: &Policy) -> Option<Refusal> {
     for line in output.lines() {
         let lower = line.to_ascii_lowercase();
         if !(lower.contains("operation not permitted")
@@ -1035,21 +1074,29 @@ pub fn refused_write(output: &str, cwd: &Path, policy: &Policy) -> Option<Refusa
         {
             continue;
         }
-        for cand in path_candidates(line) {
-            if ignored_refusal(&cand) {
-                continue;
-            }
-            let p = Path::new(&cand);
-            let abs = if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                cwd.join(p)
-            };
-            let real = canonical(&abs);
+        let reals: Vec<PathBuf> = path_candidates(line)
+            .into_iter()
+            .filter(|c| !ignored_refusal(c))
+            .map(|c| {
+                let p = Path::new(&c);
+                if p.is_absolute() {
+                    canonical(p)
+                } else {
+                    canonical(&cwd.join(p))
+                }
+            })
+            .collect();
+        // A line about one of GPG's files is GPG's, whatever else a word
+        // of it looks like (`'…/S.gpg-agent':` is also the word
+        // `…/S.gpg-agent'`).
+        let gpgs = reals
+            .iter()
+            .any(|r| !policy.protects(r) && gpgs_own(r, policy));
+        for real in reals {
             if policy.protects(&real) {
                 return Some(Refusal::Protected(real));
             }
-            if policy.writes(&real) || !writable_without_sandbox(&real) {
+            if gpgs || policy.writes(&real) || !writable_without_sandbox(&real) {
                 continue;
             }
             let folder = if real.is_dir() {
@@ -1070,25 +1117,106 @@ pub fn refused_write(output: &str, cwd: &Path, policy: &Policy) -> Option<Refusa
     None
 }
 
-/// What a failed command's output says it couldn't do in one of the
-/// policy's GPG homes:
-/// - a refused lock file (`.#lk…`) or socket (`S.…`) there: GPG starting
-///   its agent, or locking its keyring when it says "can't allocate
-///   lock";
+/// Whether `real`, refused, is GPG's and so never a folder to offer: one
+/// of GPG's own lock files or sockets (see [`gpg_file_home`]) anywhere,
+/// anything in one of the policy's GPG homes, or (on Linux) anything in
+/// GPG's socket folder `/run/user/<uid>/gnupg`.
+fn gpgs_own(real: &Path, policy: &Policy) -> bool {
+    is_gpg_file(real)
+        || policy.gpg_homes.iter().any(|h| real.starts_with(h))
+        || (cfg!(target_os = "linux") && in_run_user_gnupg(real))
+}
+
+/// Whether `p` is in `/run/user/<uid>/gnupg`.
+fn in_run_user_gnupg(p: &Path) -> bool {
+    let mut c = p.components().skip(1);
+    c.next().is_some_and(|x| x.as_os_str() == "run")
+        && c.next().is_some_and(|x| x.as_os_str() == "user")
+        && c.next().is_some()
+        && c.next().is_some_and(|x| x.as_os_str() == "gnupg")
+}
+
+/// The lock files GnuPG takes (`<file>.lock`) in its home folder, and in
+/// its `public-keys.d` (keyboxd's database).
+const GPG_LOCKS: &[&str] = &[
+    "pubring.kbx.lock",
+    "pubring.gpg.lock",
+    "secring.gpg.lock",
+    "trustdb.gpg.lock",
+    "gnupg_spawn_agent_sentinel.lock",
+    "gnupg_spawn_keyboxd_sentinel.lock",
+    "pubring.db.lock",
+];
+
+/// The sockets GnuPG's daemons make in their home folder (or, on Linux,
+/// in `/run/user/<uid>/gnupg/…`).
+const GPG_SOCKETS: &[&str] = &[
+    "S.gpg-agent",
+    "S.gpg-agent.ssh",
+    "S.gpg-agent.extra",
+    "S.gpg-agent.browser",
+    "S.keyboxd",
+    "S.scdaemon",
+    "S.dirmngr",
+];
+
+/// Whether `path`'s name is one of GPG's own files: the temporary file
+/// of a dotlock (`.#lk0x<hex>.<host>.<pid>`), one of [`GPG_LOCKS`] or
+/// one of [`GPG_SOCKETS`].
+fn is_gpg_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if let Some(rest) = name.strip_prefix(".#lk0x") {
+        let hex = rest.split('.').next().unwrap_or("");
+        return !hex.is_empty()
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+            && rest.len() > hex.len() + 1;
+    }
+    GPG_LOCKS.contains(&name) || GPG_SOCKETS.contains(&name)
+}
+
+/// The GPG home folder a refused GPG file `path` (absolute, as refused)
+/// is in: the folder it's in, or for keyboxd's `public-keys.d` the one
+/// above. `None` for anything that isn't one of GPG's own files (see
+/// [`is_gpg_file`]), for one in `/` or straight under it, and on Linux
+/// for one in `/run/user/<uid>/gnupg`, which says nothing about which
+/// home. The home comes from what a command printed, so it's only ever
+/// named in a note (quoted as a shell word), never given any access.
+fn gpg_file_home(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || !is_gpg_file(path) {
+        return None;
+    }
+    if cfg!(target_os = "linux") && in_run_user_gnupg(path) {
+        return None;
+    }
+    let mut home = path.parent()?;
+    if home.file_name().is_some_and(|n| n == "public-keys.d") {
+        home = home.parent()?;
+    }
+    // Not `/` or a folder straight under it (`/tmp`, `/Users`).
+    home.parent()?.parent()?;
+    Some(home.to_path_buf())
+}
+
+/// What a failed command's output says it couldn't do in a GPG home:
+/// - a refused lock file or socket (see [`is_gpg_file`]) in one of the
+///   policy's homes: GPG starting its agent, or locking its keyring when
+///   it says "can't allocate lock";
 /// - any other refused write there (`gpg-agent.conf`, a keyring): the
 ///   folder isn't writable from the sandbox;
+/// - a refused lock file or socket anywhere else (a `GNUPGHOME` only the
+///   run knows, set in a script): the same, for the home its path names
+///   (see [`gpg_file_home`]);
 /// - GPG saying it has no agent (or no `keyboxd`), with no refused path
-///   naming a GPG home: the first home (one the command line names comes
-///   first).
+///   naming a GPG home: the first of the policy's homes (one the command
+///   line names comes first), if it has any.
 ///
-/// A refused lock file or socket in a folder that isn't one of the
-/// policy's homes (nor Linux's `/run/user/<uid>/gnupg`) (a `GNUPGHOME` only the run knows) is left to the
-/// ordinary handling, as any other folder: the failure isn't put on a
-/// home it has nothing to do with. Offering a policy home would be
-/// wrong: an agent started in the sandbox can't read the private keys,
-/// and keeps running that way after the command.
+/// None of these is a folder to offer. An agent started in the sandbox in
+/// a policy home can't read the private keys, and keeps running that way
+/// after the command; one started in a home only the run knows (whose
+/// keys aren't protected) could read them.
 fn gpg_refusal(output: &str, cwd: &Path, policy: &Policy) -> Option<GpgFailure> {
-    let first = policy.gpg_homes.first()?;
     // `gpg: can't allocate lock for '…/pubring.kbx'`: the keyring lock,
     // before any agent.
     let lock = output.lines().any(|l| {
@@ -1096,7 +1224,6 @@ fn gpg_refusal(output: &str, cwd: &Path, policy: &Policy) -> Option<GpgFailure> 
         l.starts_with("gpg:") && l.contains("can't allocate lock for")
     });
     let daemon = if lock { GpgKind::Lock } else { GpgKind::Agent };
-    let mut elsewhere = false;
     let mut said = false;
     for line in output.lines() {
         let lower = line.to_ascii_lowercase();
@@ -1118,12 +1245,9 @@ fn gpg_refusal(output: &str, cwd: &Path, policy: &Policy) -> Option<GpgFailure> 
                 if policy.protects(&real) || policy.writes(&real) {
                     continue;
                 }
-                let gpgs_own = real
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with(".#lk") || n.starts_with("S."));
+                let own = is_gpg_file(&real);
                 if let Some(h) = policy.gpg_homes.iter().find(|h| real.starts_with(h)) {
-                    let kind = if gpgs_own {
+                    let kind = if own {
                         daemon.clone()
                     } else {
                         GpgKind::Write(real)
@@ -1133,11 +1257,11 @@ fn gpg_refusal(output: &str, cwd: &Path, policy: &Policy) -> Option<GpgFailure> 
                         kind,
                     });
                 }
-                // On Linux GPG's sockets are in `/run/user/<uid>/gnupg`,
-                // which says nothing about which home.
-                let run_dir = cfg!(target_os = "linux") && real.starts_with("/run/user");
-                if gpgs_own && !run_dir {
-                    elsewhere = true;
+                if let Some(home) = gpg_file_home(&real) {
+                    return Some(GpgFailure {
+                        home,
+                        kind: daemon.clone(),
+                    });
                 }
             }
         }
@@ -1155,7 +1279,8 @@ fn gpg_refusal(output: &str, cwd: &Path, policy: &Policy) -> Option<GpgFailure> 
             said = true;
         }
     }
-    (said && !elsewhere).then(|| GpgFailure {
+    let first = policy.gpg_homes.first()?;
+    said.then(|| GpgFailure {
         home: first.clone(),
         kind: daemon,
     })
@@ -1241,7 +1366,10 @@ fn path_candidates(line: &str) -> Vec<String> {
     }
     for w in line.split_whitespace() {
         let w = w.trim_matches(|c: char| "'\"`‘’“”(),;".contains(c));
-        let w = w.trim_end_matches(':');
+        // `'/x/f':` is the word `/x/f` too.
+        let w = w
+            .trim_end_matches(':')
+            .trim_matches(|c: char| "'\"`‘’“”".contains(c));
         if w.contains('/') && !w.contains("://") && !out.iter().any(|o| o == w) {
             out.push(w.to_string());
         }

@@ -129,14 +129,16 @@ write, a folder that isn't a GPG home (no keyring or `trustdb.gpg`) or whose
 command runs (`GNUPGHOME=$(mktemp -d)`) gets nothing.
 
 A home in the project, the session's temp folder or another folder the
-command may write (a test's throwaway home) is the command's own: GPG works
-there as in any folder it may write, nothing is protected, and on macOS a
-command can make a key there and start its agent. (Protecting the keys
-there wouldn't keep them from the command, which could move the folder
-they're in, and an agent started in the sandbox couldn't read them.) On
-Linux, GPG puts the agent's socket for such a home in
-`/run/user/<uid>/gnupg`, which commands can't write, so its agent must
-already be running too.
+command may write (a test's throwaway home) is just files in that folder:
+its private keys are **not** protected, GPG works there as in any folder
+the command may write, and on macOS a command can make a key there and
+start its agent. (Protecting the keys there wouldn't keep them from the
+command, which could move the folder they're in, and an agent started in
+the sandbox couldn't read them.) Keep keys you care about in a home
+outside the write folders, such as `~/.gnupg` or a folder of your own
+tools: its keys stay protected. On Linux, GPG puts the agent's socket for
+such a home in `/run/user/<uid>/gnupg`, which commands can't write, so its
+agent must already be running too.
 
 For any other home, a command can't start `gpg-agent`: the agent's lock
 file and socket would go in the home folder, which isn't writable, and an
@@ -145,11 +147,19 @@ that way after the command, for your own `gpg` too. So the agent must
 already be running. When it isn't, the command fails with a note saying so;
 start it in your own terminal with `GNUPGHOME=<home> gpg-connect-agent /bye`
 (a key with a passphrase also needs it unlocked, as with `ssh-add`) and run
-the command again. CodeSmith doesn't offer that GPG folder for writing; a
-command that writes anything else there (`gpg-agent.conf`, `gpg.conf`, a
-keyring) gets a note that the folder isn't writable from the sandbox. When
-the home is one only the run knows, the refusal names the folder GPG was
-refused in, as for any other folder.
+the command again. CodeSmith never offers a GPG folder for writing,
+whether or not someone could be asked; a command that writes anything else
+there (`gpg-agent.conf`, `gpg.conf`, a keyring) gets a note that the
+folder isn't writable from the sandbox.
+
+The same goes for a home CodeSmith can't see on the command line, such as
+a `GNUPGHOME` set inside a script the command runs. Its keys aren't
+protected, so an agent started there in the sandbox could read them. When
+GPG is refused one of its lock files (`.#lk0x…`, `pubring.kbx.lock`,
+`trustdb.gpg.lock`) or sockets (`S.gpg-agent`) there, the note names the
+folder that file is in as the GPG home and says to start its agent outside
+CodeSmith; the folder isn't offered. Any other refused write in the same
+command is handled as usual, with the GPG note after it.
 
 A GPG home's private keys are protected only when it's the environment's or
 the command line names it. To keep a home's keys out of reach of every
@@ -377,7 +387,7 @@ parameters too. Folders an approval adds for one command aren't shown.
   with the key unlocked). The sandbox protects the key files themselves.
   `gpg: can't connect to the gpg-agent` or `No agent running` means no agent
   is running for that GPG home: start one outside CodeSmith (see
-  [Agents](#agents)).
+  [Agents](#agents)), and don't switch to another key or signing method.
 - **`gpg: can't allocate lock for '…/pubring.kbx'`** (GnuPG 2.4 on Linux,
   for one). That GnuPG makes lock files next to its keyring even to sign,
   and a command may only write `trustdb.gpg` and `random_seed` in the GPG

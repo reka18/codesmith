@@ -239,14 +239,25 @@ Design: [`docs/design/sandbox.md`](docs/design/sandbox.md).
   writable, its agent's sockets reachable, and its private keys and
   revocation certificates protected, which the environment's own
   `GNUPGHOME` now gets too. A home inside a folder commands may write
-  (the project, the session's temp folder) is the command's own and gets
-  nothing: protecting keys there wouldn't hold (a command can move the
-  folder) and would cripple an agent started there. A value that would
-  widen anything (`/`, the home folder or above it, a shared temp folder,
-  a protected path, a link to one, a folder that isn't a GPG home, a
-  linked `trustdb.gpg`) refuses the command with the reason. Elsewhere a
-  command can't start `gpg-agent`: when GPG fails to, the output says to
-  start the agent outside CodeSmith, and the folder is never offered.
+  (the project, the session's temp folder, an approved folder) is just
+  files in that folder: its private keys are not protected, as on main
+  (Ray, 2026-11-30). Protecting them there wouldn't hold (a command can
+  move the folder) and would cripple an agent started there. Homes
+  elsewhere (`~/.gnupg`, a tools folder) keep their keys protected. A
+  value that would widen anything (`/`, the home folder or above it, a
+  shared temp folder, a protected path, a link to one, a folder that
+  isn't a GPG home, a linked `trustdb.gpg`) refuses the command with the
+  reason. Elsewhere a command can't start `gpg-agent`: when GPG fails
+  to, the output says to start the agent outside CodeSmith, and the
+  folder is never offered, headless or not. That holds for a home
+  CodeSmith can't see on the command line too (set in a script): when
+  GPG is refused one of its lock files or sockets, the note names the
+  home from that file's path (`<home>/.#lk0x…`,
+  `<home>/pubring.kbx.lock`, `<home>/S.gpg-agent`) and says to start the
+  agent there with `GNUPGHOME=<home> gpg-connect-agent /bye`, not to
+  sign another way (Ray, 2026-11-30). Offering it would let an agent
+  started in a writable home read the keys, which aren't protected
+  there. Any other refusal in the same command is handled as before.
   Every agent with the shell is told to stop and say so when a commit
   can't be signed as configured, never to sign another way or turn
   signing off.
