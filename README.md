@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/telchar-code.jpg" alt="Telchar" width="100%">
+</p>
+
 # Telchar
 
 A terminal coding agent, written in Rust, built to be safe to hand your
