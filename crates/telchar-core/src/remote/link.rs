@@ -1,8 +1,7 @@
 //! The pairing link, the pairing code and the check code.
 //!
 //! The link is
-//! `codesmith://pair?v=1&n=<node id>&r=<relay URL>&a=<addresses>&m=<machine>&s=<session>&c=<code>` REMOVE-IN-1.1 (D76)
-//! (see [`SCHEME`]; `telchar://` once the phone app reads it),
+//! `telchar://pair?v=1&n=<node id>&r=<relay URL>&a=<addresses>&m=<machine>&s=<session>&c=<code>`,
 //! every value percent-encoded with only RFC 3986's unreserved characters
 //! left as they are; `r`, `a` and `s` are optional. [`Link::parse`] reads
 //! links as the phone apps do (their published `pairing.json` vectors), so
@@ -11,19 +10,15 @@
 use base64::Engine;
 use sha2::{Digest, Sha256};
 
-/// The scheme of the links this machine writes. Still `codesmith`: the REMOVE-IN-1.1 (D76)
-/// phone app reads `telchar://` only from its next release, and a link it
-/// can't read would make pairing fail.
-// TODO(D76): switch to TELCHAR_SCHEME once the Telchar app that reads
-// `telchar://` has shipped (a one-line change; the parser already reads both).
-pub const SCHEME: &str = OLD_SCHEME;
+/// The scheme of the links this machine writes (from 1.0.0, D76).
+pub const SCHEME: &str = TELCHAR_SCHEME;
 
-/// The project's own scheme, read by [`Link::parse`] now and written from
-/// the follow-up above.
+/// The project's scheme.
 pub const TELCHAR_SCHEME: &str = "telchar";
 
 /// The scheme from before the rename (D76), which [`Link::parse`] keeps
-/// reading so that links from older machines and the app's vectors work.
+/// reading for this release, so links from older machines and the app's
+/// vectors work. REMOVE-IN-1.1 (D76)
 pub const OLD_SCHEME: &str = "codesmith"; // REMOVE-IN-1.1 (D76)
 
 /// What a pairing link carries.
@@ -339,7 +334,7 @@ mod tests {
             // What the builder writes from it reads back the same.
             let again = l.url();
             assert_eq!(Link::parse(&again).unwrap(), l, "{url} -> {again}");
-            assert!(again.starts_with("codesmith://pair?v=1&n="), "{again}"); // REMOVE-IN-1.1 (D76)
+            assert!(again.starts_with("telchar://pair?v=1&n="), "{again}");
         }
     }
 
@@ -415,11 +410,12 @@ mod tests {
         }
     }
 
-    /// Until the app reads `telchar://` (D76), the links written use the
-    /// old scheme; the switch is the one constant.
+    /// From 1.0.0 the links written are `telchar://` (D76); the app reads
+    /// both (its dual-scheme release), and this machine still reads the old
+    /// one.
     #[test]
-    fn links_are_still_written_with_the_old_scheme() {
-        assert_eq!(SCHEME, "codesmith"); // REMOVE-IN-1.1 (D76)
+    fn links_are_written_with_the_new_scheme() {
+        assert_eq!(SCHEME, "telchar");
         let l = Link {
             node_id: MACHINE.into(),
             relay: None,
@@ -430,8 +426,12 @@ mod tests {
         };
         assert_eq!(
             l.url(),
-            format!("codesmith://pair?v=1&n={MACHINE}&m=mini&c=pn00cOpwBxfLmPR62H1EaQ") // REMOVE-IN-1.1 (D76)
+            format!("telchar://pair?v=1&n={MACHINE}&m=mini&c=pn00cOpwBxfLmPR62H1EaQ")
         );
+        let old = l
+            .url()
+            .replacen("telchar://", &format!("{OLD_SCHEME}://"), 1);
+        assert_eq!(Link::parse(&old), Ok(l));
     }
 
     #[test]

@@ -135,10 +135,10 @@ The QR code holds a link:
 telchar://pair?v=1&n=<node id>&r=<relay URL>&a=<addresses>&m=<machine>&s=<session>&c=<code>
 ```
 
-The scheme is case-insensitive. Until the Telchar app that reads it has
-shipped, a machine writes the scheme from before 1.0.0, `codesmith://`, <!-- REMOVE-IN-1.1 (D76) -->
-and a client must read both ([D76](../DECISIONLOG.md#d76)); the rest of
-the link is the same under either.
+The scheme is case-insensitive. A machine writes `telchar://` from 1.0.0
+([D76](../DECISIONLOG.md#d76)). Before that it wrote `codesmith://`, which <!-- REMOVE-IN-1.1 (D76) -->
+a client should still read, with the rest of the link the same; 1.0.0
+machines read both too.
 
 | Key | | |
 |---|---|---|

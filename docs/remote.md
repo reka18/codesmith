@@ -45,8 +45,7 @@ for its relay, and shows:
 
 - a QR code to scan with the app;
 - this machine's name, the session, and the relay;
-- the pairing link as text (`codesmith://pair?…` until the Telchar app <!-- REMOVE-IN-1.1 (D76) -->
-  that reads `telchar://` has shipped), for a phone that can't scan;
+- the `telchar://pair?…` link as text, for a phone that can't scan;
 - a countdown. The code in the QR lasts three minutes, then a new one
   shows, until you close the dialog with `q` or Esc. `c` copies the link,
   where your terminal allows it.

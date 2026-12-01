@@ -105,13 +105,15 @@ repository's `.telchar/`, `TELCHAR_*`. The phone app is Telchar too
   the command left behind that this decision rules out. So the 1.0 release
   carries Telchar's names alone, signed `telchar <version> SHA256SUMS`, and
   an old updater refuses it before downloading the binary, changing nothing.
-- **Pairing links** move from `codesmith://` to `telchar://` once the app
-  reads both. Until then the machine writes `codesmith://` (one constant,
-  `remote::link::SCHEME`, marked TODO) and reads both. The remote protocol's
-  wire names stay as they are: the ALPNs `codesmith/pair/1` and
+- **Pairing links are `telchar://` from 1.0.0.** The phone app reads both
+  schemes from its dual-scheme release (telchar-mobile #110), so the
+  machine writes `telchar://` and, for 1.0, still reads `codesmith://`
+  (marked for removal in 1.1). The remote protocol's other wire names stay
+  as they are for now: the ALPNs `codesmith/pair/1` and
   `codesmith/remote/1`, the media type `application/x-codesmith-events-1`
-  and the check code's `codesmith-pair-check/1`; renaming them would break
-  every paired phone for no gain.
+  and the check code's `codesmith-pair-check/1`. Renaming them would break
+  every paired phone; whether and how is a separate change, pending the
+  maintainer's confirmation.
 - **Where the old name stays** (the maintainer, 2026-12-01: "Git and other
   historical documents should keep those references. Everything else
   goes."): history (git, released changelog sections, the entries above

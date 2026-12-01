@@ -58,8 +58,8 @@ behind it, in
   (a table's `command` overrides its kind's, and `telchar bridge init`
   writes that for an older tailbus). `~/.local/state/codesmith` and
   `~/.cache/codesmith` hold nothing you need and can be deleted. Pairing
-  links still start `codesmith://` until the Telchar app reads
-  `telchar://`; Telchar reads both. ([D76](DECISIONLOG.md#d76))
+  links now start `telchar://` (the Telchar app reads both); Telchar 1.0
+  still reads `codesmith://` links. ([D76](DECISIONLOG.md#d76))
 - **Security: Telchar's own git never runs a program that a
   repository's own config names.** See
   [Telchar's own git](docs/configuration.md#telchars-own-git).
