@@ -337,9 +337,9 @@ pub fn attachment(path: &Path, name: &str, limits: &ImageLimits) -> Result<Optio
             .map_err(|e| format!("Unable to read attachment {name}: {e}"))?;
         f.read(&mut head).unwrap_or(0)
     };
-    let Some(mime) = detect(&head[..n]) else {
+    if detect(&head[..n]).is_none() {
         return Ok(None);
-    };
+    }
     if meta.len() > MAX_INGEST_BYTES {
         return Err(format!(
             "Attachment exceeds the {MAX_INGEST_BYTES} byte limit: {name}"
@@ -347,7 +347,27 @@ pub fn attachment(path: &Path, name: &str, limits: &ImageLimits) -> Result<Optio
     }
     let bytes =
         std::fs::read(path).map_err(|e| format!("Unable to read attachment {name}: {e}"))?;
-    let mut m = Media::base64(mime, base64(&bytes)).named(name);
+    attachment_bytes(&bytes, name, limits)
+}
+
+/// [`attachment`] from a file's bytes, already read: media when they say
+/// it is an image, PDF or video, `Ok(None)` for anything else. For a
+/// caller that read the file once and must not open it again
+/// (`telchar run -f`, see [`crate::run_file`]).
+pub fn attachment_bytes(
+    bytes: &[u8],
+    name: &str,
+    limits: &ImageLimits,
+) -> Result<Option<Media>, String> {
+    let Some(mime) = detect(&bytes[..bytes.len().min(SNIFF_BYTES)]) else {
+        return Ok(None);
+    };
+    if bytes.len() as u64 > MAX_INGEST_BYTES {
+        return Err(format!(
+            "Attachment exceeds the {MAX_INGEST_BYTES} byte limit: {name}"
+        ));
+    }
+    let mut m = Media::base64(mime, base64(bytes)).named(name);
     if resizable(mime) {
         match normalize(mime, m.inline().unwrap_or_default(), limits) {
             Ok(None) => {}

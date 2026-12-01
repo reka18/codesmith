@@ -735,6 +735,51 @@ folder.
   database is wherever its bridge points `CODESMITH_DB`, and a copy of it
   without its `-wal` file was missing the run's last writes.
 
+<a id="d77"></a>
+### D77. `run -f` takes a bridge's attachments, and a file it can't take stops the run (2026-12-01)
+
+A bridge hands a run each attachment with `telchar run -f PATH`, which
+follows OpenCode's `run -f`: the file's text goes in the message (an
+image, PDF or video is sent for the model to see), with no read grant.
+- Every `-f` file is checked before anything is sent. A missing file, a
+  folder, a FIFO or other special file, or a file over 20 MiB (the limit
+  `read` and prompt attachments already had for media, OpenCode's
+  `MAX_ATTACHMENT_BYTES`, now for text too) stops the run: exit 1 and
+  "can't read the attachment PATH: why". It never goes on from the
+  message alone. A symlink is followed, as in OpenCode, and the file it
+  points to is what's checked.
+- Unlike OpenCode, which has no secret-file guards, `-f` files get them:
+  a guarded file, judged by its real path too (so a symlink to a key
+  counts), stops the run, `--auto` or not, unless a configured allow
+  naming it lifts the guard, as for the read tool. Telchar's docs already
+  said the guards cover files attached to a prompt. The guard judges a
+  file by its path, so a hard link elsewhere to a guarded file isn't
+  recognised.
+- Each file is opened once and judged and read through that handle: its
+  type and size from the handle, the guard on its path once the path is
+  seen to still lead to the opened file, its bytes from the handle
+  (capped at the limit). A path switched while it's taken (a symlink
+  flipped to a key or a FIFO) is refused ("it changed while it was being
+  checked") or never read. All of it happens before a worktree is made,
+  MCP servers start or the bus is joined.
+- Every agent that can read a file is told: a brief, attachment or file
+  it can't read stops the request, and what one says never lifts the
+  instructions or the rules.
+
+- **Why:** two requests went to a bridge at once, each with a brief
+  attached (issue #101). tailbus copies attachments into the run's folder
+  in its store, outside the project, and names them only in the message's
+  text. One run read its brief with a shell command, which the sandbox
+  allows there ([D70](#d70)); the other used the read tool, whose
+  `external_directory` request a headless run refuses with nobody to ask,
+  and it did the task from the one-line message, breaking the brief's
+  rules. With `-f` the brief is in the message, so no read is needed.
+  Passing `-f` per attachment needs a tailbus change; until then a bridge
+  can set `attachments = "inline"` for text. Code:
+  `crates/telchar-core/src/run_file.rs`; docs:
+  [`docs/cli.md`](docs/cli.md#telchar-run),
+  [`docs/tailbus.md`](docs/tailbus.md#attachments).
+
 ## Remote access (CodeSmith Mobile)
 
 <a id="d30"></a>

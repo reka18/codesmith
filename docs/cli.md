@@ -82,7 +82,7 @@ telchar run --format json "list the TODOs" | jq .
 |---|---|
 | `-m, --model provider/model` | Model to use. |
 | `--agent ID` | Agent to use (otherwise `default_agent`, else `build`). `plan` is read-only. |
-| `-f, --file PATH` | Attach a file (repeatable). Text goes into the message, and images, PDFs and videos are sent for the model to see. |
+| `-f, --file PATH` | Attach a file (repeatable). Text goes into the message, and images, PDFs and videos are sent for the model to see. Every file is checked before anything is sent: a missing file, a folder, a FIFO or other special file, or a file over 20 MiB stops the run (exit 1), naming the file and why. A symlink is followed and its target checked. A [secret file](permissions.md#secret-files), or a symlink to one, stops the run too, even with `--auto`, unless an allow rule in your config names it. |
 | `--format default\|json` | `json` prints one JSON object per event, for scripts. |
 | `--output all\|final` | What the default format prints on stdout. `all` (the default) streams the text of every step. `final` prints only the final answer when the run ends: the last step's text, or the last step's that had any text. Narration between tool calls is left out, while tool activity still goes to stderr. A bridge wants `final`. It can't be combined with `--format json`, which already gives every event. |
 | `--auto` | Approve every permission request that no rule denies. |
@@ -112,7 +112,7 @@ That's the supported way for a program running Telchar, such as a
 bridge, to learn which session a run used, to continue it with `-s` or
 audit it with `session export`. The `>` line on stderr names it too, but
 it's meant for people. A run that fails before it sends anything (an
-unknown model, a `-f` file it can't read, a usage log it can't open, `-c`
+unknown model, a `-f` file it can't take, a usage log it can't open, `-c`
 with nothing to continue) prints no `done`: it exits 1 with the reason on
 stderr. Nor does a run stopped by a second Ctrl-C, which exits 130 at
 once; its session id is in the usage log's lines, if it got that far.

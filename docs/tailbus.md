@@ -263,6 +263,36 @@ themselves fail: `tailbus call` printing a reply too long for a message
 message over 64 KiB, and reading the attachments that `inbox` or `recv`
 name.
 
+#### Attachments
+
+tailbus copies a message's attachments into the run's `attachments`
+folder and names them in the message's text. A file there is outside the
+project, so the read tool asks before reading it, and a run with nobody
+at a terminal refuses: the run is told about its brief and can't read
+it. The fix is to hand the run each attachment with `-f PATH`, as
+[`telchar run -f`](cli.md#telchar-run) takes a file: its text goes in the
+message itself (an image, PDF or video is sent for the model to see), so
+the run never has to read it. A file that can't be taken (missing, a
+folder, a special file, over 20 MiB, or a
+[secret file](permissions.md#secret-files)) stops the run with exit 1
+and a message naming it, so the request fails rather than being done from
+the message alone. Every agent is also told to stop when a brief or
+attachment it was given can't be read.
+
+tailbus can't pass that yet: its argument placeholders are one per run
+(`{ATTACHMENTS_DIR}` is the folder, not each file), and `extra_args` has
+nothing that repeats per attachment, so `-f` for each attachment needs a
+change in tailbus. Until then, for text attachments, give the bridge
+
+```toml
+attachments = "inline"
+```
+
+which puts each text attachment's text in the message. One that isn't
+text, or is over 8 MiB (tailbus's limit for inlining), is still named by
+its path, and reading it is refused as above. Inlined text isn't checked
+by Telchar: it's part of the message.
+
 #### Signing in, the model and the effort
 
 A run under a bridge sees none of your own sign-ins: only `HOME`, `PATH`,
