@@ -1,9 +1,9 @@
 //! The one way CodeSmith runs `git` on the host for itself: snapshots,
 //! worktrees, `/review`, the diff viewer, the reference cache and project
 //! ids. Every such command starts from [`command`] (or [`command_in`],
-//! [`remote_command`]); a guard test fails on a `Command::new("git")`
-//! anywhere else. Commands the user or the model run through the shell
-//! tool are theirs, and are not changed.
+//! [`command_also_in`], [`remote_command`]); a guard test fails on a
+//! `Command::new("git")` anywhere else. Commands the user or the model run
+//! through the shell tool are theirs, and are not changed.
 //!
 //! A repository's own config (`.git/config`, `config.worktree`, what they
 //! include, and a submodule's config) and its hooks may have been written
@@ -12,19 +12,25 @@
 //! of settings and variables, and how each is handled, is in
 //! `docs/design/git-hardening.md`. In short:
 //!
-//! - hooks are off (`core.hooksPath=/dev/null`), and so are
-//!   `core.fsmonitor`, the pager (`--no-pager`, `core.pager=cat`),
-//!   external diff (`diff.external=`; diffs also take [`DIFF_SAFETY`],
-//!   `--no-ext-diff --no-textconv --ignore-submodules=dirty`), signature
-//!   display in logs and submodule recursion;
+//! - hooks are off: `core.hooksPath=/dev/null` for hook scripts, and every
+//!   hook defined in config (`hook.<name>.*`, any scope) is disabled and
+//!   its events reset; so are `core.fsmonitor`, the pager (`--no-pager`,
+//!   `core.pager=cat`), external diff (`diff.external=`; diffs also take
+//!   [`DIFF_SAFETY`]), signature display in logs, submodule recursion and
+//!   any submodule diff format that runs git inside the submodule;
 //! - every setting that names a program and that git takes the last value
 //!   of — `filter.*.clean`/`smudge`/`process`, `diff.*.textconv`/`command`,
 //!   `merge.*.driver`, `credential.helper`, `core.sshCommand`,
 //!   `core.askPass`, `gpg.program`, `pager.*`, and the like
-//!   ([`DANGEROUS`]) — set in the repository's own config is overridden by
-//!   the user's (global or system) value for it, else neutralized; the
-//!   overrides go in `GIT_CONFIG_COUNT`, which takes names and values
-//!   apart, so no subsection name can confuse them;
+//!   (`names_a_program`) — set in the repository's own config is
+//!   overridden by the user's (global, system or the git installation's)
+//!   value for it, else neutralized; the overrides go in
+//!   `GIT_CONFIG_COUNT`, which takes names and values apart, so no
+//!   subsection name can confuse them;
+//! - the whole config is read with `-z` (`git config --show-scope -z
+//!   --list`) and keys are matched here byte for byte, under any
+//!   subsection name; an override names exactly the key the repository
+//!   set;
 //! - transports are limited with `GIT_ALLOW_PROTOCOL`, which overrides
 //!   every `protocol.*.allow` setting: a local command ([`command`],
 //!   [`command_in`]) may use none at all (so a partial clone's lazy fetch,
@@ -34,15 +40,17 @@
 //!   No `ext::` transport and no remote helper (`<name>::` URLs,
 //!   `remote.*.vcs`) ever runs;
 //! - git takes the *first* value of `remote.*.uploadpack`,
-//!   `remote.*.receivepack` and `core.gitProxy` ([`FIRST_WINS`]), so no
+//!   `remote.*.receivepack` and `core.gitProxy` ([`first_wins`]), so no
 //!   override can replace a repository's own: a [`remote_command`] in a
 //!   repository whose own config sets one is refused before git starts
-//!   (a local command can't reach a transport, so it runs as usual);
+//!   (a local command can't reach a transport, so it runs as usual); and
+//!   git runs every `gc.recentObjectsHook` it finds, so any command in a
+//!   repository whose own config sets one is refused;
 //! - a git older than 2.31 ignores `GIT_CONFIG_COUNT`, so there a command
-//!   in a repository whose own config sets any [`DANGEROUS`] setting is
-//!   refused, and so is every command when the config can't be listed
-//!   (a git older than 2.26 has no `--show-scope`): CodeSmith's git fails
-//!   rather than run the program;
+//!   in a repository whose own config sets any such setting is refused,
+//!   and so is every command when the config can't be listed (a git older
+//!   than 2.26 has no `--show-scope`): CodeSmith's git fails rather than
+//!   run the program;
 //! - `GIT_TERMINAL_PROMPT=0`, and the repository-location variables git
 //!   exports to hooks ([`LOCAL_ENV_VARS`]: `GIT_DIR`, `GIT_INDEX_FILE`,
 //!   `GIT_CONFIG_PARAMETERS`, ...) are cleared, so CodeSmith's git always
@@ -62,6 +70,7 @@
 //! OpenCode runs its git with `core.fsmonitor=false` and its diffs with
 //! `--no-ext-diff`, and nothing more.
 
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -76,8 +85,16 @@ pub const GIT: &str = "git";
 pub const SUBMODULE_SAFETY: &str = "--ignore-submodules=dirty";
 
 /// Arguments every diff-producing subcommand (`diff`, `show`, `log -p`)
-/// takes after its name.
-pub const DIFF_SAFETY: [&str; 3] = ["--no-ext-diff", "--no-textconv", SUBMODULE_SAFETY];
+/// takes after its name: no external diff or text converter, no `git
+/// status` inside a submodule, and a submodule whose commit moved shown
+/// as its two commit ids (`--submodule=diff` or `log` would run git
+/// inside it, under the submodule's own config).
+pub const DIFF_SAFETY: [&str; 4] = [
+    "--no-ext-diff",
+    "--no-textconv",
+    SUBMODULE_SAFETY,
+    "--submodule=short",
+];
 
 /// The variables `git rev-parse --local-env-vars` names (what git exports
 /// to a hook about the repository it runs in), and the config-injection
@@ -130,41 +147,85 @@ const TRANSPORT_PROGRAM_VARS: &[&str] = &[
 /// allowed: git's built-in network ones.
 const REMOTE_TRANSPORTS: &[&str] = &["https", "http", "ssh", "git"];
 
-/// The settings (as `git config --get-regexp` spells them: section and
-/// key lowercased) that name a program to run, or (`filter.*.required`)
-/// make a missing one fatal.
-pub const DANGEROUS: &str = concat!(
-    "^(",
-    r"core\.(hookspath|fsmonitor|pager|sshcommand|askpass|gitproxy|alternaterefscommand|editor)",
-    r"|diff\.external|sequence\.editor|pager\..+|interactive\.difffilter",
-    r"|filter\..+\.(clean|smudge|process|required)",
-    r"|diff\..+\.(textconv|command)",
-    r"|merge\..+\.driver",
-    r"|credential\.(.+\.)?helper",
-    r"|gpg\.(.+\.)?program|gpg\.ssh\.defaultkeycommand",
-    r"|remote\..+\.(uploadpack|receivepack|proxy)",
-    r"|uploadpack\.packobjectshook",
-    r"|(diff|merge)tool\..+\.(cmd|path)|trailer\..+\.(command|cmd)",
-    ")$"
-);
+/// A config key's section, subsection and name.
+type KeyParts<'a> = (&'a [u8], Option<&'a [u8]>, &'a [u8]);
 
-/// Whether git takes the first value of `key` (a [`DANGEROUS`] name as
-/// `git config` lists it), so that an override appended after the
-/// repository's own value is ignored: `remote.<name>.uploadpack` and
-/// `receivepack` ("more than one uploadpack given, using the first") and
-/// `core.gitProxy` (the first matching entry wins).
-pub fn first_wins(key: &str) -> bool {
-    let remote = |suffix: &str| {
-        key.strip_prefix("remote.")
-            .and_then(|k| k.strip_suffix(suffix))
-            .is_some_and(|name| !name.is_empty())
-    };
-    key == "core.gitproxy" || remote(".uploadpack") || remote(".receivepack")
+/// A config key split the way git splits it: the section before the
+/// first dot, the name after the last one, and the subsection between
+/// them, which may be empty (`remote..url`) and may hold any byte but a
+/// newline. `None` for a key without a dot, which git never lists.
+fn split_key(key: &[u8]) -> Option<KeyParts<'_>> {
+    let first = key.iter().position(|&b| b == b'.')?;
+    let last = key.iter().rposition(|&b| b == b'.')?;
+    let sub = (last > first).then(|| &key[first + 1..last]);
+    Some((&key[..first], sub, &key[last + 1..]))
 }
 
-/// The [`first_wins`] settings, as a pattern for `git config
-/// --get-regexp`.
-pub const FIRST_WINS: &str = r"^(remote\..+\.(uploadpack|receivepack)|core\.gitproxy)$";
+/// Whether `key` (as `git config --list` spells it: section and name
+/// lowercased, the subsection byte for byte as the repository wrote it)
+/// names a program to run, or (`filter.*.required`) makes a missing one
+/// fatal. The subsection isn't looked at: overriding a key git ignores
+/// does no harm.
+fn names_a_program(key: &[u8]) -> bool {
+    let Some((section, _, name)) = split_key(key) else {
+        return false;
+    };
+    let any = |names: &[&str]| names.iter().any(|n| n.as_bytes() == name);
+    match section {
+        b"core" => any(&[
+            "hookspath",
+            "fsmonitor",
+            "pager",
+            "sshcommand",
+            "askpass",
+            "gitproxy",
+            "alternaterefscommand",
+            "editor",
+        ]),
+        b"diff" => any(&["external", "textconv", "command"]),
+        b"sequence" => any(&["editor"]),
+        b"pager" | b"hook" => true,
+        b"interactive" => any(&["difffilter"]),
+        b"filter" => any(&["clean", "smudge", "process", "required"]),
+        b"merge" => any(&["driver"]),
+        b"credential" => any(&["helper"]),
+        b"gpg" => any(&["program", "defaultkeycommand"]),
+        b"remote" => any(&["uploadpack", "receivepack", "proxy"]),
+        b"uploadpack" => any(&["packobjectshook"]),
+        b"difftool" | b"mergetool" => any(&["cmd", "path"]),
+        b"trailer" => any(&["command", "cmd"]),
+        b"gc" => any(&["recentobjectshook"]),
+        _ => false,
+    }
+}
+
+/// Whether git takes the first value of `key` (as `git config` lists
+/// it), so that an override appended after the repository's own value is
+/// ignored: `remote.<name>.uploadpack` and `receivepack` ("more than one
+/// uploadpack given, using the first"), whatever the name, even an empty
+/// one, and `core.gitProxy` (the first matching entry wins).
+pub fn first_wins(key: &[u8]) -> bool {
+    match split_key(key) {
+        Some((b"remote", Some(_), name)) => name == b"uploadpack" || name == b"receivepack",
+        Some((b"core", None, b"gitproxy")) => true,
+        _ => false,
+    }
+}
+
+/// Whether git runs every value of `key` and no value resets the list,
+/// so no override can stop a repository's own: `gc.recentObjectsHook`
+/// (which an automatic `gc` after a commit or fetch may run).
+fn runs_every_value(key: &[u8]) -> bool {
+    matches!(split_key(key), Some((b"gc", None, b"recentobjectshook")))
+}
+
+/// The hook a `hook.<name>.*` key defines, as its name.
+fn hook_name(key: &[u8]) -> Option<&[u8]> {
+    match split_key(key) {
+        Some((b"hook", Some(name), _)) => Some(name),
+        _ => None,
+    }
+}
 
 /// The oldest git that reads `GIT_CONFIG_COUNT`.
 const CONFIG_COUNT_SINCE: (u32, u32) = (2, 31);
@@ -188,6 +249,10 @@ fn fixed(file: &str) -> Vec<(String, String)> {
         // The default only: a submodule's own `ignore` setting wins over
         // it, so work-tree diffs and status also take `SUBMODULE_SAFETY`.
         ("diff.ignoreSubmodules", "dirty"),
+        // `diff` and `log` would run git inside each submodule whose
+        // commit moved, under the submodule's own config.
+        ("diff.submodule", "short"),
+        ("status.submoduleSummary", "false"),
         ("submodule.recurse", "false"),
         ("fetch.recurseSubmodules", "false"),
         ("log.showSignature", "false"),
@@ -201,23 +266,27 @@ fn fixed(file: &str) -> Vec<(String, String)> {
 
 /// The value a repository's own setting `key` is replaced with when the
 /// user sets none.
-fn neutral(key: &str) -> &'static str {
-    if key.ends_with(".required") {
-        "false"
-    } else if key.starts_with("diff.") && key.ends_with(".textconv") {
+fn neutral(key: &[u8]) -> &'static [u8] {
+    match split_key(key) {
+        Some((_, _, b"required")) => b"false",
         // Identity: an empty textconv would make a diff fail.
-        "cat"
-    } else {
-        ""
+        Some((b"diff", _, b"textconv")) => b"cat",
+        _ => b"",
     }
 }
 
+/// A config setting's name and value, byte for byte.
+type Setting = (Vec<u8>, Vec<u8>);
+
 /// What a command will run with: the overrides that put the user's own
 /// values back in force, or why it is refused.
-type Plan = Result<Vec<(String, String)>, String>;
+type Plan = Result<Vec<Setting>, String>;
 
-/// Every scope's [`DANGEROUS`] settings, as `git config --show-scope -z
-/// --get-regexp` lists them; `None` when they couldn't be listed.
+/// Every scope's settings, as `git config --show-scope -z --list` lists
+/// them, byte for byte; `None` when they couldn't be listed.
+///
+/// The whole config is listed, and [`plan_all`] matches its keys byte
+/// for byte, under any subsection name.
 ///
 /// The listing runs on every command and is not cached: which files git
 /// reads is not knowable from their stamps alone. An `includeIf
@@ -225,53 +294,86 @@ type Plan = Result<Vec<(String, String)>, String>;
 /// `gitdir:` one when the path does, and an included file may be named
 /// relative to another; a cache keyed on the config files would miss
 /// each of those and leave a planted program in force.
-fn listing(dir: &Path, git_dir: Option<&Path>, work_tree: Option<&Path>) -> Option<String> {
+fn listing(
+    dir: &Path,
+    git_dir: Option<&Path>,
+    work_tree: Option<&Path>,
+    env: &[(&str, &OsStr)],
+) -> Option<Vec<u8>> {
     let mut c = bare(dir, git_dir, work_tree, None);
-    c.env_remove("GIT_CONFIG_COUNT");
+    for (k, v) in env {
+        c.env(k, v);
+    }
     let out = c
-        .args(["config", "--show-scope", "-z", "--get-regexp", DANGEROUS])
+        .args(["config", "--show-scope", "-z", "--list"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
         .ok()?;
-    match out.status.code() {
-        Some(0) => Some(String::from_utf8_lossy(&out.stdout).into_owned()),
-        // Nothing matched.
-        Some(1) if out.stdout.is_empty() => Some(String::new()),
-        // An option this git lacks, a config it can't parse, a signal.
-        _ => None,
-    }
+    // Anything else: an option this git lacks, a config it can't parse,
+    // a signal.
+    (out.status.code() == Some(0)).then_some(out.stdout)
 }
 
-/// The plan for a command, from its [`listing`]: `count` says whether this
-/// git reads `GIT_CONFIG_COUNT`, and `remote` whether the command may use
-/// a transport.
-fn plan(listing: Option<&str>, count: bool, remote: bool) -> Plan {
-    let Some(listing) = listing else {
-        return Err(
-            "its config could not be listed (a config git can't parse, or a git older than 2.26)"
-                .into(),
-        );
-    };
-    let entries = entries(listing);
-    // `command` is only this module's own `-c` settings: the user's
-    // `GIT_CONFIG_PARAMETERS` is cleared.
-    let trusted = |s: &str| matches!(s, "system" | "global" | "command");
-    let mut keys: Vec<&str> = entries
+/// Scopes whose settings are the user's own: `command` is only this
+/// module's own `-c` settings (the user's `GIT_CONFIG_PARAMETERS` is
+/// cleared), and `unknown` is the git installation's own config file,
+/// which Apple's git reads (Xcode's `share/git-core/gitconfig`, which sets
+/// the `osxkeychain` credential helper) and `GIT_CONFIG_NOSYSTEM` turns
+/// off like the system file. A repository's own files, and every file
+/// they include, are always listed as `local` or `worktree`.
+fn trusted(scope: &[u8]) -> bool {
+    matches!(scope, b"system" | b"global" | b"command" | b"unknown")
+}
+
+/// The plan for a command whose git reads the config of `listings[0]`
+/// (its own repository) and of each other listing (another worktree it
+/// runs git in): `count` says whether this git reads `GIT_CONFIG_COUNT`,
+/// and `remote` whether the command may use a transport.
+fn plan_all(listings: &[Option<&[u8]>], count: bool, remote: bool) -> Plan {
+    let mut all = Vec::new();
+    for (i, l) in listings.iter().enumerate() {
+        let Some(l) = l else {
+            return Err(
+                "its config could not be listed (a config git can't parse, or a git older than \
+                 2.26)"
+                    .into(),
+            );
+        };
+        // The user's own settings are the same in every listing.
+        all.extend(entries(l).into_iter().filter(|e| i == 0 || !trusted(&e.0)));
+    }
+    let mut keys: Vec<&[u8]> = all
         .iter()
-        .filter(|(s, _, _)| !trusted(s))
-        .map(|(_, k, _)| k.as_str())
+        .filter(|(s, k, _)| !trusted(s) && names_a_program(k))
+        .map(|(_, k, _)| k.as_slice())
         .collect();
     keys.sort();
     keys.dedup();
-    let Some(first) = keys.first() else {
+    // Every hook defined in config, the user's too: hook scripts are off
+    // as well (`core.hooksPath`).
+    let mut hooks: Vec<&[u8]> = all.iter().filter_map(|(_, k, _)| hook_name(k)).collect();
+    hooks.sort();
+    hooks.dedup();
+    if keys.is_empty() && hooks.is_empty() {
         return Ok(vec![]);
-    };
+    }
     if !count {
+        if let Some(first) = keys.first() {
+            return Err(format!(
+                "the repository's own config sets {}, and a git older than 2.31 cannot be made \
+                 to ignore it",
+                printable(first)
+            ));
+        }
+        // Only the user's own hooks, and hooks in config came long after
+        // `GIT_CONFIG_COUNT`.
+        return Ok(vec![]);
+    }
+    if let Some(k) = keys.iter().find(|k| runs_every_value(k)) {
         return Err(format!(
-            "the repository's own config sets {}, and a git older than 2.31 cannot be made to \
-             ignore it",
-            printable(first)
+            "the repository's own config sets {}, a program git would run",
+            printable(k)
         ));
     }
     if remote {
@@ -285,58 +387,86 @@ fn plan(listing: Option<&str>, count: bool, remote: bool) -> Plan {
     let mut out = Vec::new();
     // A first-value setting can't be overridden, and a local command
     // never reaches a transport that would run it.
-    for k in keys.into_iter().filter(|k| !first_wins(k)) {
-        let mine: Vec<&str> = entries
+    for k in keys
+        .into_iter()
+        .filter(|k| !first_wins(k) && hook_name(k).is_none())
+    {
+        let mine: Vec<&[u8]> = all
             .iter()
             .filter(|(s, key, _)| trusted(s) && key == k)
-            .map(|(_, _, v)| v.as_str())
+            .map(|(_, _, v)| v.as_slice())
             .collect();
         // An empty value resets a list (`credential.helper`); a single
         // value is the last one.
-        out.push((k.to_string(), String::new()));
+        out.push((k.to_vec(), Vec::new()));
         if mine.is_empty() {
-            out.push((k.to_string(), neutral(k).to_string()));
+            out.push((k.to_vec(), neutral(k).to_vec()));
         } else {
-            out.extend(mine.into_iter().map(|v| (k.to_string(), v.to_string())));
+            out.extend(mine.into_iter().map(|v| (k.to_vec(), v.to_vec())));
         }
+    }
+    for h in hooks {
+        let key = |name: &str| [b"hook.", h, b".", name.as_bytes()].concat();
+        // An empty value resets the hook's list of events; `enabled`
+        // turns it off where git knows that setting.
+        out.push((key("event"), Vec::new()));
+        out.push((key("enabled"), b"false".to_vec()));
     }
     Ok(out)
 }
 
-/// `git config --show-scope -z --get-regexp` output, `scope NUL key LF
-/// value NUL` entries, as (scope, key, value).
-fn entries(listing: &str) -> Vec<(String, String, String)> {
-    let mut parts = listing.split('\0');
+/// [`plan_all`] for a command that reads one repository's config.
+#[cfg(test)]
+fn plan(listing: Option<&[u8]>, count: bool, remote: bool) -> Plan {
+    plan_all(&[listing], count, remote)
+}
+
+/// `git config --show-scope -z --list` output, `scope NUL key LF value
+/// NUL` entries (`scope NUL key NUL` for a key with no value), as
+/// (scope, key, value). A key never holds a newline.
+fn entries(listing: &[u8]) -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    let mut parts = listing.split(|&b| b == 0);
     let mut entries = Vec::new();
     while let (Some(scope), Some(kv)) = (parts.next(), parts.next()) {
         if scope.is_empty() {
             break;
         }
-        let (k, v) = kv.split_once('\n').unwrap_or((kv, ""));
-        entries.push((scope.to_string(), k.to_string(), v.to_string()));
+        let (k, v) = match kv.iter().position(|&b| b == b'\n') {
+            Some(i) => (&kv[..i], &kv[i + 1..]),
+            None => (kv, &b""[..]),
+        };
+        entries.push((scope.to_vec(), k.to_vec(), v.to_vec()));
     }
     entries
 }
 
-/// [`plan`]'s overrides for a modern git and a local command.
-#[cfg(test)]
-fn overrides_from(listing: &str) -> Vec<(String, String)> {
-    plan(Some(listing), true, false).unwrap_or_default()
-}
-
 /// A setting's name as a refusal shows it: a repository chooses its
-/// subsection names, which may hold anything but a newline.
-fn printable(key: &str) -> String {
-    key.chars()
+/// subsection names, which may hold any byte but a newline.
+fn printable(key: &[u8]) -> String {
+    key.iter()
         .take(120)
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '*' | ':' | '/') {
-                c
+        .map(|&b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'*' | b':' | b'/') {
+                b as char
             } else {
                 '?'
             }
         })
         .collect()
+}
+
+/// A config name or value as the environment takes it: any bytes on
+/// Unix; elsewhere only valid UTF-8 (the environment is Unicode there).
+fn os(b: &[u8]) -> Option<OsString> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(OsString::from_vec(b.to_vec()))
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8(b.to_vec()).ok().map(OsString::from)
+    }
 }
 
 /// `(major, minor)` from `git --version` output such as `git version
@@ -424,24 +554,36 @@ fn bare(
     c
 }
 
+/// The hardened command. `also` are other worktrees the subcommand makes
+/// git run git in; `env` is set on the listing and the command alike
+/// (tests use it to stand in for the user's own config).
 fn build(
     dir: &Path,
     git_dir: Option<&Path>,
     work_tree: Option<&Path>,
     allow_file: bool,
     remote: bool,
+    also: &[&Path],
+    env: &[(&str, &OsStr)],
 ) -> Command {
-    let plan = plan(
-        listing(dir, git_dir, work_tree).as_deref(),
-        reads_config_count(),
-        remote,
-    );
+    let mut listings = vec![listing(dir, git_dir, work_tree, env)];
+    listings.extend(also.iter().map(|d| listing(d, None, None, env)));
+    let listed: Vec<Option<&[u8]>> = listings.iter().map(|l| l.as_deref()).collect();
+    let plan = plan_all(&listed, reads_config_count(), remote).and_then(|o| {
+        o.iter()
+            .map(|(k, v)| Some((os(k)?, os(v)?)))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| "its config holds a setting this system can't pass to git".to_string())
+    });
     let mut c = bare(
         dir,
         git_dir,
         work_tree,
         plan.as_ref().err().map(String::as_str),
     );
+    for (k, v) in env {
+        c.env(k, v);
+    }
     for v in PROGRAM_VARS {
         c.env_remove(v);
     }
@@ -465,7 +607,11 @@ fn build(
     // The repository's overrides, then the fixed settings again (so they
     // win there too, as `-c` does for a git without `GIT_CONFIG_COUNT`).
     let mut all = plan.unwrap_or_default();
-    all.extend(fixed(file));
+    all.extend(
+        fixed(file)
+            .into_iter()
+            .map(|(k, v)| (OsString::from(k), OsString::from(v))),
+    );
     c.env("GIT_CONFIG_COUNT", all.len().to_string());
     for (i, (k, v)) in all.iter().enumerate() {
         c.env(format!("GIT_CONFIG_KEY_{i}"), k);
@@ -481,13 +627,21 @@ fn build(
 /// A hardened `git` command run in `dir`, for the repository there.
 /// Callers add the subcommand and its arguments. It can use no transport.
 pub fn command(dir: &Path) -> Command {
-    build(dir, None, None, false, false)
+    build(dir, None, None, false, false, &[], &[])
 }
 
 /// [`command`] for a repository named explicitly: its git dir and work
 /// tree (CodeSmith's snapshot repository).
 pub fn command_in(dir: &Path, git_dir: &Path, work_tree: &Path) -> Command {
-    build(dir, Some(git_dir), Some(work_tree), false, false)
+    build(dir, Some(git_dir), Some(work_tree), false, false, &[], &[])
+}
+
+/// [`command`] for a subcommand that makes git run git in other worktrees
+/// of the repository, each of which may have its own `config.worktree`:
+/// `worktree remove` runs `git status` in the worktree it removes. Their
+/// settings are overridden (or refused) too.
+pub fn command_also_in(dir: &Path, others: &[&Path]) -> Command {
+    build(dir, None, None, false, false, others, &[])
 }
 
 /// A hardened command that may reach a remote (the reference cache): the
@@ -495,7 +649,7 @@ pub fn command_in(dir: &Path, git_dir: &Path, work_tree: &Path) -> Command {
 /// only git's built-in network transports may be used, and `file://` (or
 /// a plain path) only when `allow_file`.
 pub fn remote_command(dir: &Path, allow_file: bool) -> Command {
-    build(dir, None, None, allow_file, true)
+    build(dir, None, None, allow_file, true, &[], &[])
 }
 
 /// Plain git for tests that build repository fixtures: none of the
@@ -509,6 +663,26 @@ pub fn fixture() -> Command {
         c.env_remove(v);
     }
     c
+}
+
+/// [`plan`]'s overrides for a modern git and a local command, as text.
+#[cfg(test)]
+fn overrides_from(listing: &str) -> Vec<(String, String)> {
+    texts(plan(Some(listing.as_bytes()), true, false).unwrap_or_default())
+}
+
+/// Settings as (lossy) text, for comparing in tests.
+#[cfg(test)]
+fn texts(settings: Vec<Setting>) -> Vec<(String, String)> {
+    settings
+        .into_iter()
+        .map(|(k, v)| {
+            (
+                String::from_utf8_lossy(&k).into_owned(),
+                String::from_utf8_lossy(&v).into_owned(),
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]

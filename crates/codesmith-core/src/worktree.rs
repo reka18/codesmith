@@ -57,10 +57,13 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
 
 /// `git` output as it is, leading blanks kept (`status --porcelain`).
 fn git_raw(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = crate::git::command(dir)
-        .args(args)
-        .output()
-        .context("running git")?;
+    run(crate::git::command(dir), args)
+}
+
+/// Run the hardened command `c` with `args`; its output, or an error
+/// with git's message.
+fn run(mut c: std::process::Command, args: &[&str]) -> Result<String> {
+    let out = c.args(args).output().context("running git")?;
     if !out.status.success() {
         return Err(anyhow!(
             "git {}: {}",
@@ -734,7 +737,10 @@ pub fn remove(cfg: &WorktreeConfig, cwd: &Path, which: &str, force: bool) -> Res
         args.push("--force");
     }
     args.push(&d);
-    git(&main, &args).map_err(|e| {
+    // Without `--force`, git runs `git status` in the worktree it removes,
+    // which reads that worktree's own `config.worktree`.
+    let c = crate::git::command_also_in(&main, &[target.directory.as_path()]);
+    run(c, &args).map(|s| s.trim().to_string()).map_err(|e| {
         if !force && e.to_string().contains("modified or untracked") {
             anyhow!("{d} has uncommitted changes; pass --force to remove it anyway")
         } else {

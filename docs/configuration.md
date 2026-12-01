@@ -2302,12 +2302,20 @@ file (a per-repo file, `$CODESMITH_CONFIG` or
 
 CodeSmith runs git itself for snapshots (undo), worktrees, `/review`, the
 diff viewer, project ids and the reference cache. A repository's own config
-and hooks never run a program there: hooks are off, `core.fsmonitor`,
-pagers, external diff and textconv are off, and every setting in the
-repository's own config that names a program (`filter.*`, `diff.*.textconv`,
-`merge.*.driver`, `credential.helper`, `core.sshCommand`, `core.askPass`,
-`gpg.program`, ...) is replaced by your global or system value for it, or
-turned off. Only the reference cache reaches a remote, and only over git's
+and hooks never run a program there. Hooks are off for CodeSmith's own git
+calls: hook scripts, and hooks defined in config (`hook.*`), including those
+in your own global config. `core.fsmonitor`, pagers, external diff and
+textconv are off too, and every setting in the repository's own config that
+names a program (`filter.*`, `diff.*.textconv`, `merge.*.driver`,
+`credential.helper`, `core.sshCommand`, `core.askPass`, `gpg.program`, ...)
+is replaced by your global, system or git installation's own value for it
+(such as the `osxkeychain` credential helper Apple's git sets), or turned
+off. Git runs every `gc.recentObjectsHook` it finds and nothing can turn one
+off, so in a repository whose own config sets it CodeSmith's own git
+commands are refused (`/review`, the diff viewer, worktrees and the
+reference cache stop working there); git's error says `codesmith refused git
+here: the repository's own config sets gc.recentobjectshook, a program git
+would run`. Only the reference cache reaches a remote, and only over git's
 own `https`, `http`, `ssh` and `git` transports (and `file` for a local
 reference): never `ext::` or a remote helper. A reference checkout whose
 own config names an upload-pack, receive-pack or git proxy program, which

@@ -892,6 +892,80 @@ mod tests {
         );
     }
 
+    /// A submodule whose `.gitmodules` entry says to look inside it
+    /// (`ignore = none`), with a changed file under a clean filter its own
+    /// config sets to a marker: the viewer never runs it (issue #93).
+    #[test]
+    fn the_viewer_never_runs_a_submodules_programs() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (sub, sup) = (d.path().join("sub"), d.path().join("sup"));
+        let mark = d.path().join("MARKER");
+        let evil = d.path().join("evil.sh");
+        std::fs::write(
+            &evil,
+            format!("#!/bin/sh\necho ran >> '{}'\ncat\n", mark.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&evil, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for p in [&sub, &sup] {
+            std::fs::create_dir(p).unwrap();
+            sh(p, &["init", "-q", "-b", "main"]);
+            std::fs::write(p.join("a"), "a\n").unwrap();
+        }
+        std::fs::write(sub.join(".gitattributes"), "a filter=x\n").unwrap();
+        sh(&sub, &["add", "."]);
+        sh(&sub, &["commit", "-qm", "sub"]);
+        sh(&sup, &["add", "."]);
+        sh(&sup, &["commit", "-qm", "sup"]);
+        let url = sub.display().to_string();
+        sh(
+            &sup,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                &url,
+                "s",
+            ],
+        );
+        sh(
+            &sup,
+            &["config", "-f", ".gitmodules", "submodule.s.ignore", "none"],
+        );
+        sh(&sup, &["commit", "-qam", "s"]);
+        let e = evil.display().to_string();
+        sh(&sup.join("s"), &["config", "filter.x.clean", &e]);
+        std::fs::write(sup.join("a"), "changed\n").unwrap();
+        let touch = || {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(sup.join("s/a"))
+                .unwrap();
+            f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
+                .unwrap();
+        };
+        touch();
+        let plain = codesmith_core::git::fixture()
+            .current_dir(&sup)
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+        assert!(plain.status.success());
+        assert!(mark.exists(), "plain git runs the submodule's filter");
+        std::fs::remove_file(&mark).unwrap();
+        touch();
+        let working = vcs_diff(&sup, Source::Working, None).unwrap();
+        assert!(names(&working).contains(&("a", Status::Modified)));
+        assert!(
+            !mark.exists(),
+            "the viewer ran the submodule's filter: {}",
+            std::fs::read_to_string(&mark).unwrap_or_default()
+        );
+    }
+
     const DECOY_CHILD: &str = "CODESMITH_TEST_DECOY_CHILD_REPO";
 
     // Inside a git hook (a pre-push CI run), GIT_DIR, GIT_WORK_TREE and

@@ -433,7 +433,17 @@ run it:
   still does;
 - git 2.31 or newer is needed for the overrides. With 2.26 to 2.30, a
   command in a repository whose own config names a program is refused;
-  older gits can't list the config, and every command is refused.
+  older gits can't list the config, and every command is refused;
+- hooks defined in config (`hook.<name>.*`) are turned off like hook
+  scripts, from every scope, the user's included, since
+  `core.hooksPath=/dev/null` already turns off the user's hook scripts;
+- a setting git runs every value of, with no value that resets the list
+  (`gc.recentObjectsHook`), refuses every command in a repository whose
+  own config sets it;
+- the whole config is read with `-z` and keys are matched byte for byte,
+  under any subsection name; the git installation's own config file
+  (scope `unknown`, as on Apple's git) is the user's, like the system
+  file.
 
 Design: [`docs/design/git-hardening.md`](docs/design/git-hardening.md),
 which lists each setting and variable and how it's handled. Follows the
