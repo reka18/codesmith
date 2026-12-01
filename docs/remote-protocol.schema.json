@@ -451,7 +451,7 @@
           }
         },
         "seqs": {
-          "description": "Each message's record seq (null for a checkpoint), as before in the messages route takes it.",
+          "description": "Each message's record seq, as before in the messages route takes it. null for the messages that open a compacted history (a summary checkpoint, or a provider's compacted window): they come first, before every numbered one, and only on the page that reaches the start of the history (more false).",
           "type": "array",
           "items": {
             "type": [
@@ -473,7 +473,7 @@
       }
     },
     "messagesPage": {
-      "description": "200 to GET /v1/sessions/{id}/messages. Takes ?detail=low and ?media=meta as the snapshot does.",
+      "description": "200 to GET /v1/sessions/{id}/messages. Takes ?detail=low and ?media=meta as the snapshot does. The pages joined are the full snapshot's messages and seqs.",
       "type": "object",
       "required": [
         "messages",
@@ -488,6 +488,7 @@
           }
         },
         "seqs": {
+          "description": "As the snapshot's seqs. A null only at the front of the page that reaches the start of the history (more false).",
           "type": "array",
           "items": {
             "type": [

@@ -244,7 +244,12 @@ impl Inner {
         if self.swept.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
-        let h = host()?;
+        // No session database yet means no goals to sweep, and opening the
+        // host would create one (every command that loads config, `stats`
+        // and `debug config` too, sweeps).
+        let Some(h) = super::existing_host()? else {
+            return Ok(());
+        };
         for (key, value) in h.storage(ID).scan(PREFIX)? {
             let id = &key[PREFIX.len()..];
             if h.get(id).is_err() {

@@ -233,6 +233,43 @@ Design: [`docs/design/sandbox.md`](docs/design/sandbox.md).
   - the network starts at `all`;
   - package caches are writable;
   - an unsupported machine refuses, unless `unsupported: "run"`.
+- **GPG homes** (2026-11-30): a `GNUPGHOME` set on the command line
+  (`GNUPGHOME=… git commit -S`, `export GNUPGHOME=…`, `env GNUPGHOME=…`)
+  gets what the environment's home gets: `trustdb.gpg` and `random_seed`
+  writable, its agent's sockets reachable, and its private keys and
+  revocation certificates protected, which the environment's own
+  `GNUPGHOME` now gets too. A home inside a folder commands may write
+  (the project, the session's temp folder, an approved folder) is just
+  files in that folder: its private keys are not protected, as on main
+  (the maintainer, 2026-11-30). Protecting them there wouldn't hold (a
+  command can move the folder) and would cripple an agent started there.
+  Homes elsewhere (`~/.gnupg`, a tools folder) keep their keys
+  protected. A value that would widen anything (`/`, the home folder or
+  above it, a shared temp folder, a protected path, a link to one, a
+  folder that isn't a GPG home, a linked `trustdb.gpg`) refuses the
+  command with the reason. Elsewhere a command can't start `gpg-agent`:
+  when GPG fails to, the output says to start the agent outside
+  CodeSmith, and the folder is never offered, headless or not. That
+  holds for a home CodeSmith can't see on the command line too (set in a
+  script): when GPG is refused one of its lock files or sockets, the
+  note names the home from that file's path (`<home>/.#lk0x…`,
+  `<home>/pubring.kbx.lock`, `<home>/S.gpg-agent`) and says to start the
+  agent there with `GNUPGHOME=<home> gpg-connect-agent /bye`, not to
+  sign another way (the maintainer, 2026-11-30). Offering it would let
+  an agent started in a writable home read the keys, which aren't
+  protected there. Any other refusal in the same command is handled as
+  before.
+  Every agent with the shell is told to stop and say so when a commit
+  can't be signed as configured, never to sign another way or turn
+  signing off.
+  - **Why:** a headless run set `GNUPGHOME` inline. The sandbox only read
+    it from the environment, so verifying failed on `trustdb.gpg` and the
+    custom home's keys weren't protected; with no agent running, GPG
+    couldn't start one in the sandbox, and the agent signed two commits
+    with an SSH key and pushed them. An agent started in the sandbox
+    can't read the protected keys and keeps running that way after the
+    command, which breaks signing outside CodeSmith too, so starting one
+    stays refused.
 
 <a id="d16"></a>
 ### D16. Passwords for commands never reach the model (2026-11-26)
@@ -413,6 +450,50 @@ hardened git builder of 0.1.0.
   submodules; a reference that needs a remote helper (`<name>::` URLs)
   doesn't work in the cache; and git older than 2.26 isn't supported.
 
+<a id="d70"></a>
+### D70. The agent can't read tailbus's store (2026-11-30)
+
+tailbus's state folder is a secret-file guard and a protected path of the
+sandbox: the agent's reads and edits of it ask (a headless run refuses
+them, unless it runs with `--auto`), and its commands can't read or write
+it. That covers every place
+tailbus puts it: `$TAILBUS_HOME` (or `$ACRBUS_HOME`), `$XDG_STATE_HOME/tailbus`
+and `~/.local/state/tailbus`, the same on macOS and Linux, and the same
+places named `acrbus` for an old install. In a run tailbus starts as a
+bridge, which has the bridge's `HOME` and none of your variables, the
+store is also found from your account's home folder (the user database)
+and from the run's `TMPDIR`, which tailbus puts in the store
+(`bridge/<agent>/runs/<request>/<try>/tmp`). The variables count only
+when CodeSmith has them: `tailbus setup` writes `$TAILBUS_HOME` into
+tailbus's own service, not your shell.
+
+What a headless bridge run needs stays open: its own `TMPDIR` (read and
+edited; the sandbox's session temp folder, which is never protected, is
+made there) and the attachments its message names (read). The sandbox lets
+a command look up, but not list, the folders leading to them, and a
+protected path inside them stays protected (on macOS, the session temp
+folders' lock files, [D48](#d48)). A relay's shared session isn't that
+run: reading the attachments a relayed message names asks there, and its
+commands can't, so a relay bridge needs `attachments = "inline"`. `bus.sock` stays reachable, since
+connecting to a socket isn't reading a file, so `tailbus` commands reach
+the daemon; those that open the store's files themselves fail in the
+sandbox (`tailbus call` printing a reply kept as an attachment, `--attach`
+or a message over 64 KiB, which the command stores in `attachments/`, and
+the attachments `inbox` names). Code:
+`crates/codesmith-core/src/tailbus_store.rs`; docs:
+[`docs/permissions.md`](docs/permissions.md#secret-files),
+[`docs/sandbox.md`](docs/sandbox.md#read). Follows [D15](#d15).
+
+- **Why:** the store holds every agent's messages, their attachments and
+  each bridge's runs. A worker that reads it reads other agents' mail; a
+  headless worker said it had searched the bus database for a message id.
+  Like the shell daemon's and the local bus's runtime folders, it belongs
+  to the program that keeps it, not to the agent.
+- **Why the socket stays open:** only tailbus's daemon opens the
+  database; every `tailbus` command talks to it through `bus.sock`, and
+  the daemon decides what each may see. The commands that also open the
+  store's attachments are a known gap, left to a later decision.
+
 ## Providers and models
 
 <a id="d18"></a>
@@ -529,6 +610,38 @@ session", never "always". Design: [`docs/design/bus.md`](docs/design/bus.md).
 
 - **Why:** a bridge's reply should be the answer, not the model's narration
   along the way.
+
+<a id="d73"></a>
+### D73. Reading sessions never creates the database; a run leaves it whole (2026-11-30)
+
+The session database is `$CODESMITH_DB`, else `codesmith.db` in the data
+folder.
+- What stores a new session creates it: `run`, the UI, `serve`, ACP,
+  `session import` and the like. Commands that only read sessions or need
+  one that's already there (`session list`, `export`, `messages`, `diff`,
+  `stats`, `debug paths`, `bus inbox`, `generate --session`, `remote pair
+  --session`), and those that only load config, never do. When it isn't
+  there they say so, with its full path: `session list` exits 0 (`[]` with
+  `--json`), and a command that needs a session exits 1. The
+  `permissions` and `automation` commands, which keep their own tables in
+  the same file, still open it as before, creating it.
+- An existing database is opened as before: opening still tightens its
+  permissions and adds the core tables an old one lacks, and a newer
+  schema is refused with "upgrade codesmith". The reads themselves create
+  no table, so a read-only copy is read, and so is a database a run is
+  writing, without waiting for its write lock.
+- `codesmith run` copies the write-ahead log into the database file when it
+  ends, on the error and interrupt paths too, so `codesmith.db` alone holds
+  the run. It's best effort, waiting at most half a second per lock, and
+  never fails the run.
+- `debug paths` shows the database and whether `CODESMITH_DB` set it. An
+  empty `CODESMITH_DB` means unset, as an empty `XDG_*` variable does.
+
+- **Why:** an operator auditing a bridge run listed sessions with the wrong
+  data folder. `session list` created an empty database there and said "No
+  sessions.", which read as an answer about the run. A bridge run's
+  database is wherever its bridge points `CODESMITH_DB`, and a copy of it
+  without its `-wal` file was missing the run's last writes.
 
 ## Remote access (CodeSmith Mobile)
 
@@ -821,6 +934,9 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#low-detail).
 Requirements L1–L18. Asked for by the app team and confirmed by them
 choice by choice.
 
+[D75](#d75) makes the pages of `/messages` join up to the full snapshot,
+the summary checkpoint included.
+
 - **Why:** nearly all of what a phone downloads in a turn is output and
   reasoning it rarely shows. Leaving that out, with a way to fetch it on
   a tap, makes a session usable where the full stream isn't. Trimming at
@@ -894,6 +1010,32 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#events)
 
 - **Why:** a permission request a phone can't see holds the turn until
   someone answers it at the terminal, or it times out.
+
+<a id="d75"></a>
+### D75. Pages of a session's history join up to its full snapshot (2026-11-30)
+
+A compacted history opens with messages that have no seq: the summary
+checkpoint, or the messages a provider's own compaction stands for.
+`/messages?before=` left them out, so a phone that opened a session with
+`?limit=` ([D63](#d63)) and paged back to the start never showed the
+summary, and showed less than a full load.
+
+- **The page that reaches the start carries them,** at its front with
+  `null` in `seqs`, and says `more: false`. No other page has a `null`.
+- **They come together:** a page or a limited snapshot that would cut
+  them leaves them for the next page, and the page with only them has
+  them all, even past `limit`.
+- **Pages are the full snapshot, paged:** the same messages and seqs, in
+  the same shapes for each `media` and `detail`. Nothing the newest
+  compaction replaced, or an undo hid, comes back for any `before`.
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#paging).
+Asked for by the app team, whose page reader already takes leading
+`null`s on a page with `more: false`.
+
+- **Why:** a phone that pages should show what a full load shows. The
+  leading messages can't be split, because a page's first seq is where
+  the next page starts.
 
 ## Planned
 

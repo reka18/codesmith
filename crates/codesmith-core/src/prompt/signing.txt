@@ -1,0 +1,3 @@
+# Signed commits
+- Sign commits and tags the way the user or the repository set up: the repository's git config (`commit.gpgsign`, `gpg.format`, `user.signingkey`, `gpg.program`) and any options or variables the user gave you for it, such as `GNUPGHOME`.
+- If a commit or tag can't be signed that way (gpg fails, the key is missing, the agent can't be reached), stop and tell the user what failed. Never switch to another signing method, key or format (such as `-c gpg.format=ssh` or another `user.signingkey`), never turn signing off (`--no-gpg-sign`, `-c commit.gpgsign=false`), and never push commits that are unsigned or signed another way. A throwaway repository a test sets up may turn signing off.

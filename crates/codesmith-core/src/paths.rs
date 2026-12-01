@@ -59,7 +59,7 @@ fn xdg(var: &str, fallback: &str) -> PathBuf {
 /// own unit tests a scratch folder of the test process, so a plain
 /// `cargo test` never reads or writes the user's config, data, state or
 /// cache (saved keys, MCP OAuth tokens, sessions).
-fn default_root() -> PathBuf {
+pub(crate) fn default_root() -> PathBuf {
     #[cfg(test)]
     {
         static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
