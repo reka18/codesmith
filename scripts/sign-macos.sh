@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sign and notarize the macOS binaries of a CodeSmith draft release, rewrite
+# Sign and notarize the macOS binaries of a Telchar draft release, rewrite
 # the macOS lines of SHA256SUMS, and replace both on the draft. Run this on
 # the mini, the Mac that holds the Developer ID key; nothing here
 # needs (or should be given) CI secrets.
@@ -10,30 +10,30 @@
 # draft; publish it only after sign-release.sh has uploaded
 # SHA256SUMS.minisig (RELEASING.md).
 #
-#   CODESMITH_BUILT_SUMS_SHA256=<hash release.sh printed> \
-#   CODESMITH_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" \
-#   CODESMITH_NOTARY_PROFILE=codesmith-notary \
+#   TELCHAR_BUILT_SUMS_SHA256=<hash release.sh printed> \
+#   TELCHAR_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" \
+#   TELCHAR_NOTARY_PROFILE=codesmith-notary \
 #   scripts/sign-macos.sh v0.1.0
 #
 # The draft is not trusted: release.sh uploads BUILT-SHA256SUMS, the
 # manifest of what it built, and prints that file's SHA-256, which you bring
-# here yourself (CODESMITH_BUILT_SUMS_SHA256). This refuses unless the
+# here yourself (TELCHAR_BUILT_SUMS_SHA256). This refuses unless the
 # draft's manifest has that hash and every tarball on the draft, Linux and
 # macOS, matches it, before anything is signed. Each macOS tarball must hold
-# only plain files and folders under codesmith-<version>-<target>/; only its
+# only plain files and folders under telchar-<version>-<target>/; only its
 # binary is extracted to be signed, in a folder of its own. The new
 # SHA256SUMS is made from the manifest's Linux lines and the re-tarred macOS
 # tarballs, never from the draft's SHA256SUMS.
 #
 # Environment:
-#   CODESMITH_BUILT_SUMS_SHA256  SHA-256 of BUILT-SHA256SUMS, as release.sh
+#   TELCHAR_BUILT_SUMS_SHA256  SHA-256 of BUILT-SHA256SUMS, as release.sh
 #                             printed it (required)
-#   CODESMITH_SIGN_IDENTITY   codesign identity (see `security find-identity -v -p codesigning`)
-#   CODESMITH_NOTARY_PROFILE  notarytool keychain profile, created once with
+#   TELCHAR_SIGN_IDENTITY   codesign identity (see `security find-identity -v -p codesigning`)
+#   TELCHAR_NOTARY_PROFILE  notarytool keychain profile, created once with
 #                             `xcrun notarytool store-credentials`
-#   CODESMITH_REPO            GitHub repo (default reka18/codesmith)
-#   CODESMITH_BUNDLE_ID       code-signing identifier (default codesmith)
-#   CODESMITH_DRY_RUN=1       do everything except notarize and upload
+#   TELCHAR_REPO            GitHub repo (default reka18/telchar-code)
+#   TELCHAR_BUNDLE_ID       code-signing identifier (default telchar)
+#   TELCHAR_DRY_RUN=1       do everything except notarize and upload
 #
 # Notarization and stapling: a bare Mach-O executable cannot carry a stapled
 # ticket (stapler only handles .app, .pkg and .dmg). So each binary is zipped
@@ -50,21 +50,21 @@ say() { printf 'sign-macos: %s\n' "$*" >&2; }
 tag="$1"
 case "$tag" in v*) ;; *) tag="v$tag" ;; esac
 version="${tag#v}"
-repo="${CODESMITH_REPO:-reka18/codesmith}"
-identity="${CODESMITH_SIGN_IDENTITY:-}"
-profile="${CODESMITH_NOTARY_PROFILE:-}"
-dry="${CODESMITH_DRY_RUN:-0}"
-bundle_id="${CODESMITH_BUNDLE_ID:-codesmith}"
+repo="${TELCHAR_REPO:-reka18/telchar-code}"
+identity="${TELCHAR_SIGN_IDENTITY:-}"
+profile="${TELCHAR_NOTARY_PROFILE:-}"
+dry="${TELCHAR_DRY_RUN:-0}"
+bundle_id="${TELCHAR_BUNDLE_ID:-telchar}"
 
-pinned="${CODESMITH_BUILT_SUMS_SHA256:-}"
+pinned="${TELCHAR_BUILT_SUMS_SHA256:-}"
 
 [ "$(uname -s)" = Darwin ] || die "run this on macOS"
 case "$pinned" in
-    *[!0-9a-f]*|"") die "set CODESMITH_BUILT_SUMS_SHA256 to the BUILT-SHA256SUMS hash release.sh printed (64 lowercase hex digits)" ;;
+    *[!0-9a-f]*|"") die "set TELCHAR_BUILT_SUMS_SHA256 to the BUILT-SHA256SUMS hash release.sh printed (64 lowercase hex digits)" ;;
 esac
-[ "${#pinned}" = 64 ] || die "CODESMITH_BUILT_SUMS_SHA256 must be 64 lowercase hex digits"
-[ -n "$identity" ] || die "set CODESMITH_SIGN_IDENTITY"
-[ "$dry" = 1 ] || [ -n "$profile" ] || die "set CODESMITH_NOTARY_PROFILE"
+[ "${#pinned}" = 64 ] || die "TELCHAR_BUILT_SUMS_SHA256 must be 64 lowercase hex digits"
+[ -n "$identity" ] || die "set TELCHAR_SIGN_IDENTITY"
+[ "$dry" = 1 ] || [ -n "$profile" ] || die "set TELCHAR_NOTARY_PROFILE"
 for c in gh codesign xcrun ditto shasum tar; do
     command -v "$c" >/dev/null 2>&1 || die "need $c"
 done
@@ -76,13 +76,13 @@ if [ "$dry" != 1 ]; then
     [ "$draft" = true ] || die "release $tag is already published; sign a draft (RELEASING.md)"
 fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/codesmith-sign.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/telchar-sign.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM
 say "working in $work"
 
 gh release download "$tag" --repo "$repo" --dir "$work" \
-    --pattern BUILT-SHA256SUMS --pattern 'codesmith-*.tar.gz'
+    --pattern BUILT-SHA256SUMS --pattern 'telchar-*.tar.gz'
 built="$work/BUILT-SHA256SUMS"
 [ -f "$built" ] || die "release $tag has no BUILT-SHA256SUMS (made by release.sh)"
 [ "$(shasum -a 256 "$built" | cut -c1-64)" = "$pinned" ] \
@@ -91,7 +91,7 @@ built="$work/BUILT-SHA256SUMS"
 # Every tarball on the draft must be the one release.sh built.
 for target in aarch64-apple-darwin x86_64-apple-darwin \
     aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
-    name="codesmith-${version}-${target}.tar.gz"
+    name="telchar-${version}-${target}.tar.gz"
     line=$(grep "^[0-9a-f]\{64\}  ${name}\$" "$built" || true)
     if [ -z "$line" ] || [ "$(printf '%s\n' "$line" | grep -c .)" != 1 ]; then
         die "BUILT-SHA256SUMS does not list $name exactly once"
@@ -127,7 +127,7 @@ check_members() {
 
 signed=""
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
-    name="codesmith-${version}-${target}"
+    name="telchar-${version}-${target}"
     tarball="$work/${name}.tar.gz"
     check_members "$tarball" "$name"
 
@@ -135,11 +135,11 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
     bindir="$work/bin-$target"
     rm -rf "$bindir"
     mkdir "$bindir"
-    tar -xzf "$tarball" -C "$bindir" "${name}/codesmith" \
-        || die "$name.tar.gz has no codesmith binary"
-    bin="$bindir/$name/codesmith"
+    tar -xzf "$tarball" -C "$bindir" "${name}/telchar" \
+        || die "$name.tar.gz has no telchar binary"
+    bin="$bindir/$name/telchar"
     if [ ! -f "$bin" ] || [ -L "$bin" ]; then
-        die "$name.tar.gz has no codesmith binary"
+        die "$name.tar.gz has no telchar binary"
     fi
 
     say "signing $name"
@@ -173,8 +173,8 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
     rm -rf "$tree"
     mkdir "$tree"
     tar -xzf "$tarball" -C "$tree"
-    rm -f "$tree/$name/codesmith"
-    cp "$bin" "$tree/$name/codesmith"
+    rm -f "$tree/$name/telchar"
+    cp "$bin" "$tree/$name/telchar"
     rm -f "$tarball"
     # COPYFILE_DISABLE keeps macOS from adding ._ AppleDouble files.
     COPYFILE_DISABLE=1 tar -C "$tree" --no-xattrs --no-mac-metadata \
@@ -184,7 +184,7 @@ done
 
 # The final SHA256SUMS: the Linux lines as release.sh built them, and the
 # re-tarred macOS tarballs.
-grep "^[0-9a-f]\{64\}  codesmith-${version}-[a-z0-9_-]*-linux-musl\.tar\.gz\$" "$built" \
+grep "^[0-9a-f]\{64\}  telchar-${version}-[a-z0-9_-]*-linux-musl\.tar\.gz\$" "$built" \
     > "$work/SHA256SUMS.new" || die "BUILT-SHA256SUMS has no Linux lines"
 for t in $signed; do
     (cd "$work" && shasum -a 256 "$(basename "$t")") >> "$work/SHA256SUMS.new"
@@ -194,7 +194,7 @@ say "new SHA256SUMS:"
 cat "$work/SHA256SUMS" >&2
 
 if [ "$dry" = 1 ]; then
-    out="./codesmith-signed-$version"
+    out="./telchar-signed-$version"
     rm -rf "$out"
     mkdir -p "$out"
     # shellcheck disable=SC2086 # $signed is a space-separated list of paths without spaces

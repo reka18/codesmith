@@ -6,10 +6,10 @@ it with independent reviewers and verifiers. Both run read-only.
 
 ## `/calibrate`
 
-`/calibrate` (or `codesmith calibrate`) studies the whole repository and
+`/calibrate` (or `telchar calibrate`) studies the whole repository and
 chooses its review dimensions:
 
-1. CodeSmith gathers facts from git itself: the mix of files, how files
+1. Telchar gathers facts from git itself: the mix of files, how files
    group into areas, the most-changed files, and which files and commits bug
    fixes have touched.
 2. A read-only agent surveys each area, in parallel.
@@ -18,7 +18,7 @@ chooses its review dimensions:
    concurrency, security boundaries, and the kinds of bugs its history shows.
 
 Each dimension has the paths it covers, concrete checks, and the evidence
-behind it. They are saved to `.codesmith/review.json`. Edit the file as you
+behind it. They are saved to `.telchar/review.json`. Edit the file as you
 like, and commit it so everyone reviews the same way.
 
 ## `/review`
@@ -29,10 +29,10 @@ like, and commit it so everyone reviews the same way.
 /review main..feature    # a range
 /review feature          # a branch
 /review #12              # a pull request (needs gh)
-codesmith review #12 --comment
+telchar review #12 --comment
 ```
 
-`/review [target]` (or `codesmith review`) works like this:
+`/review [target]` (or `telchar review`) works like this:
 
 1. It runs one reviewer per dimension that covers the changed files, plus two
    standing ones: correctness, and compliance with `AGENTS.md` and
@@ -52,7 +52,7 @@ are refused in a Mercurial project.
 
 The report joins the session, so "fix 1" works as the next message.
 `--comment` posts the report to the pull request. Without a
-`.codesmith/review.json`, only the standing reviewers run, so run
+`.telchar/review.json`, only the standing reviewers run, so run
 `/calibrate` first.
 
 ## Settings
@@ -74,4 +74,4 @@ The method builds on Anthropic's
 [code-review plugin](https://github.com/anthropics/claude-plugins-official/tree/main/plugins/code-review)
 (Apache License 2.0). The adapted prompts, the license and a note of the
 changes are in
-[`crates/codesmith-core/src/prompt/review/`](../crates/codesmith-core/src/prompt/review/).
+[`crates/telchar-core/src/prompt/review/`](../crates/telchar-core/src/prompt/review/).

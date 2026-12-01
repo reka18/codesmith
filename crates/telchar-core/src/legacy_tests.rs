@@ -1,0 +1,750 @@
+//! The rename's one-release compatibility (D76): folders, files, variables
+//! and a repository's old folder. Every test works in its own temporary
+//! folder: never the real config, data folder or keychain.
+
+use super::*;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// A home with XDG-style config and data roots, and the plan for it.
+struct Home {
+    _d: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Home {
+    fn new() -> Home {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join(".config")).unwrap();
+        fs::create_dir_all(root.join(".local/share")).unwrap();
+        Home { _d: d, root }
+    }
+    fn p(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+    fn plan(&self) -> Plan {
+        Plan {
+            config: Some(Place::beside(&self.p(".config/telchar"))),
+            config_dir: self.p(".config/telchar"),
+            data: Place::beside(&self.p(".local/share/telchar")),
+            db: None,
+            home: Some(self.root.clone()),
+        }
+    }
+    fn write(&self, rel: &str, text: &str) {
+        let p = self.p(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    fn read(&self, rel: &str) -> String {
+        fs::read_to_string(self.p(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+    }
+    fn has(&self, rel: &str) -> bool {
+        fs::symlink_metadata(self.p(rel)).is_ok()
+    }
+    /// A CodeSmith 0.8 install's folders, with everything that holds a
+    /// login or a pairing.
+    fn old_install(&self) {
+        self.write(
+            ".config/codesmith/codesmith.json",
+            r#"{"model": "test/test-model"}"#,
+        );
+        self.write(".config/codesmith/projects/work.jsonc", r#"{"path": "/w"}"#);
+        self.write(".config/codesmith/commands/hi.md", "hi");
+        self.write(".local/share/codesmith/codesmith.db", "db");
+        self.write(".local/share/codesmith/codesmith.db-wal", "wal");
+        self.write(".local/share/codesmith/codesmith.db-shm", "shm");
+        self.write(".local/share/codesmith/auth.json", r#"{"test": "key"}"#);
+        self.write(".local/share/codesmith/mcp-auth.json", "{}");
+        self.write(".local/share/codesmith/remote-key", "machine key");
+        self.write(".local/share/codesmith/remote.db", "pairings");
+        self.write(".local/share/codesmith/claude-agent/token", "t");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for f in ["auth.json", "remote-key"] {
+                fs::set_permissions(
+                    self.p(&format!(".local/share/codesmith/{f}")),
+                    fs::Permissions::from_mode(0o600),
+                )
+                .unwrap();
+            }
+        }
+    }
+    /// What [`Home::old_install`] wrote, now under the new names.
+    fn assert_migrated(&self) {
+        assert!(!self.has(".config/codesmith") && !self.has(".local/share/codesmith"));
+        assert_eq!(
+            self.read(".config/telchar/telchar.json"),
+            r#"{"model": "test/test-model"}"#
+        );
+        assert!(!self.has(".config/telchar/codesmith.json"));
+        assert_eq!(
+            self.read(".config/telchar/projects/work.jsonc"),
+            r#"{"path": "/w"}"#
+        );
+        assert_eq!(self.read(".config/telchar/commands/hi.md"), "hi");
+        for (f, text) in [
+            ("telchar.db", "db"),
+            ("telchar.db-wal", "wal"),
+            ("telchar.db-shm", "shm"),
+            ("auth.json", r#"{"test": "key"}"#),
+            ("mcp-auth.json", "{}"),
+            ("remote-key", "machine key"),
+            ("remote.db", "pairings"),
+            ("claude-agent/token", "t"),
+        ] {
+            assert_eq!(self.read(&format!(".local/share/telchar/{f}")), text, "{f}");
+        }
+        for f in ["codesmith.db", "codesmith.db-wal", "codesmith.db-shm"] {
+            assert!(!self.has(&format!(".local/share/telchar/{f}")), "{f}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for f in ["auth.json", "remote-key"] {
+                let m = fs::metadata(self.p(&format!(".local/share/telchar/{f}"))).unwrap();
+                assert_eq!(m.permissions().mode() & 0o777, 0o600, "{f}");
+            }
+        }
+        self.assert_no_leftovers();
+    }
+    fn assert_no_leftovers(&self) {
+        for dir in [".config", ".local/share"] {
+            for e in fs::read_dir(self.p(dir)).unwrap().flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                assert!(!n.starts_with(PARTIAL), "{dir}/{n} left behind");
+            }
+        }
+        for dir in [".config/telchar", ".local/share/telchar"] {
+            assert!(!self.has(&format!("{dir}/{MARKER}")), "{dir}: marker left");
+        }
+    }
+}
+
+fn names(v: &[(PathBuf, PathBuf)]) -> Vec<(String, String)> {
+    v.iter()
+        .map(|(a, b)| {
+            let n = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
+            (n(a), n(b))
+        })
+        .collect()
+}
+
+fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
+    v.iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+/// A rename that fails with EXDEV for folders, as across filesystems.
+#[cfg(unix)]
+fn cross_fs(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(from).is_ok_and(|m| m.is_dir()) {
+        return Err(io::Error::from_raw_os_error(libc::EXDEV));
+    }
+    fs::rename(from, to)
+}
+
+#[test]
+fn a_fresh_install_has_nothing_to_move_and_nothing_is_created() {
+    let h = Home::new();
+    let r = migrate(&h.plan(), &plain_rename);
+    assert!(r.is_empty(), "{r:?}");
+    assert_eq!(summary(&r), None);
+    assert!(!h.has(".config/telchar") && !h.has(".local/share/telchar"));
+    assert_eq!(fs::read_dir(h.p(".config")).unwrap().count(), 0);
+}
+
+#[test]
+fn an_old_install_moves_once_with_its_logins_and_pairings() {
+    let h = Home::new();
+    h.old_install();
+    let r = migrate(&h.plan(), &plain_rename);
+    assert!(r.failed.is_empty() && r.both.is_empty(), "{r:?}");
+    assert_eq!(
+        names(&r.moved),
+        pairs(&[
+            ("codesmith", "telchar"),
+            ("codesmith", "telchar"),
+            ("codesmith.json", "telchar.json"),
+            ("codesmith.db", "telchar.db"),
+        ])
+    );
+    h.assert_migrated();
+    let s = summary(&r).unwrap();
+    assert!(s.starts_with("CodeSmith is now Telchar. Moved:"), "{s}");
+    for hand in [
+        "CODESMITH_*",
+        "`codesmith`",
+        "tailbus",
+        "git mv .codesmith .telchar",
+        "1.1",
+    ] {
+        assert!(s.contains(hand), "{hand}: {s}");
+    }
+    // Again: nothing left to do, and nothing is said.
+    let again = migrate(&h.plan(), &plain_rename);
+    assert!(again.is_empty(), "{again:?}");
+    h.assert_migrated();
+}
+
+#[test]
+fn only_the_new_folders_are_left_alone() {
+    let h = Home::new();
+    h.write(".config/telchar/telchar.json", "{}");
+    h.write(".local/share/telchar/telchar.db", "db");
+    let r = migrate(&h.plan(), &plain_rename);
+    assert!(r.is_empty(), "{r:?}");
+    assert_eq!(h.read(".local/share/telchar/telchar.db"), "db");
+}
+
+#[test]
+fn when_both_exist_telchars_is_used_and_the_old_one_never_overwrites_it() {
+    let h = Home::new();
+    h.old_install();
+    h.write(".config/telchar/telchar.json", "new");
+    h.write(".local/share/telchar/auth.json", "new key");
+    let r = migrate(&h.plan(), &plain_rename);
+    assert!(r.moved.is_empty() && r.failed.is_empty(), "{r:?}");
+    assert_eq!(
+        names(&r.both),
+        pairs(&[("codesmith", "telchar"), ("codesmith", "telchar")])
+    );
+    assert_eq!(h.read(".config/telchar/telchar.json"), "new");
+    assert_eq!(h.read(".local/share/telchar/auth.json"), "new key");
+    assert_eq!(
+        h.read(".config/codesmith/codesmith.json"),
+        r#"{"model": "test/test-model"}"#
+    );
+    let s = summary(&r).unwrap();
+    assert!(s.contains("is not used"), "{s}");
+    // The same every time, and still nothing overwritten.
+    assert_eq!(migrate(&h.plan(), &plain_rename), r);
+    assert_eq!(h.read(".config/telchar/telchar.json"), "new");
+}
+
+#[test]
+fn old_file_names_inside_the_new_folders_are_renamed_but_never_over_new_ones() {
+    let h = Home::new();
+    h.write(".config/telchar/codesmith.json", "old json");
+    h.write(".config/telchar/codesmith.jsonc", "old jsonc");
+    h.write(".config/telchar/telchar.jsonc", "new jsonc");
+    h.write(".local/share/telchar/codesmith.db", "old db");
+    h.write(".local/share/telchar/telchar.db", "new db");
+    let r = migrate(&h.plan(), &plain_rename);
+    assert_eq!(h.read(".config/telchar/telchar.json"), "old json");
+    assert_eq!(h.read(".config/telchar/telchar.jsonc"), "new jsonc");
+    assert_eq!(h.read(".config/telchar/codesmith.jsonc"), "old jsonc");
+    assert_eq!(h.read(".local/share/telchar/telchar.db"), "new db");
+    assert_eq!(h.read(".local/share/telchar/codesmith.db"), "old db");
+    assert_eq!(
+        names(&r.moved),
+        pairs(&[("codesmith.json", "telchar.json")])
+    );
+    assert_eq!(r.both.len(), 2, "{r:?}");
+}
+
+#[test]
+fn an_interrupted_move_finishes_on_the_next_run() {
+    // The config folder moved, the data folder not yet.
+    let h = Home::new();
+    h.old_install();
+    fs::rename(h.p(".config/codesmith"), h.p(".config/telchar")).unwrap();
+    migrate(&h.plan(), &plain_rename);
+    h.assert_migrated();
+
+    // The data folder moved, and the database's WAL renamed, but not the
+    // database: the WAL must end up beside it, nothing lost.
+    let h = Home::new();
+    h.old_install();
+    fs::rename(h.p(".config/codesmith"), h.p(".config/telchar")).unwrap();
+    fs::rename(h.p(".local/share/codesmith"), h.p(".local/share/telchar")).unwrap();
+    fs::rename(
+        h.p(".local/share/telchar/codesmith.db-wal"),
+        h.p(".local/share/telchar/telchar.db-wal"),
+    )
+    .unwrap();
+    let r = migrate(&h.plan(), &plain_rename);
+    assert!(r.failed.is_empty(), "{r:?}");
+    h.assert_migrated();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupted_copy_across_filesystems_is_redone_or_finished() {
+    // Half copied: the partial copy is thrown away and the copy redone.
+    let h = Home::new();
+    h.old_install();
+    let partial = h.p(&format!(".local/share/{PARTIAL}telchar-abc123"));
+    fs::create_dir_all(partial.join("x")).unwrap();
+    fs::write(partial.join("auth.json"), "half").unwrap();
+    let r = migrate(&h.plan(), &cross_fs);
+    assert!(r.failed.is_empty(), "{r:?}");
+    h.assert_migrated();
+
+    // Copied and in place, but the old folder not yet removed: it is
+    // removed now, and the copy is what's kept.
+    let h = Home::new();
+    h.old_install();
+    let old = h.p(".local/share/codesmith");
+    let new = h.p(".local/share/telchar");
+    copy_tree(&old, &new).unwrap();
+    fs::write(new.join(MARKER), old.display().to_string()).unwrap();
+    let r = migrate(&h.plan(), &cross_fs);
+    assert!(r.failed.is_empty() && r.both.is_empty(), "{r:?}");
+    h.assert_migrated();
+
+    // A marker naming some other folder is no reason to remove this one.
+    let h = Home::new();
+    h.old_install();
+    h.write(".local/share/telchar/auth.json", "new");
+    fs::write(
+        h.p(".local/share/telchar").join(MARKER),
+        h.p("elsewhere").display().to_string(),
+    )
+    .unwrap();
+    let r = migrate(&h.plan(), &cross_fs);
+    assert!(h.has(".local/share/codesmith/auth.json"));
+    assert_eq!(r.both.len(), 1, "{r:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn across_filesystems_folders_are_copied_then_removed_with_links_kept_as_links() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    h.old_install();
+    let outside = h.p("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("secret"), "outside").unwrap();
+    std::os::unix::fs::symlink(&outside, h.p(".local/share/codesmith/link")).unwrap();
+    fs::set_permissions(
+        h.p(".local/share/codesmith"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    let r = migrate(&h.plan(), &cross_fs);
+    assert!(r.failed.is_empty(), "{r:?}");
+    h.assert_migrated();
+    let link = h.p(".local/share/telchar/link");
+    assert!(fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(fs::read_link(&link).unwrap(), outside);
+    // What the link pointed to wasn't copied, moved or removed.
+    assert_eq!(
+        fs::read_to_string(outside.join("secret")).unwrap(),
+        "outside"
+    );
+    let mode = fs::metadata(h.p(".local/share/telchar"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_old_folder_is_left_alone_and_never_followed() {
+    let h = Home::new();
+    let dotfiles = h.p("dotfiles/codesmith");
+    fs::create_dir_all(&dotfiles).unwrap();
+    fs::write(dotfiles.join("codesmith.json"), "mine").unwrap();
+    std::os::unix::fs::symlink(&dotfiles, h.p(".config/codesmith")).unwrap();
+    let r = migrate(&h.plan(), &plain_rename);
+    assert_eq!(r.links, vec![h.p(".config/codesmith")]);
+    assert!(r.moved.is_empty(), "{r:?}");
+    assert_eq!(
+        fs::read_to_string(dotfiles.join("codesmith.json")).unwrap(),
+        "mine"
+    );
+    assert!(!dotfiles.join("telchar.json").exists());
+    assert!(!h.has(".config/telchar"));
+    assert!(summary(&r).unwrap().contains("is a symlink"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_config_file_is_renamed_as_a_link_without_touching_its_target() {
+    let h = Home::new();
+    h.write("dotfiles/codesmith.json", "mine");
+    fs::create_dir_all(h.p(".config/codesmith")).unwrap();
+    std::os::unix::fs::symlink(
+        h.p("dotfiles/codesmith.json"),
+        h.p(".config/codesmith/codesmith.json"),
+    )
+    .unwrap();
+    let r = migrate(&h.plan(), &plain_rename);
+    assert!(r.failed.is_empty(), "{r:?}");
+    let link = h.p(".config/telchar/telchar.json");
+    assert!(fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(h.read(".config/telchar/telchar.json"), "mine");
+    assert!(h.has("dotfiles/codesmith.json") && !h.has("dotfiles/telchar.json"));
+    // A config file that is a link is not read for mentions either.
+    assert!(r.mentions.is_empty(), "{r:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_folder_fails_clearly_and_moves_on_a_later_run() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root writes anywhere
+    }
+    let h = Home::new();
+    h.old_install();
+    let config = h.p(".config");
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o555)).unwrap();
+    let r = migrate(&h.plan(), &plain_rename);
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(r.failed.len(), 1, "{r:?}");
+    assert!(
+        r.failed[0].contains("move it yourself: mv"),
+        "{}",
+        r.failed[0]
+    );
+    assert!(h.has(".config/codesmith/codesmith.json") && !h.has(".config/telchar"));
+    // The data folder, in a writable place, moved anyway.
+    assert!(h.has(".local/share/telchar/telchar.db"));
+    assert!(summary(&r).unwrap().contains("couldn't move"));
+    // Once it's writable again, the next run finishes.
+    let r = migrate(&h.plan(), &plain_rename);
+    assert!(r.failed.is_empty(), "{r:?}");
+    h.assert_migrated();
+}
+
+#[test]
+fn the_home_folders_dot_telchar_is_never_touched() {
+    let h = Home::new();
+    h.old_install();
+    h.write(".telchar/state.json", "another tool's");
+    h.write(".telchar/codesmith.json", "theirs");
+    h.write(".telchar/codesmith.db", "theirs");
+    // Even a plan that names it is refused.
+    let plan = Plan {
+        config: Some(Place {
+            old: h.p(".config/codesmith"),
+            new: h.p(".telchar"),
+        }),
+        config_dir: h.p(".telchar"),
+        data: Place {
+            old: h.p(".local/share/codesmith"),
+            new: h.p(".telchar/data"),
+        },
+        db: Some(h.p(".telchar/telchar.db")),
+        home: Some(h.root.clone()),
+    };
+    let r = migrate(&plan, &plain_rename);
+    assert!(r.moved.is_empty(), "{r:?}");
+    assert_eq!(r.failed.len(), 2, "{r:?}");
+    assert_eq!(h.read(".telchar/state.json"), "another tool's");
+    assert_eq!(h.read(".telchar/codesmith.json"), "theirs");
+    assert_eq!(h.read(".telchar/codesmith.db"), "theirs");
+    assert!(!h.has(".telchar/data") && !h.has(".telchar/telchar.json"));
+    assert!(h.has(".config/codesmith") && h.has(".local/share/codesmith"));
+    // The real plan leaves it alone too.
+    let r = migrate(&h.plan(), &plain_rename);
+    assert!(r.failed.is_empty(), "{r:?}");
+    assert_eq!(h.read(".telchar/state.json"), "another tool's");
+    assert_eq!(fs::read_dir(h.p(".telchar")).unwrap().count(), 3);
+}
+
+/// Bounded stress: processes starting at once (threads with their own
+/// lock descriptors, as processes have) move each folder exactly once.
+#[test]
+fn processes_starting_at_once_move_everything_exactly_once() {
+    for round in 0..20 {
+        let h = Home::new();
+        h.old_install();
+        let plan = h.plan();
+        let barrier = std::sync::Barrier::new(6);
+        let reports: Vec<Report> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..6)
+                .map(|i| {
+                    let (plan, barrier) = (&plan, &barrier);
+                    s.spawn(move || {
+                        barrier.wait();
+                        #[cfg(unix)]
+                        if (i + round) % 2 == 1 {
+                            return migrate(plan, &cross_fs);
+                        }
+                        let _ = (i, round);
+                        migrate(plan, &plain_rename)
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let moved: usize = reports.iter().map(|r| r.moved.len()).sum();
+        assert_eq!(moved, 4, "round {round}: {reports:?}");
+        for r in &reports {
+            assert!(
+                r.failed.is_empty() && r.both.is_empty(),
+                "round {round}: {r:?}"
+            );
+        }
+        h.assert_migrated();
+    }
+}
+
+#[test]
+fn a_bridge_database_named_by_telchar_db_is_renamed_beside_it() {
+    let h = Home::new();
+    h.write("bridge/run/session/codesmith.db", "bridge db");
+    h.write("bridge/run/session/codesmith.db-wal", "bridge wal");
+    let mut plan = h.plan();
+    plan.db = Some(h.p("bridge/run/session/telchar.db"));
+    let r = migrate(&plan, &plain_rename);
+    assert!(r.failed.is_empty(), "{r:?}");
+    assert_eq!(h.read("bridge/run/session/telchar.db"), "bridge db");
+    assert_eq!(h.read("bridge/run/session/telchar.db-wal"), "bridge wal");
+    // A database of another name is someone's choice: left alone.
+    let h = Home::new();
+    h.write("elsewhere/codesmith.db", "x");
+    let mut plan = h.plan();
+    plan.db = Some(h.p("elsewhere/mine.db"));
+    assert!(migrate(&plan, &plain_rename).is_empty());
+    assert!(h.has("elsewhere/codesmith.db"));
+}
+
+#[test]
+fn a_custom_config_folder_stays_put_and_only_its_file_is_renamed() {
+    let h = Home::new();
+    h.write("mine/codesmith.jsonc", "{}");
+    h.write(".config/codesmith/codesmith.json", "default");
+    let mut plan = h.plan();
+    plan.config = None;
+    plan.config_dir = h.p("mine");
+    let r = migrate(&plan, &plain_rename);
+    assert!(r.failed.is_empty(), "{r:?}");
+    assert_eq!(h.read("mine/telchar.jsonc"), "{}");
+    // The default folder isn't the one in use, so it isn't moved.
+    assert!(h.has(".config/codesmith/codesmith.json") && !h.has(".config/telchar"));
+}
+
+#[test]
+fn config_lines_that_still_say_codesmith_are_pointed_out() {
+    let h = Home::new();
+    h.write(
+        ".config/codesmith/codesmith.jsonc",
+        "{\n  \"model\": \"test/test-model\",\n  \"instructions\": [\"~/.config/CodeSmith/rules.md\"]\n}\n",
+    );
+    let r = migrate(&h.plan(), &plain_rename);
+    assert_eq!(r.mentions.len(), 1, "{r:?}");
+    assert!(
+        r.mentions[0].ends_with("telchar.jsonc line 3"),
+        "{:?}",
+        r.mentions
+    );
+    assert!(summary(&r).unwrap().contains("says codesmith"));
+}
+
+#[test]
+fn paths_in_the_summary_lose_control_characters() {
+    let r = Report {
+        moved: vec![(
+            PathBuf::from("/x/\u{1b}[2Jold\u{202e}"),
+            PathBuf::from("/x/new"),
+        )],
+        ..Report::default()
+    };
+    let s = summary(&r).unwrap();
+    assert!(!s.contains('\u{1b}') && !s.contains('\u{202e}'), "{s:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Variables.
+
+fn vars(v: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+    v.iter().map(|(k, v)| (k.into(), v.into())).collect()
+}
+
+#[test]
+fn old_variables_are_read_when_the_new_ones_are_unset() {
+    let m = plan_env(&vars(&[
+        ("CODESMITH_CONFIG", "/a"),
+        ("CODESMITH_DB", "/db"),
+        ("TELCHAR_DB", "/new"),
+        ("CODESMITH_EMPTY", "x"),
+        ("TELCHAR_EMPTY", ""),
+        ("CODESMITH_", "nothing after the prefix"),
+        ("codesmith_lower", "not ours"),
+        ("XCODESMITH_Y", "not ours"),
+        ("PATH", "/bin"),
+    ]));
+    let got: Vec<(&str, &str, bool)> = m
+        .iter()
+        .map(|m| (m.old.as_str(), m.new.as_str(), m.adopted))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("CODESMITH_CONFIG", "TELCHAR_CONFIG", true),
+            ("CODESMITH_DB", "TELCHAR_DB", false),
+            ("CODESMITH_EMPTY", "TELCHAR_EMPTY", false),
+        ]
+    );
+    let w = env_warning(&m).unwrap();
+    assert!(w.contains("CODESMITH_CONFIG (as TELCHAR_CONFIG)"), "{w}");
+    assert!(
+        w.contains("Ignored: CODESMITH_DB (TELCHAR_DB is set), CODESMITH_EMPTY"),
+        "{w}"
+    );
+    assert!(w.contains("from 1.1"), "{w}");
+    assert_eq!(env_warning(&[]), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_variable_name_that_isnt_utf8_is_left_alone() {
+    use std::os::unix::ffi::OsStringExt;
+    let v = vec![(
+        OsString::from_vec(b"CODESMITH_\xff".to_vec()),
+        OsString::from("x"),
+    )];
+    assert!(plan_env(&v).is_empty());
+}
+
+/// Bounded property: whatever the environment, each old variable maps to
+/// the same name under the new prefix, once, and is adopted exactly when
+/// that name is absent.
+#[test]
+fn any_environment_maps_each_old_variable_once() {
+    let heads = ["CODESMITH_", "TELCHAR_", "OTHER_", "codesmith_", ""];
+    let tails = ["A", "DB", "X_Y", "é", "1", ""];
+    let mut seed = 11u64;
+    for _ in 0..300 {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let mut v = Vec::new();
+        for j in 0..((seed >> 60) as usize % 8) {
+            let r = seed.rotate_left(j as u32 * 7);
+            let k = format!(
+                "{}{}",
+                heads[(r >> 33) as usize % heads.len()],
+                tails[(r >> 45) as usize % tails.len()]
+            );
+            v.push((OsString::from(k), OsString::from("v")));
+        }
+        let names: Vec<String> = v
+            .iter()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        let m = plan_env(&v);
+        for e in &m {
+            let rest = e.old.strip_prefix("CODESMITH_").unwrap();
+            assert!(!rest.is_empty());
+            assert_eq!(e.new, format!("TELCHAR_{rest}"));
+            assert_eq!(e.adopted, !names.contains(&e.new), "{names:?}");
+        }
+        let olds: BTreeSet<&str> = names
+            .iter()
+            .filter(|n| n.starts_with("CODESMITH_") && n.len() > "CODESMITH_".len())
+            .map(String::as_str)
+            .collect();
+        let got: BTreeSet<&str> = m.iter().map(|e| e.old.as_str()).collect();
+        assert_eq!(got, olds);
+        assert_eq!(m.len(), olds.len());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A repository's folder, and notices.
+
+#[test]
+fn a_repository_folder_is_telchars_else_the_old_one_with_a_notice() {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    assert_eq!(project_dir(r), r.join(".telchar"));
+    fs::create_dir(r.join(".codesmith")).unwrap();
+    assert_eq!(project_dir(r), r.join(".codesmith"));
+    fs::create_dir(r.join(".telchar")).unwrap();
+    assert_eq!(project_dir(r), r.join(".telchar"));
+    let n = project_notice(r);
+    assert!(
+        n.contains("git mv .codesmith .telchar") && n.contains("1.1"),
+        "{n}"
+    );
+}
+
+#[test]
+fn a_notice_is_recorded_once_in_the_data_folder() {
+    let d = tempfile::tempdir().unwrap();
+    assert!(first_time(d.path(), "project:/a"));
+    assert!(!first_time(d.path(), "project:/a"));
+    assert!(first_time(d.path(), "project:/b"));
+    assert!(!first_time(d.path(), "project:/b"));
+    // An unreadable record shows it again rather than losing it.
+    fs::write(d.path().join(SHOWN_FILE), "not json").unwrap();
+    assert!(first_time(d.path(), "project:/a"));
+    // No data folder yet: shown each time, and nothing is created.
+    let missing = d.path().join("missing");
+    assert!(first_time(&missing, "x"));
+    assert!(first_time(&missing, "x"));
+    assert!(!missing.exists());
+    // Only the record is left, no temporary files.
+    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn notices_held_for_the_tui_come_back_in_order() {
+    hold();
+    notice("legacy test one".into());
+    notice("legacy test two".into());
+    let got: Vec<String> = take()
+        .into_iter()
+        .filter(|n| n.starts_with("legacy test"))
+        .collect();
+    assert_eq!(got, ["legacy test one", "legacy test two"]);
+}
+
+/// The old variables leave the environment once adopted, so no program
+/// Telchar starts sees them (some hold tokens); the new name keeps the
+/// value, and a set new name wins. In a child copy of this test binary,
+/// since it changes the process environment.
+#[test]
+fn adopting_moves_old_variables_out_of_the_environment() {
+    const NAME: &str = "legacy::tests::adopting_moves_old_variables_out_of_the_environment";
+    if std::env::var_os("TELCHAR_LEGACY_TEST_CHILD").is_some() {
+        adopt_env();
+        let mut seen: Vec<String> = std::env::vars()
+            .filter(|(k, _)| k.contains("LTEST"))
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        seen.sort();
+        println!("ENV:{}", seen.join(";"));
+        let moves: Vec<String> = env_moves()
+            .iter()
+            .filter(|m| m.old.contains("LTEST"))
+            .map(|m| format!("{}>{}:{}", m.old, m.new, m.adopted))
+            .collect();
+        println!("MOVES:{}", moves.join(";"));
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+        .env("TELCHAR_LEGACY_TEST_CHILD", "1")
+        .env("CODESMITH_LTEST_A", "a")
+        .env("CODESMITH_LTEST_B", "old")
+        .env("TELCHAR_LTEST_B", "new")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("ENV:TELCHAR_LTEST_A=a;TELCHAR_LTEST_B=new\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("MOVES:CODESMITH_LTEST_A>TELCHAR_LTEST_A:true;CODESMITH_LTEST_B>TELCHAR_LTEST_B:false\n"),
+        "{text}"
+    );
+}

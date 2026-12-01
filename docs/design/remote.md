@@ -12,7 +12,7 @@ running commands ([D52](../../DECISIONLOG.md#d52)), read state
 [remote-low-data.md](remote-low-data.md)); see
 [the user guide](../remote.md) and [the protocol](../remote-protocol.md).
 
-Remote access lets you pair a phone with a CodeSmith session by scanning a QR
+Remote access lets you pair a phone with a Telchar session by scanning a QR
 code, then follow and drive that session from the phone. The phone and the
 terminal show the same session live. You can pair any number of sessions,
 on any number of machines. The wire protocol is public, so anyone can write
@@ -23,8 +23,8 @@ a client. Skeptic Dog's phone app is the first one.
 These are settled; the rest of this document follows from them.
 
 1. **Nothing reaches the network until you opt in.** No socket opens and no
-   relay is contacted until you run `/mobile`, `codesmith remote pair` or
-   `codesmith remote start`, or set `remote.enabled: true`. A test checks
+   relay is contacted until you run `/mobile`, `telchar remote pair` or
+   `telchar remote start`, or set `remote.enabled: true`. A test checks
    this with the network blocked.
 2. **The transport is iroh** (QUIC with TLS 1.3, keyed by ed25519 node ids,
    with hole punching and an encrypted relay as the fallback). The phone dials
@@ -40,10 +40,10 @@ These are settled; the rest of this document follows from them.
 5. **Built in, dormant by default.** The `remote` cargo feature is on in
    release builds. It does nothing until you opt in, and it can be built
    without.
-6. **The gateway runs while it's needed.** `codesmith __remoted` is in the
+6. **The gateway runs while it's needed.** `telchar __remoted` is in the
    same binary. It keeps running while any device is paired and
-   `remote.enabled` is on. `codesmith remote stop` ends it, and
-   `codesmith remote status` shows that it's running.
+   `remote.enabled` is on. `telchar remote stop` ends it, and
+   `telchar remote status` shows that it's running.
 7. **What a phone with control may do.** With no extra grant from the
    terminal, it may:
    - answer permission requests with once, session or reject (only "always",
@@ -56,8 +56,8 @@ These are settled; the rest of this document follows from them.
    [The remote terminal](#the-remote-terminal)). The Mac checks the unlock,
    not the app. It's on by default; `remote.terminal_unlock: false` turns it
    off.
-9. **No payment or licence logic in CodeSmith.** A client's own service may
-   charge for whatever it likes. CodeSmith speaks only the open protocol.
+9. **No payment or licence logic in Telchar.** A client's own service may
+   charge for whatever it likes. Telchar speaks only the open protocol.
 
 ## What this means for safety
 
@@ -82,10 +82,10 @@ handing over the keyboard. What protects you:
 | Piece | What it is |
 |---|---|
 | Machine key | `remote-key` in the data folder: an ed25519 secret, 0600, made on first use, written atomically. Its public key is the machine's node id. |
-| `codesmith __remoted` | The gateway: one per user per machine, with a lock file and a 0700 runtime folder, as `__shelld` has. It takes over from an older version on upgrade, as the bus broker does. |
+| `telchar __remoted` | The gateway: one per user per machine, with a lock file and a 0700 runtime folder, as `__shelld` has. It takes over from an older version on upgrade, as the bus broker does. |
 | `remote.db` | SQLite: devices, grants, the audit log, push tokens and unlock keys. |
-| Owners | The TUI, `codesmith serve` and ACP register the sessions they hold with the gateway over a Unix socket, authenticated as `__shelld`'s is (a token in a 0600 registration file, plus peer uid checks). |
-| `/mobile` and `codesmith remote …` | Pairing, the device list, the audit log, revoking, start, stop, id. |
+| Owners | The TUI, `telchar serve` and ACP register the sessions they hold with the gateway over a Unix socket, authenticated as `__shelld`'s is (a token in a 0600 registration file, plus peer uid checks). |
+| `/mobile` and `telchar remote …` | Pairing, the device list, the audit log, revoking, start, stop, id. |
 
 The gateway forwards each device request to the process that owns the
 session, and fans that process's events out to every device with a grant on
@@ -97,7 +97,7 @@ with its history from the store.
 Every `remote.*` setting is read **only from your own global config**. A
 project's config (or one in a repository you clone) can never turn remote
 access on, change the relay or push endpoint, or turn off the terminal
-unlock. CodeSmith warns if a project config contains a `remote` key.
+unlock. Telchar warns if a project config contains a `remote` key.
 
 ```jsonc
 "remote": {
@@ -124,7 +124,7 @@ a device or read the keys:
   ask, whatever saved approvals say: `remote-key`, `remote.db`, the gateway's
   registration file and anything else in its runtime folder.
 - **Shell commands that always ask.** When the agent runs
-  `codesmith remote …` (except `id` and `status`), it always asks, as
+  `telchar remote …` (except `id` and `status`), it always asks, as
   keychain reads do.
 - **Confirmation needs a real terminal.** Pairing reads its confirmation from
   the controlling terminal, never from stdin. A piped `y`, or a run with no
@@ -134,18 +134,18 @@ a device or read the keys:
 
 ### The QR code and link
 
-`/mobile` (or `codesmith remote pair`) starts the gateway if needed, waits up
+`/mobile` (or `telchar remote pair`) starts the gateway if needed, waits up
 to 5 s for its home relay, and shows:
 
 - a QR code drawn with Unicode half-blocks, with a quiet zone and error
   correction level L (the mouse is never captured);
 - the machine name, the session title and a countdown;
-- the `codesmith://pair?…` link as text, under a "copy link" key.
+- the `telchar://pair?…` link as text, under a "copy link" key.
 
 The link is
-`codesmith://pair?v=1&n=<node id>&r=<relay URL>&a=<addresses>&m=<machine>&s=<session>&c=<code>`.
+`telchar://pair?v=1&n=<node id>&r=<relay URL>&a=<addresses>&m=<machine>&s=<session>&c=<code>`.
 Values are percent-encoded using RFC 3986 unreserved characters only, and
-`r`, `a` and `s` are optional. CodeSmith's builder must emit links that pass
+`r`, `a` and `s` are optional. Telchar's builder must emit links that pass
 the clients' published test vectors (see
 [Tests](#tests)).
 
@@ -222,7 +222,7 @@ for answers 404, never 403, so devices can't probe which sessions exist.
 - **Phase A (watching):** the routes are `GET /v1/machine`, `/v1/sessions`,
   `/v1/sessions/{id}`, `/v1/sessions/{id}/messages` (paged), and the event
   streams `/v1/sessions/{id}/events` and `/v1/events`. Payloads follow
-  `codesmith serve`'s.
+  `telchar serve`'s.
 - **Phase B (control):** sending messages (202 at once, 409 if busy), the
   queue, abort, permission and question answers, background and jobs,
   config (agent, model, effort), slash commands, undo and redo, read state,
@@ -264,7 +264,7 @@ requests show `⇄ Request from …`.
 ## The remote terminal
 
 A control device can open an interactive terminal in the session's working
-directory. It's built on `codesmith serve`'s session terminals and the shell
+directory. It's built on `telchar serve`'s session terminals and the shell
 daemon, with these limits:
 
 - at most 4 terminals per device and 16 per machine;
@@ -290,7 +290,7 @@ a passkey or a password, every time. One unlock covers one terminal.
   the iroh device key. It's stored with the device and can be replaced only
   by pairing again.
 - **Password.** You set it at the Mac's terminal with
-  `codesmith remote password`, never from a device. Only an Argon2id hash is
+  `telchar remote password`, never from a device. Only an Argon2id hash is
   stored, in `remote.db`.
 
 The open request answers 401
@@ -306,7 +306,7 @@ over SHA-256 of exactly these bytes, UTF-8, with `\n` between fields and no
 trailing newline:
 
 ```
-codesmith-terminal-unlock/1
+telchar-terminal-unlock/1
 <purpose: "open" or "attach">
 <machine node id, lower-case hex>
 <device node id, lower-case hex>
@@ -341,7 +341,7 @@ endpoint:
 `\n` between fields and no trailing newline:
 
 ```
-codesmith-push/1
+telchar-push/1
 <machine node id, lower-case hex>
 <kind>
 <ts, decimal ms>
@@ -356,7 +356,7 @@ useless to replay.
 ## Order
 
 1. **A1, A2, A4, A5:** the machine key, the gateway, the QR and the claim,
-   with `codesmith remote pair`. This lets a phone pair before the TUI
+   with `telchar remote pair`. This lets a phone pair before the TUI
    adapters exist.
 2. **A6–A8:** the read routes, events, and the owners' adapters (the TUI,
    `serve` and ACP).
@@ -386,7 +386,7 @@ with relays off and fake device keys:
   connection closes. A grant on session A gives 404 for B.
 - **Config:** no `remote.*` setting from a project config takes effect.
 - **Agent protection:** the agent's reads of the remote files, and its
-  `codesmith remote` commands, always ask.
+  `telchar remote` commands, always ask.
 - **Mirroring:** a prompt typed in the terminal shows on the device, and a
   device's prompt shows its origin in the terminal. A prompt answered on one
   side resolves on the other, and a key pressed as a prompt is replaced

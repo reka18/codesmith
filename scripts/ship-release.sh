@@ -27,17 +27,17 @@
 #
 # The BUILT-SHA256SUMS hash defaults to the one of dist/<version>/ on this
 # Mac, which is where release.sh built it. Building elsewhere, pass the hash
-# release.sh printed there as CODESMITH_BUILT_SUMS_SHA256 instead.
+# release.sh printed there as TELCHAR_BUILT_SUMS_SHA256 instead.
 #
 # Environment (all optional):
-#   CODESMITH_BUILT_SUMS_SHA256  hash of BUILT-SHA256SUMS (see above)
-#   CODESMITH_SIGN_IDENTITY      codesign identity (default: the only
+#   TELCHAR_BUILT_SUMS_SHA256  hash of BUILT-SHA256SUMS (see above)
+#   TELCHAR_SIGN_IDENTITY      codesign identity (default: the only
 #                                "Developer ID Application" in the keychain)
-#   CODESMITH_NOTARY_PROFILE     notarytool profile (default codesmith-notary)
-#   CODESMITH_REPO               GitHub repo (default reka18/codesmith)
-#   CODESMITH_TAP                Homebrew tap repo (default reka18/homebrew-tap)
-#   CODESMITH_APT                apt repository repo (default reka18/apt)
-#   CODESMITH_YES=1              publish without asking
+#   TELCHAR_NOTARY_PROFILE     notarytool profile (default codesmith-notary)
+#   TELCHAR_REPO               GitHub repo (default reka18/telchar-code)
+#   TELCHAR_TAP                Homebrew tap repo (default reka18/homebrew-tap)
+#   TELCHAR_APT                apt repository repo (default reka18/apt)
+#   TELCHAR_YES=1              publish without asking
 
 set -eu
 
@@ -53,12 +53,12 @@ case "$tag" in
 esac
 version=${tag#v}
 
-root=$(git rev-parse --show-toplevel 2>/dev/null) || die "run this from the codesmith checkout"
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die "run this from the telchar checkout"
 cd "$root"
-repo=${CODESMITH_REPO:-reka18/codesmith}
-tap=${CODESMITH_TAP:-reka18/homebrew-tap}
-aptrepo=${CODESMITH_APT:-reka18/apt}
-profile=${CODESMITH_NOTARY_PROFILE:-codesmith-notary}
+repo=${TELCHAR_REPO:-reka18/telchar-code}
+tap=${TELCHAR_TAP:-reka18/homebrew-tap}
+aptrepo=${TELCHAR_APT:-reka18/apt}
+profile=${TELCHAR_NOTARY_PROFILE:-codesmith-notary}
 dist="$root/dist/$version"
 
 # ------------------------------------------------------------- pre-flight
@@ -102,14 +102,14 @@ draft=$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft 2>/de
 say "release $tag: draft=$draft"
 
 if [ "$draft" = true ]; then
-    identity=${CODESMITH_SIGN_IDENTITY:-}
+    identity=${TELCHAR_SIGN_IDENTITY:-}
     if [ -z "$identity" ]; then
         ids=$(security find-identity -v -p codesigning \
             | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | sort -u)
         case $(printf '%s\n' "$ids" | grep -c .) in
             0) die "no Developer ID Application identity in the keychain (RELEASING.md, one-time setup)" ;;
             1) identity=$ids ;;
-            *) die "several Developer ID Application identities; pick one with CODESMITH_SIGN_IDENTITY:
+            *) die "several Developer ID Application identities; pick one with TELCHAR_SIGN_IDENTITY:
 $ids" ;;
         esac
     fi
@@ -117,14 +117,14 @@ $ids" ;;
     [ -n "$team" ] || die "cannot read a Team ID from identity '$identity'"
     say "identity: $identity"
 
-    built_sha=${CODESMITH_BUILT_SUMS_SHA256:-}
+    built_sha=${TELCHAR_BUILT_SUMS_SHA256:-}
     if [ -z "$built_sha" ]; then
         [ -f "$dist/BUILT-SHA256SUMS" ] \
-            || die "no $dist/BUILT-SHA256SUMS; set CODESMITH_BUILT_SUMS_SHA256 to the hash release.sh printed"
+            || die "no $dist/BUILT-SHA256SUMS; set TELCHAR_BUILT_SUMS_SHA256 to the hash release.sh printed"
         built_sha=$(shasum -a 256 "$dist/BUILT-SHA256SUMS" | cut -c1-64)
         say "built manifest: $built_sha (from dist/$version)"
     else
-        say "built manifest: $built_sha (from CODESMITH_BUILT_SUMS_SHA256)"
+        say "built manifest: $built_sha (from TELCHAR_BUILT_SUMS_SHA256)"
     fi
 
     assets=$(gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name')
@@ -156,8 +156,8 @@ $ids" ;;
     # -------------------------------------------------------- signing
     if [ "$need_macos" = 1 ]; then
         step "sign and notarize the macOS binaries"
-        CODESMITH_BUILT_SUMS_SHA256=$built_sha CODESMITH_SIGN_IDENTITY=$identity \
-            CODESMITH_NOTARY_PROFILE=$profile CODESMITH_REPO=$repo \
+        TELCHAR_BUILT_SUMS_SHA256=$built_sha TELCHAR_SIGN_IDENTITY=$identity \
+            TELCHAR_NOTARY_PROFILE=$profile TELCHAR_REPO=$repo \
             scripts/sign-macos.sh "$tag"
     else
         say "macOS binaries: already signed on the draft; skipping"
@@ -165,7 +165,7 @@ $ids" ;;
 
     if [ "$need_minisig" = 1 ]; then
         step "sign SHA256SUMS (minisign asks for the key's password)"
-        CODESMITH_BUILT_SUMS_SHA256=$built_sha CODESMITH_TEAM_ID=$team CODESMITH_REPO=$repo \
+        TELCHAR_BUILT_SUMS_SHA256=$built_sha TELCHAR_TEAM_ID=$team TELCHAR_REPO=$repo \
             scripts/sign-release.sh "$tag"
     else
         say "SHA256SUMS.minisig: already on the draft; skipping"
@@ -173,7 +173,7 @@ $ids" ;;
 
     # -------------------------------------------------------- publish
     step "publish"
-    if [ "${CODESMITH_YES:-}" != 1 ]; then
+    if [ "${TELCHAR_YES:-}" != 1 ]; then
         printf 'Publish %s to everyone now? [y/N] ' "$tag" >&2
         read -r answer || answer=
         case "$answer" in
@@ -197,15 +197,15 @@ key=$(git config user.signingkey || true)
 
 tapdir=$(mktemp -d)
 gitgh clone --quiet "https://github.com/$tap.git" "$tapdir" || die "cannot clone $tap"
-scripts/update-homebrew.sh "$version" > "$tapdir/Formula/codesmith.rb.new" \
+scripts/update-homebrew.sh "$version" > "$tapdir/Formula/telchar.rb.new" \
     || die "update-homebrew.sh failed"
-mv "$tapdir/Formula/codesmith.rb.new" "$tapdir/Formula/codesmith.rb"
+mv "$tapdir/Formula/telchar.rb.new" "$tapdir/Formula/telchar.rb"
 if git -C "$tapdir" diff --quiet; then
     say "the formula is already at $version"
 else
     set -- -c "user.name=$name" -c "user.email=$email" -c commit.gpgsign=true
     [ -z "$key" ] || set -- "$@" -c "user.signingkey=$key"
-    git -C "$tapdir" "$@" commit -q -am "codesmith $version"
+    git -C "$tapdir" "$@" commit -q -am "telchar $version"
     gitgh -C "$tapdir" push -q origin HEAD
     say "formula updated to $version"
 fi
@@ -216,9 +216,9 @@ rm -rf "$tapdir"
 step "apt repository $aptrepo"
 # With the clone made in the pre-flight. publish.sh uploads the packages and
 # the signed index to the repository's release; nothing is committed.
-CODESMITH_REPO=$repo scripts/update-apt.sh "$tag" "$aptdir" || die "update-apt.sh failed"
+TELCHAR_REPO=$repo scripts/update-apt.sh "$tag" "$aptdir" || die "update-apt.sh failed"
 rm -rf "$aptdir"
 
 step "done"
-say "upgrade with:  brew update && brew upgrade codesmith"
+say "upgrade with:  brew update && brew upgrade telchar"
 say "          or:  sudo apt update && sudo apt upgrade"

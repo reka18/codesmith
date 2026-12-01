@@ -76,7 +76,7 @@
 306,340,367,408,432 :: design :: deliberate :: config.rs: no file watching
 
 @flag.test.ts
-* :: design :: deliberate :: CodeSmith has no OPENCODE_FLAGS experimental-flag system; features are config settings
+* :: design :: deliberate :: Telchar has no OPENCODE_FLAGS experimental-flag system; features are config settings
 
 @instruction-discovery.test.ts
 124,145,158 :: feature :: Instruction State Tracking :: ordered instruction values and granular updates
@@ -127,7 +127,7 @@
 59 :: design :: effect-internal :: plugin source labels
 
 @plugin/verbosity.test.ts
-* :: portable :: codesmith_ai options :: OpenAI Responses verbosity defaults (S)
+* :: portable :: telchar_ai options :: OpenAI Responses verbosity defaults (S)
 
 @reference-instructions.test.ts
 * :: feature :: References :: reference sources listed in instructions
@@ -148,5 +148,5 @@
 144,155,169,185 :: portable :: skill + permission :: skill list follows the agent's skill rules (S)
 
 @variant.test.ts
-17,205 :: portable :: codesmith_ai::options::builtin_variants :: Messages and Chat Completions variants for direct providers (S)
+17,205 :: portable :: telchar_ai::options::builtin_variants :: Messages and Chat Completions variants for direct providers (S)
 * :: feature :: Provider Plugins :: provider-specific variant spellings (gateways, Bedrock, Workers AI, Cohere, GitLab, Mantle, ...)

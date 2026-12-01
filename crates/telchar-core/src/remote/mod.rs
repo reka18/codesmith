@@ -1,0 +1,205 @@
+//! Remote access from a phone: pairing a device with this machine by QR
+//! code, and the gateway (`telchar __remoted`) the device connects to
+//! over iroh. See `docs/remote.md`, `docs/remote-protocol.md` and
+//! `docs/design/remote.md`.
+//!
+//! Nothing here touches the network until the user opts in (`/mobile`,
+//! `telchar remote pair` or `start`, or `remote.enabled: true`): only
+//! [`gateway`] binds a socket, and only a gateway started by one of those
+//! runs.
+//!
+//! - [`settings`]: the `remote.*` settings, read only from the global config.
+//! - [`key`]: the machine key (`remote-key`), whose public key is the
+//!   machine's node id.
+//! - [`link`]: the pairing link (`codesmith://pair?…`, read as
+//!   `telchar://` too) and the check code.
+//! - [`store`]: `remote.db`, the devices, their grants and the audit log.
+//! - [`gateway`]: the gateway process and its endpoint.
+//! - [`control`]: the gateway's local socket, which `telchar remote …`
+//!   and `/mobile` use.
+//! - [`photo`] and [`uploads`]: photos a device uploads for a message,
+//!   checked, cleaned and kept until it's sent.
+//!
+//! Without the `remote` cargo feature only [`settings`] and the paths are
+//! built, so the secret-file guards and the config warnings still apply to
+//! files a build with the feature left.
+//!
+//! # Security
+//!
+//! The local socket is this user's alone, as the bus's is: its directory is
+//! `telchar-remote-<uid>` under the user's runtime directory, mode 0700;
+//! both ends check the other's uid; every connection's first line carries
+//! the token from the gateway's registration (0600, `O_NOFOLLOW`). The
+//! remote files are guarded from the agent ([`crate::permission`]).
+
+pub mod changes;
+pub mod diff;
+pub mod settings;
+pub mod tap;
+
+#[cfg(feature = "remote")]
+pub mod client;
+#[cfg(feature = "remote")]
+pub mod control;
+#[cfg(feature = "remote")]
+pub mod frames;
+#[cfg(feature = "remote")]
+pub mod gateway;
+#[cfg(feature = "remote")]
+pub mod http;
+#[cfg(feature = "remote")]
+pub mod key;
+#[cfg(feature = "remote")]
+pub mod light;
+#[cfg(feature = "remote")]
+pub mod link;
+#[cfg(feature = "remote")]
+pub mod low;
+pub mod mirror;
+#[cfg(feature = "remote")]
+pub mod output;
+#[cfg(feature = "remote")]
+pub mod owners;
+#[cfg(feature = "remote")]
+pub mod phone;
+#[cfg(feature = "remote")]
+pub mod photo;
+pub mod rebuild;
+#[cfg(feature = "remote")]
+pub mod routes;
+#[cfg(feature = "remote")]
+pub mod store;
+#[cfg(feature = "remote")]
+pub mod uploads;
+
+#[cfg(all(test, unix, feature = "remote"))]
+mod compression_tests;
+#[cfg(all(test, unix, feature = "remote"))]
+mod control2_tests;
+#[cfg(all(test, unix, feature = "remote"))]
+mod control_tests;
+#[cfg(all(test, feature = "remote"))]
+mod fixture_tests;
+#[cfg(all(test, unix, feature = "remote"))]
+mod lowdata_tests;
+#[cfg(all(test, unix, feature = "remote"))]
+mod paging_tests;
+#[cfg(all(test, unix, feature = "remote"))]
+mod photo_tests;
+#[cfg(all(test, unix, feature = "remote"))]
+mod photos2_tests;
+#[cfg(all(test, feature = "remote"))]
+mod remote_tests;
+#[cfg(all(test, unix, feature = "remote"))]
+mod watch_tests;
+
+use std::path::PathBuf;
+
+/// The hidden subcommand that runs the gateway.
+pub const CHILD_ARG: &str = "__remoted";
+/// The gateway's directory itself, instead of the one picked (tests, or to
+/// keep two gateways apart).
+pub const DIR_VAR: &str = "TELCHAR_REMOTE_DIR";
+
+/// The ALPN a phone pairs on.
+pub const PAIR_ALPN: &[u8] = b"codesmith/pair/1";
+/// The ALPN a paired device uses for everything else.
+pub const REMOTE_ALPN: &[u8] = b"codesmith/remote/1";
+
+/// Connection close codes (QUIC application error codes).
+pub mod close {
+    /// Try again later: the gateway is stopping, is too busy, or couldn't
+    /// read its pairings.
+    pub const STOPPING: u32 = 0;
+    /// The device key isn't paired, or was revoked.
+    pub const UNPAIRED: u32 = 1;
+    /// An ALPN the gateway doesn't serve.
+    pub const ALPN: u32 = 2;
+    /// A pairing connection when no pairing code is live.
+    pub const NO_CODE: u32 = 3;
+}
+
+/// The control socket, registration and locks, in [`dir`].
+pub const SOCKET: &str = "remote.sock";
+pub const REGISTRATION: &str = "remote.json";
+pub const LOCK: &str = "remote.lock";
+pub const START_LOCK: &str = "start.lock";
+
+/// The machine key's file name, in the data folder.
+pub const KEY_FILE: &str = "remote-key";
+/// The database's file name, in the data folder.
+pub const DB_FILE: &str = "remote.db";
+
+/// The folder photos wait in for their message, in the data folder.
+pub const UPLOADS_DIR: &str = "remote-uploads";
+
+/// The machine key: `<data>/remote-key`.
+pub fn key_path() -> PathBuf {
+    crate::paths::data_dir().join(KEY_FILE)
+}
+
+/// The devices, grants and audit log: `<data>/remote.db`.
+pub fn db_path() -> PathBuf {
+    crate::paths::data_dir().join(DB_FILE)
+}
+
+/// Where the gateway's directory is, without creating it: `$TELCHAR_REMOTE_DIR`
+/// when set (absolute, no `..`), else `telchar-remote-<uid>` under the
+/// user's runtime directory, else `/tmp`.
+#[cfg(unix)]
+pub fn dir_path() -> std::io::Result<PathBuf> {
+    use crate::daemon::fs;
+    use std::path::Component;
+    match std::env::var_os(DIR_VAR).filter(|v| !v.is_empty()) {
+        Some(v) => {
+            let p = PathBuf::from(v);
+            if !p.is_absolute() || p.components().any(|c| c == Component::ParentDir) {
+                return Err(std::io::Error::other(format!(
+                    "{DIR_VAR} must be an absolute path without .."
+                )));
+            }
+            Ok(p)
+        }
+        None => {
+            Ok(fs::pick_base(&crate::bus::bases()).join(format!("telchar-remote-{}", fs::euid())))
+        }
+    }
+}
+
+/// [`dir_path`], created private ([`crate::daemon::fs::secure_dir`]).
+#[cfg(unix)]
+pub fn dir() -> std::io::Result<PathBuf> {
+    let d = dir_path()?;
+    crate::daemon::fs::secure_dir(&d)?;
+    Ok(d)
+}
+
+/// The shell-command guards for `telchar remote …` (X2), as
+/// `(pattern, asks)`, later ones winning: every `telchar remote`
+/// command, and the gateway itself, asks; `id` and `status` (which only
+/// read) are let through after.
+pub fn shell_guard_patterns() -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    for at in ["", "*/"] {
+        for p in ["telchar remote*", "telchar * remote*", "telchar __remoted*"] {
+            out.push((format!("{at}{p}"), true));
+        }
+    }
+    for at in ["", "*/"] {
+        for sub in ["id", "status"] {
+            out.push((format!("{at}telchar remote {sub}"), false));
+            out.push((format!("{at}telchar remote {sub} --json"), false));
+        }
+    }
+    out
+}
+
+/// For a binary's `main`: run as the gateway if started as one (this does
+/// not return then).
+#[cfg(all(unix, feature = "remote"))]
+pub fn child_main_if_requested() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == CHILD_ARG) {
+        gateway::main(&args[2..]);
+    }
+}

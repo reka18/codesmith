@@ -39,7 +39,7 @@ can be direct on one route and an upstream, or a broker, on another.
   - catalog metadata (models.dev, or the provider's API);
   - config.
 
-  Each hop reads only its own prefix. CodeSmith sends `fireworks/anthropic/x`
+  Each hop reads only its own prefix. Telchar sends `fireworks/anthropic/x`
   to Bifrost, and Bifrost sends `anthropic/x` to Fireworks. So the hop after
   Fireworks is known only if Fireworks's catalog says so. Otherwise the route
   ends at "Fireworks, model `anthropic/x`".
@@ -129,7 +129,7 @@ level without changing the model.
 
 ### Text form
 
-`codesmith models` prints the same groups as text: direct providers, then
+`telchar models` prints the same groups as text: direct providers, then
 brokers with their upstreams, with each route and how it's paid.
 
 ## Order of work
@@ -143,7 +143,7 @@ brokers with their upstreams, with each route and how it's paid.
    - Routes, with `kind: "broker"` and the model `route` setting.
    - OpenRouter, Bifrost and Vercel AI Gateway marked as brokers.
    - Effort levels and cost taken by route.
-3. **The picker and `codesmith models` as above.**
+3. **The picker and `telchar models` as above.**
 
 ## Tests
 

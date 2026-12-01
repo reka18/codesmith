@@ -1,7 +1,7 @@
 // Match the crate's existing `oc_*` tests to OpenCode tests by name, writing
 // <out>/ocmatch.tsv (rust file, fn, score, opencode file:line, name). Ports
 // in tests/oc_*.rs are mapped explicitly in rules/zz_ports.txt instead.
-// Usage: node match.js <crates/codesmith-core> <out>
+// Usage: node match.js <crates/telchar-core> <out>
 const fs=require("fs")
 const path=require("path")
 const [crate,outDir]=process.argv.slice(2)

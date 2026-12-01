@@ -1,6 +1,6 @@
 # Client-attached MCP Servers, ported in tests/oc_mcp_attach.rs.
 @mcp-attach.test.ts
-135 :: ported :: tests/oc_mcp_attach.rs::oc_mcp_attaches_a_client_server_and_routes_its_tools_with_the_session :: adapted: through a session calling it in Code Mode; the session ID goes in _meta["codesmith/sessionId"]
+135 :: ported :: tests/oc_mcp_attach.rs::oc_mcp_attaches_a_client_server_and_routes_its_tools_with_the_session :: adapted: through a session calling it in Code Mode; the session ID goes in _meta["telchar/sessionId"]
 153 :: ported :: tests/oc_mcp_attach.rs::oc_mcp_removes_an_attached_entry_when_its_scope_closes :: adapted: the scope is the Attachment the caller holds
 174 :: ported :: tests/oc_mcp_attach.rs::oc_mcp_fails_an_attach_whose_initial_tool_list_fails_and_closes_its_transport
 196 :: ported :: tests/oc_mcp_attach.rs::oc_mcp_routes_an_unknown_tool_on_an_attached_only_name_to_the_client

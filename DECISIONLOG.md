@@ -1,6 +1,9 @@
 # Decision log
 
-Why CodeSmith is the way it is. Each entry records a decision the
+The project was named CodeSmith until 1.0.0; older entries use that name
+([D76](#d76)).
+
+Why Telchar is the way it is. Each entry records a decision the
 maintainer made, when, the reason, and where the details live. The
 changelog's entries link here, so you can go from "what changed" to "why".
 
@@ -59,6 +62,64 @@ The README and docs describe CodeSmith as its own project, not as a port of
 or match for OpenCode. The legal notices stay in `LICENSE`.
 
 - **Why:** it has moved well beyond what it first learned from OpenCode.
+
+<a id="d76"></a>
+### D76. The project is Telchar (2026-12-01)
+
+CodeSmith is renamed Telchar from 1.0.0, its first release under the new
+name. The command is `telchar`; the crates are `telchar`, `telchar-core`
+and `telchar-ai`; the Homebrew formula is `reka18/tap/telchar` and the apt
+package `telchar`; the repository is `reka18/telchar-code` (the only name
+with "code" in it). Folders, files and variables follow: `~/.config/telchar`,
+the data folder `…/telchar` with `telchar.db`, `telchar.json[c]`, a
+repository's `.telchar/`, `TELCHAR_*`. The phone app is Telchar too
+(formerly CodeSmith Mobile; its repository is
+`SkepticDogSoftware/telchar-mobile`).
+
+- **The old names work for one release.** On the first run of 1.0, the
+  config and data folders move to their new names, with `codesmith.json[c]`
+  and `codesmith.db` (and its `-wal`, `-shm`) inside them renamed, so
+  logins, sessions and phone pairings carry over. The move takes a lock, is
+  safe to interrupt and run again, never overwrites a Telchar folder that's
+  already there (Telchar's is used and the old one named in a warning),
+  never moves through a symlink, and never touches `~/.telchar`, which
+  TxPipe's unrelated `telchar` tool uses. It prints one summary of what
+  moved and what to change by hand. CodeSmith never stored anything in the
+  system keychain (its keys are in the data folder), so nothing there
+  needs carrying over. A repository's `.codesmith/` is not moved (it's
+  yours, in version control): 1.0 reads it when there's no `.telchar/`,
+  with a notice once per project to `git mv .codesmith .telchar`.
+  `CODESMITH_*` variables are read as `TELCHAR_*` when those are unset, with
+  a warning naming them, and taken out of the environment so no program
+  Telchar starts sees them. From 1.1 the old names are ignored: the code
+  that reads them is marked `TODO(1.1)` and goes then.
+- **No `codesmith` command is left.** No shim, alias or transitional
+  package. The `telchar` .deb conflicts with, replaces and provides
+  `codesmith`, so installing it removes the old package; the tap renames
+  the formula; install.sh removes the `codesmith` binary it had put beside
+  `telchar` (only once that says it is CodeSmith).
+- **0.8 users reinstall once** (`brew upgrade`, `apt install telchar` or
+  install.sh); `codesmith upgrade` doesn't cross the rename. Its updater
+  replaces the `codesmith` file in place with a binary that must call itself
+  `codesmith`, and checks a signature for `codesmith <version> SHA256SUMS`:
+  the only bridge would be a `codesmith` binary in the 1.0 release, which is
+  the command left behind that this decision rules out. So the 1.0 release
+  carries Telchar's names alone, signed `telchar <version> SHA256SUMS`, and
+  an old updater refuses it before downloading the binary, changing nothing.
+- **Pairing links** move from `codesmith://` to `telchar://` once the app
+  reads both. Until then the machine writes `codesmith://` (one constant,
+  `remote::link::SCHEME`, marked TODO) and reads both. The remote protocol's
+  wire names stay as they are: the ALPNs `codesmith/pair/1` and
+  `codesmith/remote/1`, the media type `application/x-codesmith-events-1`
+  and the check code's `codesmith-pair-check/1`; renaming them would break
+  every paired phone for no gain.
+- **Kept:** `LICENSE`'s notices, released changelog sections and these
+  entries as written, the default relay's host name, and on the maintainer's
+  Macs the minisign key's file name and the notarytool profile's name (the
+  key itself is unchanged).
+- **Why:** the name "Codesmith" is taken by a coding-education company and
+  an App Store app. The phone app was renamed Telchar, and the project
+  follows it.
 
 ## Working on CodeSmith
 

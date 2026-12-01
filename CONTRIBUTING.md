@@ -1,4 +1,4 @@
-# Contributing to CodeSmith
+# Contributing to Telchar
 
 Thanks for helping. Issues and pull requests are welcome. Every change is
 reviewed by the maintainer before it merges.
@@ -6,8 +6,8 @@ reviewed by the maintainer before it merges.
 ## Getting set up
 
 ```sh
-git clone https://github.com/reka18/codesmith.git
-cd codesmith
+git clone https://github.com/reka18/telchar-code.git
+cd telchar
 cargo build
 ```
 
@@ -33,7 +33,7 @@ on your machine, but that's up to you.
 - Add tests with the change: the regression it fixes, and the failure,
   edge and security cases around it. Tests sit next to the code
   (`#[cfg(test)]` modules or a `*_tests.rs` file) and end to end in
-  `crates/codesmith/tests/e2e/`, which runs the real binary against a
+  `crates/telchar/tests/e2e/`, which runs the real binary against a
   scripted model server, so no test needs a real account or network.
 - Update the docs in `docs/` and add a line under the top section of
   `CHANGELOG.md` for anything a user notices.
@@ -47,13 +47,13 @@ on your machine, but that's up to you.
 ## Providers
 
 Only Anthropic, Claude Code (`claude-agent`) and Fireworks have been tested
-with CodeSmith. Every other provider is marked `untested`, and CodeSmith
+with Telchar. Every other provider is marked `untested`, and Telchar
 warns when one is used.
 
 **If an untested provider works for you,** please open a
-[Provider verified](https://github.com/reka18/codesmith/issues/new?template=provider-verified.md)
+[Provider verified](https://github.com/reka18/telchar-code/issues/new?template=provider-verified.md)
 issue saying what you tried. Once it's confirmed, the provider moves to
-`VERIFIED` in `crates/codesmith-core/src/providers/verified.rs` and the
+`VERIFIED` in `crates/telchar-core/src/providers/verified.rs` and the
 warning goes away.
 
 **If it doesn't work,** a pull request that fixes it is welcome. Where
@@ -61,11 +61,11 @@ things live:
 
 | What | Where |
 |---|---|
-| Built-in providers: id, name, protocol, base URL, key variables | `BUILTIN` in `crates/codesmith-core/src/config.rs` |
-| Protocols (Anthropic Messages, OpenAI Chat and Responses, Gemini, Bedrock) | `crates/codesmith-ai/src/` |
-| Provider-specific sign-in and requests (Azure, Bedrock, Vertex, Copilot, …) | `crates/codesmith-core/src/providers/<provider>.rs` |
-| Model lists read from a provider's API | `crates/codesmith-core/src/providers/hosted.rs` (tests in `hosted_tests.rs`) |
-| The `/login` entries and key pages | `crates/codesmith-core/src/providers/signin.rs` |
+| Built-in providers: id, name, protocol, base URL, key variables | `BUILTIN` in `crates/telchar-core/src/config.rs` |
+| Protocols (Anthropic Messages, OpenAI Chat and Responses, Gemini, Bedrock) | `crates/telchar-ai/src/` |
+| Provider-specific sign-in and requests (Azure, Bedrock, Vertex, Copilot, …) | `crates/telchar-core/src/providers/<provider>.rs` |
+| Model lists read from a provider's API | `crates/telchar-core/src/providers/hosted.rs` (tests in `hosted_tests.rs`) |
+| The `/login` entries and key pages | `crates/telchar-core/src/providers/signin.rs` |
 | Provider docs | the providers section of `docs/configuration.md` |
 
 A fix should come with tests that replay the provider's real responses
@@ -77,10 +77,10 @@ against the real service.
 ## Security issues
 
 Please don't open a public issue for a security problem. Use GitHub's
-[private vulnerability reporting](https://github.com/reka18/codesmith/security/advisories/new)
+[private vulnerability reporting](https://github.com/reka18/telchar-code/security/advisories/new)
 instead.
 
 ## License
 
-CodeSmith is MIT licensed. By contributing, you agree that your
+Telchar is MIT licensed. By contributing, you agree that your
 contributions are licensed under the same terms.

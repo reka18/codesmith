@@ -2,7 +2,7 @@
 # backlog cases they showed to be by design or missing features.
 
 # --- Shell scan and parse (tests/oc_shell_scan_backlog2.rs) ---
-# CodeSmith's scanner reads one POSIX grammar, so a row OpenCode runs for
+# Telchar's scanner reads one POSIX grammar, so a row OpenCode runs for
 # Bash and for Zsh is one check here, counted for both; the real-shell rows
 # run under each installed shell.
 @shell-parse-compatibility.test.ts
@@ -71,7 +71,7 @@
 @session-runner-tool-events.test.ts
 88 :: ported :: tests/oc_sessions_backlog2.rs::oc_tool_success_stores_media_base64_once :: adapted: the stored records hold the image once
 @session-stats.test.ts
-49 :: ported :: tests/oc_sessions_backlog2.rs::oc_stats_aggregates_activity_and_tool_reliability_over_a_range :: adapted: CodeSmith's step and tool records; no unfinished calls are stored, and a fork's copied history is its own
+49 :: ported :: tests/oc_sessions_backlog2.rs::oc_stats_aggregates_activity_and_tool_reliability_over_a_range :: adapted: Telchar's step and tool records; no unfinished calls are stored, and a fork's copied history is its own
 
 # --- Session runner (tests/oc_runner_backlog2.rs, tests/oc_compaction.rs) ---
 @session-runner.test.ts
@@ -127,7 +127,7 @@
 156 :: ported :: tests/oc_tools_backlog2.rs::oc_write_formats_the_committed_file
 @filesystem/search.test.ts
 147 :: ported :: tests/oc_tools_backlog2.rs::oc_glob_honors_wildcard_directory_rules_from_gitignore :: adapted: the glob tool
-238 :: design :: other :: CodeSmith keeps no background file index (OpenCode's fff search); glob and grep scan the session's folder when called
+238 :: design :: other :: Telchar keeps no background file index (OpenCode's fff search); glob and grep scan the session's folder when called
 @tool-websearch.test.ts
 101 :: ported :: tests/oc_tools_backlog2.rs::oc_websearch_asks_permission_before_searching
 144 :: ported :: tests/oc_tools_backlog2.rs::oc_websearch_returns_flat_results :: adapted: one search service (SearXNG), so no provider in the result
@@ -141,7 +141,7 @@
 @tool-todo.test.ts
 45 :: ported :: tests/oc_question_backlog2.rs::oc_todo_registers_todowrite_and_summarizes_the_update
 @mime.test.ts
-7,16 :: ported :: tests/oc_tools_backlog2.rs::oc_mime_leaves_samples_without_media_headers_to_the_text_fallback :: adapted: `media::detect` (CodeSmith's text fallback is not a MIME type)
+7,16 :: ported :: tests/oc_tools_backlog2.rs::oc_mime_leaves_samples_without_media_headers_to_the_text_fallback :: adapted: `media::detect` (Telchar's text fallback is not a MIME type)
 20 :: design :: deliberate :: BMP is not one of the image types the providers take, so it is not detected as media
 31 :: ported :: tests/oc_tools_backlog2.rs::oc_mime_tells_iso_bmff_brands_apart :: adapted: AVIF, HEIC and M4A are not media here
 @formatter.test.ts
@@ -156,7 +156,7 @@
 107,112 :: ported :: tests/oc_requests_backlog2.rs::oc_model_request_preserves_supported_media :: adapted: the same messages compare equal (no object identity)
 132 :: ported :: tests/oc_requests_backlog2.rs::oc_model_request_rebuilds_only_messages_with_unsupported_media
 @session-compaction.test.ts
-140 :: ported :: tests/oc_requests_backlog2.rs::oc_compaction_describes_tool_media_without_embedding_base64 :: adapted: CodeSmith's media label
+140 :: ported :: tests/oc_requests_backlog2.rs::oc_compaction_describes_tool_media_without_embedding_base64 :: adapted: Telchar's media label
 @tool-subagent.test.ts
 741 :: ported :: tests/oc_requests_backlog2.rs::oc_subagent_runs_the_child_on_an_explicitly_requested_model :: the first call; continuing a child with another model and the model errors are not covered
 
@@ -187,11 +187,11 @@
 @config/agent.test.ts
 145 :: fixed :: tests/oc_agents_backlog2.rs::oc_agent_matches_paths_against_home_relative_permissions :: a path rule written from the home folder (`~/p/**`) never matched, as paths are checked absolute, so a deny such as `read ~/.ssh/*` did nothing; it matches the absolute paths now (a shell rule's `~` and `$HOME` stay literal)
 @plugin/verbosity.test.ts
-32 :: feature :: OpenAI Verbosity Defaults :: default text verbosity for known OpenAI Responses models (CodeSmith sends `textVerbosity` only when configured)
+32 :: feature :: OpenAI Verbosity Defaults :: default text verbosity for known OpenAI Responses models (Telchar sends `textVerbosity` only when configured)
 @instruction-discovery.test.ts
 646 :: ported :: tests/oc_agents_backlog2.rs::oc_instructions_isolate_a_source_failure :: adapted: an unreadable discovered file leaves the source unavailable, so its stored value stands
 @config/config.test.ts
-141 :: ported :: tests/oc_config_env.rs::oc_config_excludes_claude_directories_when_claude_is_disabled :: adapted: the skill roots, with `CODESMITH_DISABLE_CLAUDE_CODE`
+141 :: ported :: tests/oc_config_env.rs::oc_config_excludes_claude_directories_when_claude_is_disabled :: adapted: the skill roots, with `TELCHAR_DISABLE_CLAUDE_CODE`
 221 :: ported :: tests/oc_agents_backlog2.rs::oc_config_treats_unreadable_discovery_roots_as_absent
 1664 :: ported :: tests/oc_agents_backlog2.rs::oc_config_lists_the_home_ecosystem_folders_once :: adapted: the skill roots
 @config/model.test.ts
@@ -209,7 +209,7 @@
 @worktree.test.ts
 213 :: ported :: tests/oc_worktree_backlog2.rs::oc_worktree_creates_lists_and_removes_a_worktree :: adapted: no project rows or update event
 247,516,545 :: ported :: tests/oc_worktree_backlog2.rs::oc_worktree_suffixes_duplicate_names_and_gives_up_after_ten :: adapted: the default folder is `<data>/worktree/<project>`
-271 :: ported :: tests/oc_worktree_backlog2.rs::oc_worktree_runs_the_setup_command_with_worktree_paths :: adapted: `worktree.start` and `CODESMITH_WORKTREE_*`
+271 :: ported :: tests/oc_worktree_backlog2.rs::oc_worktree_runs_the_setup_command_with_worktree_paths :: adapted: `worktree.start` and `TELCHAR_WORKTREE_*`
 365 :: ported :: tests/oc_worktree_backlog2.rs::oc_worktree_creates_a_worktree_from_a_selected_branch
 389 :: ported :: tests/oc_worktree_backlog2.rs::oc_worktree_does_not_interpret_a_branch_as_a_git_option
 409 :: ported :: tests/oc_worktree_backlog2.rs::oc_worktree_rejects_a_missing_source_directory

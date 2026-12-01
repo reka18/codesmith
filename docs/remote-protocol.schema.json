@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/reka18/codesmith/blob/main/docs/remote-protocol.schema.json",
-  "title": "CodeSmith remote protocol bodies",
-  "description": "Every request and response body of the CodeSmith remote protocol built so far (see remote-protocol.md): pairing, the read routes, the events and control. In development: more are added as the protocol grows.",
+  "$id": "https://github.com/reka18/telchar-code/blob/main/docs/remote-protocol.schema.json",
+  "title": "Telchar remote protocol bodies",
+  "description": "Every request and response body of the Telchar remote protocol built so far (see remote-protocol.md): pairing, the read routes, the events and control. In development: more are added as the protocol grows.",
   "$defs": {
     "nodeId": {
       "description": "An ed25519 public key as 64 lower-case hex characters.",
@@ -233,7 +233,7 @@
           }
         },
         "text": {
-          "description": "On a user's message with text or media: the prompt exactly as typed, as its user_message had it (the stored text for messages kept before CodeSmith recorded it); \"\" for photos sent without text. Show this rather than its text parts.",
+          "description": "On a user's message with text or media: the prompt exactly as typed, as its user_message had it (the stored text for messages kept before Telchar recorded it); \"\" for photos sent without text. Show this rather than its text parts.",
           "type": "string"
         }
       }

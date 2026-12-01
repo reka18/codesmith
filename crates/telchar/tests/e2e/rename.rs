@@ -1,0 +1,181 @@
+//! The rename from CodeSmith (D76), through the real binary: a 0.8 home's
+//! folders move on the first run (with one summary), `CODESMITH_*`
+//! variables are read once with a warning, and a repository's
+//! `.codesmith/` folder is read with a notice once per project.
+
+use crate::harness::{Env, Out, BIN};
+use std::path::Path;
+use std::process::Stdio;
+
+/// The binary with this world's variables, but the default config folder
+/// and session database (`$XDG_CONFIG_HOME/telchar`, the data folder's
+/// `telchar.db`), as an install without overrides has them, plus `extra`.
+async fn run_plain(e: &Env, args: &[&str], extra: &[(&str, &str)]) -> Out {
+    let mut c = tokio::process::Command::new(BIN);
+    c.args(args)
+        .current_dir(&e.project)
+        .env_clear()
+        .envs(
+            e.vars()
+                .into_iter()
+                .filter(|(k, _)| k != "TELCHAR_CONFIG_DIR" && k != "TELCHAR_DB"),
+        )
+        .envs(extra.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    crate::harness::finish(c.spawn().unwrap()).await
+}
+
+fn write(p: &Path, text: &str) {
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// A CodeSmith 0.8 home: its config folder and data folder.
+fn old_home(e: &Env) {
+    // The harness's own data folder stands for a fresh one here.
+    std::fs::remove_dir_all(e.data.join("telchar")).unwrap();
+    write(
+        &e.home.join(".config/codesmith/codesmith.json"),
+        r#"{"model": "old/test-model"}"#,
+    );
+    write(&e.data.join("codesmith/codesmith.db"), "");
+    write(&e.data.join("codesmith/auth.json"), r#"{"old": "key"}"#);
+    write(&e.data.join("codesmith/remote-key"), "machine key");
+}
+
+#[tokio::test]
+async fn a_codesmith_home_moves_on_the_first_run_with_one_summary() {
+    let e = Env::new();
+    old_home(&e);
+    let out = run_plain(&e, &["debug", "config"], &[]).await;
+    out.ok();
+    // Moved before the config was read.
+    assert!(
+        out.stdout.contains("model: old/test-model"),
+        "{}",
+        out.both()
+    );
+    assert!(
+        out.stderr.contains("CodeSmith is now Telchar. Moved:"),
+        "{}",
+        out.both()
+    );
+    assert!(
+        out.stderr.contains("git mv .codesmith .telchar"),
+        "{}",
+        out.both()
+    );
+    let config = e.home.join(".config/telchar");
+    assert!(config.join("telchar.json").is_file());
+    assert!(!e.home.join(".config/codesmith").exists());
+    assert_eq!(
+        std::fs::read_to_string(e.data.join("telchar/auth.json")).unwrap(),
+        r#"{"old": "key"}"#
+    );
+    assert!(e.data.join("telchar/telchar.db").exists());
+    assert!(e.data.join("telchar/remote-key").exists());
+    assert!(!e.data.join("codesmith").exists());
+    // The home's `.telchar`, another tool's, was never made.
+    assert!(!e.home.join(".telchar").exists());
+    // Once: the next run says nothing about it.
+    let out = run_plain(&e, &["debug", "config"], &[]).await;
+    out.ok();
+    assert!(!out.stderr.contains("CodeSmith"), "{}", out.both());
+    assert!(
+        out.stdout.contains("model: old/test-model"),
+        "{}",
+        out.both()
+    );
+}
+
+#[tokio::test]
+async fn old_variables_are_read_with_a_warning_shown_once() {
+    let e = Env::new();
+    let old = [("CODESMITH_CONFIG_CONTENT", r#"{"model": "env/test-model"}"#)];
+    let out = run_plain(&e, &["debug", "config"], &old).await;
+    out.ok();
+    assert!(
+        out.stdout.contains("model: env/test-model"),
+        "{}",
+        out.both()
+    );
+    assert!(
+        out.stderr
+            .contains("CODESMITH_CONFIG_CONTENT (as TELCHAR_CONFIG_CONTENT)"),
+        "{}",
+        out.both()
+    );
+    assert!(out.stderr.contains("from 1.1"), "{}", out.both());
+    // Still read, but not warned about again.
+    let out = run_plain(&e, &["debug", "config"], &old).await;
+    out.ok();
+    assert!(
+        out.stdout.contains("model: env/test-model"),
+        "{}",
+        out.both()
+    );
+    assert!(!out.stderr.contains("CODESMITH"), "{}", out.both());
+    // The new name wins, and the old one is named as ignored.
+    let both = [
+        old[0],
+        ("TELCHAR_CONFIG_CONTENT", r#"{"model": "new/test-model"}"#),
+        ("CODESMITH_OTHER", "1"),
+    ];
+    let out = run_plain(&e, &["debug", "config"], &both).await;
+    out.ok();
+    assert!(
+        out.stdout.contains("model: new/test-model"),
+        "{}",
+        out.both()
+    );
+    assert!(
+        out.stderr
+            .contains("Ignored: CODESMITH_CONFIG_CONTENT (TELCHAR_CONFIG_CONTENT is set)"),
+        "{}",
+        out.both()
+    );
+}
+
+#[tokio::test]
+async fn a_repositorys_old_folder_is_read_with_a_notice_once_per_project() {
+    let e = Env::new();
+    e.write(
+        ".codesmith/commands/legacy.md",
+        "---\ndescription: From the old folder\n---\nDo the old thing.\n",
+    );
+    let out = e.run(&["commands"]).await;
+    out.ok();
+    assert!(out.stdout.contains("/legacy"), "{}", out.both());
+    assert!(
+        out.stderr.contains("has a .codesmith/ folder")
+            && out.stderr.contains("git mv .codesmith .telchar"),
+        "{}",
+        out.both()
+    );
+    let out = e.run(&["commands"]).await;
+    out.ok();
+    assert!(out.stdout.contains("/legacy"), "{}", out.both());
+    assert!(!out.stderr.contains(".codesmith"), "{}", out.both());
+    // Renamed as the notice says: read from the new folder, no notice.
+    std::fs::rename(e.path(".codesmith"), e.path(".telchar")).unwrap();
+    let out = e.run(&["commands"]).await;
+    out.ok();
+    assert!(out.stdout.contains("/legacy"), "{}", out.both());
+    assert!(out.stderr.is_empty(), "{}", out.both());
+}
+
+#[tokio::test]
+async fn telchar_version_says_telchar() {
+    let e = Env::new();
+    let out = e.run(&["--version"]).await;
+    out.ok();
+    assert!(
+        out.stdout
+            .starts_with(&format!("telchar {}", env!("CARGO_PKG_VERSION"))),
+        "{}",
+        out.both()
+    );
+}

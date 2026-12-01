@@ -8,15 +8,15 @@ hands the request to the model with how to use the tool, so it asks
 just as the tool does and can do nothing the tool can't), or use the CLI:
 
 ```sh
-codesmith automation add --name standup --cron "0 9 * * 1-5" --tz Europe/Paris \
+telchar automation add --name standup --cron "0 9 * * 1-5" --tz Europe/Paris \
   --prompt "Summarize yesterday's commits in three bullets"
-codesmith automation add --name tidy --every "1 day" --agent explore --prompt "List stale TODOs"
-codesmith automation add --name poll --every "10 minutes" --expires "in 8 hours" --prompt "Is the deploy done?"
-codesmith automation add --name once --at "in 30 minutes" --session ses_... --prompt "Check the deploy"
-codesmith automation add --name ping --every "1 hour" --session ses_... --in-session --prompt "Any news?"
-codesmith automation add --name tickets --event tracker:ticket.created \
+telchar automation add --name tidy --every "1 day" --agent explore --prompt "List stale TODOs"
+telchar automation add --name poll --every "10 minutes" --expires "in 8 hours" --prompt "Is the deploy done?"
+telchar automation add --name once --at "in 30 minutes" --session ses_... --prompt "Check the deploy"
+telchar automation add --name ping --every "1 hour" --session ses_... --in-session --prompt "Any news?"
+telchar automation add --name tickets --event tracker:ticket.created \
   --event-args '{"queue": "ops"}' --prompt "Triage the new ticket"
-codesmith automation list [--all] | pause ID | resume ID | remove ID | log ID
+telchar automation list [--all] | pause ID | resume ID | remove ID | log ID
 ```
 
 ## Triggers
@@ -49,7 +49,7 @@ instant, a wall-clock time in the trigger's zone, or `"in 8 hours"`, as
 - Resuming one that has expired, or whose next slot comes after its
   expiry, marks it `done` instead.
 - An event watch ends at its expiry, though never in the middle of a
-  delivery, and one that expired while no CodeSmith ran ends without
+  delivery, and one that expired while no Telchar ran ends without
   opening its stream.
 
 ## Actions
@@ -119,7 +119,7 @@ call on it is refused too.
 
 ### Prompts sent to an existing session
 
-A session runs one turn at a time, across every CodeSmith process that
+A session runs one turn at a time, across every Telchar process that
 shares the session database: a turn holds a lease on its session while it
 runs. When a timed run's session is busy (you are in the middle of a turn in
 the UI, say), the run is **deferred**: its last outcome reads `deferred` and
@@ -135,13 +135,13 @@ session undoes the newest turn, which may be the automation's.
 
 ## Who runs them
 
-Automations are stored with your sessions. Whichever CodeSmith is open runs
+Automations are stored with your sessions. Whichever Telchar is open runs
 them: the UI, `serve` or `acp`. Set `"automations": false` to keep a process
 from running them. A dedicated runner is also available:
 
 ```sh
-codesmith automation serve      # run in the foreground; keep it alive with launchd or systemd
-codesmith automation run-due    # fire whatever is due once and exit (for cron)
+telchar automation serve      # run in the foreground; keep it alive with launchd or systemd
+telchar automation run-due    # fire whatever is due once and exit (for cron)
 ```
 
 A lease in the database keeps two processes from firing the same run.
@@ -165,7 +165,7 @@ the middle of one doesn't lose it. The steps are:
    `automation log`, up to 32 KiB.
 
 Whichever process holds the scheduler lease next (the same one restarted,
-or another CodeSmith) picks up a run that was left in the middle, once
+or another Telchar) picks up a run that was left in the middle, once
 nobody has touched it for 30 seconds:
 
 | Left at | What happens |
@@ -238,7 +238,7 @@ automations are kept on a short leash.
   for one server's events.
 - **A job the agent creates runs only as that session's own agent, or as a
   read-only subagent** (`explore`, `review`). The `plan` agent can't
-  schedule work for `build`. Use `codesmith automation add --agent ...` to
+  schedule work for `build`. Use `telchar automation add --agent ...` to
   pick any agent yourself.
 
 ### Permissions for unattended runs

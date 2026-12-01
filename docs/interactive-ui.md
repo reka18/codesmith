@@ -1,18 +1,18 @@
 # The interactive UI
 
-Run `codesmith` in a project to open the terminal UI.
+Run `telchar` in a project to open the terminal UI.
 
 ```sh
-codesmith                          # new session
-codesmith -c                       # continue the latest session in this folder
-codesmith -s ses_01J...            # continue a specific session
-codesmith --prompt "fix the failing test"   # send a first message right away
-codesmith -m ollama/qwen3-coder --agent plan
-codesmith -w                       # work in a new git worktree (see sessions.md)
-codesmith --auto                   # approve every request no rule denies
+telchar                          # new session
+telchar -c                       # continue the latest session in this folder
+telchar -s ses_01J...            # continue a specific session
+telchar --prompt "fix the failing test"   # send a first message right away
+telchar -m ollama/qwen3-coder --agent plan
+telchar -w                       # work in a new git worktree (see sessions.md)
+telchar --auto                   # approve every request no rule denies
 ```
 
-See [CLI](cli.md#codesmith) for every flag.
+See [CLI](cli.md#telchar) for every flag.
 
 ## The screen
 
@@ -66,7 +66,7 @@ See [CLI](cli.md#codesmith) for every flag.
 
 ## Keys
 
-These are the defaults (a few are CodeSmith's own, noted below); every one
+These are the defaults (a few are Telchar's own, noted below); every one
 can be changed (see [key
 bindings](#key-bindings)), and `/help` lists the bindings in effect.
 
@@ -97,7 +97,7 @@ drops it, and any other key drops it before doing what it does.
 
 The prompt history is kept across restarts: the
 newest 50 prompts, shared by every tab and folder, in
-`~/.local/share/codesmith/prompt-history.jsonl` (one JSON entry a line, in
+`~/.local/share/telchar/prompt-history.jsonl` (one JSON entry a line, in
 OpenCode's shape). A recalled prompt brings back the images and files it
 attached, when they are still there. Each tab keeps its own unsent prompt
 while another is shown.
@@ -135,10 +135,10 @@ The wheel never answers anything: over a permission or question dialog it
 only scrolls, and with the pointer outside the dialog it scrolls the
 transcript behind it. The tab strip, the header, the status line and the
 completion list ignore it. Clicks, hover and selecting text inside
-CodeSmith are not built yet: the terminal still selects, copies and pastes
+Telchar are not built yet: the terminal still selects, copies and pastes
 as it does anywhere else (a paste arrives as typed text).
 
-**Selecting text with the terminal.** While CodeSmith has the mouse, the
+**Selecting text with the terminal.** While Telchar has the mouse, the
 terminal passes plain drags to it. Hold a key to select natively instead:
 
 | Terminal | Select natively with |
@@ -154,14 +154,14 @@ Or turn the mouse off: `/mouse` turns it off or on for the rest of the run
 turns it on ([configuration](configuration.md#the-terminal-ui-tui)). With
 it off, the terminal selects and scrolls on its own, as before; most
 terminals then send the wheel as ↑/↓, which step through the prompt
-history. The first time CodeSmith starts with the mouse on, a note says
+history. The first time Telchar starts with the mouse on, a note says
 so, once.
 
-**In tmux,** CodeSmith gets the mouse only with `set -g mouse on` in your
+**In tmux,** Telchar gets the mouse only with `set -g mouse on` in your
 tmux config; otherwise tmux keeps it and nothing changes. In GNU screen it
 needs `mousetrack on`.
 
-**What CodeSmith asks the terminal for:** mouse reporting with SGR
+**What Telchar asks the terminal for:** mouse reporting with SGR
 coordinates (`?1000`, `?1002` and `?1006`), plus every move of the pointer
 (`?1003`) unless `tui.hover` is `false`. It turns them off whenever it
 hands the terminal over: to `$EDITOR`, on Ctrl+Z, to `/mobile` and other
@@ -177,8 +177,8 @@ printing escape codes when the mouse moves: run `reset`.
 | **esc** | Interrupt the running turn; when idle, clear the prompt. |
 | **ctrl+c** | Interrupt a running turn; on an empty prompt, quit; otherwise clear the prompt. |
 | **ctrl+d** on an empty prompt, **ctrl+x q** | Quit. |
-| **ctrl+o** | Expand or collapse all tool output, subagent activity and [groups](#verbosity) (CodeSmith's). |
-| **ctrl+x ↑** | Select the latest [tool group](#tool-groups), to open or close it from the keyboard (CodeSmith's). |
+| **ctrl+o** | Expand or collapse all tool output, subagent activity and [groups](#verbosity) (Telchar's). |
+| **ctrl+x ↑** | Select the latest [tool group](#tool-groups), to open or close it from the keyboard (Telchar's). |
 | **ctrl+t** | Next model [variant](configuration.md#provider-options-and-variants) (as `/variant`). |
 | **pgup/pgdn**, **ctrl+alt+b/f** | Scroll the transcript a page. |
 | **ctrl+alt+u/d**, **ctrl+alt+y/e** | Scroll half a page, or a line. |
@@ -189,8 +189,8 @@ printing escape codes when the mouse moves: run `reset`.
 | **ctrl+z** | Suspend to the shell (Unix); `fg` returns. |
 | **alt+↓** / **alt+↑**, **ctrl+tab** / **ctrl+shift+tab** | Next or previous [session tab](#session-tabs). |
 | **alt+shift+↓** / **alt+shift+↑** | Next or previous tab that is unread or waiting for you. |
-| **ctrl+shift+t**, **ctrl+x shift+t** | Reopen the last closed tab (the second is CodeSmith's: most terminals send ctrl+shift+t as ctrl+t). |
-| **ctrl+x**, then a key | Leader keys: **m** models, **a** agents, **l** sessions, **n** new session (in a new tab), CodeSmith's **o** [open menu](#projects-worktrees-and-other-folders), **w** close the tab, **1**…**9**, **0** go to tab 1 to 10, **c** compact, **u** undo, **r** redo, **q** quit, and CodeSmith's **h** help, **b** background, **↑** select a [tool group](#tool-groups) and **shift+←/→** move the tab. The input box's title shows `ctrl+x …` while it waits (2 seconds). |
+| **ctrl+shift+t**, **ctrl+x shift+t** | Reopen the last closed tab (the second is Telchar's: most terminals send ctrl+shift+t as ctrl+t). |
+| **ctrl+x**, then a key | Leader keys: **m** models, **a** agents, **l** sessions, **n** new session (in a new tab), Telchar's **o** [open menu](#projects-worktrees-and-other-folders), **w** close the tab, **1**…**9**, **0** go to tab 1 to 10, **c** compact, **u** undo, **r** redo, **q** quit, and Telchar's **h** help, **b** background, **↑** select a [tool group](#tool-groups) and **shift+←/→** move the tab. The input box's title shows `ctrl+x …` while it waits (2 seconds). |
 
 Reasoning has no key by default (`session.toggle.thinking`);
 `/thinking` shows or hides it. Nor have the verbosity and grouping
@@ -229,7 +229,7 @@ list of them. Keys are written `ctrl+`, `alt+` (or `meta+`), `shift+` and
 sequences. OpenCode's first-format names (`session_list`,
 `messages_page_up`, …) are accepted too.
 
-The commands CodeSmith runs, by where they apply:
+The commands Telchar runs, by where they apply:
 
 - **Prompt:** `input.submit`, `input.newline`, `input.move.left/right/up/down`,
   `input.word.forward/backward`, `input.line.home/end`,
@@ -247,10 +247,10 @@ The commands CodeSmith runs, by where they apply:
   `session.copy.id`, `session.child.first`, `mcp.list`, `session.compact`,
   `session.tab.next/previous`, `session.tab.next_unread/previous_unread`,
   `session.tab.close`, `session.tab.reopen`, `session.tab.select.1` to
-  `.10`, `session.tab.move.left/right` (CodeSmith's),
+  `.10`, `session.tab.move.left/right` (Telchar's),
   `session.undo`, `session.redo`, `help.show`, `theme.switch`,
   `theme.switch_mode`, `theme.mode.lock`, `session.toggle.thinking`,
-  `session.toggle.tool_output` and `session.tool.select` (CodeSmith's),
+  `session.toggle.tool_output` and `session.tool.select` (Telchar's),
   `session.verbosity.cycle`,
   `session.toggle.exploration_grouping`, `session.page.up/down`,
   `session.half.page.up/down`, `session.line.up/down`, `session.first`,
@@ -265,13 +265,13 @@ The commands CodeSmith runs, by where they apply:
 - **Subagent and shell panel:** `composer.subagent.up/down/select/interrupt`,
   `composer.shell.up/down/select/kill`, and `dialog.mcp.toggle` in the MCP
   servers dialog.
-- **Tool groups** (CodeSmith's, once `session.tool.select` selected one):
+- **Tool groups** (Telchar's, once `session.tool.select` selected one):
   `session.tool.previous/next`, `session.tool.open/close`,
   `session.tool.exit`, `session.toggle.tool_output`, and the scrolling
   commands (`session.page.up/down` and the rest).
 - **Questions:** `dialog.prompt.submit`.
 - **Permission dialog:** `permission.allow.once` (**y**),
-  `permission.allow.always` (**a**), `permission.reject` (**n**), CodeSmith's.
+  `permission.allow.always` (**a**), `permission.reject` (**n**), Telchar's.
 
 - **Diff viewer:** `diff.open` (unbound by default), `diff.close`,
   `diff.down/up`, `diff.page.down/up`, `diff.half_page.down/up`,
@@ -393,7 +393,7 @@ steps through the prompt history. Each key is a command
 (`session.tool.previous`, `.next`, `.open`, `.close`, `.exit`) that
 [`tui.keybinds`](#key-bindings) can rebind.
 
-Groups are only how the terminal UI draws calls: `codesmith run`, the
+Groups are only how the terminal UI draws calls: `telchar run`, the
 [ACP](editors-acp.md) and [local server](local-server.md) clients and
 [exports](sessions.md) keep one entry per call.
 
@@ -482,7 +482,7 @@ The choice is remembered across runs; set a default in
 [`tui.theme`](configuration.md#the-terminal-ui-tui).
 
 Each theme has a light and/or a dark mode. The mode follows the terminal's
-background, which CodeSmith asks the terminal for as it starts (OSC 11); if
+background, which Telchar asks the terminal for as it starts (OSC 11); if
 the terminal does not answer, it is dark. `/themes
 dark` or `/themes light` pins a mode, `/themes system` follows the terminal
 again, and `tui.theme.mode` sets it in config. A theme with only one mode
@@ -490,11 +490,11 @@ shows that one, and the pinned mode comes back with the next theme that
 has it.
 
 Your own themes go in `themes/<name>.json` in the global config folder
-(`~/.config/codesmith/themes/`), or for one repository in its
+(`~/.config/telchar/themes/`), or for one repository in its
 [per-repo folder](configuration.md#per-repo-config)
-(`~/.config/codesmith/projects/<name>/themes/`); a per-repo theme overrides
+(`~/.config/telchar/projects/<name>/themes/`); a per-repo theme overrides
 the global ones and the built-ins of the same name. A repository's own
-`.codesmith/themes/` is not read.
+`.telchar/themes/` is not read.
 Both of OpenCode's theme formats load: the current one (a `base` of
 semantic tokens, and `light`/`dark` modes with their hue scales, see
 OpenCode's `opencode.json`) and the first one (`defs` and a flat `theme`
@@ -521,12 +521,12 @@ and `opencode` is used.
 | `/variant [name]` | Switch to the model's next [variant](configuration.md#provider-options-and-variants), or to the one named; `/variant default` drops it. |
 | `/compact` | Summarize older history now. See [compaction](configuration.md#compaction). |
 | `/login` | [Sign in](#signing-in-to-providers) to a provider, or sign out. |
-| `/context-import [STORE:SESSION] [--mode summary\|last\|full] [--turns N]` | Bring another session's conversation into this one, from [Claude Code or CodeSmith](sessions.md#importing-context): pick the store, the session and the mode, after a preview. Summary is the default: its estimated cost is shown and confirmed before anything is sent ("Don't send" is selected, so Enter alone sends nothing), Esc stops it, and its usage counts in this session. Reading Claude Code's folder asks first. |
+| `/context-import [STORE:SESSION] [--mode summary\|last\|full] [--turns N]` | Bring another session's conversation into this one, from [Claude Code or Telchar](sessions.md#importing-context): pick the store, the session and the mode, after a preview. Summary is the default: its estimated cost is shown and confirmed before anything is sent ("Don't send" is selected, so Enter alone sends nothing), Esc stops it, and its usage counts in this session. Reading Claude Code's folder asks first. |
 | `/export` (**Ctrl+X x**) | [Export the session](#exporting-a-session) as Markdown or JSON: copy it or save it to a file. |
 | `/clear` | Clear the screen. The session is kept. |
 | `/thinking` | Show or hide reasoning. |
 | `/editor` | Edit the prompt in `$VISUAL` or `$EDITOR`. |
-| `/mouse [on\|off]` | Turn [the mouse](#the-mouse) off or on until CodeSmith exits (`tui.mouse.toggle`, unbound by default, does the same). |
+| `/mouse [on\|off]` | Turn [the mouse](#the-mouse) off or on until Telchar exits (`tui.mouse.toggle`, unbound by default, does the same). |
 | `/diff` | Open or close the [diff viewer and review panel](#the-diff-viewer-and-review-panel). |
 | `/verbosity [low\|medium\|high]` | Cycle the transcript's [verbosity](#verbosity), or set it. |
 | `/themes [name\|dark\|light\|system]` | Pick a [theme](#themes) (`/theme` too), or set its mode. |
@@ -563,12 +563,12 @@ does it all; the mouse does nothing in the dialog.
 What each form leaves out: the Markdown transcript has the prompts and
 replies, thinking and tool calls as chosen, URL query strings in tool input
 and output replaced with `?…`, control characters dropped, and images and
-files only named. Raw JSON is the stored session, as `codesmith session
+files only named. Raw JSON is the stored session, as `telchar session
 export` writes it. Sanitized JSON keeps the session's shape (record kinds,
 roles, ids, tool names, model and agent, times and token counts) and
 replaces every text, tool input and output, reasoning, file change, path
 and title with a `[redacted:…]` marker; it still imports. Every form has the
-credentials CodeSmith holds (provider keys and tokens, their key variables'
+credentials Telchar holds (provider keys and tokens, their key variables'
 values, MCP headers and environment) replaced with `[redacted:credential]`,
 and secret-shaped text replaced with `[redacted:secret]`: private key
 blocks, keys with a well-known prefix (`sk-`, `ghp_`, `glpat-`, `xoxb-`,
@@ -650,7 +650,7 @@ highlighted model to the favourites or takes it off. **F2** and
 (`model.cycle_recent`), and `model.cycle_favorite` (unbound) through the
 favourites. Each model's chosen [variant](configuration.md#provider-options-and-variants)
 is remembered and comes back when you pick it again. They are kept in
-`~/.local/share/codesmith/model.json`, in OpenCode's shape.
+`~/.local/share/telchar/model.json`, in OpenCode's shape.
 
 ## MCP servers
 
@@ -658,7 +658,7 @@ is remembered and comes back when you pick it again. They are kept in
 palette) shows each configured [MCP server](mcp.md) with its status:
 `Connected ✓`, `Disabled ○`, `Failed !` or `Sign in required →`. **Enter**
 or **Space** (`dialog.mcp.toggle`) on one that needs a sign-in starts its
-OAuth login, as `codesmith mcp auth` does: the browser opens and the
+OAuth login, as `telchar mcp auth` does: the browser opens and the
 dialog waits, then comes back to the list, and the server reconnects
 with its new sign-in (its tools are offered from the next model step). On one that failed it shows the error;
 **i** then opens a new session with a prompt to investigate it, to edit
@@ -686,10 +686,10 @@ a login is saved:
   what to run when it is missing or signed out.
 
 The list's last row, **For a bridge or another home…**, offers setting up
-a [tailbus bridge](tailbus.md) (`codesmith bridge init NAME`), saving a
-login in another CodeSmith home (`codesmith auth login --home DIR`), or
+a [tailbus bridge](tailbus.md) (`telchar bridge init NAME`), saving a
+login in another Telchar home (`telchar auth login --home DIR`), or
 writing a key or Claude Code token to a file for a bridge's `secrets`
-(`codesmith auth login --to-file PATH`). It asks for the name, folder or
+(`telchar auth login --to-file PATH`). It asks for the name, folder or
 file, then hands the terminal to that command and takes it back when you
 press **Enter** after it ends.
 
@@ -856,7 +856,7 @@ and the folder chosen (or a worktree made) becomes the session's.
 The UI works in one folder at a time, with that folder's configuration,
 tabs and files. A session or folder elsewhere closes it and starts it
 again there, once no turn is running (interrupt it first). `/new` then
-goes back to the folder CodeSmith was started in; with
+goes back to the folder Telchar was started in; with
 `tui.session.new_location:
 "inherit"` it stays in the folder opened last (see
 [configuration](configuration.md#the-terminal-ui-tui)). Sessions are listed
@@ -865,7 +865,7 @@ from the store, so the menu works without Git; worktrees need it.
 ## The terminal title, notifications and exit
 
 The UI keeps the terminal window's title on the shown
-session's: `CS | <title>` (cut to 40 characters), or `CodeSmith` until the
+session's: `CS | <title>` (cut to 40 characters), or `Telchar` until the
 session has one. `tui.terminal.title: false` leaves the title alone, and
 the `terminal.title.toggle` command (unbound by default) switches it off
 and on. The title is cleared on exit, and when the terminal hangs up
@@ -896,7 +896,7 @@ On exit the UI prints the session and the command that continues it:
 
 ```
   Session   Fix the failing test
-  Continue  codesmith -s ses_19a4b2c3d4e123abc
+  Continue  telchar -s ses_19a4b2c3d4e123abc
 ```
 
 ## Permission and question dialogs

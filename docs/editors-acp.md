@@ -1,8 +1,8 @@
 # Editors (ACP)
 
-`codesmith acp` speaks the [Agent Client Protocol](https://agentclientprotocol.com)
+`telchar acp` speaks the [Agent Client Protocol](https://agentclientprotocol.com)
 (v1) on stdin and stdout, so editors that support ACP agents, such as Zed,
-can run CodeSmith sessions. Its extensions use the `opencode/` names
+can run Telchar sessions. Its extensions use the `opencode/` names
 (below), so editors written for them work unchanged.
 
 ## Zed
@@ -10,10 +10,10 @@ can run CodeSmith sessions. Its extensions use the `opencode/` names
 In Zed's `settings.json`:
 
 ```json
-"agent_servers": { "CodeSmith": { "command": "codesmith", "args": ["acp"] } }
+"agent_servers": { "Telchar": { "command": "telchar", "args": ["acp"] } }
 ```
 
-CodeSmith reads its config from the project the editor opens, as it does on
+Telchar reads its config from the project the editor opens, as it does on
 the terminal (see [configuration](configuration.md)).
 
 ## What works
@@ -25,7 +25,7 @@ the terminal (see [configuration](configuration.md)).
   in their permission requests, which appear in the editor. A loaded
   session replays the same diffs: each call records the file's text before
   and after (while both fit in 256 KiB), so later changes to the file do
-  not alter them. Edits made before CodeSmith recorded them replay their
+  not alter them. Edits made before Telchar recorded them replay their
   output only.
 - **Compaction.** A compaction (`/compact`, or automatic near the context
   limit) streams to editors that advertise
@@ -33,7 +33,7 @@ the terminal (see [configuration](configuration.md)).
   the summary as `compaction_summary_chunk`s, then `completed` with the
   whole summary (`failed`, or `cancelled` when the turn is cancelled).
   Other editors get `session_info_update` markers under
-  `_meta["codesmith/compaction"]` (`started`, then `completed` with the
+  `_meta["telchar/compaction"]` (`started`, then `completed` with the
   token counts before and after, or `failed`). A retried or nudged summary
   streams again from the start; the completion has the final one. A
   compaction with nothing to compact yet fails at once: `in_progress`
@@ -64,7 +64,7 @@ the terminal (see [configuration](configuration.md)).
   additional directories the agent may use without asking; those are kept
   with the session and listed as its `additionalDirectories`, and loading,
   resuming or forking it replaces them with the ones asked for (none drops
-  them). They are the same sessions the terminal UI and `codesmith run`
+  them). They are the same sessions the terminal UI and `telchar run`
   use.
 - **Questions.** When the editor supports form elicitation, the agent can ask
   questions with the `question` tool.
@@ -74,7 +74,7 @@ the terminal (see [configuration](configuration.md)).
   still go through your [permission rules](permissions.md) like any MCP
   server's, and what they return (results, elicitation forms) is tool
   output, not instructions. An HTTP server's credentials are the headers the
-  editor sends; CodeSmith's saved MCP OAuth logins are not used for it.
+  editor sends; Telchar's saved MCP OAuth logins are not used for it.
 
 ## Subagents
 

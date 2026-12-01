@@ -1,8 +1,4 @@
-<p align="center">
-  <img src="assets/codesmith-banner.jpg" alt="CodeSmith" width="100%">
-</p>
-
-# CodeSmith
+# Telchar
 
 A terminal coding agent, written in Rust, built to be safe to hand your
 machine to.
@@ -18,15 +14,15 @@ machine to.
   budgets and other provider options, with named variants
   (`provider/model#high`); see [Configuration](docs/configuration.md#provider-options-and-variants).
 - **In the terminal, in your editor, or from scripts.** An interactive UI,
-  `codesmith run` for one-shot use, ACP for editors such as Zed, and a local
+  `telchar run` for one-shot use, ACP for editors such as Zed, and a local
   HTTP API.
 
-> **Status: early.** CodeSmith is young, so expect rough edges.
+> **Status: early.** Telchar is young, so expect rough edges.
 
-## Why CodeSmith?
+## Why Telchar?
 
 A coding agent is a tool you live in all day and hand to other people.
-CodeSmith is built for that:
+Telchar is built for that:
 
 - **One binary, no runtime.** Install a single signed, notarized executable —
   no Node, no `npm`, no version drift. The Linux builds are static musl, so
@@ -46,14 +42,14 @@ CodeSmith is built for that:
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/reka18/codesmith/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/reka18/telchar-code/main/install.sh | sh
 # or
-brew install reka18/tap/codesmith
+brew install reka18/tap/telchar
 # or, from source (Rust 1.91+)
-cargo install --locked --git https://github.com/reka18/codesmith codesmith
+cargo install --locked --git https://github.com/reka18/telchar-code telchar
 ```
 
-On Debian or Ubuntu, CodeSmith is also in reka18's
+On Debian or Ubuntu, Telchar is also in reka18's
 [apt repository](https://github.com/reka18/apt), as the same static Linux
 binary (amd64 and arm64). Set it up once, then install:
 
@@ -62,13 +58,19 @@ sudo install -d -m 755 /etc/apt/keyrings
 sudo curl -fsSL https://raw.githubusercontent.com/reka18/apt/main/reka18-apt.asc -o /etc/apt/keyrings/reka18-apt.asc
 echo "deb [signed-by=/etc/apt/keyrings/reka18-apt.asc] https://github.com/reka18/apt/releases/download/stable ./" \
   | sudo tee /etc/apt/sources.list.d/reka18.list
-sudo apt update && sudo apt install codesmith
+sudo apt update && sudo apt install telchar
 ```
 
-`codesmith upgrade` updates a copy installed from a release tarball (it
+`telchar upgrade` updates a copy installed from a release tarball (it
 checks `SHA256SUMS` first); Homebrew, apt (`sudo apt upgrade`) and cargo
-installs update through those tools. CodeSmith never checks for updates
+installs update through those tools. Telchar never checks for updates
 unless you [opt in](docs/cli.md#update-checks).
+
+**Coming from CodeSmith?** Telchar is CodeSmith renamed (from 1.0.0).
+Reinstall once with one of the commands above (`codesmith upgrade` can't
+cross the rename); the first run moves your config, logins, sessions and
+paired phones over. The [changelog](CHANGELOG.md)'s entry "CodeSmith is
+now Telchar" lists what to change by hand.
 
 Release binaries are for macOS (signed and notarized) and Linux (static, any
 distribution). See [installation](docs/getting-started.md#install) for details
@@ -79,12 +81,12 @@ and manual downloads.
 With a hosted provider:
 
 ```sh
-export ANTHROPIC_API_KEY=...        # or: codesmith auth login anthropic
+export ANTHROPIC_API_KEY=...        # or: telchar auth login anthropic
 cd your-project
-codesmith -m anthropic/claude-sonnet-4-5
+telchar -m anthropic/claude-sonnet-4-5
 ```
 
-With a local model, set a default in `~/.config/codesmith/codesmith.json`:
+With a local model, set a default in `~/.config/telchar/telchar.json`:
 
 ```jsonc
 {
@@ -99,16 +101,16 @@ With a local model, set a default in `~/.config/codesmith/codesmith.json`:
 }
 ```
 
-Then run `codesmith` in a project. Ollama, LM Studio and llama.cpp at their
-default ports need no config at all: `codesmith -m ollama/qwen3-coder`.
+Then run `telchar` in a project. Ollama, LM Studio and llama.cpp at their
+default ports need no config at all: `telchar -m ollama/qwen3-coder`.
 
 Type a request and press **Enter**. Permission prompts take **y** (allow
 once), **a** (always, saved for the project), or **n**/**Esc**/**Enter**
 (reject). For scripts:
 
 ```sh
-codesmith run "explain what src/main.rs does"
-git diff | codesmith run "review this change"
+telchar run "explain what src/main.rs does"
+git diff | telchar run "review this change"
 ```
 
 [Getting started](docs/getting-started.md) walks through all of this.
@@ -146,7 +148,7 @@ git diff | codesmith run "review this change"
 - **[Plugins](docs/plugins.md)**: native Rust plugins compiled into your own
   build. Built in: `/goal`, which keeps a session working until a reviewer
   finds the objective met, Plan mode for the `plan` agent, and the
-  `codesmith` tool for model search and worktrees.
+  `telchar` tool for model search and worktrees.
 
 The full guide is in [docs/](docs/README.md), with
 [configuration](docs/configuration.md), [CLI](docs/cli.md) and
@@ -154,7 +156,7 @@ The full guide is in [docs/](docs/README.md), with
 
 ## Safety
 
-A coding agent runs commands and edits files as you. CodeSmith's job is to
+A coding agent runs commands and edits files as you. Telchar's job is to
 make sure you see what it does before it matters, and that nothing it
 reads or runs gets your secrets without you knowing. Each of these is
 enforced in the core and covered by tests, including attack-style ones.
@@ -168,15 +170,15 @@ enforced in the core and covered by tests, including attack-style ones.
   [More](docs/permissions.md#shell-commands)
 - **Secret files ask, whatever else allows.** Reading `.env` files,
   `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, cloud and registry logins,
-  keychain dumps and CodeSmith's own saved keys asks every time. A blanket
+  keychain dumps and Telchar's own saved keys asks every time. A blanket
   allow or an "always" answer doesn't lift it; only a rule naming that path
   does. Symlinks and `..` are followed first.
   [More](docs/permissions.md#secret-files)
 - **Commands don't inherit your keys.** The shell, MCP servers, language
   servers and formatters get your environment with API keys, tokens and
   passwords removed. [More](docs/configuration.md#what-commands-see-of-your-environment)
-- **A repository can't configure CodeSmith.** A repository's
-  `codesmith.json` and `.codesmith/` agents and settings are never read, so
+- **A repository can't configure Telchar.** A repository's
+  `telchar.json` and `.telchar/` agents and settings are never read, so
   a clone can't add permission rules, point a provider at its own URL, read
   your secrets or run a program. Settings for one repository live in your
   own config folder, matched by its path.
@@ -190,7 +192,7 @@ enforced in the core and covered by tests, including attack-style ones.
   rendered. A request from another session says who sent it, and can't
   be saved as "always".
   [More](docs/permissions.md#answering-a-request)
-- **Unattended runs are locked down.** Automations, and `codesmith run`
+- **Unattended runs are locked down.** Automations, and `telchar run`
   with no terminal, refuse anything that would ask. Automations can't use
   the shell, edit files, fetch URLs or call MCP tools unless you opt them
   back in. [More](docs/permissions.md#unattended-runs)
@@ -201,11 +203,11 @@ enforced in the core and covered by tests, including attack-style ones.
   stored readable only by you. The local server and the
   [local bus](docs/bus.md) listen on loopback or a private socket and
   need a token.
-- **Signed releases.** `codesmith upgrade` checks a minisign-signed
+- **Signed releases.** `telchar upgrade` checks a minisign-signed
   `SHA256SUMS` before replacing anything, and `install.sh` does too when
-  minisign is installed. The macOS binary is signed and notarized. [More](docs/cli.md#codesmith-upgrade)
+  minisign is installed. The macOS binary is signed and notarized. [More](docs/cli.md#telchar-upgrade)
 
-**What it isn't:** a sandbox. CodeSmith runs as you, with your access to
+**What it isn't:** a sandbox. Telchar runs as you, with your access to
 files and the network. Its checks are a careful policy layer, not an OS
 jail; a program you let it run can do whatever you can. The shell check
 is best effort for paths a command computes at run time.
@@ -213,7 +215,7 @@ is best effort for paths a command computes at run time.
 > **What a repository still brings.** Its `AGENTS.md`, skills and commands
 > reach the model as text, and a command's `` !`cmd` `` asks permission like
 > any shell command. Read them in a repository you don't trust, or run with
-> `CODESMITH_DISABLE_PROJECT_CONFIG=1` to leave them out. [More](docs/configuration.md#files-and-precedence)
+> `TELCHAR_DISABLE_PROJECT_CONFIG=1` to leave them out. [More](docs/configuration.md#files-and-precedence)
 
 ## Why it's built this way
 
@@ -225,16 +227,16 @@ should start.
 
 ## License and attribution
 
-CodeSmith is MIT licensed; see [LICENSE](LICENSE), which also carries the
+Telchar is MIT licensed; see [LICENSE](LICENSE), which also carries the
 notices of the open-source work it includes.
 
 - The code review prompts adapt the code-review plugin from Anthropic's
   `claude-plugins-official` repository, under the Apache License 2.0. See
-  [its notice](crates/codesmith-core/src/prompt/review/NOTICE.md) and
-  [license](crates/codesmith-core/src/prompt/review/LICENSE-APACHE-2.0).
+  [its notice](crates/telchar-core/src/prompt/review/NOTICE.md) and
+  [license](crates/telchar-core/src/prompt/review/LICENSE-APACHE-2.0).
 - Some provider test fixtures are third-party HTTP recordings, vendored
   unchanged under their license. See
-  [their notice](crates/codesmith-ai/tests/fixtures/opencode/NOTICE.md).
+  [their notice](crates/telchar-ai/tests/fixtures/opencode/NOTICE.md).
 
 Maintainers: see [RELEASING.md](RELEASING.md) and
-[provider tests](crates/codesmith-ai/PARITY.md).
+[provider tests](crates/telchar-ai/PARITY.md).

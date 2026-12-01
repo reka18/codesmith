@@ -4,7 +4,7 @@ Status: **approved and built** (2026-11-24). The user guide is
 [docs/bus.md](../bus.md); reaching sessions from tailbus is
 [docs/tailbus.md](../tailbus.md).
 
-The local bus lets CodeSmith sessions on one machine find each other and
+The local bus lets Telchar sessions on one machine find each other and
 exchange messages: one session asks another to do something, the other
 reports progress and answers. It is modelled on tailbus, cut down to a single
 machine.
@@ -14,7 +14,7 @@ machine.
 These are settled; the rest of this document follows from them.
 
 1. **A broker that starts when needed.** The first session to use the bus
-   starts `codesmith __busd`, and it exits a minute after the last session
+   starts `telchar __busd`, and it exits a minute after the last session
    leaves. It is the same binary, so nothing extra is installed. Registering
    it with launchd or systemd, so that it is always running, may come later
    as an option; it is not the default.
@@ -22,31 +22,31 @@ These are settled; the rest of this document follows from them.
    whether to accept the request. It is asked only when the work the request
    leads to hits a rule in its own permissions that asks or denies. Those
    prompts offer **allow once** and **allow for this session**.
-3. **CodeSmith sessions only.** Other programs aren't members, and there is
-   no command for sending messages from outside CodeSmith.
+3. **Telchar sessions only.** Other programs aren't members, and there is
+   no command for sending messages from outside Telchar.
 4. **No pipe workflow.** There is no plan → approve → result handoff, now or
    later. The bus carries messages; what a session does with one is up to
    that session.
 5. **This machine only.** There is no network listener. Talking to other
    machines stays tailbus's job.
 6. **tailbus reaches a session you have open through a relay.** A tailbus
-   bridge runs `codesmith bus relay --to NAME`, which hands the message to
+   bridge runs `telchar bus relay --to NAME`, which hands the message to
    the session shared as `NAME` (`/bus share NAME`) and prints its answer.
-   CodeSmith never speaks tailbus's protocol. Only shared sessions can be
+   Telchar never speaks tailbus's protocol. Only shared sessions can be
    reached. When the shared session isn't running, the relay refuses, or
    with `--offline run` continues the session in a headless run. This
    replaces the "tailbus connector" considered earlier.
-7. **`codesmith run` is a good headless agent for a bridge**: the message
+7. **`telchar run` is a good headless agent for a bridge**: the message
    on stdin alone, `--effort`, `--tools` / `--no-tools`, `--no-mcp`,
-   `--usage-log`, and `CODESMITH_DB` for a session store per sender.
+   `--usage-log`, and `TELCHAR_DB` for a session store per sender.
 
 ## How it differs from tailbus
 
-| | tailbus | CodeSmith bus |
+| | tailbus | Telchar bus |
 |---|---|---|
 | Reach | Every machine on the tailnet | This machine |
 | Broker | Always on, under launchd | Starts when needed, stops when idle |
-| Members | Any agent with the MCP plugin | CodeSmith sessions |
+| Members | Any agent with the MCP plugin | Telchar sessions |
 | Addresses | `name@machine` | A session's name or id, or `*` for every session in a project |
 | Pipe workflow | Yes | No |
 | Hub and client roles | Yes | No; every session is an equal peer |
@@ -57,8 +57,8 @@ user's instructions.
 
 ## The broker
 
-`codesmith __busd` reuses the lifecycle and security of the shell daemon
-(`codesmith-core/src/daemon`), which already works this way.
+`telchar __busd` reuses the lifecycle and security of the shell daemon
+(`telchar-core/src/daemon`), which already works this way.
 
 - **Starting.** A session that wants the bus connects to the broker's socket.
   If nothing answers, it takes the start lock, starts `__busd` and connects
@@ -79,14 +79,14 @@ user's instructions.
 ### Security
 
 - **Same user only.** The socket lives in a directory only you can use
-  (`codesmith-busd-<uid>/` in your runtime directory, mode 0700, socket
+  (`telchar-busd-<uid>/` in your runtime directory, mode 0700, socket
   0600). Both ends check the other's uid on every connection
   (`getpeereid` / `SO_PEERCRED`) and refuse anyone else.
 - **A per-broker secret.** The broker writes a random 256-bit token to its
   registration file (0600, written atomically, read with `O_NOFOLLOW`).
   Every frame carries it and it is compared in constant time.
-- **The limit of "CodeSmith only".** A program running as you can read
-  that token, just as it can already read your sessions and keys. "CodeSmith
+- **The limit of "Telchar only".** A program running as you can read
+  that token, just as it can already read your sessions and keys. "Telchar
   only" is a product boundary: there is no documented protocol and no
   sending command. It is not a security boundary between your own programs.
   The boundary is your user account.
@@ -102,7 +102,7 @@ user's instructions.
 
 ## Sessions on the bus
 
-Every interactive session, `codesmith run`, session served by `codesmith
+Every interactive session, `telchar run`, session served by `telchar
 serve`, and automation run joins the bus unless `"bus": false` is set.
 
 - **Names.** A session's name comes from its title, shortened to a slug, plus
@@ -164,7 +164,7 @@ like a turn you started. It differs in two ways:
   rule is saved to your project. "Allow for this session" lasts until the
   session closes and is never written to disk.
 - **Unattended sessions** answer the way they already do: an automation
-  refuses anything that would ask, and `codesmith run` without a terminal
+  refuses anything that would ask, and `telchar run` without a terminal
   refuses too. A `serve --auto` session approves what no rule denies, as it
   does for its HTTP clients. That makes `serve --auto` the one place where a
   peer can get work done without a prompt, so its documentation will say so.
@@ -218,18 +218,18 @@ them; their parent session talks for them.
 - The status line shows the session's bus name and a count of unhandled
   messages.
 
-`codesmith bus peers` and `codesmith bus inbox [SESSION]` print the same
+`telchar bus peers` and `telchar bus inbox [SESSION]` print the same
 information on the command line. They only read; there is no send command.
 
 ## The relay
 
 - The relay finds the bus by the user's id, never by `$HOME` or `$TMPDIR`,
   which a bridge sets to its own. When it has to start the broker, it does
-  so in the user's home (from the user database; `CODESMITH_RELAY_HOME` in
+  so in the user's home (from the user database; `TELCHAR_RELAY_HOME` in
   tests), and the broker reuses the mailbox the last broker recorded in the
   bus directory (`mailbox.path`), so a relay never opens a second mailbox.
 - A share records where the sharing process keeps its config, keys and
-  sessions (`HOME`, `XDG_*_HOME`, `CODESMITH_DB`; absolute paths only).
+  sessions (`HOME`, `XDG_*_HOME`, `TELCHAR_DB`; absolute paths only).
   `--offline run` applies exactly those, so the headless run continues the
   same session with the same keys, never the bridge's.
 - `--id {ID}` makes tailbus's at-least-once delivery safe: a repeat of a
@@ -241,7 +241,7 @@ information on the command line. They only read; there is no send command.
 
 ## Where the build differs from the plan
 
-- **Who joins.** The interactive UI (as the tab on screen) and `codesmith
+- **Who joins.** The interactive UI (as the tab on screen) and `telchar
   run` (when a broker already runs; it takes replies, not requests, and
   never starts a broker, since under a bridge its folders aren't the
   user's). A narrowed run (`--tools`, `--no-tools`) stays off the bus.
@@ -265,7 +265,7 @@ information on the command line. They only read; there is no send command.
 
 - The pipe workflow (decision 4).
 - Other machines, and a bridge to tailbus.
-- Members other than CodeSmith (decision 3).
+- Members other than Telchar (decision 3).
 - Attachments. A body is text; to share a file, send its path.
 
 ## Tests

@@ -7,9 +7,16 @@
 > The JSON Schema for every body is
 > [remote-protocol.schema.json](remote-protocol.schema.json).
 
-This is the wire protocol between a CodeSmith machine's gateway
-(`codesmith __remoted`) and a client such as a phone app. It's public:
+This is the wire protocol between a Telchar machine's gateway
+(`telchar __remoted`) and a client such as a phone app. It's public:
 anyone may write a client.
+
+The project was named CodeSmith until 1.0.0 ([D76](../DECISIONLOG.md#d76)).
+The names on the wire kept it, so paired phones keep working: the ALPNs
+`codesmith/pair/1` and `codesmith/remote/1`, the media type
+`application/x-codesmith-events-1` and the check code's
+`codesmith-pair-check/1`. Only the pairing link's scheme is moving (see
+[The link](#the-link)).
 
 - [Transport](#transport)
 - [Requests](#requests)
@@ -128,6 +135,12 @@ The QR code holds a link:
 codesmith://pair?v=1&n=<node id>&r=<relay URL>&a=<addresses>&m=<machine>&s=<session>&c=<code>
 ```
 
+The scheme is moving to `telchar://` (the project was named CodeSmith
+until 1.0.0, [D76](../DECISIONLOG.md#d76)). A machine still writes
+`codesmith://` until the Telchar app that reads `telchar://` has shipped,
+then writes `telchar://`. A client must read both, in any case; the rest of
+the link is the same under either.
+
 | Key | | |
 |---|---|---|
 | `v` | required | `1`. |
@@ -140,7 +153,7 @@ codesmith://pair?v=1&n=<node id>&r=<relay URL>&a=<addresses>&m=<machine>&s=<sess
 
 Every value is percent-encoded, leaving only RFC 3986's unreserved
 characters (`A-Z a-z 0-9 - . _ ~`) as they are; `+` is a plus, not a space.
-CodeSmith's links pass the app team's published `pairing.json` vectors.
+Telchar's links pass the app team's published `pairing.json` vectors.
 
 The **pairing code** is 16 bytes from the OS RNG as base64url without
 padding (22 characters). It's valid for 180 seconds and for one claim, and
@@ -282,7 +295,7 @@ and `push`.
 
 ## Sessions
 
-A session is **held** while a process has it open: the TUI, `codesmith
+A session is **held** while a process has it open: the TUI, `telchar
 serve` or an editor over ACP. That process numbers its events, and the
 machine reads its snapshots from it. A session no process holds is
 **closed**: read-only, from the session store. Each process registers the
@@ -312,7 +325,7 @@ has the held sessions and the 200 most recently changed closed ones.
 | `epoch` | Random per process holding the session; `closed` for a closed one. |
 | `events_seq` | The last event seq whose effect is in this snapshot. 0 before any event. |
 | `turn` | `null` while idle; `{id, start_seq}` while a turn runs. |
-| `messages` | The stored history, in serve's record format: a role, then parts with a type and data (text as a string or `{text}`; `tool_call {id, name, input}`; `tool_result {id, name, content, is_error}`). A user's message with text or media also has `text`: the prompt exactly as typed, as its `user_message` had it, and `""` for photos sent without text. Show that rather than its text parts. Messages stored before CodeSmith kept the typed prompt have their stored text there instead. A prompt and tool results never share a message: a step's tool results come in a user message of their own, with no `text`. |
+| `messages` | The stored history, in serve's record format: a role, then parts with a type and data (text as a string or `{text}`; `tool_call {id, name, input}`; `tool_result {id, name, content, is_error}`). A user's message with text or media also has `text`: the prompt exactly as typed, as its `user_message` had it, and `""` for photos sent without text. Show that rather than its text parts. Messages stored before Telchar kept the typed prompt have their stored text there instead. A prompt and tool results never share a message: a step's tool results come in a user message of their own, with no `text`. |
 | `seqs` | Each message's record seq, `null` for the messages that open a compacted history: see [Paging](#paging). |
 | `effort` | The reasoning effort, when one was set. |
 | `last_seq` | As in the list: the newest stored record's seq, `null` with none. |
@@ -474,7 +487,7 @@ Every event has an envelope:
 | `prompt_resolved` | `id` (the permission's or question's), `kind`, `reply`, `by: {kind, name}`: `terminal`, `device` (with its name) or `timeout`. |
 | `notice` | `message`. |
 | `retry` | `attempt`, `error`, `wait_ms`. |
-| `todos`, `media`, `step_end`, `compacted`, `child_start`, `child_end`, `child_text`, `child_reasoning`, `tool_progress` | As `codesmith serve` sends them. |
+| `todos`, `media`, `step_end`, `compacted`, `child_start`, `child_end`, `child_text`, `child_reasoning`, `tool_progress` | As `telchar serve` sends them. |
 | `config` | `agent`, `model`, `effort`: the selection changed. |
 | `queued` | `count`, `next`: prompts waiting for the running turn. Reserved: nothing queues prompts yet (a device's message while a turn runs is 409 `busy`), so no machine sends it today. |
 | `done` | `error`: `null` when the turn ended cleanly, else why (`aborted`, `interrupted`, `cancelled`, or the failure). |
@@ -574,7 +587,7 @@ The app team's `remote_events.json` fixture pins the client's side: the
 cursor's decision for each event (apply, skip, or reset, including
 `merged` for a merged event that overlaps what was applied, and a prompt
 sent again without an id), the plan a snapshot gives, and scripted turns
-cut at every point. CodeSmith's tests run it against what the machine
+cut at every point. Telchar's tests run it against what the machine
 sends.
 
 Two things differ in the stored history. It has no prompt cards: a
@@ -782,7 +795,7 @@ values. Nothing from any session is in it.
 
 | | |
 |---|---|
-| File | [`crates/codesmith-core/src/remote/events-1.dict`](../crates/codesmith-core/src/remote/events-1.dict), 8,192 bytes |
+| File | [`crates/telchar-core/src/remote/events-1.dict`](../crates/telchar-core/src/remote/events-1.dict), 8,192 bytes |
 | SHA-256 | `ccd55bf4bffb841437ba5476dce327b743aa7df391673175815082069c1f19cb` |
 | Dictionary id | 202156823 (each frame's header names it) |
 
@@ -790,7 +803,7 @@ The `-1` in the media type versions the framing and the dictionary
 together. A new dictionary is a new type, and a machine goes on serving
 the old one.
 
-[`remote_frames.json`](../crates/codesmith-core/src/remote/testdata/remote_frames.json)
+[`remote_frames.json`](../crates/telchar-core/src/remote/testdata/remote_frames.json)
 has sample events with their frames, and frames a client must refuse.
 Decoding is what's pinned: each `frame` gives exactly its `event`, as
 bytes. An encoder needn't produce the same bytes.
@@ -827,7 +840,7 @@ body that decodes to more than a few times that.
 ## Control
 
 A device with a grant on a session can drive it, as the person at the
-terminal can, through the process that holds it: the TUI, `codesmith
+terminal can, through the process that holds it: the TUI, `telchar
 serve` or an editor over ACP. Every route here checks the grant first, on
 every request: no grant on the session is 404 `not_found`. A device revoked
 while its request is on the way is refused, and the grant is checked again
@@ -991,7 +1004,7 @@ stored message has the photos and no text part, the snapshot's message
 has `"text": ""`, and the terminal shows `📱 From <device name>` with the
 photos under it. The session's title waits for a message with text. A
 provider that refuses a message without text would get the least it needs
-when the request is made, never in the history; none of CodeSmith's do
+when the request is made, never in the history; none of Telchar's do
 today. A slash command is text, so it still needs its `/name`. A slash command takes them when its prompt does (a custom command,
 an MCP prompt); `/compact` and the native commands take none, so a
 message naming one with photos is 400. Each id must be this device's, in
@@ -1084,7 +1097,7 @@ rejected with the reason the model is given, `Nobody answered within 30
 minutes.` (the configured time in words: `1 hour 30 minutes`, `90
 seconds` as `1 minute 30 seconds`), and `reply` is `reject`. A question
 is dismissed (`reply` null), as when its dialog is closed. That replaces
-`codesmith serve`'s 30-second refusal of prompts no client can see.
+`telchar serve`'s 30-second refusal of prompts no client can see.
 
 ### Changing the agent, model and effort
 

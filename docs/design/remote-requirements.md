@@ -1,27 +1,27 @@
 # Requirements: remote access from a phone
 
-Status: **agreed with the CodeSmith Mobile team on 2026-11-26, with Ray's
+Status: **agreed with the Telchar team on 2026-11-26, with Ray's
 answers to the open questions recorded.** Nothing here is built yet, and
 nothing will be until Ray approves building. The app team confirmed every **Changed** item and
 added the requirements marked **(app)**, which the phones already depend on.
 
-This is the checklist CodeSmith must meet for remote access. The reasons and
+This is the checklist Telchar must meet for remote access. The reasons and
 details are in [remote.md](remote.md); the app team's original request is
-codesmithmobile-dev's upstream brief of 2026-11-25. Each requirement has an
+telcharmobile-dev's upstream brief of 2026-11-25. Each requirement has an
 id, so commits, tests and messages can refer to it. Where a requirement
 differs from the brief, it's marked **Changed** and says how. The app team
 must confirm each of those before building starts.
 
 Words: **must** is required for the phase to ship. A **device** is a paired
-phone or other client. The **gateway** is `codesmith __remoted`.
+phone or other client. The **gateway** is `telchar __remoted`.
 
 ## G. General
 
 | Id | Requirement |
 |---|---|
-| G1 | Nothing opens a socket, contacts a relay or calls a push endpoint until the user runs `/mobile`, `codesmith remote pair` or `codesmith remote start`, or sets `remote.enabled: true`. A test checks this with the network blocked. |
+| G1 | Nothing opens a socket, contacts a relay or calls a push endpoint until the user runs `/mobile`, `telchar remote pair` or `telchar remote start`, or sets `remote.enabled: true`. A test checks this with the network blocked. |
 | G2 | Remote access is behind the cargo feature `remote`. It's on in release builds, and the workspace builds and passes its tests without it. |
-| G3 | CodeSmith contains no payment, subscription or licence logic. |
+| G3 | Telchar contains no payment, subscription or licence logic. |
 | G4 | The protocol is public: `docs/remote-protocol.md` describes every route, status, event and signed byte string, and `docs/remote-protocol.schema.json` gives a JSON Schema for every body. |
 | G5 | Every `remote.*` setting is read only from the user's global config. A `remote` key in a project config has no effect and gets a warning. |
 | G6 | **Changed** 2026-11-29 ([D50](../../DECISIONLOG.md#d50)). `/mobile` may ship in a release once one Skeptic Dog relay exists (G7). `relay-us` is live, and that's enough; other regions, `relay-eu` first, are added to the default list when they exist. |
@@ -32,14 +32,14 @@ phone or other client. The **gateway** is `codesmith __remoted`.
 | Id | Requirement |
 |---|---|
 | I1 | The machine key is `remote-key` in the data folder: 32 raw ed25519 secret bytes, mode 0600, made on first use and written atomically. |
-| I2 | The node id is iroh's `Display` of the public key (64 lower-case hex characters). `codesmith remote id` prints it. |
+| I2 | The node id is iroh's `Display` of the public key (64 lower-case hex characters). `telchar remote id` prints it. |
 | I3 | The gateway is one per user per machine, with a lock file and a 0700 runtime folder, and takes over from an older version on upgrade. |
-| I4 | The gateway runs while any device is paired and `remote.enabled` is on. `codesmith remote stop` ends it, and `codesmith remote status` reports it. |
+| I4 | The gateway runs while any device is paired and `remote.enabled` is on. `telchar remote stop` ends it, and `telchar remote status` reports it. |
 | I5 | The endpoint accepts the ALPNs `codesmith/pair/1` and `codesmith/remote/1`. Any other ALPN is closed with error code 2. |
 | I6 | On `codesmith/pair/1`, a connection with no pairing code live is closed with error code 3. |
 | I7 | On `codesmith/remote/1`, only a paired, unrevoked device key is accepted; any other is closed with error code 1. Revoking a device closes its open connections at once. |
 | I8 | Each bidirectional stream carries one HTTP/1.1 request and its response. There's no `Authorization` header, `Host` is ignored, and a request with an `Origin` header is refused. |
-| I9 | The TUI, `codesmith serve` and ACP register their sessions with the gateway over a Unix socket, authenticated by a token in a 0600 file plus a peer uid check. |
+| I9 | The TUI, `telchar serve` and ACP register their sessions with the gateway over a Unix socket, authenticated by a token in a 0600 file plus a peer uid check. |
 | I10 | State is in `remote.db`: devices, grants, the audit log, push tokens and unlock keys. |
 | I11 | The direct addresses include a tailnet (`100.x`) address when there is one, with a test. |
 
@@ -47,14 +47,14 @@ phone or other client. The **gateway** is `codesmith __remoted`.
 
 | Id | Requirement |
 |---|---|
-| P1 | **Changed** 2026-11-29 ([D62](../../DECISIONLOG.md#d62)). No `--watch` (it says it's gone and does nothing), and no `/mobile watch`. `/mobile` and `codesmith remote pair [--session ID] [--all]` start the gateway if needed, wait up to 5 s for the home relay, and show a QR code with Unicode half-blocks, a quiet zone and error correction level L. The mouse is never captured. |
-| P2 | Under the QR: the machine name, the session title, a countdown, and the `codesmith://pair?…` link as text under a copy key. |
-| P3 | The link is `codesmith://pair?v=1&n=&r=&a=&m=&s=&c=` exactly as in the brief's A4, with every value percent-encoded using RFC 3986 unreserved characters only. Its builder passes the app's published test vectors. |
+| P1 | **Changed** 2026-11-29 ([D62](../../DECISIONLOG.md#d62)). No `--watch` (it says it's gone and does nothing), and no `/mobile watch`. `/mobile` and `telchar remote pair [--session ID] [--all]` start the gateway if needed, wait up to 5 s for the home relay, and show a QR code with Unicode half-blocks, a quiet zone and error correction level L. The mouse is never captured. |
+| P2 | Under the QR: the machine name, the session title, a countdown, and the `telchar://pair?…` link as text under a copy key. |
+| P3 | The link is `telchar://pair?v=1&n=&r=&a=&m=&s=&c=` exactly as in the brief's A4, with every value percent-encoded using RFC 3986 unreserved characters only. Its builder passes the app's published test vectors. |
 | P4 | The pairing code is 16 bytes from the OS RNG as base64url without padding, valid 180 s, single use, one live code per gateway, and replaced when it expires until the dialog is closed. |
 | P5 | `POST /v1/pair/claim {code, device: {name, platform}, push?, unlock_key?}`. The device id is the connection's node id, never the body. The name has control characters stripped and is cut to 64 characters. Statuses as in the brief's A5. |
 | P6 | **Changed** (brief: one global limit). The claim rate limit is per device key: more than 5 bad claims in 60 s lock that key out for 5 minutes (429), and a locked key's claims don't burn the live code. |
 | P7 | **Changed** (brief: the code's last four characters). The check code shown on both screens is derived from SHA-256 over `"codesmith-pair-check/1\n" + code + "\n" + machine id + "\n" + device id` (ids lower-case hex). It has 12 digits (Ray, 2026-11-26): the first 8 bytes as a big-endian u64, mod 10^12, zero-padded, shown `ddd ddd ddd ddd`. It must match the app's vectors (P11). |
-| P11 | CodeSmith's link builder and check code pass the app's `transport/fixtures/pairing.json`: every valid link parses and round-trips, and every check-code vector matches For example:<br>• code `pn00cOpwBxfLmPR62H1EaQ`, machine `aa980150be84faa3788d7d170f02984f084bcaeb6871fe1fe7805ff2505a375c`, device `f8820d751e90d88eca3b848440efc98ae226f1552a6fb5c76c7ad09c96832dc6` gives `779 852 318 371`;<br>• the same code and machine with device `2862abb1…2dc6` give `425 748 398 457`;<br>• code `0123456789abcdef_-xy`, device `65b2276e47` followed by 54 zeros, gives `203 664 825 594`.<br>The full ids are in pairing.json. |
+| P11 | Telchar's link builder and check code pass the app's `transport/fixtures/pairing.json`: every valid link parses and round-trips, and every check-code vector matches For example:<br>• code `pn00cOpwBxfLmPR62H1EaQ`, machine `aa980150be84faa3788d7d170f02984f084bcaeb6871fe1fe7805ff2505a375c`, device `f8820d751e90d88eca3b848440efc98ae226f1552a6fb5c76c7ad09c96832dc6` gives `779 852 318 371`;<br>• the same code and machine with device `2862abb1…2dc6` give `425 748 398 457`;<br>• code `0123456789abcdef_-xy`, device `65b2276e47` followed by 54 zeros, gives `203 664 825 594`.<br>The full ids are in pairing.json. |
 | P8 | The terminal asks `Allow "<name>" (<platform>, <10-hex short id>) to control "<session>"?`, with the check code, and `[y] yes [a] all sessions [n] no`. **Changed** 2026-11-29 ([D62](../../DECISIONLOG.md#d62)): there's no `[w] watch only`; `w` refuses like any answer but `y`, `yes` or `a`. A paired device's prompt says "(paired device)" and adds only the new grant. |
 | P9 | Only `y` or `yes` allows. Enter alone, `n`, Esc or 90 s without an answer refuses. **Changed:** `a` asks a second time (`Type "all" to confirm`). |
 | P10 | The confirmation is read from the controlling terminal, never stdin. With no terminal, or a piped answer, pairing refuses. |
@@ -63,7 +63,7 @@ phone or other client. The **gateway** is `codesmith __remoted`.
 
 | Id | Requirement |
 |---|---|
-| S1 | The read routes are those in the brief's A6, with payloads following `codesmith serve`'s. |
+| S1 | The read routes are those in the brief's A6, with payloads following `telchar serve`'s. |
 | S2 | Every route checks the device's grant. A session without a grant answers 404, never 403. `/v1/sessions` lists only granted sessions. |
 | S3 | A granted session no process holds shows `owner: "closed"`, read-only, with its history from the store. |
 | S4 | **Changed** (brief: no epoch). Every event has the envelope `{v, epoch, seq, session, turn, ts, type}`, where `epoch` is random per owning process. The SSE id is `<epoch>:<seq>`. |
@@ -94,7 +94,7 @@ rules let a phone that reconnects during a turn rebuild it exactly.
 | S21 | **(app)** A replayed event has the same seq as the original, so a client that skips seqs it has already applied never applies `done` twice. `session_status {busy: false}` (C10) carries a seq too. |
 | S22 | The tests check that a client which GETs mid-turn and subscribes from `events_seq` (or `partial_seq`) rebuilds the same transcript as one that watched live. They cut it before `turn_start`, before the first text, mid-text, mid-tool, during a permission prompt, and just before and after `done`. They also cover a turn longer than the S5 ring, an oversized turn, a new epoch, and `done` never applied twice. |
 | S23 | **(app)** Pinned with the app team on 2026-11-28. `turn` is always present in `GET /v1/sessions/{id}`: `null` when idle, `{id, start_seq}` while a turn runs. `events_seq` is 0 for a session with no events, because seqs start at 1. `merged_from` is a top-level field of the merged event, beside the envelope fields. `reset` always carries a reason, `{"type": "reset", "reason": "epoch" \| "gap" \| "turn_too_large"}`, and a client treats an unknown reason as a reload. |
-| S24 | **(app)** The conformance fixture `transport/fixtures/remote_events.json` is owned by the app team, like `pairing.json`. It holds scripted turns, the S22 cut points, and the transcript each reconnect must rebuild, plus the client cursor's decision table, the snapshot plans and the reload back-off. CodeSmith's S22 tests run a copy, pinned to the app repo's merged commit and hash (first published on the app repo's `m1-resume` branch, PR #27). A change to it is agreed by both sides. |
+| S24 | **(app)** The conformance fixture `transport/fixtures/remote_events.json` is owned by the app team, like `pairing.json`. It holds scripted turns, the S22 cut points, and the transcript each reconnect must rebuild, plus the client cursor's decision table, the snapshot plans and the reload back-off. Telchar's S22 tests run a copy, pinned to the app repo's merged commit and hash (first published on the app repo's `m1-resume` branch, PR #27). A change to it is agreed by both sides. |
 | S25 | **(app)** From the app team's fixture review on 2026-11-28. A turn's id is unique across epochs as well as within one, for example `trn_<epoch>_<n>`, because the apps key a turn by `epoch:turn`. A replay of a running turn includes its original `permission` and `question` events, not only S6's re-send of the open ones, so the apps can restore those cards with their answers. A `user_message` for a prompt a device sent carries the text exactly as sent. |
 | S26 | **(app, later)** `POST /v1/sessions/{id}/messages` may take an optional `client_id`, which the `user_message` for that prompt echoes, so an app can match its own prompt exactly. Not needed for M1. |
 
@@ -132,10 +132,10 @@ unlock.
 | T2 | Routes: `POST`/`GET /v1/sessions/{id}/terminals`, `PUT`/`DELETE /v1/terminals/{pty}`, and an attach upgrade carrying framed data, resize, cursor and exit messages. |
 | T3 | With `remote.terminal_unlock` on (the default), every open needs an unlock, checked on the machine. One unlock covers one terminal. `remote.terminal_unlock: false`, set only in the global config, turns it off. |
 | T4 | Passkey: the claim may carry `unlock_key: {alg: "ES256", spki}`, where `spki` is standard base64 with padding of the DER SubjectPublicKeyInfo. It's a P-256 key in the Secure Enclave or Android Keystore that needs biometrics or the device credential for each signature, separate from the iroh key. It's replaced only by pairing again. |
-| T5 | Password: set only at the machine's terminal with `codesmith remote password`, stored only as an Argon2id hash. |
+| T5 | Password: set only at the machine's terminal with `telchar remote password`, stored only as an Argon2id hash. |
 | T6 | An open without an unlock answers 401 `{"error": {"code": "unlock_required", "message"}, "challenge": "<base64url, 32 bytes>", "expires_in": 60, "methods": [...]}`, with the challenge fields at the top level and `methods` listing only the methods set up. With none, the message says how to set one up. |
 | T6a | A wrong signature or password answers 401 `unlock_failed`. |
-| T7 | A passkey signature is DER ECDSA P-256 over SHA-256 of the exact bytes in remote.md (`codesmith-terminal-unlock/1`, purpose, machine, device, session, pty or `-`, challenge). |
+| T7 | A passkey signature is DER ECDSA P-256 over SHA-256 of the exact bytes in remote.md (`telchar-terminal-unlock/1`, purpose, machine, device, session, pty or `-`, challenge). |
 | T8 | A challenge is single use, expires in 60 s, and is bound to its purpose, device, session and pty. |
 | T9 | Ten failed unlocks in a row lock terminals for that device for 5 minutes (Ray, 2026-11-26). While locked, an open answers 429 `{"error": {"code": "unlock_locked", "message"}, "retry_after": <seconds>}`. |
 | T10 | Reattaching from the device that opened the terminal needs no new unlock. Any other device unlocks with purpose `attach`. |
@@ -149,7 +149,7 @@ unlock.
 | N2 | `PUT /v1/push {kind, token}` stores the device's opaque token. |
 | N3 | When a granted session needs an answer, or a turn ends or fails, and a device has no open connection, the gateway posts a wake-up to `remote.push_endpoint`. |
 | N4 | A wake-up never contains content: no titles, code or commands. |
-| N5 | **Changed** (brief: a signature over "the JSON without sig"). The body adds a 16-byte `nonce`, and `sig` is ed25519 by the machine key over the exact bytes in remote.md (`codesmith-push/1`, machine, kind, ts, nonce, sealed token). |
+| N5 | **Changed** (brief: a signature over "the JSON without sig"). The body adds a 16-byte `nonce`, and `sig` is ed25519 by the machine key over the exact bytes in remote.md (`telchar-push/1`, machine, kind, ts, nonce, sealed token). |
 | N6 | The push endpoint (the app team's service) must refuse a `ts` more than 5 minutes off and a nonce already seen in that window. |
 
 ## X. Protection from the agent
@@ -157,7 +157,7 @@ unlock.
 | Id | Requirement |
 |---|---|
 | X1 | `remote-key`, `remote.db` and everything in the gateway's runtime folder get the built-in secret-file guards, which always ask. |
-| X2 | The agent's `codesmith remote …` shell commands always ask, except `id` and `status`. |
+| X2 | The agent's `telchar remote …` shell commands always ask, except `id` and `status`. |
 | X3 | Pairing can't be confirmed from the agent's shell (P10). |
 
 ## U. Audit and management
@@ -165,7 +165,7 @@ unlock.
 | Id | Requirement |
 |---|---|
 | U1 | Every device action is audited (prompt sent, permission reply, abort, config change, undo, grant change, pairing, terminal events), never content. |
-| U2 | `/mobile devices`, `/mobile log [DEVICE]`, `/mobile revoke DEVICE`, `/mobile off` and `/mobile all`, and the matching `codesmith remote` subcommands. |
+| U2 | `/mobile devices`, `/mobile log [DEVICE]`, `/mobile revoke DEVICE`, `/mobile off` and `/mobile all`, and the matching `telchar remote` subcommands. |
 
 ## L. Low data mode
 
@@ -200,7 +200,7 @@ app team confirmed each of L1 to L17, and L20 to L23. The reasons are in
 | L22 | `Accept-Encoding` (zstd, gzip, with `q`) is honoured only on `tools/{call_id}/output` and `jobs/{jid}/output`, for a 200 answer of 1 KiB or more that coding makes smaller. Every other answer comes as it is. A request with `Content-Encoding` is 400. |
 | L23 | A fixture, `remote_frames.json`, has sample events with their frames and frames a client must refuse. Decoding is pinned, not an encoder's bytes. |
 
-## What CodeSmith needs from the app
+## What Telchar needs from the app
 
 | Id | Requirement |
 |---|---|

@@ -16,22 +16,22 @@ description: Write release notes from the git log. Use when asked for a changelo
 ...
 ```
 
-CodeSmith looks in these folders. Later ones win when two skills have the
+Telchar looks in these folders. Later ones win when two skills have the
 same id:
 
-1. `~/.config/codesmith/skills/`, `~/.agents/skills/`, `~/.claude/skills/`
+1. `~/.config/telchar/skills/`, `~/.agents/skills/`, `~/.claude/skills/`
 2. in each folder from the project root down to the working directory:
-   `.agents/skills/`, `.claude/skills/`, `.codesmith/skills/`
+   `.agents/skills/`, `.claude/skills/`, `.telchar/skills/`
 3. every entry under `skills` in config, in order: a folder (relative to
    the project root) of skill folders or holding a `SKILL.md` itself, or a
    [catalog URL](#downloaded-skills)
 
-Set `$CODESMITH_DISABLE_CLAUDE_CODE_SKILLS` (or `$CODESMITH_DISABLE_CLAUDE_CODE`)
-to skip the `.claude/skills` folders, and `$CODESMITH_DISABLE_PROJECT_CONFIG`
+Set `$TELCHAR_DISABLE_CLAUDE_CODE_SKILLS` (or `$TELCHAR_DISABLE_CLAUDE_CODE`)
+to skip the `.claude/skills` folders, and `$TELCHAR_DISABLE_PROJECT_CONFIG`
 to skip the repository's folders (step 2) and its command files. Loading a
 skill is checked with the `skill` action and the skill's id.
 
-A skill is text for the model. CodeSmith reads only its `name` and
+A skill is text for the model. Telchar reads only its `name` and
 `description` from the header; other fields some tools use, such as
 `allowed-tools`, `model` or `mcp`, are ignored, so a repository's skill can't
 grant a tool, pick a model or start a server.
@@ -53,7 +53,7 @@ skill the `skill` rules deny refuses the prompt: nothing is sent or saved.
 
 ### Downloaded skills
 
-An `http://` or `https://` entry in `skills` names a catalog. CodeSmith
+An `http://` or `https://` entry in `skills` names a catalog. Telchar
 fetches `<url>/index.json`, which lists its skills:
 
 ```json
@@ -61,7 +61,7 @@ fetches `<url>/index.json`, which lists its skills:
 ```
 
 and downloads each skill's files from `<url>/<name>/<file>` into the cache
-folder (`~/.cache/codesmith/skills/`), once per process. A skill whose name
+folder (`~/.cache/telchar/skills/`), once per process. A skill whose name
 is not a single path segment, or that lists a file outside its folder (an
 absolute path, `..`, or another site), is skipped before anything is
 fetched; a skill needs a `SKILL.md`. Without a `version`, only missing
@@ -72,8 +72,8 @@ catalog that cannot be reached adds no skills, and the others still load.
 
 ### Built-in skills
 
-CodeSmith ships two skills: `codesmith`, an index of this
-guide for questions about CodeSmith itself, and `report`, which drafts a
+Telchar ships two skills: `telchar`, an index of this
+guide for questions about Telchar itself, and `report`, which drafts a
 GitHub issue with the run's diagnostics (version, OS, terminal, shell) and
 files it with `gh` once you confirm. They are off by default, so they add
 nothing to a session's prompt; turn them on with
@@ -95,13 +95,13 @@ other ways of reaching the GitHub API (`gh api`, `curl`).
 ## Commands
 
 Commands are prompt templates. Run them as `/name args` in the
-[UI](interactive-ui.md#slash-commands), or as `codesmith run /name args`.
-`codesmith commands` lists them all.
+[UI](interactive-ui.md#slash-commands), or as `telchar run /name args`.
+`telchar commands` lists them all.
 
 Put each one in a Markdown file in a `commands/` (or `command/`) folder
-under the global config folder (`~/.config/codesmith/`), a
+under the global config folder (`~/.config/telchar/`), a
 [per-repo folder](configuration.md#per-repo-config)
-(`~/.config/codesmith/projects/<name>/`), or any `.codesmith/` folder in
+(`~/.config/telchar/projects/<name>/`), or any `.telchar/` folder in
 the repository from the project root down to the working directory. A nested file
 is a nested name: `commands/git/sync.md` runs as `/git/sync`. Claude Code's
 `~/.claude/commands/` and `.claude/commands/` (top-level `<name>.md` files)
@@ -128,7 +128,7 @@ Or define them inline in config:
 
 Command folders and config files are layers in the same
 [order](configuration.md#files-and-precedence): the global folder after the
-global config, then the repository's `.codesmith/commands/` folders, then
+global config, then the repository's `.telchar/commands/` folders, then
 each per-repo folder after its per-repo file. A later definition of a
 command, inline or file, replaces an earlier one whole, so your per-repo
 command beats a repository's of the same name.

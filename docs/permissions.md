@@ -29,7 +29,7 @@ A rule is `{action, resource, effect}`, and `effect` is `allow`, `ask` or
 }
 ```
 
-**The last matching rule wins.** For each request, CodeSmith looks for the
+**The last matching rule wins.** For each request, Telchar looks for the
 last rule whose `action` and `resource` both match. If no rule matches, you
 are asked. When a request covers several resources (a shell line with several
 commands, say), any `deny` refuses the whole request, and otherwise any `ask`
@@ -44,7 +44,7 @@ Patterns:
 - On macOS, path resources (`read`, `edit`, `external_directory`) match
   without regard to case, because the default volume ignores case.
 
-`codesmith debug agents` lists every agent with the rules it ends up with.
+`telchar debug agents` lists every agent with the rules it ends up with.
 
 ## Actions and resources
 
@@ -64,7 +64,7 @@ Patterns:
 | `lsp` | the file path | |
 | `question`, `todowrite` | `*` | |
 | `experimental_image_generate`, `experimental_video_generate` | the model | Ask by default. See [generating images and videos](tools.md#generating-images-and-videos). |
-| `codesmith` | `*` | The [`codesmith` tool](tools.md#codesmith). Creating or removing a worktree also asks `edit` on its folder. |
+| `telchar` | `*` | The [`telchar` tool](tools.md#telchar). Creating or removing a worktree also asks `edit` on its folder. |
 | `external_directory` | the path outside the project | See [Paths outside the project](#paths-outside-the-project). |
 | `<server>_<tool>` | `*` | An MCP tool, by the name the model sees. See [MCP](mcp.md#permissions). |
 | `list_mcp_resources`, `read_mcp_resource` | server, or `server:uri` | See [MCP resources](mcp.md#resources). |
@@ -105,7 +105,7 @@ Every agent starts from these rules, in this order:
 [
   { "action": "*", "resource": "*", "effect": "allow" },
   { "action": "external_directory", "resource": "*", "effect": "ask" },
-  // CodeSmith's own scratch and tool-output folders stay allowed
+  // Telchar's own scratch and tool-output folders stay allowed
   { "action": "external_directory", "resource": "<data>/tmp/*", "effect": "allow" },
   { "action": "external_directory", "resource": "<data>/tool-output/*", "effect": "allow" },
   // secret guards (see below): reading these asks, whatever else allows it
@@ -126,14 +126,14 @@ Every agent starts from these rules, in this order:
 So by default everything inside the project is allowed, except reading
 secret files (below) and generating images or videos, which ask. Anything outside the project asks. Tools can never
 write into the cache of [reference](configuration.md#references) checkouts, where
-CodeSmith runs git itself (without hooks, fsmonitor or the `ext` and `file`
+Telchar runs git itself (without hooks, fsmonitor or the `ext` and `file`
 transports). Each built-in
 agent then adds its own rules on top:
 
 | Agent | Adds |
 |---|---|
 | `build` | `question` allowed. |
-| `plan` | `question` allowed, `edit` denied (no `write`, `edit`, `patch`, or redirect writes) except in the Plan directory (`~/.local/share/codesmith/plan`), and `external_directory` allowed: it reads, searches and lists folders outside the project without a prompt, but still writes only plan files. A configured `external_directory` rule (deny or ask) still wins, and a configured deny still covers the Plan directory. |
+| `plan` | `question` allowed, `edit` denied (no `write`, `edit`, `patch`, or redirect writes) except in the Plan directory (`~/.local/share/telchar/plan`), and `external_directory` allowed: it reads, searches and lists folders outside the project without a prompt, but still writes only plan files. A configured `external_directory` rule (deny or ask) still wins, and a configured deny still covers the Plan directory. |
 | `general` | `question` and `subagent` denied. |
 | `explore` | Everything denied, then `read`, `grep`, `glob`, `webfetch`, `websearch` allowed (`.env` asks), files outside the project allowed, and a list of read-only shell commands (`git diff/show/log/status/...`, `ls`, `cat`, `grep`, `rg`, `find`, ...) allowed, with options that run programs or write files (`find -exec`, `git --output`, `rg --pre`, `sort -o`, and others) denied. |
 | `review` | Everything denied, then `read` (`.env` denied), `grep`, `glob` and read-only git commands allowed, and files outside the project denied. |
@@ -156,9 +156,9 @@ usually holds credentials:
   `$XDG_DATA_HOME`, `%LOCALAPPDATA%` or `$PI_CODING_AGENT_DIR` puts them),
   whose session folders [context import](sessions.md#importing-context)
   reads;
-- CodeSmith's own saved keys, `auth.json` and `mcp-auth.json` (and their
+- Telchar's own saved keys, `auth.json` and `mcp-auth.json` (and their
   backups) in the data folder, where a Claude Code token is kept too, the
-  global `codesmith.json` or `codesmith.jsonc`, and the per-repo files in
+  global `telchar.json` or `telchar.jsonc`, and the per-repo files in
   its `projects/` folder;
 - [remote access](remote.md)'s machine key `remote-key`, its device list
   `remote.db` (and its `-wal` and `-shm` files) in the data folder, and
@@ -167,7 +167,7 @@ usually holds credentials:
 - everything in [tailbus](tailbus.md)'s store, which holds every agent's
   messages: `~/.local/state/tailbus`, `$XDG_STATE_HOME/tailbus` and
   `$TAILBUS_HOME` (or `$ACRBUS_HOME`), and the same places named `acrbus`.
-  Writing there asks too. The variables count when CodeSmith has them: a
+  Writing there asks too. The variables count when Telchar has them: a
   store that `tailbus setup` moved with `$TAILBUS_HOME`, which it writes
   only into tailbus's own service, isn't found from a shell without the
   variable. In a run tailbus starts as a headless bridge, whose `HOME` is
@@ -183,8 +183,8 @@ way: `security find-generic-password`, `security find-internet-password`,
 -c` or `$(…)` too. The keychain holds Claude Code's login among much else,
 and these print it.
 
-So do the agent's `codesmith remote` commands, all but `codesmith remote
-id` and `codesmith remote status`, and `codesmith __remoted` itself: they
+So do the agent's `telchar remote` commands, all but `telchar remote
+id` and `telchar remote status`, and `telchar __remoted` itself: they
 pair phones, revoke them and start the gateway. (Pairing can't be
 confirmed from the agent's commands anyway: they have no terminal.)
 
@@ -215,7 +215,7 @@ run. When the project itself is inside a guarded folder (a repository at
 don't apply to them. Under `--auto`, which answers every question with
 "once", guarded reads go through.
 
-Every agent also asks before its shell runs `codesmith models swap` (by
+Every agent also asks before its shell runs `telchar models swap` (by
 name or by path), however broadly the config allows shell commands; a
 `shell` rule under `agents.<id>.permissions` can lift it. That is a
 prompt, not a security boundary: see
@@ -234,7 +234,7 @@ checked on its own**. `git status && rm -rf build` is checked as both
 backticks, `<(...)`, pipelines, subshells, `{ ...; }` groups, loops,
 conditionals, `case` arms, function bodies and unquoted heredocs.
 
-Beyond the commands as written, CodeSmith also checks:
+Beyond the commands as written, Telchar also checks:
 
 - **Other spellings.** A command is checked with its quotes and leading
   variable assignments removed as well, so `r''m x` and `FOO=1 rm x` are
@@ -372,13 +372,13 @@ rules allow writes in general.
 
 Under these checks, every command the agent runs is in an operating-system
 sandbox (Seatbelt on macOS; Landlock, seccomp and `no_new_privs` on Linux).
-It writes only to the project, its own temp folder, CodeSmith's scratch
+It writes only to the project, its own temp folder, Telchar's scratch
 folders, the package caches and folders you approved, and it can't read the
 protected secret files, whatever its command line looks like. When the
-sandbox refuses a write, CodeSmith offers that folder and runs the command
+sandbox refuses a write, Telchar offers that folder and runs the command
 again if you allow it. It is on by default, and only your own config can turn
 it off. See [Sandbox](sandbox.md) for what is allowed, the settings,
-`codesmith debug sandbox`, machines that can't sandbox and troubleshooting.
+`telchar debug sandbox`, machines that can't sandbox and troubleshooting.
 
 ## Paths outside the project
 
@@ -395,7 +395,7 @@ A project at `/` or at your home folder (a dotfiles repository, say) is too
 broad to count: the working directory is the project's boundary instead, so
 `~/.ssh` is still outside it. A session
 started in `/` or in your home folder itself has no boundary at all: every
-path outside CodeSmith's scratch folder needs `external_directory` approval.
+path outside Telchar's scratch folder needs `external_directory` approval.
 
 `external_directory` asks by default (the `plan` and `explore` agents allow
 it, and `review` denies it). To allow a folder permanently:
@@ -427,7 +427,7 @@ takes a deliberate key. The request is shown with control characters escaped
 so hidden text can't disguise what you approve. A request too long to fit
 says how much is hidden and scrolls with **↑/↓** and **PgUp/PgDn**.
 
-`codesmith run` asks on the terminal with `[y/a/v/N]`. A bare Enter rejects,
+`telchar run` asks on the terminal with `[y/a/v/N]`. A bare Enter rejects,
 and `v` prints a request in full if it was shortened (requests over 2,000
 characters are). `--auto` approves every request that no rule denies, and
 `serve --auto` does the same for the local server.
@@ -436,7 +436,7 @@ characters are). `--auto` approves every request that no rule denies, and
 asked again either (see [saved approvals](#saved-approvals)):
 
 - For a shell command, it saves the command's leading words plus `*`:
-  `git status *`, `npm run build *`, `cargo test *`. CodeSmith knows how many
+  `git status *`, `npm run build *`, `cargo test *`. Telchar knows how many
   words make up a subcommand for common tools (`git`, `npm run`,
   `docker compose`, `cargo`, `kubectl`, and others).
 - For `external_directory`, it saves the enclosing repository (`<repo>/*`,
@@ -458,8 +458,8 @@ second clone or a worktree of the same repository starts with none, and so
 does a folder outside version control other than this one. A session without the database (an
 in-memory one) keeps them for itself only.
 
-`codesmith permissions` lists them with their ids, `codesmith permissions
-edit ID --resource PATTERN` narrows or changes one, and `codesmith
+`telchar permissions` lists them with their ids, `telchar permissions
+edit ID --resource PATTERN` narrows or changes one, and `telchar
 permissions remove ID` drops it; the local server has the same under
 [`/permissions/saved`](local-server.md#routes). Running sessions read the
 saved approvals at every request, so a change applies at once. To make an
@@ -474,7 +474,7 @@ An agent's rules are assembled in this order, and the last match wins:
 2. top-level `permissions` from config, from every config file in
    [load order](configuration.md#files-and-precedence): global first, then
    the matching [per-repo files](configuration.md#per-repo-config), then
-   `$CODESMITH_CONFIG` and `$CODESMITH_CONFIG_CONTENT`
+   `$TELCHAR_CONFIG` and `$TELCHAR_CONFIG_CONTENT`
 3. the built-in agent's own rules (see the [table above](#defaults))
 4. `agents.<id>.permissions` from config
 5. for [unattended runs](#unattended-runs) only, the unattended denies and
@@ -485,7 +485,7 @@ An agent's rules are assembled in this order, and the last match wins:
 
 Consequences:
 
-- **A built-in agent's own rules only restrict.** CodeSmith evaluates the
+- **A built-in agent's own rules only restrict.** Telchar evaluates the
   list with and without them and keeps the stricter answer. A top-level
   `{"action": "edit", "resource": "*", "effect": "allow"}` doesn't let `plan`,
   `review` or `explore` edit, and a top-level allow doesn't add commands to
@@ -495,8 +495,8 @@ Consequences:
 - **Rules for an agent override everything above them.** To let `plan` edit
   docs, add `{"action": "edit", "resource": "docs/*", "effect": "allow"}`
   under `agents.plan.permissions`, not at the top level.
-- **A repository can't add rules.** CodeSmith never reads a repository's
-  `codesmith.json[c]` or `.codesmith/` agents, so a cloned repository can't
+- **A repository can't add rules.** Telchar never reads a repository's
+  `telchar.json[c]` or `.telchar/` agents, so a cloned repository can't
   allow its own commands. Rules for one repository go in your
   [per-repo file](configuration.md#per-repo-config), which comes after your
   global config, so its rules override the global ones there.
@@ -565,8 +565,8 @@ Only `browser` and `skill` rules can be granted this way: the session's
 gate ignores a granted rule for any other action, or one whose action is
 a pattern such as `*`.
 
-CodeSmith has no browser of its own, so no browser driver is built in:
-`codesmith_core::plugin::browser` provides the attachment lifecycle and
+Telchar has no browser of its own, so no browser driver is built in:
+`telchar_core::plugin::browser` provides the attachment lifecycle and
 the permission checks in front of a driver, and a custom build plugs a
 driver in through its `Driver` trait. Without one, nothing opens.
 

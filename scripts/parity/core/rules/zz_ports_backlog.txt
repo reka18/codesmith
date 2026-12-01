@@ -3,7 +3,7 @@
 
 # Code Mode's fetch global (src/codemode/fetch/tests.rs), ported with the fetch commit.
 @tool-execute.test.ts
-75,176,180,188,195,217,227,252,286,311,403 :: design :: platform :: Bun/Node globals and live fetch bodies (CodeSmith's Code Mode runs in Boa without them, and `fetch` reads a response whole)
+75,176,180,188,195,217,227,252,286,311,403 :: design :: platform :: Bun/Node globals and live fetch bodies (Telchar's Code Mode runs in Boa without them, and `fetch` reads a response whole)
 161 :: fixed :: src/codemode/fetch/tests.rs::oc_execute_rejects_filesystem_fetches :: Code Mode had no `fetch` global, so with `full_codemode` (which hides webfetch) a program could not fetch a page; it now has one, with the webfetch tool's checks
 517 :: fixed :: src/codemode/fetch/tests.rs::oc_fetch_asks_the_webfetch_permission_for_its_url_as_the_execute_call :: as above (adapted: "always" saves the origin, not `*`)
 543 :: fixed :: src/codemode/fetch/tests.rs::oc_a_redirect_to_a_url_denied_for_webfetch_is_never_requested :: as above
@@ -22,7 +22,7 @@
 @session-live-tool-metadata.test.ts
 33 :: ported :: tests/oc_runner_backlog.rs::oc_session_reports_tool_progress_until_the_call_settles :: adapted: the front end's tool_output and tool_progress events
 @session-runner.test.ts
-159,209 :: feature :: Context-Tier Pricing :: pricing a step at the catalog tier its context size reaches (CodeSmith prices every step at the base price, and a model with only tiered prices at none)
+159,209 :: feature :: Context-Tier Pricing :: pricing a step at the catalog tier its context size reaches (Telchar prices every step at the base price, and a model with only tiered prices at none)
 186 :: design :: other :: prices are typed numbers once decoded; a catalog model with a malformed price is dropped at decoding, so no step is priced from it
 1036 :: ported :: tests/oc_runner_backlog.rs::oc_session_requests_the_title_while_the_first_step_is_still_running :: adapted: the title request goes out while the step runs; the session takes the title when the turn ends
 1050 :: ported :: tests/oc_runner_backlog.rs::oc_session_does_not_replace_an_existing_title
@@ -97,13 +97,13 @@
 # --- Tool registry, schemas, placement (tests/oc_tools_backlog.rs) ---
 @tool-registry.test.ts
 96 :: ported :: tests/oc_tools_backlog.rs::oc_registry_code_mode_programs_have_no_path_or_bun :: adapted: Boa has neither, with full_codemode or without
-102 :: design :: platform :: Bun/Node globals (CodeSmith's Code Mode runs in Boa without them)
+102 :: design :: platform :: Bun/Node globals (Telchar's Code Mode runs in Boa without them)
 742 :: design :: deliberate :: `execute` is offered only when it has tools to call (see tests/oc_tool_placement.rs::oc_select_places_tools_per_model_under_full_codemode, which pins the deny half)
 1011 :: ported :: tests/oc_tools_backlog.rs::oc_registry_filters_disabled_tools_with_edit_aliases_and_ordered_wildcards
 @tool-schema.test.ts
-245,330 :: design :: platform :: Standard Schema validators are JavaScript's interface for typed tools; CodeSmith's tools take JSON Schema
-389,436,494 :: feature :: Tool Input Validation :: validating a tool's input against its JSON Schema before running it (CodeSmith repairs the input, then the tool or MCP server reports what is wrong)
-518 :: design :: other :: CodeSmith does not validate tool input against its schema, so every input passes through (after repair)
+245,330 :: design :: platform :: Standard Schema validators are JavaScript's interface for typed tools; Telchar's tools take JSON Schema
+389,436,494 :: feature :: Tool Input Validation :: validating a tool's input against its JSON Schema before running it (Telchar repairs the input, then the tool or MCP server reports what is wrong)
+518 :: design :: other :: Telchar does not validate tool input against its schema, so every input passes through (after repair)
 
 # --- Tool: read (src/tool/read.rs) ---
 @tool-read-filesystem.test.ts
@@ -125,7 +125,7 @@
 
 # --- Shell tool and runtime (tests/oc_tools_backlog.rs) ---
 @shell-cleanup.test.ts
-27 :: ported :: tests/oc_tools_backlog.rs::oc_shell_cleanup_removes_expired_output_files_across_sessions :: adapted: CodeSmith's own tool-output folders, where every file ages out
+27 :: ported :: tests/oc_tools_backlog.rs::oc_shell_cleanup_removes_expired_output_files_across_sessions :: adapted: Telchar's own tool-output folders, where every file ages out
 @shell-result.test.ts
 17,28,37 :: design :: deliberate :: a stopped foreground call fails with "Command cancelled" without its output (see the deliberate differences in src/tool/shell.rs's tests)
 51 :: ported :: tests/oc_tools_backlog.rs::oc_shell_reports_a_command_killed_without_an_exit_code_of_its_own :: adapted: the notice, no metadata flag
@@ -143,11 +143,11 @@
 271 :: ported :: tests/oc_snapshot_backlog.rs::oc_snapshot_restores_files_from_several_trees_and_removes_absent_ones :: adapted: one restore per tree, as undo restores each turn's paths from its start
 313 :: ported :: tests/oc_snapshot_backlog.rs::oc_snapshot_restores_and_diffs_a_selection_too_long_for_one_command_line :: adapted: the diff is of the two trees
 347 :: fixed :: tests/oc_snapshot_backlog.rs::oc_snapshot_restores_the_other_files_when_removing_one_fails :: the first added file that could not be removed stopped the restore, so the files after it kept the turn's changes; the others are now restored and the failure reported after
-401 :: design :: deliberate :: CodeSmith keeps its own snapshot repository for any project root, Git or not, so undo works outside Git too
+401 :: design :: deliberate :: Telchar keeps its own snapshot repository for any project root, Git or not, so undo works outside Git too
 414 :: ported :: tests/oc_snapshot_backlog.rs::oc_snapshot_isolates_linked_worktrees :: adapted: each session root has its own repository
 
 # --- Shell scan and parse (tests/oc_shell_scan_backlog.rs) ---
-# CodeSmith's scanner reads one POSIX grammar, so a row OpenCode runs for
+# Telchar's scanner reads one POSIX grammar, so a row OpenCode runs for
 # Bash and for Zsh is one check here, counted for both.
 @shell-scan/bash-syntax.test.ts
 80:62 :: ported :: tests/oc_shell_scan_backlog.rs::oc_scan_extracts_actual_command_nodes
@@ -156,7 +156,7 @@
 146 :: ported :: tests/oc_shell_scan_backlog.rs::oc_scan_rejects_incomplete_syntax
 158 :: design :: deliberate :: `}` right after a redirect closes a group only in Zsh, so the scan refuses `{ a && >f }` rather than pick a reading; pinned by tests/oc_shell_scan_backlog.rs::oc_scan_refuses_a_brace_group_closed_after_a_redirect
 165 :: ported :: tests/oc_shell_scan_backlog.rs::oc_scan_preserves_the_raw_spelling_of_ansi_c_and_locale_quoted_words
-173,187 :: design :: deliberate :: CodeSmith reads one grammar for every POSIX shell and refuses an ANSI-C escape the shells decode differently, rather than decoding it per dialect
+173,187 :: design :: deliberate :: Telchar reads one grammar for every POSIX shell and refuses an ANSI-C escape the shells decode differently, rather than decoding it per dialect
 199:5 :: ported :: tests/oc_shell_scan_backlog.rs::oc_scan_rejects_ansi_c_escapes_whose_value_differs_between_shells
 199:2 :: fixed :: tests/oc_shell_scan_backlog.rs::oc_scan_rejects_ansi_c_escapes_whose_value_differs_between_shells :: `$'a\0b'` was read as `ab` where Bash ends the word at the NUL (so `$'curl\0z'` runs `curl` but was checked as `curlz`), and `\cX` was decoded although the shells read it differently; both are refused now
 211:2 :: ported :: tests/oc_shell_scan_backlog.rs::oc_scan_retains_explicit_substitutions_without_evaluating_expressions
@@ -165,7 +165,7 @@
 227 :: ported :: tests/oc_shell_scan_backlog.rs::oc_scan_preserves_heredoc_permission_resources_and_saved_prefixes
 237 :: ported :: tests/oc_shell_scan_backlog.rs::oc_scan_does_not_reinterpret_the_tail_of_a_here_string_operator
 251 :: ported :: tests/oc_shell_scan_backlog.rs::oc_scan_uses_identical_delimiter_decoding_in_every_context :: adapted: an empty delimiter's line stays in the cat command's resource
-316,325,334,341,351 :: design :: deliberate :: CodeSmith reads one grammar for every POSIX shell, whatever the executable; a reading only some shells give is kept as an alternate, checked against deny rules
+316,325,334,341,351 :: design :: deliberate :: Telchar reads one grammar for every POSIX shell, whatever the executable; a reading only some shells give is kept as an alternate, checked against deny rules
 @shell-scan/compound-parity.test.ts
 28 :: ported :: tests/oc_shell_scan_backlog.rs::oc_scan_accepts_compound_function_bodies_as_braced_ones
 @shell-scan/adversarial.test.ts

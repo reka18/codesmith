@@ -1,4 +1,4 @@
-# Notes for AI agents working on CodeSmith
+# Notes for AI agents working on Telchar
 
 - **Why things are the way they are:** read [`DECISIONLOG.md`](DECISIONLOG.md)
   first. Every decision has a stable id (`#d15`) and links to its design doc in

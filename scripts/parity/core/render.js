@@ -54,18 +54,18 @@ const sites = new Set(rows.map((r) => r.file + ":" + r.line))
 
 p("# Core parity with OpenCode")
 p()
-p("CodeSmith's agent core (`codesmith-core`: the session loop, tools, permissions, shell scanning, config, compaction, MCP, automations, skills and commands) is pinned to OpenCode's `packages/core` by porting its unit tests (MIT) as Rust tests. Existing ports are the `oc_*` tests and those that cite an OpenCode test by name: inline in the modules (`src/tool/*.rs`, `src/permission.rs`, `src/config.rs`, `src/compaction.rs`, `src/retry.rs`, `src/runner.rs`, `src/title.rs`, `src/instructions.rs`, `src/skill.rs`, `src/command.rs`, `src/media.rs`), in [`tests/runner_parity.rs`](tests/runner_parity.rs), [`tests/parity.rs`](tests/parity.rs) and [`tests/websocket_session.rs`](tests/websocket_session.rs), and, added with this inventory, in [`tests/oc_tools.rs`](tests/oc_tools.rs), [`tests/oc_runner.rs`](tests/oc_runner.rs), [`tests/oc_compaction.rs`](tests/oc_compaction.rs) and [`tests/oc_config.rs`](tests/oc_config.rs). The provider protocols have their own matrix in [`codesmith-ai/PARITY.md`](../codesmith-ai/PARITY.md).")
+p("Telchar's agent core (`telchar-core`: the session loop, tools, permissions, shell scanning, config, compaction, MCP, automations, skills and commands) is pinned to OpenCode's `packages/core` by porting its unit tests (MIT) as Rust tests. Existing ports are the `oc_*` tests and those that cite an OpenCode test by name: inline in the modules (`src/tool/*.rs`, `src/permission.rs`, `src/config.rs`, `src/compaction.rs`, `src/retry.rs`, `src/runner.rs`, `src/title.rs`, `src/instructions.rs`, `src/skill.rs`, `src/command.rs`, `src/media.rs`), in [`tests/runner_parity.rs`](tests/runner_parity.rs), [`tests/parity.rs`](tests/parity.rs) and [`tests/websocket_session.rs`](tests/websocket_session.rs), and, added with this inventory, in [`tests/oc_tools.rs`](tests/oc_tools.rs), [`tests/oc_runner.rs`](tests/oc_runner.rs), [`tests/oc_compaction.rs`](tests/oc_compaction.rs) and [`tests/oc_config.rs`](tests/oc_config.rs). The provider protocols have their own matrix in [`telchar-ai/PARITY.md`](../telchar-ai/PARITY.md).")
 p()
 p(`Every test in \`packages/core/test\` was examined: ${files.size} files, ${sites.size} test sites, ${totals.all} test cases. Parametrized tests count once per generated case, as in the provider matrix: a \`test.each\` row, or a pass of a \`for\` loop over a literal list, is one case. (Cases come from the literal tables; a loop over a computed list counts once.) Each case is in one bucket:`)
 p()
-p("- **ported**: CodeSmith already behaved this way, and a CodeSmith test pins it.")
-p("- **ported after a fix**: CodeSmith was wrong in a way that matters; it was fixed and the test ported.")
-p("- **gap: missing feature**: the test needs a feature CodeSmith does not have (grouped in the [roadmap](#roadmap)).")
-p("- **gap: by design / not applicable**: CodeSmith differs on purpose (a documented deliberate difference), or the test is about OpenCode's own machinery (Effect layers, its SQLite event store, its client/server Locations, hosted services, Windows/PowerShell, npm packages).")
-p("- **gap: not yet ported**: CodeSmith has the behaviour (or its equivalent) but no test pins it yet; these need no new feature and are the [porting backlog](#porting-backlog).")
-p("- **gap: found bug**: porting showed CodeSmith wrong and it is [recorded](#found-bugs-and-differences) rather than fixed.")
+p("- **ported**: Telchar already behaved this way, and a Telchar test pins it.")
+p("- **ported after a fix**: Telchar was wrong in a way that matters; it was fixed and the test ported.")
+p("- **gap: missing feature**: the test needs a feature Telchar does not have (grouped in the [roadmap](#roadmap)).")
+p("- **gap: by design / not applicable**: Telchar differs on purpose (a documented deliberate difference), or the test is about OpenCode's own machinery (Effect layers, its SQLite event store, its client/server Locations, hosted services, Windows/PowerShell, npm packages).")
+p("- **gap: not yet ported**: Telchar has the behaviour (or its equivalent) but no test pins it yet; these need no new feature and are the [porting backlog](#porting-backlog).")
+p("- **gap: found bug**: porting showed Telchar wrong and it is [recorded](#found-bugs-and-differences) rather than fixed.")
 p()
-p("How the buckets were decided: a test is **ported** only when a CodeSmith test named for it (or citing it) checks the same behaviour; \"adapted\" notes say where a port asserts CodeSmith's wording or message model instead of OpenCode's. **Not yet ported** is a judgement that CodeSmith has the behaviour, made by reading its code, not by running the test, so porting a backlog test can still turn up a bug (as the ports in this change did). Where one table mixes PowerShell and POSIX rows, the rows were counted from the table and split between the two buckets.")
+p("How the buckets were decided: a test is **ported** only when a Telchar test named for it (or citing it) checks the same behaviour; \"adapted\" notes say where a port asserts Telchar's wording or message model instead of OpenCode's. **Not yet ported** is a judgement that Telchar has the behaviour, made by reading its code, not by running the test, so porting a backlog test can still turn up a bug (as the ports in this change did). Where one table mixes PowerShell and POSIX rows, the rows were counted from the table and split between the two buckets.")
 p()
 p("## Summary")
 p()
@@ -79,7 +79,7 @@ for (const [a] of areas) {
 }
 p(`| **Total** | **${totals.all}** | **${totals.ported}** | **${totals.fixed}** | **${totals.feature}** | **${totals.design}** | **${totals.portable}** | **${totals.bug}** |`)
 p()
-p("OpenCode's `packages/core` has no LSP tests (CodeSmith's language-server client is tested on its own in `tests/lsp.rs`). Shell scan and parse is large because its tables expand into many cases; most of what is left there is PowerShell (by design: CodeSmith runs commands with `<shell> -c` and ports only the POSIX grammar) and Bash/Zsh table rows CodeSmith's scanner should already pass but no test runs yet.")
+p("OpenCode's `packages/core` has no LSP tests (Telchar's language-server client is tested on its own in `tests/lsp.rs`). Shell scan and parse is large because its tables expand into many cases; most of what is left there is PowerShell (by design: Telchar runs commands with `<shell> -c` and ports only the POSIX grammar) and Bash/Zsh table rows Telchar's scanner should already pass but no test runs yet.")
 p()
 
 // fixes
@@ -128,7 +128,7 @@ for (const [g, rs] of groups) {
 // backlog
 p("## Porting backlog")
 p()
-p(`Tests for behaviour CodeSmith already has but no test pins (${totals.portable} cases), by area, with what to drive and assert. Sizes: S a few lines on an existing harness, M a new fixture or scripted model.`)
+p(`Tests for behaviour Telchar already has but no test pins (${totals.portable} cases), by area, with what to drive and assert. Sizes: S a few lines on an existing harness, M a new fixture or scripted model.`)
 p()
 for (const [a] of areas) {
   const rs = rows.filter((r) => r.area === a && r.bucket === "portable")
@@ -153,7 +153,7 @@ for (const r of rows.filter((r) => r.bucket === "design")) (dz[r.ref] ??= []).pu
 const label = {
   deliberate: "Deliberate differences, documented in the module headers (no steers, queues or session moves; subagents run inside the tool call; no live config reload or v1 config migration; compiled-in plugins; SearXNG-only web search; ...)",
   "effect-internal": "OpenCode internals with no counterpart: Effect layers, services, fibers and schema types",
-  "storage-model": "OpenCode's SQLite/drizzle event store, projector rows and bus (CodeSmith has its own session store)",
+  "storage-model": "OpenCode's SQLite/drizzle event store, projector rows and bus (Telchar has its own session store)",
   "client-server": "OpenCode's client/server architecture: Locations, instances, workspaces, RPC and API shapes",
   cloud: "Hosted OpenCode services: Zen, Console, free models, organizations, integrations, well-known config",
   platform: "Windows, PowerShell, Bun/Node and npm/AI SDK packages",

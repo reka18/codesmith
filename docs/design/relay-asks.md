@@ -6,7 +6,7 @@ as one implementation of a protocol that any parent process can serve.
 
 ## Why
 
-A headless run (`codesmith run` with no terminal: a tailbus bridge, a CI job,
+A headless run (`telchar run` with no terminal: a tailbus bridge, a CI job,
 a script, another orchestrator) has no one to ask. Today every permission
 prompt in it is refused, and the `question` tool is unavailable. So a
 headless agent can't do "follow the pattern in the XYZ project" (reading a
@@ -22,18 +22,18 @@ Ray's decisions (2026-11-27):
 
 ## The ask channel
 
-CodeSmith defines the protocol. Whatever starts the run serves it.
+Telchar defines the protocol. Whatever starts the run serves it.
 
 ### Finding it
 
-- **`CODESMITH_ASK`** names the channel:
+- **`TELCHAR_ASK`** names the channel:
   - an absolute path is a Unix socket to connect to;
   - `fd:N` is a file descriptor the run inherited, readable and writable,
     for a parent that would rather not touch the filesystem.
-- **`CODESMITH_ASK_TOKEN`** (optional) is sent in the `hello`. It lets a
+- **`TELCHAR_ASK_TOKEN`** (optional) is sent in the `hello`. It lets a
   socket refuse anyone but this run. Besides the token, a socket server
   should check the peer's uid.
-- **Off by default.** Without `CODESMITH_ASK`, a headless run refuses
+- **Off by default.** Without `TELCHAR_ASK`, a headless run refuses
   prompts as today. Nothing in config or a repo can set it: it comes only
   from the environment of the process that started the run.
 
@@ -51,12 +51,12 @@ one inherited descriptor, starts with a `hello`:
    "timeout_secs": 600}
 ```
 
-- **The reply says what this channel supports.** CodeSmith adapts to it:
+- **The reply says what this channel supports.** Telchar adapts to it:
   - with no `ask`, prompts are refused as today;
   - `questions` limits shape the `question` tool's schema in this run, so
     the model writes questions that fit;
   - `timeout_secs` is how long an ask may wait.
-- A `v` CodeSmith doesn't know, or `ok: false`, means no channel.
+- A `v` Telchar doesn't know, or `ok: false`, means no channel.
 
 **Ask.** One at a time; the line blocks until the answer or expiry.
 
@@ -83,10 +83,10 @@ one inherited descriptor, starts with a `hello`:
 → {"op": "progress", "text": "Running the test suite…"}
 ```
 
-When the agent wants to send a progress note, CodeSmith passes it on. This
+When the agent wants to send a progress note, Telchar passes it on. This
 is how a bridge run's agent sends progress notes, which it can't do today.
 
-- **Expiry:** CodeSmith stops waiting at `expires_in` (the channel's
+- **Expiry:** Telchar stops waiting at `expires_in` (the channel's
   `timeout_secs`, at most the run's own remaining time), whatever the
   channel does. A permission is then refused and a question set dismissed.
 - **Questions** are the `question` tool's own shape, within the limits the
@@ -97,9 +97,9 @@ is how a bridge run's agent sends progress notes, which it can't do today.
 - **The schema** is published with the protocol docs, as
   `docs/ask-protocol.md` and a JSON Schema beside it.
 
-## Limits CodeSmith enforces, whatever serves the channel
+## Limits Telchar enforces, whatever serves the channel
 
-CodeSmith can't know who answered at the other end, so a relayed answer
+Telchar can't know who answered at the other end, so a relayed answer
 grants less than one typed at the terminal:
 
 - **This run only.** `once` is the only grant offered. A relayed answer never
@@ -140,8 +140,8 @@ Any program serving the channel must:
 
 From tailbus-dev's review:
 
-- **The channel:** the bridge serves `CODESMITH_ASK` as `<RUN_DIR>/run.sock`
-  (per run, 0700, the bridge's user) and sets `CODESMITH_ASK_TOKEN`. Only
+- **The channel:** the bridge serves `TELCHAR_ASK` as `<RUN_DIR>/run.sock`
+  (per run, 0700, the bridge's user) and sets `TELCHAR_ASK_TOKEN`. Only
   bridges with `relay_asks = true` do this. The run never gets the bus
   socket: the bridge sends every bus message as itself, threaded under the
   request that started the run.
@@ -173,7 +173,7 @@ From tailbus-dev's review:
 
 - **A CI runner or script** can serve the channel on an inherited descriptor
   and ask on its own terminal, in a chat, or anywhere its human is.
-- **CodeSmith's own remote gateway** ([remote.md](remote.md)) could serve it
+- **Telchar's own remote gateway** ([remote.md](remote.md)) could serve it
   later, to send a headless run's asks to a paired phone.
 
 ## Reads and writes outside the project
@@ -203,17 +203,17 @@ This is needed by the relay, and useful in the terminal too.
 
 | Side | Work |
 |---|---|
-| CodeSmith | The protocol and its docs and schema. The client in `codesmith run`: `hello`, `ask`, `progress`, adapting the `question` tool to the channel's limits, and enforcing every limit above, including the audit. The read/write split, rules with `access`, the dialog, and reference reads. A small reference server for tests. |
+| Telchar | The protocol and its docs and schema. The client in `telchar run`: `hello`, `ask`, `progress`, adapting the `question` tool to the channel's limits, and enforcing every limit above, including the audit. The read/write split, rules with `access`, the dialog, and reference reads. A small reference server for tests. |
 | tailbus | Serving the channel as above, for bridges with `relay_asks = true`. |
 | Others | Whatever serves the channel, following "What an implementation must do". |
 
-## Tests (CodeSmith)
+## Tests (Telchar)
 
 - **The channel:**
   - a socket path and `fd:N` both work;
   - the token is sent;
   - an unknown version, `ok: false` or no channel refuses as today;
-  - nothing in config or a repo can set `CODESMITH_ASK`.
+  - nothing in config or a repo can set `TELCHAR_ASK`.
 - **`hello` limits:**
   - the `question` schema follows the reported header and option limits;
   - a question below `options_min` goes as free text;
@@ -248,5 +248,5 @@ This is needed by the relay, and useful in the terminal too.
 2. **Access:** a relayed request asks for one access. A write is asked
    separately, because a human can say yes to a read more safely than to a
    write they haven't seen.
-3. **Transport-neutral:** CodeSmith defines the channel, and tailbus is one
+3. **Transport-neutral:** Telchar defines the channel, and tailbus is one
    implementation of it.

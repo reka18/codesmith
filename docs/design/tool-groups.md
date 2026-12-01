@@ -90,11 +90,11 @@ transcript; clicking a group is phase 2 of the
 
 ## Elsewhere
 
-- **`codesmith run`** (stdout text) is unchanged: tool activity still goes to
+- **`telchar run`** (stdout text) is unchanged: tool activity still goes to
   stderr, one line per call.
 - **ACP and `serve`** clients get the same events as today. Grouping and
   glyphs are only how the terminal UI draws them.
-- **Exports** (`/export`, `codesmith export`) keep one entry per call.
+- **Exports** (`/export`, `telchar export`) keep one entry per call.
 
 ## Tests
 

@@ -1,7 +1,7 @@
 @aisdk-native.test.ts
-* :: design :: platform :: AI SDK npm packages (CodeSmith implements the wire protocols natively in codesmith-ai)
+* :: design :: platform :: AI SDK npm packages (Telchar implements the wire protocols natively in telchar-ai)
 @aisdk.test.ts
-* :: design :: platform :: AI SDK bridging (CodeSmith implements the wire protocols natively in codesmith-ai)
+* :: design :: platform :: AI SDK bridging (Telchar implements the wire protocols natively in telchar-ai)
 @provider.test.ts
 * :: design :: platform :: bundled AI SDK / native package entrypoints
 
@@ -9,10 +9,10 @@
 533,640 :: portable :: config::resolve_model :: default model when none is configured; a disabled provider's default ignored (S)
 562,586 :: design :: cloud :: OpenCode free models
 665,696 :: design :: deliberate :: title.rs: no small model
-* :: design :: storage-model :: OpenCode's editable provider/model store, its events and credential-derived availability (CodeSmith resolves config over the catalog at each model resolution; see tests/oc_catalog.rs)
+* :: design :: storage-model :: OpenCode's editable provider/model store, its events and credential-derived availability (Telchar resolves config over the catalog at each model resolution; see tests/oc_catalog.rs)
 
 @config/provider-options.test.ts
-* :: portable :: codesmith_ai options :: provider/model/variant options split into settings and body (S)
+* :: portable :: telchar_ai options :: provider/model/variant options split into settings and body (S)
 
 @config/provider.test.ts
 346,373,400,544 :: portable :: config providers :: key auth for custom providers, default custom model metadata, model types (S)
@@ -46,7 +46,7 @@
 66,734 :: portable :: config providers (azure) :: Azure deployment routing (S)
 175,204,226,244,1199 :: feature :: Provider Plugins :: Bedrock Mantle / Vertex Anthropic routes
 262,304,454,501,515,537,608,631,648,688,711 :: portable :: config::resolve_model :: API model IDs, empty keys omitted, env templates, unresolved variables rejected, variant overlays, stored vs configured credentials (S)
-585 :: portable :: codesmith_ai options :: xAI Responses effort with reasoning summaries (S)
+585 :: portable :: telchar_ai options :: xAI Responses effort with reasoning summaries (S)
 1246,1277 :: portable :: config providers :: OpenRouter / Mistral headers and body (S)
 * :: design :: platform :: AI SDK / native package routing and loaders
 
@@ -96,7 +96,7 @@
 @plugin/vcs-init.test.ts
 * :: design :: client-server :: VCS init plugin RPC
 @plugin/worktree.test.ts
-* :: design :: client-server :: worktree plugin RPC (CodeSmith's worktrees are a CLI flag)
+* :: design :: client-server :: worktree plugin RPC (Telchar's worktrees are a CLI flag)
 
 @plugin/tool-input-repair.test.ts
 240 :: portable :: tool::repair :: numeric and boolean strings coerced (S)

@@ -28,7 +28,7 @@
 @integration-refresh.test.ts
 * :: design :: cloud :: OpenCode integrations
 @integration.test.ts
-* :: design :: cloud :: OpenCode integrations (key/command/OAuth credential connections); CodeSmith's `auth login` covers keys
+* :: design :: cloud :: OpenCode integrations (key/command/OAuth credential connections); Telchar's `auth login` covers keys
 
 @job.test.ts
 * :: design :: deliberate :: session.rs: background work is the shell tool's Jobs; no durable job table, outbox or background subagents
@@ -50,7 +50,7 @@
 * :: portable :: mcp::oauth :: loopback callback, pasted redirects, discovery via 401/metadata, CIMD/dynamic registration, refresh and sign-out rules (M)
 
 @mcp-socket-client.test.ts
-* :: design :: other :: OpenCode's WebSocket MCP transport (CodeSmith speaks stdio and Streamable HTTP/SSE)
+* :: design :: other :: OpenCode's WebSocket MCP transport (Telchar speaks stdio and Streamable HTTP/SSE)
 
 @mcp-stdio.test.ts
 15 :: portable :: mcp stdio :: cwd resolved, ~ expanded (S)

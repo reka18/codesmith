@@ -3,7 +3,7 @@
 Status: **plan; Ray's answers to its questions recorded, building not yet approved.** Nothing here is built yet.
 
 When a command the agent runs needs a password (`sudo`, an `ssh` key's
-passphrase, `git` over HTTPS), CodeSmith asks you for it. You type it in the
+passphrase, `git` over HTTPS), Telchar asks you for it. You type it in the
 terminal, or on a paired phone. It goes to that program and nowhere else.
 
 ## The promise, and its limit
@@ -15,7 +15,7 @@ an export.
 **The password is never kept.** It isn't saved, cached or offered for
 "remember". Every prompt asks again.
 
-**The limit:** the agent's commands run as you, and so does CodeSmith. A
+**The limit:** the agent's commands run as you, and so does Telchar. A
 hostile command can do anything you can do, so nothing makes theft by such a
 command impossible. The design below makes it hard and visible:
 - the password goes only to the real program that asked for it;
@@ -34,17 +34,17 @@ The docs will say so plainly.
 
 `pkexec`, `su`, `doas` and programs that read `/dev/tty` themselves aren't
 covered. Agent commands have no terminal, so these fail as they do today, and
-CodeSmith says why.
+Telchar says why.
 
 ## Threats
 
 | Threat | Defence |
 |---|---|
-| The model, by any route | The password never enters the session. Only an encrypted copy crosses CodeSmith's own processes ([Sealing](#sealing)). |
+| The model, by any route | The password never enters the session. Only an encrypted copy crosses Telchar's own processes ([Sealing](#sealing)). |
 | A hostile command fakes a request to steal the password | Process checks: the password goes only to a helper started by the real `sudo`, `ssh` or `git`, inside the command that asked. The request needs that command's single-use token. The prompt shows the real program's arguments. |
 | A hostile command hides a `sudo` inside a script | The prompt shows the arguments `sudo` will run, read from the process itself, beside the agent's command. |
 | The agent reads the helper's memory or pipe | The helper can't be debugged or dumped, and it lives only for the one request. |
-| `sudo`'s grace period gives later commands root silently | Every `sudo` ignores cached credentials (`-k`), and CodeSmith removes the timestamp (`sudo -K`) when each command ends. |
+| `sudo`'s grace period gives later commands root silently | Every `sudo` ignores cached credentials (`-k`), and Telchar removes the timestamp (`sudo -K`) when each command ends. |
 | The gateway, a relay or the network | The phone encrypts to the helper's key. The gateway and the relay forward only ciphertext, inside iroh's TLS. |
 | A phone that's unlocked but in the wrong hands | Every secret prompt on the phone needs a passkey signature (Face ID, Touch ID or the device credential). The Mac checks it. |
 | Over-the-shoulder, screenshots, keyboards | Masked fields, with keyboard learning and autofill off. Android blocks screenshots. iOS can't, but blanks its secure field in screenshots and hides the prompt's details while the screen is captured. |
@@ -52,30 +52,30 @@ CodeSmith says why.
 
 ## How it works
 
-### Wiring (CodeSmith)
+### Wiring (Telchar)
 
 Every command the agent runs gets these, from the session, never from config
 a project can set:
 
 - `SUDO_ASKPASS`, `SSH_ASKPASS` and `GIT_ASKPASS` pointing at
-  `codesmith __askpass`, plus `SSH_ASKPASS_REQUIRE=force`.
-- `CODESMITH_ASKPASS_SOCKET`: the session's askpass socket, in its 0700
+  `telchar __askpass`, plus `SSH_ASKPASS_REQUIRE=force`.
+- `TELCHAR_ASKPASS_SOCKET`: the session's askpass socket, in its 0700
   runtime folder.
-- `CODESMITH_ASKPASS_TOKEN`: 32 random bytes, valid only while this command
+- `TELCHAR_ASKPASS_TOKEN`: 32 random bytes, valid only while this command
   runs.
 - A `sudo` wrapper first on `PATH`. It runs the real `sudo` (found as a
   root-owned setuid file) with `-A -k` added.
 - **A `sudo` that bypasses the wrapper is refused** (Ray, 2026-11-26), for
   example `/usr/bin/sudo` called by path, or through `env`, `command` or a
   script. The askpass request is refused unless `sudo`'s parent is the
-  wrapper. The wrapper is CodeSmith's own binary, checked by path and
+  wrapper. The wrapper is Telchar's own binary, checked by path and
   inode. The refusal error says to call `sudo` by name. A command line
   that names `sudo` by path is also refused before it runs. `sudo -K` at the
   end of each command clears any timestamp, whatever ran.
 
 ### A request
 
-1. `sudo` (or `ssh`, or `git`) runs `codesmith __askpass "<its prompt>"`.
+1. `sudo` (or `ssh`, or `git`) runs `telchar __askpass "<its prompt>"`.
 2. The helper hardens itself:
    - `PR_SET_DUMPABLE 0` on Linux, `PT_DENY_ATTACH` on macOS (the release
      binary also has the hardened runtime);
@@ -111,13 +111,13 @@ a project can set:
 
 The answer is sealed with HPKE (RFC 9180, base mode, DHKEM(X25519,
 HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305) to the helper's one-time key.
-CodeSmith uses the `hpke` crate (rust-hpke), and so does the app's shared
+Telchar uses the `hpke` crate (rust-hpke), and so does the app's shared
 Rust transport crate, so both ends run the same implementation.
 
 | Part | Value |
 |---|---|
-| `info` | the fixed bytes `codesmith-askpass/1` |
-| AAD | `"codesmith-askpass/1\n" + request id + "\n" + kind + "\n" + argv_sha256`, UTF-8 |
+| `info` | the fixed bytes `telchar-askpass/1` |
+| AAD | `"telchar-askpass/1\n" + request id + "\n" + kind + "\n" + argv_sha256`, UTF-8 |
 | `argv_sha256` | computed by the Mac only: SHA-256 over each argument's raw bytes followed by one NUL byte (terminated, so `[]` and `[""]` differ), as lower-case hex. The phone copies it from the event into the AAD as-is and never recomputes it. |
 | Plaintext | UTF-8, no trailing newline (the helper adds the newline `sudo` and `ssh` expect), at most 4 KiB. A `secret` is the password, a `plain` is the text typed (a username), a `confirm` is `yes`. A "no" is a refusal, never sealed. |
 | `sealed` | base64url without padding of `enc` (32 bytes) followed by the ciphertext |
@@ -150,7 +150,7 @@ A modal outside the transcript:
   permission prompts.
 - A `confirm` kind (an ssh host key) shows the program's text with
   yes and no buttons. A `plain` kind (a git username) is a normal field.
-- In a session with no terminal (`codesmith run`, a bridge, ACP without a
+- In a session with no terminal (`telchar run`, a bridge, ACP without a
   client prompt), a request is refused at once with a clear error, unless a
   phone with control is paired (below).
 
@@ -192,7 +192,7 @@ device with `control` on the session.
   trailing newline):
 
   ```
-  codesmith-secret-answer/1
+  telchar-secret-answer/1
   <machine node id>
   <device node id>
   <session id>
@@ -202,7 +202,7 @@ device with `control` on the session.
 
   A refusal is `{refuse: true, unlock: {method: "passkey", signature}}`,
   signed over the same lines without the last one, headed
-  `codesmith-secret-refuse/1`.
+  `telchar-secret-refuse/1`.
 
   The Mac checks the signature against the unlock key from pairing, then
   forwards the sealed bytes. Only `passkey` is accepted. Typing the Mac's
@@ -237,14 +237,14 @@ device with `control` on the session.
     sealing. Android uses a `CharArray`, never a `String`.
 - **Asked for each session** (Ray, 2026-11-26). The first time a session
   has a control device with an unlock key, which is when the session starts
-  if one is already paired, CodeSmith asks once: "Send password prompts in
+  if one is already paired, Telchar asks once: "Send password prompts in
   this session to your phone too?" The question is asked where the session
   is being driven: in the terminal, or on the phone when the phone started
   it.
   - The answer holds for that session only. It's never saved, so every new
     session asks again.
   - Until it's answered, password prompts stay terminal-only.
-  - A session with no terminal (a bridge, `codesmith run`) can only be
+  - A session with no terminal (a bridge, `telchar run`) can only be
     answered from the phone.
   - `remote.secret_prompts: false` in the global config turns phone password
     prompts off entirely, and nothing is asked.
@@ -252,14 +252,14 @@ device with `control` on the session.
 ### Touch ID for sudo (macOS, local only)
 
 When you're at the Mac, a fingerprint is better than any password
-passthrough. `codesmith setup sudo-touch-id` checks
+passthrough. `telchar setup sudo-touch-id` checks
 `/etc/pam.d/sudo_local`, shows the one line it would add
 (`auth sufficient pam_tid.so`), and adds it with `sudo` only after a yes.
-`sudo` then asks for Touch ID first. Nothing passes through CodeSmith, and
+`sudo` then asks for Touch ID first. Nothing passes through Telchar, and
 the password prompt above is only the fallback.
 
 If you're on the phone, a Touch ID dialog on the Mac's screen can't be
-answered. CodeSmith tells the phone it's waiting for Touch ID on the Mac,
+answered. Telchar tells the phone it's waiting for Touch ID on the Mac,
 then shows the password prompt once `sudo` falls back.
 
 **Every command asks, every time** (Ray, 2026-11-26). Each command that
@@ -269,7 +269,7 @@ remembered: no `sudo` grace period (`-k` and `-K`), no saved password, no
 "don't ask again". On the phone, each answer needs both the password typed
 and a passkey signature (Face ID, Touch ID or the device credential). The
 phone's biometric proves you're the one answering. It never stands in for
-the password, which CodeSmith doesn't have.
+the password, which Telchar doesn't have.
 
 ## Permissions and audit
 
@@ -314,7 +314,7 @@ the password, which CodeSmith doesn't have.
   - a sealed answer for one request doesn't open for another, and a changed
     byte fails;
   - the gateway only ever holds ciphertext;
-  - CodeSmith passes the published vectors and RFC 9180's A.2 vectors;
+  - Telchar passes the published vectors and RFC 9180's A.2 vectors;
   - `argv_sha256` tells `[]` from `[""]` and keeps non-UTF-8 bytes exact.
 - **Replies:** a bad signature leaves one more try, then refuses. A
   malformed `sealed` gets 400 and leaves the request open. A device without
@@ -331,7 +331,7 @@ the password, which CodeSmith doesn't have.
   - the push has no content.
 - **First answer wins** between the terminal and the phone, and the other
   side closes its prompt.
-- **No terminal:** `codesmith run` with no phone refuses at once, with the
+- **No terminal:** `telchar run` with no phone refuses at once, with the
   error.
 - **Hardening:** an attempt to attach to the helper or dump its core fails,
   on Linux and macOS.
@@ -345,4 +345,4 @@ Ray decided these on 2026-11-26:
    session and holds for that session alone ([On the phone](#on-the-phone)).
 2. Every command that needs a password asks every time, for the password or
    Touch ID. Nothing is remembered, and no `sudo` grace period applies.
-3. A `sudo` that bypasses CodeSmith's wrapper is refused.
+3. A `sudo` that bypasses Telchar's wrapper is refused.

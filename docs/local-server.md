@@ -1,38 +1,38 @@
 # Local server
 
-`codesmith serve` exposes sessions to other programs on this machine, such as
+`telchar serve` exposes sessions to other programs on this machine, such as
 an editor plugin or a script, over HTTP. It is opt-in and local. It doesn't
 talk to any hosted service.
 
 ```sh
-codesmith serve                        # 127.0.0.1:4096
-codesmith serve --port 5000 --auto
+telchar serve                        # 127.0.0.1:4096
+telchar serve --port 5000 --auto
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--host ADDR` | Address to listen on (default `127.0.0.1`). Anything but loopback requires `--token`. |
 | `--port N` | Port (default `4096`). |
-| `--token TOKEN` | The bearer token clients must send (also `$CODESMITH_SERVER_TOKEN`). |
+| `--token TOKEN` | The bearer token clients must send (also `$TELCHAR_SERVER_TOKEN`). |
 | `--auto` | Approve every permission request that no rule denies, instead of asking the client. |
 
 ## Authentication
 
 The API runs shell commands and edits files, so **every request needs
 `Authorization: Bearer <token>`**. The token is `--token` or
-`$CODESMITH_SERVER_TOKEN`. Without either, the server uses the token in the
+`$TELCHAR_SERVER_TOKEN`. Without either, the server uses the token in the
 data folder's `serve-token` file. That file is readable only by you, is
 created with a random token on first use, and is printed at startup, so local
 clients can read it from there:
 
 ```sh
-TOKEN=$(cat ~/.local/share/codesmith/serve-token)
+TOKEN=$(cat ~/.local/share/telchar/serve-token)
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:4096/health
 ```
 
 A token given as `--token TOKEN` is part of the command line, which other
 local users and processes can read (with `ps`, for example). Prefer the
-`serve-token` file or `$CODESMITH_SERVER_TOKEN`. CodeSmith takes the
+`serve-token` file or `$TELCHAR_SERVER_TOKEN`. Telchar takes the
 variable out of its environment when it starts and removes it again from
 every process it runs (shell commands, MCP and language servers,
 formatters, git, Code Mode), so nothing it starts can use the token to
@@ -52,7 +52,7 @@ permission and question ids are random.
 Model swaps (a provider's [`swap`](configuration.md#swapping-the-servers-model-swap)
 setting, which loads another model on a server such as an oMLX cluster) are
 not offered through this API: they start only from the interactive UI's
-model picker or `codesmith models swap` in a terminal, so no client of the
+model picker or `telchar models swap` in a terminal, so no client of the
 server can trigger one.
 
 ## Routes
@@ -198,8 +198,8 @@ and its output file is kept; a foreground command's call fails with
 `PUT /sessions/{id}/environment {"variables": {"NAME": "value", …}}` sets
 the environment the session's shell commands run in: a command then gets
 exactly these variables (plus
-CodeSmith's markers, `AGENT`, `CODESMITH`, `AI_AGENT` and
-`CODESMITH_SESSION_ID`) instead of the server's own. A client on another
+Telchar's markers, `AGENT`, `TELCHAR`, `AI_AGENT` and
+`TELCHAR_SESSION_ID`) instead of the server's own. A client on another
 terminal can send its own environment, so commands see its `PATH` and
 toolchains. `{"variables": null}` goes back to the server's environment.
 It applies to commands started afterwards, lasts while the server holds the
@@ -246,7 +246,7 @@ data: {"type":"filesystem.changed","location":"/path/to/project","file":"/path/t
   more drops the watch closest to expiring. An atomic save (write a temp
   file, rename it over) counts as a change.
 
-With file watching turned off (`CODESMITH_DISABLE_FILEWATCHER=1`), `/fs/watch`
+With file watching turned off (`TELCHAR_DISABLE_FILEWATCHER=1`), `/fs/watch`
 answers 503 and `/events` stays quiet. `watcher.ignore` naming `.git` stops the
 branch watch. See [file watching](configuration.md#file-watching).
 
@@ -271,7 +271,7 @@ terminal tool; terminals are for the people using the client.
 - `cwd` defaults to the server's directory; a relative one is taken from it.
   It must be an existing directory (400 otherwise).
 - `env` is added to the server's environment, with `TERM=xterm-256color`
-  and `CODESMITH_TERMINAL=1`. The server token is never passed on.
+  and `TELCHAR_TERMINAL=1`. The server token is never passed on.
 - `size` is `{cols, rows}`, 80 × 24 by default.
 
 `PUT /pty/{pty}` with `{"title": "build"}` sets the title (`null` goes back
@@ -302,8 +302,8 @@ and with 4404 when the terminal is gone or has already exited.
 The WebSocket takes the bearer token like any route. A browser cannot send
 that header on a WebSocket, so a client can mint a ticket instead: `POST
 /pty/{pty}/connect-token` with the token and the header
-`x-codesmith-ticket: 1` (which makes a browser ask first, so other sites
-cannot) answers `{"ticket": "…", "expires_in": 60}`. Then
+`x-telchar-ticket: 1` (which makes a browser ask first, so other sites
+cannot; 1.0 also takes its old name, `x-codesmith-ticket`) answers `{"ticket": "…", "expires_in": 60}`. Then
 `/pty/{pty}/connect?ticket=…` opens without the token: once, for that
 terminal, within 60 seconds. A bad ticket is refused (403). The `Host` and
 `Origin` checks apply as everywhere.
@@ -328,7 +328,7 @@ hands them over.
 
 The server runs its
 sessions' shell commands and its terminals in a background helper,
-`codesmith __shelld` (the same binary), so they can outlive a server
+`telchar __shelld` (the same binary), so they can outlive a server
 restart. The server starts it when the first command or terminal is
 created, never at startup, and owns it over a private connection: when the
 server ends in any way (stopped, crashed, killed) without handing it over,
@@ -336,14 +336,14 @@ the daemon stops every command and terminal it runs (`SIGTERM` to each
 command's process group, `SIGKILL` three seconds later) and removes its
 files. So without a handoff, commands end with the server, as before.
 
-Set `CODESMITH_SHELL_DAEMON=0` to run commands and terminals in the server
+Set `TELCHAR_SHELL_DAEMON=0` to run commands and terminals in the server
 process instead. If the daemon cannot be started, commands are run by the
 server itself; a command the daemon refused fails.
 
-Its files: a runtime directory `$XDG_STATE_HOME/codesmith/shelld/<random>`
+Its files: a runtime directory `$XDG_STATE_HOME/telchar/shelld/<random>`
 (default `~/.local/state/...`) holding `service.json` and `service.lock`,
-and a socket in `codesmith-shelld-<uid>/` under
-`$CODESMITH_SHELLD_SOCKET_DIR`, else your own runtime directory
+and a socket in `telchar-shelld-<uid>/` under
+`$TELCHAR_SHELLD_SOCKET_DIR`, else your own runtime directory
 (`$XDG_RUNTIME_DIR`, or on macOS your per-user temporary directory) when
 no one else can write there and the socket path fits, else `/tmp`.
 
@@ -374,10 +374,10 @@ prepares a handoff, answers
 then stops its turns (their tool calls end as interrupted) and exits,
 leaving the daemon's commands and terminals running. Start the next server
 in the same directory within two minutes with that object as JSON in
-`CODESMITH_SHELLD_HANDOFF`:
+`TELCHAR_SHELLD_HANDOFF`:
 
 ```sh
-CODESMITH_SHELLD_HANDOFF="$handoff" codesmith serve
+TELCHAR_SHELLD_HANDOFF="$handoff" telchar serve
 ```
 
 It claims the daemon with the ticket (good once) and takes everything

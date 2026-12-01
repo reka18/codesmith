@@ -3,7 +3,7 @@
 Status: **steps 1 and 2 of the [Order](#order) built** (unreleased, for
 1.0.0): Seatbelt on macOS; Landlock, seccomp (`network: "none"`) and
 `no_new_privs` on Linux; the failure-to-prompt rerun; the settings;
-`codesmith debug sandbox`; the `sudo` refusal; command templates'
+`telchar debug sandbox`; the `sudo` refusal; command templates'
 `` !`cmd` `` in the sandbox ([below](#command-templates)); removing the
 session temp folders ([below](#session-temp-folders)); Code Mode's helper
 in the sandbox ([below](#code-mode)); a worktree's `start` command in the
@@ -47,7 +47,7 @@ the reasons):
 
 ## Why
 
-CodeSmith decides whether a shell command may run by analysing its text: the
+Telchar decides whether a shell command may run by analysing its text: the
 programs it names, their options, redirects, `cd`s. That's precise and
 explains itself, but it can only check what it understands. The
 `git -C ../other` and `rm ../other/f` gaps (PR #42) were exactly that: options
@@ -75,7 +75,7 @@ at the kernel instead of succeeding.
     terminal, which are yours, not the agent's);
   - language servers, formatters and MCP servers, which you configure
     yourself (a later phase could add them);
-  - CodeSmith's own processes.
+  - Telchar's own processes.
 
 ## The policy
 
@@ -83,9 +83,9 @@ at the kernel instead of succeeding.
 
 | | Default |
 |---|---|
-| **Write** | The project folder, nested worktrees (`.worktrees/`) included; the session's own temp folder (`TMPDIR` is set to it); CodeSmith's scratch and tool-output folders; and folders you approved for writing (an `external_directory` rule with write access, or an answer in the dialog), for that command. |
+| **Write** | The project folder, nested worktrees (`.worktrees/`) included; the session's own temp folder (`TMPDIR` is set to it); Telchar's scratch and tool-output folders; and folders you approved for writing (an `external_directory` rule with write access, or an answer in the dialog), for that command. |
 | **Read** | Everywhere, except the protected paths below. Reading outside the project is still governed by permissions; the sandbox only adds the protected list. |
-| **Never read or written** | The secret-file guards' paths: `~/.ssh` (keys; `known_hosts` and `config` stay readable), `~/.aws`, `~/.gnupg` private keys, `~/.netrc`, `~/.docker/config.json`, `~/.kube/config`, the keychains, CodeSmith's `auth.json`, `mcp-auth.json`, `remote-key`, `remote.db` and its runtime folders, and tailbus's store (D70). Also anything a `deny` rule names. |
+| **Never read or written** | The secret-file guards' paths: `~/.ssh` (keys; `known_hosts` and `config` stay readable), `~/.aws`, `~/.gnupg` private keys, `~/.netrc`, `~/.docker/config.json`, `~/.kube/config`, the keychains, Telchar's `auth.json`, `mcp-auth.json`, `remote-key`, `remote.db` and its runtime folders, and tailbus's store (D70). Also anything a `deny` rule names. |
 
 Git, SSH and GPG still work, through their agents rather than their key
 files:
@@ -100,7 +100,7 @@ A command that needs a protected file fails, and the error says why.
 | Mode | What commands may reach |
 |---|---|
 | `all` | Anything, as today. |
-| `allowlist` | Hosts on a list, through a local proxy CodeSmith runs (HTTP and HTTPS by `CONNECT`, plus SOCKS5 for other TCP). Everything else is refused. |
+| `allowlist` | Hosts on a list, through a local proxy Telchar runs (HTTP and HTTPS by `CONNECT`, plus SOCKS5 for other TCP). Everything else is refused. |
 | `none` | Nothing but local Unix sockets (agents, the shell daemon). |
 
 - `HTTP(S)_PROXY`, `ALL_PROXY` and `NO_PROXY` are set to the proxy in
@@ -117,7 +117,7 @@ A command that needs a protected file fails, and the error says why.
 ### When a command needs more
 
 A command the analysis already let through, that then needs something the
-sandbox refuses, fails with the sandbox's error. CodeSmith reads that error
+sandbox refuses, fails with the sandbox's error. Telchar reads that error
 and offers the matching permission: for example "write to ../other". If you
 allow it, the command runs again with that one grant added, for that run
 only, or saved if you answered "always". A headless run without an ask
@@ -144,7 +144,7 @@ repository, so its commands get what the `shell` tool's get, no more:
   what was refused; the command isn't run again. Expanding a template isn't
   a tool call: its output is already part of the prompt, a rerun would
   repeat everything the command did before the refused step, and a
-  headless `codesmith run /cmd` has nobody to ask. The model sees the
+  headless `telchar run /cmd` has nobody to ask. The model sees the
   refusal and can run the command with the `shell` tool, which offers the
   folder. To give a template's commands a folder up front, allow it with an
   `external_directory` rule or `sandbox.write`.
@@ -170,7 +170,7 @@ without a tool call, was checked against the interpreter and is held by
   (`fetch` as the `webfetch` permission), with its permission checks; a
   `shell` call runs in this sandbox.
 - **The helper starts with an empty environment**, so API keys in
-  CodeSmith's environment never reach it.
+  Telchar's environment never reach it.
 
 There was no gap, so nothing in the interpreter changed. But Boa is a large
 engine with `unsafe` code; a bug in it could let a program run native code
@@ -216,7 +216,7 @@ belong to one's project.
   `external_directory` rule; for a protected path it says so, and for
   `network: "none"` it says the network was off. It isn't run again outside
   the sandbox and nobody is asked: making a worktree isn't a tool call
-  (`codesmith worktree create` and `--worktree` have no session to ask
+  (`telchar worktree create` and `--worktree` have no session to ask
   through), and a rerun repeats what ran before the refusal. The worktree
   stays, as for any failed start command.
 - **A machine that can't sandbox** (without `"unsupported": "run"`) and
@@ -229,7 +229,7 @@ belong to one's project.
 ### Session temp folders
 
 Each session's commands get a temp folder of their own (`TMPDIR`), in one
-root per user: `codesmith-sandbox-<uid>/<session>` in the system temp
+root per user: `telchar-sandbox-<uid>/<session>` in the system temp
 folder. Commands may write their session's folder, not the root, so they
 can't reach another session's folder.
 
@@ -274,7 +274,7 @@ command. A command there could hold a lock, which at worst keeps a folder
 from being removed, or makes another session's first command fail after
 ten seconds with a message saying the folder stayed locked.
 
-Folders made by a build from before this (`codesmith-sandbox-<uid>-<session>`
+Folders made by a build from before this (`telchar-sandbox-<uid>-<session>`
 directly in the temp folder) aren't in the root and aren't swept.
 
 ## Settings
@@ -283,7 +283,7 @@ directly in the temp folder) aren't in the root and aren't swept.
 the machine supports it, in the terminal and headless alike, with no setting
 needed. Turning any of it off is a deliberate choice in your own config:
 `"sandbox": {"enabled": false}` for everything, `"network": "all"` for the
-network alone, or `"write": [...]` for one more folder. CodeSmith says once
+network alone, or `"write": [...]` for one more folder. Telchar says once
 per session when the sandbox is off, so it's never off unnoticed.
 
 Global config only (and per-repo files in the global folder). Never from a
@@ -310,7 +310,7 @@ repo:
   `~/.cache/pip`, `~/go/pkg`, and the like) are writable by default (Ray,
   2026-11-27), as part of the `write` defaults. Docs say how to remove
   them.
-- `codesmith debug sandbox` prints the policy a command in this folder would
+- `telchar debug sandbox` prints the policy a command in this folder would
   get, and whether this machine supports it.
 
 ## How
@@ -323,11 +323,11 @@ repo:
   writes to the folders above, allow outbound only to the proxy's port in
   `allowlist`, and allow the agent sockets.
 - `sandbox-exec` is marked deprecated but is still shipped and used by
-  Chrome, Codex CLI and Claude Code. If Apple removes it, CodeSmith treats
+  Chrome, Codex CLI and Claude Code. If Apple removes it, Telchar treats
   the machine as unsupported (the `unsupported` setting applies) rather than
   running unsandboxed silently.
 - Paths are canonical (`/private/var` and so on), and the profile is built
-  with escaping CodeSmith controls, never from command text.
+  with escaping Telchar controls, never from command text.
 
 ### Linux: Landlock, seccomp, namespaces
 
@@ -353,7 +353,7 @@ repo:
   deliberate, visible step: the askpass prompt shows the command, and
   approving it runs that one `sudo` outside the sandbox.
 - **Unsupported:** no Landlock (old kernel, disabled LSM), WSL1, some
-  containers. `codesmith debug sandbox` says which.
+  containers. `telchar debug sandbox` says which.
 
 ## Compatibility
 

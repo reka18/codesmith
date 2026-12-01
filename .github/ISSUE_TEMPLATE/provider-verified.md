@@ -1,16 +1,16 @@
 ---
 name: Provider verified
-about: Confirm that a provider marked "untested" works with CodeSmith
+about: Confirm that a provider marked "untested" works with Telchar
 title: "Provider verified: "
 labels: provider-verified
 ---
 
 Thanks for confirming a provider. A maintainer checks the report and marks
-the provider tested in `crates/codesmith-core/src/providers/verified.rs`.
+the provider tested in `crates/telchar-core/src/providers/verified.rs`.
 
-**Provider id** (as in `codesmith auth list`):
+**Provider id** (as in `telchar auth list`):
 
-**CodeSmith version** (`codesmith --version`):
+**Telchar version** (`telchar --version`):
 
 **OS and architecture** (for example macOS 15 arm64, Ubuntu 24.04 x86_64):
 

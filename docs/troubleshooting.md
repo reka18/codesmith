@@ -1,17 +1,17 @@
 # Troubleshooting
 
-## Inspecting what CodeSmith sees
+## Inspecting what Telchar sees
 
 | Command | Answers |
 |---|---|
-| `codesmith debug paths` | Where are config, data, tool output, scratch and cache files? |
-| `codesmith debug config` | Which config files loaded, and what did they merge to? |
-| `codesmith debug model [provider/model]` | Which URL, protocol, limits and extra body does a model use? |
-| `codesmith debug agents` | Which tools does each agent have, and which rules apply, in order? |
-| `codesmith debug prompt [--agent ID]` | What system prompt (with instructions and skills) does an agent get here? |
-| `codesmith debug plugins` | Which plugins are compiled in, and are any turned off? |
-| `codesmith auth list` | Where does each provider's key come from? |
-| `codesmith mcp list` | Do MCP servers connect, and what tools do they offer? |
+| `telchar debug paths` | Where are config, data, tool output, scratch and cache files? |
+| `telchar debug config` | Which config files loaded, and what did they merge to? |
+| `telchar debug model [provider/model]` | Which URL, protocol, limits and extra body does a model use? |
+| `telchar debug agents` | Which tools does each agent have, and which rules apply, in order? |
+| `telchar debug prompt [--agent ID]` | What system prompt (with instructions and skills) does an agent get here? |
+| `telchar debug plugins` | Which plugins are compiled in, and are any turned off? |
+| `telchar auth list` | Where does each provider's key come from? |
+| `telchar mcp list` | Do MCP servers connect, and what tools do they offer? |
 
 ## Common problems
 
@@ -30,12 +30,12 @@ it there to use it.
 **`provider "x" has no settings.baseURL`.** A custom provider needs
 `settings.baseURL`.
 
-**Authentication errors (401/403).** Check `codesmith auth list`. Remember
+**Authentication errors (401/403).** Check `telchar auth list`. Remember
 the order: `settings.apiKey`, then environment variables, then saved keys.
 An empty or stale variable in your shell takes precedence over a key saved
 with `auth login`.
 
-**`OpenAI Chat stream ended without finish_reason`.** CodeSmith treats a
+**`OpenAI Chat stream ended without finish_reason`.** Telchar treats a
 Chat stream that stops without a finish reason as cut short and retries the
 step. If a server always ends its streams that way, set
 `"compatibility": {"requireFinishReason": false}` on the provider or model
@@ -51,30 +51,30 @@ on its own; to stay on HTTP from the start, set
 [Responses over WebSocket](configuration.md#responses-over-websocket)).
 
 **`git push` or `git fetch` fails asking for a passphrase or password.**
-Commands run without a terminal to answer on, and CodeSmith does not relay
+Commands run without a terminal to answer on, and Telchar does not relay
 git's or ssh's prompts to the UI (an answer there could be read by the
 model, which runs the commands; see
-[PARITY.md](../crates/codesmith/PARITY.md#ssh-askpass)). A prompt for
+[PARITY.md](../crates/telchar/PARITY.md#ssh-askpass)). A prompt for
 credentials fails at once rather than waiting: git says `terminal prompts
-disabled` (CodeSmith sets `GIT_TERMINAL_PROMPT=0` unless you set it), and
+disabled` (Telchar sets `GIT_TERMINAL_PROMPT=0` unless you set it), and
 ssh, `sudo` or anything else that opens `/dev/tty` gets `Device not
 configured` or `No such device or address`. Load the key into `ssh-agent`
-(`ssh-add`) before starting CodeSmith, and use a git credential helper
+(`ssh-add`) before starting Telchar, and use a git credential helper
 (`git config --global credential.helper osxkeychain`, `libsecret`, `store`
 or Git Credential Manager) for HTTPS remotes, so nothing asks. Run a
-command that needs you to type in your own terminal. See [shell](tools.md#shell) for the variables CodeSmith sets.
+command that needs you to type in your own terminal. See [shell](tools.md#shell) for the variables Telchar sets.
 
-**A config file is rejected.** CodeSmith stops on any file that doesn't
+**A config file is rejected.** Telchar stops on any file that doesn't
 parse, and names it, rather than skip it and maybe drop a `deny` rule. JSONC
 comments and trailing commas are fine. Check `{env:}` values that contain
 quotes.
 
 **Every command asks for approval / nothing asks.** Rules are last-match-wins
 across all config files, global first, then project files. A project's
-`codesmith.json` can override your global rules. `codesmith debug agents`
+`telchar.json` can override your global rules. `telchar debug agents`
 shows the final list for each agent. See [permissions](permissions.md).
 
-**A shell command is refused as "cannot be checked".** CodeSmith refuses
+**A shell command is refused as "cannot be checked".** Telchar refuses
 commands it can't split into visible commands (computed command names,
 `eval "$x"`, arithmetic on text) whenever any rule could deny or ask about
 some command. Rewrite the command so each part is visible, or run it
@@ -94,32 +94,32 @@ text only, or the image was too large to fit the `media` limits. See
 **An MCP server doesn't connect.** Look at `log/mcp-<name>.log` in the data
 folder (local servers' stderr goes there). Raise `timeout.startup` for slow
 starters. Remote servers that need OAuth show as needing authorization: run
-`codesmith mcp auth <name>`.
+`telchar mcp auth <name>`.
 
 **Language server errors don't show.** `lsp` is off by default. The server
 must be on `PATH` (or in `node_modules/.bin`), and one that failed to start
-is not retried until you restart CodeSmith.
+is not retried until you restart Telchar.
 
-**Language servers miss changes made outside CodeSmith (Linux).** inotify
-needs a watch per directory, and CodeSmith takes at most half of
+**Language servers miss changes made outside Telchar (Linux).** inotify
+needs a watch per directory, and Telchar takes at most half of
 `fs.inotify.max_user_watches`; directories past that are not watched. Raise
 the limit (`sudo sysctl fs.inotify.max_user_watches=524288`), or leave large
 generated folders out with [`watcher.ignore`](configuration.md#file-watching).
 
-**`codesmith serve` returns 401 or 403.** Send
-`Authorization: Bearer $(cat ~/.local/share/codesmith/serve-token)` (or the
+**`telchar serve` returns 401 or 403.** Send
+`Authorization: Bearer $(cat ~/.local/share/telchar/serve-token)` (or the
 `--token` you started it with). Requests with a foreign `Origin`, a `Host`
 other than the server's own address, or a body that isn't JSON are refused.
 See [local server](local-server.md).
 
-**The terminal prints escape codes when the mouse moves.** CodeSmith
+**The terminal prints escape codes when the mouse moves.** Telchar
 turns mouse reporting off whenever it exits, crashes or hands the terminal
 to another program, but a process killed outright (`kill -9`, a closed SSH
 link) can't. Run `reset` (or `printf '\e[?1003l\e[?1006l\e[?1002l\e[?1000l'`)
-to give the terminal its mouse back. To keep CodeSmith off the mouse
+to give the terminal its mouse back. To keep Telchar off the mouse
 altogether, set [`tui.mouse: false`](configuration.md#the-terminal-ui-tui).
 
-**Selecting text with the mouse doesn't work in CodeSmith.** It has the
+**Selecting text with the mouse doesn't work in Telchar.** It has the
 mouse for the wheel: hold Shift while dragging (Option in iTerm2, Fn in
 Terminal.app), or turn it off with `/mouse`. See
 [the mouse](interactive-ui.md#the-mouse).
@@ -138,15 +138,15 @@ goes to `log/mcp-<name>.log` in the data folder.
 
 ## Starting fresh
 
-Almost everything CodeSmith stores lives in the data folder
-(`~/.local/share/codesmith`): the session database, snapshots, saved keys
+Almost everything Telchar stores lives in the data folder
+(`~/.local/share/telchar`): the session database, snapshots, saved keys
 (`auth.json`), MCP tokens (`mcp-auth.json`), the server token, worktrees,
 plan files, the UI's prompt history and model choices, tool output and
 logs. Deleting a file there removes just that piece. Deleting
-`codesmith.db` removes all sessions and automations. The cache folder
-(`~/.cache/codesmith`: the model catalog, downloaded skills, the update
+`telchar.db` removes all sessions and automations. The cache folder
+(`~/.cache/telchar`: the model catalog, downloaded skills, the update
 check) can be deleted at any time, and the shell daemon keeps its runtime
-files under `~/.local/state/codesmith`.
+files under `~/.local/state/telchar`.
 
 If `auth.json` or `mcp-auth.json` is damaged so that it no longer parses,
 saving a key or a token stops with an error that names the file instead of
