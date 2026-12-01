@@ -10,18 +10,20 @@
 //! Landlock only allows, and can't refuse something inside a tree it
 //! allows. So reads are granted on the fewest paths that cover the whole
 //! filesystem but the protected ones ([`super::cover`]), and writes on the
-//! write folders the same way. Rights are handled up to ABI 5 (Linux
-//! 6.10): `Refer`, so files can move between folders a command may write,
-//! `Truncate` and device `ioctl`s. ABI 9's Unix-socket rule isn't handled,
-//! so agent sockets stay reachable.
+//! write folders the same way ([`super::landlock_paths`]); the session's
+//! own temp folder is granted even inside a protected path. Rights are
+//! handled up to ABI 5 (Linux 6.10): `Refer`, so files can move between
+//! folders a command may write, `Truncate` and device `ioctl`s. ABI 9's
+//! Unix-socket rule isn't handled, so agent sockets, and tailbus's
+//! `bus.sock` in its protected store, stay reachable.
 
-use super::{cover, Network, Policy, Support};
+use super::{landlock_paths, Network, Policy, Support};
 use landlock::{
     Access, AccessFs, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset, RulesetAttr,
     RulesetCreatedAttr, ABI,
 };
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The Landlock ABI the kernel offers (0 when it has none, or it is
 /// switched off, or a container's seccomp profile hides it).
@@ -110,14 +112,10 @@ impl Prepared {
                 Err(_) => Ok(rs),
             }
         };
-        for p in cover(Path::new("/"), &policy.protected, &policy.readable) {
-            rs = add(rs, &p, read)?;
+        let (reads, writes) = landlock_paths(policy);
+        for p in &reads {
+            rs = add(rs, p, read)?;
         }
-        let writes: Vec<PathBuf> = policy
-            .write
-            .iter()
-            .flat_map(|w| cover(w, &policy.protected, &[]))
-            .collect();
         for p in &writes {
             rs = add(rs, p, all)?;
         }

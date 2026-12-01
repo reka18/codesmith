@@ -20,7 +20,13 @@ the reasons):
 - the failure-to-prompt rerun is always asked, even where a rule allows the
   folder, and offers one folder per command;
 - Rustup's toolchains aren't a default write folder; `CARGO_TARGET_DIR` is
-  when set; GPG's `trustdb.gpg` and `random_seed` are writable;
+  when set; GPG's `trustdb.gpg` and `random_seed` are writable, in the
+  environment's GPG home and in a `GNUPGHOME` the command line sets, whose
+  private keys are protected too, unless the home is inside a write folder,
+  where it's just files in that folder; a GPG lock file or socket refused
+  anywhere is never offered as a folder, and the note names the home its
+  path is in (hostile values refuse the command;
+  [D15](../../DECISIONLOG.md#d15));
 - a linked worktree's git folders are writable;
 - `/tmp`, macOS's per-user temp folder and `/dev/shm` aren't writable by
   default;
@@ -79,7 +85,7 @@ at the kernel instead of succeeding.
 |---|---|
 | **Write** | The project folder, nested worktrees (`.worktrees/`) included; the session's own temp folder (`TMPDIR` is set to it); CodeSmith's scratch and tool-output folders; and folders you approved for writing (an `external_directory` rule with write access, or an answer in the dialog), for that command. |
 | **Read** | Everywhere, except the protected paths below. Reading outside the project is still governed by permissions; the sandbox only adds the protected list. |
-| **Never read or written** | The secret-file guards' paths: `~/.ssh` (keys; `known_hosts` and `config` stay readable), `~/.aws`, `~/.gnupg` private keys, `~/.netrc`, `~/.docker/config.json`, `~/.kube/config`, the keychains, CodeSmith's `auth.json`, `mcp-auth.json`, `remote-key`, `remote.db` and its runtime folders. Also anything a `deny` rule names. |
+| **Never read or written** | The secret-file guards' paths: `~/.ssh` (keys; `known_hosts` and `config` stay readable), `~/.aws`, `~/.gnupg` private keys, `~/.netrc`, `~/.docker/config.json`, `~/.kube/config`, the keychains, CodeSmith's `auth.json`, `mcp-auth.json`, `remote-key`, `remote.db` and its runtime folders, and tailbus's store (D70). Also anything a `deny` rule names. |
 
 Git, SSH and GPG still work, through their agents rather than their key
 files:

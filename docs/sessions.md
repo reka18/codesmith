@@ -1,8 +1,9 @@
 # Sessions
 
 Every conversation is a session, saved to a local SQLite database:
-`~/.local/share/codesmith/codesmith.db` (or `$CODESMITH_DB`). Nothing is
-stored anywhere else. Sessions belong to the folder they were started in.
+`~/.local/share/codesmith/codesmith.db` (or `$CODESMITH_DB`;
+`codesmith debug paths` shows which). Nothing is stored anywhere else.
+Sessions belong to the folder they were started in.
 The UI, `codesmith run`, [`serve`](local-server.md) and
 [ACP](editors-acp.md) all share them.
 
@@ -145,7 +146,7 @@ commands in their own process, which they end with.
 ## Export, import and delete
 
 ```sh
-codesmith session list [--all] [--json]
+codesmith session list [--all] [--children] [--json]
 codesmith session export ID > session.json
 codesmith session export ID --sanitize       # the shape, no content
 codesmith session import session.json        # or: ... | codesmith session import -

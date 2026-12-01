@@ -62,6 +62,7 @@ pub mod skill_remote;
 pub mod snapshot;
 pub mod stats;
 pub mod store;
+pub mod tailbus_store;
 pub mod title;
 pub mod tool;
 pub mod unicode;

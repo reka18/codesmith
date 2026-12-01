@@ -273,6 +273,8 @@ async fn ctrl_z_turns_the_mouse_off_and_back_on() {
 
 // A hand-off (here `/mobile status`; pairing goes the same way): the
 // mouse is off while `codesmith remote …` has the terminal.
+// It needs remote access built in: without it, `/mobile` hands nothing off.
+#[cfg(feature = "remote")]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_mouse_is_off_while_the_terminal_is_handed_off() {
     let (e, _m) = world(json!({})).await;

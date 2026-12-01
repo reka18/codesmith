@@ -19,6 +19,81 @@ All notable changes to CodeSmith are listed here. Versions follow
   whose own config names a program instead of running it. See
   [CodeSmith's own git](docs/configuration.md#codesmiths-own-git).
   ([D74](DECISIONLOG.md#d74))
+- **The sandbox honours a `GNUPGHOME` set on the command line.**
+  `GNUPGHOME=~/work-gnupg git commit -S`, `export GNUPGHOME=…` and `env
+  GNUPGHOME=…` now get what the environment's GPG home gets: its
+  `trustdb.gpg` and `random_seed` are writable (so verifying a signature
+  no longer stops on `trustdb.gpg`), and its private keys and revocation
+  certificates are protected, as are those of a `GNUPGHOME` in the
+  session's environment, symlinked key folders included. A home inside a
+  folder commands may write (a test's, in the project) is unchanged:
+  just files in that folder, its keys not protected. A value that would
+  let a command write more (`/`, the home folder, a shared temp folder,
+  a protected path, a link to one, a folder that isn't a GPG home)
+  refuses the command and says why. When GPG can't start its agent in
+  the sandbox, the output says to start it outside CodeSmith
+  (`gpg-connect-agent /bye`) instead of offering the GPG folder for
+  writing, also for a home set inside a script, which the note names
+  from the refused lock file's path; when it can't lock its keyring
+  (GnuPG 2.4 on Linux locks it even to sign), it says how to avoid the
+  lock; any other write refused there says the folder isn't writable
+  from the sandbox. Every agent with the shell is told to stop and
+  report a commit it can't sign as configured, never to sign with
+  another key or method, turn signing off, or push such commits. See
+  [Agents](docs/sandbox.md#agents). ([D15](DECISIONLOG.md#d15))
+- **The agent can't read tailbus's store.** tailbus keeps every agent's
+  messages in its state folder (`~/.local/state/tailbus`, or where
+  `$TAILBUS_HOME` or `$XDG_STATE_HOME` puts it). Reading or editing
+  anything there now asks, as for other [secret
+  files](docs/permissions.md#secret-files) (a headless run refuses, unless
+  it runs with `--auto`), and the sandbox refuses the agent's commands any
+  access to the folder, its database's `-wal` and `-shm` files and its
+  attachments included. A run tailbus starts as a headless bridge keeps
+  its own `TMPDIR` and attachments, which are in that folder. `tailbus`
+  commands still reach the daemon through its socket, but in the sandbox
+  those that open the store's files fail: a `tailbus call` whose reply is
+  kept as an attachment, `--attach`, and the attachments a message names.
+  A relay bridge's shared session can't read the attachments a message
+  names; give the bridge `attachments = "inline"`. In the sandbox, a
+  command may now look up (not list) the folders that lead to something
+  readable inside a protected path, such as `cd` into its `TMPDIR`, and a
+  protected path inside something readable stays protected.
+  ([D70](DECISIONLOG.md#d70))
+- **Reading sessions never creates the session database.** `session list`,
+  `session export` and the other `session` commands that need a session,
+  `stats`, `bus inbox`, `generate --session`, `remote pair --session`,
+  and every command that only loads config (`debug config`, `models`, …)
+  no longer create `codesmith.db` where it isn't. They say there's no
+  session database at its full path and whether `CODESMITH_DB` set it:
+  `session list` exits 0 (`[]` with `--json`), and a command that needs a
+  session exits 1. A database that's there but has nothing to list is
+  named too: `No sessions for this folder in PATH (--all lists every
+  folder's).`
+  `session import`, `run` and the UI still create it, and so do the
+  `permissions` and `automation` commands, as before.
+  Reading also works on a read-only copy of a database, and no longer
+  waits for, or fails on, a run holding its write lock (the reads used to
+  create tables). ([D73](DECISIONLOG.md#d73))
+- **`codesmith run` leaves `codesmith.db` whole.** When a run ends (an
+  answer, an error, Ctrl-C or SIGTERM), its write-ahead log is copied into
+  the database file, so the file alone, copied anywhere, holds the run.
+  It's best effort and bounded: another process holding the database never
+  makes the run wait long or fail. ([D73](DECISIONLOG.md#d73))
+- **`session list --children`** lists subagent sessions too, each under the
+  session that started it (nested ones further in), with `--all` and
+  `--archived` as well; with `--json` each has its `parent_id`. Titles,
+  folders and paths in `session list` are printed with control characters
+  escaped.
+- **`codesmith debug paths` shows the session database**: its full path,
+  whether `CODESMITH_DB` set it, and whether it's been created yet. An
+  empty `CODESMITH_DB` now means the data folder's database, as an empty
+  `XDG_*` variable means its default (it used to open a temporary database
+  that vanished with the process). ([D73](DECISIONLOG.md#d73))
+- **Docs:** the `session` field of every `--usage-log` line and of
+  `--format json`'s `done` event is the supported way for a caller such as
+  a bridge to learn a run's session id ([`codesmith run`](docs/cli.md#codesmith-run)),
+  and [Auditing a run](docs/tailbus.md#auditing-a-run) shows how to read
+  a bridge run's database.
 - **A refused write says what would allow it.** When the sandbox refuses a
   write and the command isn't run again (nobody to ask, as in
   `codesmith run` without a terminal, a bridge or an automation; the answer

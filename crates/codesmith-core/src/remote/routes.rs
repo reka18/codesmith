@@ -923,20 +923,55 @@ fn snapshot_limit(req: &Request) -> Result<Option<usize>, Response> {
 
 /// The newest `limit` of a snapshot's messages (all of them without one),
 /// with their seqs and whether older ones were left out; trimmed for low
-/// detail when `low`.
+/// detail when `low`. Paged as [`page`] pages `/messages`.
 fn newest(
     mut messages: Vec<Value>,
     mut seqs: Vec<Option<i64>>,
     limit: Option<usize>,
     low: bool,
 ) -> (Vec<Value>, Vec<Option<i64>>, bool) {
-    let from = limit.map_or(0, |n| messages.len().saturating_sub(n));
-    messages.drain(..from);
-    seqs.drain(..from);
+    let (range, more) = match limit {
+        Some(n) => page(&seqs, None, n),
+        None => (0..seqs.len(), false),
+    };
+    messages.truncate(range.end);
+    seqs.truncate(range.end);
+    messages.drain(..range.start);
+    seqs.drain(..range.start);
     if low {
         messages.iter_mut().for_each(super::low::trim_message);
     }
-    (messages, seqs, from > 0)
+    (messages, seqs, more)
+}
+
+/// Which of a history's messages (by their `seqs`) a page carries: the
+/// newest `limit` whose seq is below `before` (all, without `before`), as
+/// a range, and whether older ones remain (D75).
+///
+/// A history opens with the messages that have no seq (a summary
+/// checkpoint, or a provider's compacted window), and the numbered ones
+/// follow in order ([`crate::store::history_with_seqs`]). Those leading
+/// ones belong to every `before`: the page that reaches the start of the
+/// history carries them, so the pages joined are the full history. They
+/// come whole or not at all, since a page's first seq is where the next
+/// one starts: a page that would cut them leaves them all for the next
+/// page, and a page with nothing else carries them all even past `limit`.
+pub(super) fn page(
+    seqs: &[Option<i64>],
+    before: Option<i64>,
+    limit: usize,
+) -> (std::ops::Range<usize>, bool) {
+    let end = before.map_or(seqs.len(), |b| {
+        seqs.iter()
+            .position(|s| s.is_some_and(|x| x >= b))
+            .unwrap_or(seqs.len())
+    });
+    let lead = seqs[..end].iter().take_while(|s| s.is_none()).count();
+    let mut from = end.saturating_sub(limit);
+    if 0 < from && from < lead {
+        from = if lead < end { lead } else { 0 };
+    }
+    (from..end, from > 0)
 }
 
 /// An event stream's answer: frames when the request's `Accept` asks for
@@ -1046,6 +1081,8 @@ async fn tool_output(ctx: Arc<Ctx>, id: &str, call: &str, req: &Request) -> Repl
 /// `GET /v1/sessions/{id}/messages?limit=N&before=SEQ`: the newest `limit`
 /// messages (50 by default, at most 500) whose record seq is below
 /// `before`, oldest first, with `more` saying whether older ones remain.
+/// The page that reaches the start has the history's leading messages
+/// without a seq too ([`page`]), as a full snapshot has them.
 async fn messages(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
     let num = |k: &str| -> Result<Option<i64>, ()> {
         match req.param(k) {
@@ -1080,27 +1117,22 @@ async fn messages(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
     };
     let held = ctx.owners.held(id).is_some();
     let (c, sid) = (ctx.clone(), id.to_string());
-    let page = blocking(move || {
+    let got = blocking(move || {
         let db = sessions(&c)?;
         if !held && db.get(&sid).ok().flatten().is_none() {
             return None;
         }
         let (m, s) = super::light::stored(&db, &sid, upto, meta);
-        let keep: Vec<usize> = (0..m.len())
-            .filter(|i| before.is_none_or(|b| s[*i].is_some_and(|x| x < b)))
-            .collect();
-        let from = keep.len().saturating_sub(limit);
-        let more = from > 0;
-        let pick = &keep[from..];
-        let mut page: Vec<Value> = pick.iter().map(|i| m[*i].clone()).collect();
+        let (range, more) = page(&s, before, limit);
+        let mut messages = m[range.clone()].to_vec();
         if low {
-            page.iter_mut().for_each(super::low::trim_message);
+            messages.iter_mut().for_each(super::low::trim_message);
         }
-        Some((page, pick.iter().map(|i| s[*i]).collect::<Vec<_>>(), more))
+        Some((messages, s[range].to_vec(), more))
     })
     .await
     .flatten();
-    match page {
+    match got {
         Some((messages, seqs, more)) => Reply::Json(Response::ok(
             json!({"messages": messages, "seqs": seqs, "more": more}),
         )),
@@ -1408,5 +1440,115 @@ mod tests {
             status(route(c.clone(), &get(jobs, Some("zstd, gzip"))).await).await,
             (200, list)
         );
+    }
+
+    /// A history of `lead` messages without a seq, then `n` numbered from
+    /// `start` in steps of `step`.
+    fn history(lead: usize, n: usize, start: i64, step: i64) -> Vec<Option<i64>> {
+        std::iter::repeat_n(None, lead)
+            .chain((0..n as i64).map(|i| Some(start + i * step)))
+            .collect()
+    }
+
+    /// Pages `seqs` back from the newest as a phone does, checking each
+    /// page's rules; returns the pages joined.
+    fn walk(seqs: &[Option<i64>], first: usize, limit: usize) -> Vec<Option<i64>> {
+        let (mut range, mut more) = page(seqs, None, first);
+        let mut out: Vec<Option<i64>> = vec![];
+        for _ in 0..=seqs.len() + 1 {
+            let got = &seqs[range.clone()];
+            let lead = got.iter().take_while(|s| s.is_none()).count();
+            assert!(got[lead..].iter().all(Option::is_some), "{seqs:?}");
+            assert!(!more || lead == 0, "{seqs:?} {first}/{limit}: {got:?}");
+            let cap = if out.is_empty() { first } else { limit };
+            assert!(got.len() <= cap || lead == got.len(), "{seqs:?}: {got:?}");
+            out.splice(0..0, got.iter().copied());
+            if !more {
+                return out;
+            }
+            // The phone's next `before`: the page's first seq, or (after
+            // an empty `limit=0` snapshot) none.
+            let before = got.first().map(|s| s.unwrap());
+            (range, more) = page(seqs, before, limit);
+            if before.is_none() && got.is_empty() {
+                assert!(!range.is_empty() || seqs.is_empty());
+            }
+        }
+        panic!("{seqs:?}: paging never ended");
+    }
+
+    #[test]
+    fn a_page_carries_the_leading_messages_only_when_it_reaches_them() {
+        let h = history(1, 3, 10, 1); // [-, 10, 11, 12]
+        assert_eq!(page(&h, None, 40), (0..4, false));
+        assert_eq!(page(&h, None, 3), (1..4, true));
+        assert_eq!(page(&h, Some(12), 2), (1..3, true));
+        assert_eq!(page(&h, Some(12), 3), (0..3, false));
+        assert_eq!(page(&h, Some(11), 1), (1..2, true));
+        // The regression: the page that reaches the start has the summary.
+        assert_eq!(page(&h, Some(10), 1), (0..1, false));
+        assert_eq!(page(&h, Some(10), 40), (0..1, false));
+        // Below every seq, and before seqs the history doesn't have.
+        assert_eq!(page(&h, Some(0), 40), (0..1, false));
+        assert_eq!(page(&h, Some(5), 1), (0..1, false));
+        assert_eq!(page(&h, Some(99), 40), (0..4, false));
+        // Nothing but the summary.
+        let only = history(1, 0, 0, 1);
+        assert_eq!(page(&only, None, 1), (0..1, false));
+        assert_eq!(page(&only, None, 0), (1..1, true));
+        assert_eq!(page(&only, Some(1), 1), (0..1, false));
+        // No history at all.
+        assert_eq!(page(&[], None, 1), (0..0, false));
+        assert_eq!(page(&[], Some(3), 1), (0..0, false));
+        // No summary: as before.
+        let plain = history(0, 3, 1, 1);
+        assert_eq!(page(&plain, Some(3), 1), (1..2, true));
+        assert_eq!(page(&plain, Some(2), 1), (0..1, false));
+        assert_eq!(page(&plain, Some(1), 1), (0..0, false));
+    }
+
+    #[test]
+    fn a_window_without_seqs_is_never_split() {
+        let h = history(3, 2, 7, 1); // [-, -, -, 7, 8]
+        assert_eq!(page(&h, None, 1), (4..5, true));
+        assert_eq!(page(&h, None, 2), (3..5, true));
+        assert_eq!(page(&h, None, 3), (3..5, true), "would cut the window");
+        assert_eq!(page(&h, None, 4), (3..5, true), "would cut the window");
+        assert_eq!(page(&h, None, 5), (0..5, false));
+        assert_eq!(page(&h, None, 0), (5..5, true));
+        // Alone, it comes whole, past the limit.
+        assert_eq!(page(&h, Some(7), 1), (0..3, false));
+        assert_eq!(page(&h, Some(8), 2), (3..4, true));
+        assert_eq!(page(&h, Some(8), 4), (0..4, false));
+    }
+
+    /// Bounded property: any history shape, any first limit (the
+    /// snapshot's, 0 included) and page limit, paged back to the start,
+    /// is the whole history, with every page within the rules.
+    #[test]
+    fn pages_joined_are_the_history() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(75);
+        for _ in 0..20_000 {
+            let h = history(
+                rng.gen_range(0..5),
+                rng.gen_range(0..30),
+                rng.gen_range(1..5),
+                rng.gen_range(1..4),
+            );
+            let (first, limit) = (rng.gen_range(0..12), rng.gen_range(1..12));
+            if first == 0 && h.is_empty() {
+                continue;
+            }
+            assert_eq!(walk(&h, first.max(1), limit), h, "{first}/{limit}");
+            // A random `before` never gives anything at or above it, and
+            // gives the leading ones exactly when it reaches the start.
+            let b = rng.gen_range(0..140);
+            let (r, more) = page(&h, Some(b), limit);
+            assert!(h[r.clone()].iter().flatten().all(|s| *s < b));
+            let lead = h.iter().take_while(|s| s.is_none()).count();
+            assert_eq!(more, r.start > 0);
+            assert!(r.start == 0 || r.start >= lead);
+        }
     }
 }

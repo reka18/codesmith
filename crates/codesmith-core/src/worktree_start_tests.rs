@@ -558,3 +558,25 @@ fn many_start_commands_at_once() {
     seen.dedup();
     assert_eq!(seen.len(), 12, "each had its own temp folder");
 }
+
+/// A start command that fails because GPG couldn't reach its agent says
+/// so with the GPG note (start the agent outside CodeSmith, never sign
+/// another way), not as a folder to add.
+#[test]
+fn a_gpg_failure_gets_the_gpg_note() {
+    let home = PathBuf::from("/x/gnupg");
+    let policy = crate::sandbox::Policy {
+        gpg_homes: vec![home.clone()],
+        ..Default::default()
+    };
+    let err = "gpg: signing failed: No agent running\nerror: gpg failed to sign the data\n";
+    let msg = start_refusal(err, Path::new("/w"), &policy);
+    assert_eq!(
+        msg,
+        format!(
+            ": {} It wasn't run again outside the sandbox.",
+            crate::sandbox::gpg_note(&home)
+        )
+    );
+    assert!(!msg.contains("\"sandbox\": {\"write\""), "{msg}");
+}

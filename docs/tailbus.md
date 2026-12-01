@@ -153,6 +153,13 @@ config, keys and session store of the process that shared it. Nobody is
 there to answer a permission prompt then, so anything a rule would ask about
 is refused. Opening the session later shows the exchange.
 
+tailbus copies a message's attachments into the bridge's run folder,
+inside its store, and the message names them there. The shared session
+isn't that run, so reading them asks and its sandboxed commands can't: the
+store is [protected](#a-headless-agent) from the agent. Give a relay bridge
+`attachments = "inline"`, which puts each text attachment's text in the
+message.
+
 Only sessions you shared can be reached, and `/bus unshare` closes one
 again. A share outlives the session's process, so a closed session stays
 reachable with `--offline run` until you unshare it.
@@ -233,6 +240,21 @@ prints a warning on stderr and goes ahead; `"repo_warning": false` in the
 bridge home's `codesmith.json` quiets it. A narrowed run (`--tools` or
 `--no-tools`) never joins your [local bus](bus.md).
 
+The agent can't read tailbus's own store (`~/.local/state/tailbus`, or
+wherever `$TAILBUS_HOME` or `$XDG_STATE_HOME` puts it): it holds every
+agent's messages, so its database, log, attachments and the other runs'
+folders are [secret files](permissions.md#secret-files), and
+[protected](sandbox.md#read) from the agent's commands. Reading them asks,
+which a headless run refuses, unless it runs with `--auto`, which lets the
+`read` tool through (the sandbox still refuses commands). The run's own
+`TMPDIR` and the attachments its message names, which tailbus puts in that
+folder, stay open to it. `tailbus` commands still reach the daemon through
+its socket, but in the sandbox those that open the store's files
+themselves fail: `tailbus call` printing a reply too long for a message
+(tailbus keeps it as an attachment), `send` or `call` with `--attach` or a
+message over 64 KiB, and reading the attachments that `inbox` or `recv`
+name.
+
 #### Signing in, the model and the effort
 
 A run under a bridge sees none of your own sign-ins: only `HOME`, `PATH`,
@@ -283,3 +305,25 @@ instead, quoted so the shell leaves the `#` alone:
 It should print the model's answer and nothing else on stdout. An error
 about a missing key means the bridge needs one of the sign-ins above; an
 unknown model or effort is reported before anything is sent.
+
+#### Auditing a run
+
+A headless bridge run keeps its sessions in the database its
+`CODESMITH_DB` names. With `{SESSION_DIR}/codesmith.db`, that's in the
+folder tailbus gives the run, not in the bridge home's data folder and not
+in yours. Each `usage.jsonl` line has the run's `session` id (see
+[the run's session id](cli.md#codesmith-run)). To read the run, point
+`CODESMITH_DB` at that file for just those commands, so your own sessions
+stay where they are:
+
+```sh
+DB=/path/to/the/run/folder/codesmith.db
+CODESMITH_DB=$DB codesmith debug paths                    # its db line: the path, "set by CODESMITH_DB"
+CODESMITH_DB=$DB codesmith session list --all --children  # the run's sessions, subagents under theirs
+CODESMITH_DB=$DB codesmith session export ses_01J... > run.json
+```
+
+The run copies its write-ahead log into `codesmith.db` when it ends, so
+the file alone can be copied elsewhere and read there. Reading never
+creates a database: pointed at the wrong place, `session list` says
+there's no session database at that path, rather than "No sessions."

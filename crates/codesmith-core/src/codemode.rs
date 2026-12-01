@@ -925,6 +925,7 @@ pub fn helper_policy(rules: &[crate::permission::Rule]) -> crate::sandbox::Polic
         readable,
         sockets: vec![],
         tmpdir: PathBuf::new(),
+        gpg_homes: vec![],
     }
 }
 

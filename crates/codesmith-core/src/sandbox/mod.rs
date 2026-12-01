@@ -10,8 +10,9 @@
 //!   (`TMPDIR`), CodeSmith's scratch and tool-output folders, the package
 //!   caches, `sandbox.write`, and the folders approved for that command;
 //! - **reads** everywhere but the protected paths: the secret-file guards'
-//!   folders and files ([`crate::permission::secret_guards`]), CodeSmith's
-//!   own key and runtime files, and what a `read` deny rule names;
+//!   folders and files ([`crate::permission::secret_guards`], tailbus's
+//!   store among them), CodeSmith's own key and runtime files, and what a
+//!   `read` deny rule names;
 //! - **network** `all` (the default) or `none` (Unix sockets only).
 //!
 //! macOS runs each command under `sandbox-exec` with a profile made for it
@@ -222,7 +223,17 @@ pub struct Policy {
     pub readable: Vec<String>,
     /// Agent sockets commands may connect to (`SSH_AUTH_SOCK`, GPG's).
     pub sockets: Vec<PathBuf>,
-    /// The session's own temp folder, `TMPDIR` for the command.
+    /// GPG's home folders the policy gives GPG its access in, outside the
+    /// write folders: those the command line names (see
+    /// [`gpg_home_problem`]), or when it names none, the environment's
+    /// (`GNUPGHOME`, else `~/.gnupg`), whose keys are protected either
+    /// way. A refusal inside one is never a folder to offer (see
+    /// [`Refusal::Gpg`]).
+    #[serde(default)]
+    pub gpg_homes: Vec<PathBuf>,
+    /// The session's own temp folder, `TMPDIR` for the command. Never
+    /// protected, even inside a protected path: a tailbus bridge's run has
+    /// its `TMPDIR`, where this folder is made, in tailbus's store.
     pub tmpdir: PathBuf,
 }
 
@@ -234,18 +245,97 @@ impl Policy {
         !self.protects(&p) && self.write.iter().any(|w| p.starts_with(w))
     }
 
-    /// Whether `path` (canonical) is protected and not carved out as
-    /// readable.
+    /// Whether `path` (canonical) is protected (readable carve-outs aside;
+    /// see [`Policy::refuses_read`]). The session's own temp folder never
+    /// is.
     pub fn protects(&self, path: &Path) -> bool {
+        if self.in_tmpdir(path) {
+            return false;
+        }
         let s = path.display().to_string();
         self.protected.iter().any(|p| covers(p, &s))
     }
 
-    /// Whether reading `path` (canonical) is refused.
+    /// Whether `path` is in the session's own temp folder.
+    fn in_tmpdir(&self, path: &Path) -> bool {
+        !self.tmpdir.as_os_str().is_empty() && path.starts_with(&self.tmpdir)
+    }
+
+    /// Whether the session's temp folder is inside a protected path, so
+    /// the sandbox must open it again.
+    pub fn tmpdir_reopened(&self) -> bool {
+        let t = self.tmpdir.display().to_string();
+        !self.tmpdir.as_os_str().is_empty() && self.protected.iter().any(|p| covers(p, &t))
+    }
+
+    /// The folders inside protected paths that lead to something open
+    /// again (a readable carve-out, or a reopened temp folder), outermost
+    /// first: a command may look them up (`cd`, `realpath`), but not list
+    /// or read them.
+    pub fn passages(&self) -> Vec<PathBuf> {
+        // A pattern's fixed part ending in `/` (`~/.ssh/*.pub`) is a folder
+        // whose entries are open: the folder itself leads to them.
+        let mut ends: Vec<(PathBuf, usize)> = self
+            .readable
+            .iter()
+            .map(|r| {
+                let fixed = fixed_prefix(r);
+                (PathBuf::from(fixed), usize::from(!fixed.ends_with('/')))
+            })
+            .collect();
+        if self.tmpdir_reopened() {
+            ends.push((self.tmpdir.clone(), 1));
+        }
+        let mut out: Vec<PathBuf> = Vec::new();
+        for (end, skip) in ends {
+            for a in end.ancestors().skip(skip) {
+                let s = a.display().to_string();
+                if a.parent().is_some()
+                    && self.protected.iter().any(|p| covers(p, &s))
+                    && !out.iter().any(|o| o == a)
+                {
+                    out.push(a.to_path_buf());
+                }
+            }
+        }
+        out.sort_by_key(|p| p.components().count());
+        out
+    }
+
+    /// Whether reading `path` (canonical) is refused: it is protected, and
+    /// no carve-out opens it again, or a protected path inside that
+    /// carve-out ([`Policy::nested`]) covers it.
     pub fn refuses_read(&self, path: &Path) -> bool {
         let s = path.display().to_string();
-        self.protects(path) && !self.readable.iter().any(|p| covers(p, &s))
+        self.protects(path)
+            && (!self.readable.iter().any(|p| covers(p, &s))
+                || self.nested().iter().any(|p| covers(p, &s)))
     }
+
+    /// The protected paths inside a readable carve-out. The more specific
+    /// path wins, so they stay protected: in a tailbus bridge's run, whose
+    /// `TMPDIR` is open again, the session temp folders' lock files
+    /// (`.locks`) are in it.
+    pub fn nested(&self) -> Vec<&str> {
+        nested(&self.protected, &self.readable)
+    }
+}
+
+/// The `protected` patterns inside a `readable` carve-out (see
+/// [`Policy::nested`]): the part before a pattern's first wildcard is
+/// under a carve-out, and longer than it.
+fn nested<'a>(protected: &'a [String], readable: &[String]) -> Vec<&'a str> {
+    protected
+        .iter()
+        .map(String::as_str)
+        .filter(|p| {
+            let f = fixed_prefix(p).trim_end_matches('/');
+            readable.iter().any(|r| {
+                let r_fixed = fixed_prefix(r).trim_end_matches('/');
+                f.len() > r_fixed.len() && covers(r, f)
+            })
+        })
+        .collect()
 }
 
 /// Whether pattern `p` covers `path`: a wildcard pattern matching it, or a
@@ -490,8 +580,9 @@ pub fn write_advice(path: &Path, folder: &Path, facts: &AdviceFacts) -> String {
 /// What the protected list is made from besides the rules: CodeSmith's own
 /// key and runtime files (the remote-access key and database, the shell
 /// daemon's and the bus's runtime folders, which hold their tokens) and,
-/// on macOS, the session temp folders' lock files and the keychains.
-fn own_protected() -> Vec<String> {
+/// on macOS, the lock files of the session temp folders under `tmp_root`
+/// ([`tmp::root`]) and the keychains.
+fn own_protected(tmp_root: &Path) -> Vec<String> {
     let data = crate::paths::data_dir();
     let state = crate::paths::state_dir();
     let mut out = vec![
@@ -508,7 +599,7 @@ fn own_protected() -> Vec<String> {
         // could keep a folder from being removed, or stall another
         // session's commands (see [`tmp`]). Not on Linux, where it would
         // split `/tmp` into one Landlock rule per entry.
-        out.push(tmp::locks_dir(&tmp::root()).display().to_string());
+        out.push(tmp::locks_dir(tmp_root).display().to_string());
         if let Some(h) = dirs::home_dir() {
             out.push(h.join("Library").join("Keychains").display().to_string());
         }
@@ -525,8 +616,26 @@ fn own_protected() -> Vec<String> {
 /// protected (public keyrings and the trust database stay readable).
 /// Guards on file names anywhere (`*.env`, `.git-credentials`) are left
 /// to the permission rules: a sandbox can't express them without refusing
-/// every project's `.env`.
+/// every project's `.env`. Inside tailbus's store, a bridge run's own
+/// `TMPDIR` and attachments stay readable (see [`crate::tailbus_store`]).
 pub fn protected(rules: &[Rule]) -> (Vec<String>, Vec<String>) {
+    protected_from(
+        &crate::permission::secret_guards(),
+        &crate::tailbus_store::find().readable,
+        rules,
+        &tmp::root(),
+    )
+}
+
+/// [`protected`] from the given secret guards, the folders inside
+/// tailbus's store that stay readable, and the root of the session temp
+/// folders ([`tmp::root`]).
+pub fn protected_from(
+    guards: &[Rule],
+    open: &[PathBuf],
+    rules: &[Rule],
+    tmp_root: &Path,
+) -> (Vec<String>, Vec<String>) {
     let homes: Vec<String> = dirs::home_dir()
         .into_iter()
         .flat_map(|h| {
@@ -543,7 +652,6 @@ pub fn protected(rules: &[Rule]) -> (Vec<String>, Vec<String>) {
             v.push(p);
         }
     };
-    let guards = crate::permission::secret_guards();
     let named = guards.iter().chain(rules.iter().filter(|r| {
         r.effect == Effect::Deny && r.action == "read" && !r.builtin && r.policy.is_none()
     }));
@@ -571,17 +679,31 @@ pub fn protected(rules: &[Rule]) -> (Vec<String>, Vec<String>) {
         }
         // `<dir>/*` is the folder: protect it whole (its listing too).
         let res = res.strip_suffix("/*").unwrap_or(res);
+        // A pattern inside a folder already protected whole adds nothing
+        // (tailbus's store's `*.env.example`, which its guards ask about
+        // and its carve-outs open again).
+        let fixed = fixed_prefix(res).trim_end_matches('/');
+        if has_wildcard(res)
+            && prot
+                .iter()
+                .any(|q| !has_wildcard(q) && covers(q, &canonical_pattern(fixed)))
+        {
+            continue;
+        }
         push(&mut prot, res.to_string());
     }
-    for p in own_protected() {
+    for p in own_protected(tmp_root) {
         push(&mut prot, p);
+    }
+    for o in open {
+        push(&mut readable, o.display().to_string());
     }
     (prot, readable)
 }
 
 /// The agent sockets a command may connect to: `SSH_AUTH_SOCK` from its
-/// environment and GPG's agent socket (`gpgconf --list-dirs`, else
-/// `~/.gnupg/S.gpg-agent`).
+/// environment and GPG's agent sockets in its home folder (`GNUPGHOME`,
+/// else `~/.gnupg`) and, on Linux, in `/run/user/<uid>/gnupg`.
 pub fn agent_sockets(env: Option<&std::collections::BTreeMap<String, String>>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let ssh = match env {
@@ -592,9 +714,7 @@ pub fn agent_sockets(env: Option<&std::collections::BTreeMap<String, String>>) -
         out.push(canonical(Path::new(&s)));
     }
     if let Some(g) = gnupg_home(env) {
-        for name in ["S.gpg-agent", "S.gpg-agent.extra", "S.keyboxd"] {
-            out.push(canonical(&g.join(name)));
-        }
+        out.extend(gpg_sockets(&canonical(&g)));
     }
     if let Some(run) = gpg_socket_dir() {
         for name in ["S.gpg-agent", "S.keyboxd"] {
@@ -617,6 +737,183 @@ fn gnupg_home(env: Option<&std::collections::BTreeMap<String, String>>) -> Optio
     .filter(|s| !s.is_empty())
     .map(PathBuf::from)
     .or_else(|| dirs::home_dir().map(|h| h.join(".gnupg")))
+}
+
+/// The files in a GPG home that only GPG's agent reads: the private keys
+/// and revocation certificates. Protected in every home the policy gives
+/// GPG, as they are in `~/.gnupg`.
+const GPG_SECRETS: [&str; 3] = ["private-keys-v1.d", "secring.gpg", "openpgp-revocs.d"];
+
+/// The files in a GPG home a command may write: `gpg` opens its trust
+/// database for writing to check a signature or a key (it stops with
+/// "Fatal: can't open '…/trustdb.gpg'" when it can't), and keeps its
+/// random seed. Nothing else there: a writable `gpg-agent.conf` could
+/// name a program for the agent to run outside the sandbox.
+const GPG_WRITES: [&str; 2] = ["trustdb.gpg", "random_seed"];
+
+/// The agent sockets in GPG home `home` (canonical).
+fn gpg_sockets(home: &Path) -> Vec<PathBuf> {
+    ["S.gpg-agent", "S.gpg-agent.extra", "S.keyboxd"]
+        .iter()
+        .map(|n| home.join(n))
+        .collect()
+}
+
+/// Why the sandbox can't give GPG its access in `home`, a `GNUPGHOME` a
+/// command line sets (absolute; `None` when it can): its agent sockets,
+/// `trustdb.gpg` and `random_seed`, with the private keys protected.
+/// `write` and `protected` are the policy's other write folders and
+/// protected patterns. Refused: `/`, the home folder or a folder above
+/// it, a shared temp folder, a protected path or one inside it (each also
+/// through a symlink), and, outside the write folders, a folder that
+/// isn't a GPG home (no keyring or trust database: two files could
+/// otherwise be written in any folder) or whose `trustdb.gpg` or
+/// `random_seed` is a symlink. A home inside a write folder is the
+/// command's own: nothing is added for it (see [`policy`]).
+pub fn gpg_home_problem(home: &Path, write: &[PathBuf], protected: &[String]) -> Option<String> {
+    let shown = home.display();
+    let real = canonical(home);
+    let real_s = real.display().to_string();
+    let what = "the sandbox only gives GPG a home folder of its own (its agent's sockets, \
+                trustdb.gpg and random_seed)";
+    let fix = "Set GNUPGHOME to the GPG home itself, such as ~/.gnupg, written as a plain path.";
+    let users_home = dirs::home_dir().map(|h| canonical(&h));
+    if real.parent().is_none() || users_home.as_ref().is_some_and(|h| h.starts_with(&real)) {
+        return Some(format!(
+            "Not run: GNUPGHOME={shown} is your home folder or a folder above it, and {what}. {fix}"
+        ));
+    }
+    if protected.iter().any(|p| covers(p, &real_s)) {
+        return Some(format!(
+            "Not run: GNUPGHOME={shown} is a path the sandbox protects ({}), so commands \
+             can't use it. {fix}",
+            real.display()
+        ));
+    }
+    if crate::permission::shared_dir(&real) && !write.iter().any(|w| real.starts_with(w)) {
+        return Some(format!(
+            "Not run: GNUPGHOME={shown} is a shared folder other users can write, and {what}. {fix}"
+        ));
+    }
+    if write.iter().any(|w| real.starts_with(w)) {
+        return None;
+    }
+    // A keyring (`public-keys.d` with keyboxd) or a trust database.
+    let looks_like_home = ["pubring.kbx", "pubring.gpg", "public-keys.d", "trustdb.gpg"]
+        .iter()
+        .any(|f| real.join(f).exists());
+    if !looks_like_home {
+        return Some(format!(
+            "Not run: GNUPGHOME={shown} isn't a GPG home (it has no keyring or trustdb.gpg), \
+             and {what}. {fix} A new home goes in the project or $TMPDIR, or create it \
+             yourself first."
+        ));
+    }
+    for f in GPG_WRITES {
+        let p = real.join(f);
+        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Some(format!(
+                "Not run: {} is a symlink, and the sandbox only lets a command write GPG's own \
+                 {f} in GNUPGHOME={shown}, not what a link points to. Replace the link with \
+                 the file itself.",
+                p.display()
+            ));
+        }
+    }
+    None
+}
+
+/// What a failed command couldn't do in a GPG home, read from its
+/// output (see [`Refusal::Gpg`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpgFailure {
+    /// The GPG home.
+    pub home: PathBuf,
+    pub kind: GpgKind,
+}
+
+/// See [`GpgFailure`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GpgKind {
+    /// GPG couldn't start or reach its agent (or `keyboxd`).
+    Agent,
+    /// GPG couldn't take a lock on its keyring ("can't allocate lock").
+    Lock,
+    /// Something wrote a file there other than GPG's lock files and
+    /// sockets (`gpg-agent.conf`, `gpg.conf`, a keyring): the path.
+    Write(PathBuf),
+}
+
+impl GpgFailure {
+    /// The note for the command's result: [`gpg_note`],
+    /// [`gpg_lock_note`] or [`gpg_write_note`].
+    pub fn note(&self) -> String {
+        match &self.kind {
+            GpgKind::Agent => gpg_note(&self.home),
+            GpgKind::Lock => gpg_lock_note(&self.home),
+            GpgKind::Write(p) => gpg_write_note(&self.home, p),
+        }
+    }
+}
+
+/// The note added when the sandbox refused a write in GPG home `home`
+/// that wasn't GPG starting its agent or locking its keyring: `path`.
+pub fn gpg_write_note(home: &Path, path: &Path) -> String {
+    format!(
+        "The sandbox refused a write to {path} in GPG's home folder {home}. CodeSmith's \
+         sandbox only lets a command write trustdb.gpg and random_seed there: a writable \
+         GPG folder would let a command change how gpg-agent runs, and the agent runs \
+         outside the sandbox. Make that change yourself, outside CodeSmith.",
+        path = path.display(),
+        home = home.display()
+    )
+}
+
+/// What the notes end with: the model must not swap signing methods.
+const GPG_DONT_SWAP: &str = "Don't sign another way instead (another key, SSH signing, or no \
+signature): stop and say what failed.";
+
+/// The note added when GPG couldn't take a lock in its home folder. Some
+/// GnuPG builds (2.4 on Linux, for one) lock the keyring file even to
+/// sign, with a lock file made next to it; the sandbox only lets a
+/// command write `trustdb.gpg` and `random_seed` there.
+pub fn gpg_lock_note(home: &Path) -> String {
+    format!(
+        "GPG couldn't take a lock on its keyring in {home}: this GnuPG makes lock files next to \
+         the keyring even to sign, and CodeSmith's sandbox only lets a command write \
+         trustdb.gpg and random_seed there (a writable GPG folder would let a command change \
+         the agent's configuration). To sign in the sandbox, keep the keyring in keyboxd \
+         (`use-keyboxd` in {home}/common.conf, GnuPG 2.4.1 or later, with keyboxd running), or \
+         add `lock-never` to {home}/gpg.conf if nothing else writes that keyring at the same \
+         time; or run the command outside CodeSmith. {GPG_DONT_SWAP}",
+        home = home.display()
+    )
+}
+
+/// The note added when GPG couldn't start or reach its agent in the
+/// sandbox (see [`Refusal::Gpg`]).
+pub fn gpg_note(home: &Path) -> String {
+    format!(
+        "GPG couldn't reach its agent for {home}. A command in CodeSmith's sandbox can't start \
+         gpg-agent (an agent started there couldn't read the private keys, and would go on \
+         running that way), so the agent must already be running. Start it outside CodeSmith, \
+         for example with `GNUPGHOME={word} gpg-connect-agent /bye` in your own terminal, and \
+         run the command again. {GPG_DONT_SWAP}",
+        home = home.display(),
+        word = shell_word(&home.display().to_string())
+    )
+}
+
+/// `s` as one shell word: as it is when it has nothing the shell treats
+/// specially, else in single quotes. A home named in a note can come
+/// from a command's output; pasted, it must stay one word.
+pub fn shell_word(s: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+:@%,=".contains(c);
+    if !s.is_empty() && s.chars().all(plain) {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
 }
 
 /// Where GPG puts its sockets on Linux (`/run/user/<uid>/gnupg`).
@@ -689,11 +986,115 @@ pub struct Inputs<'a> {
     pub rules: &'a [Rule],
     /// The command's environment, when the session sets one.
     pub env: Option<&'a std::collections::BTreeMap<String, String>>,
+    /// GPG home folders the command line sets (`GNUPGHOME=… git commit -S`,
+    /// `export GNUPGHOME=…`), absolute. Each gets what the environment's
+    /// home gets, unless [`gpg_home_problem`] refuses it: then it gets
+    /// nothing (see [`check_gpg_homes`] for the refusal).
+    pub gpg_homes: &'a [PathBuf],
+}
+
+/// The refusal for the first of `inp.gpg_homes` the sandbox can't give
+/// GPG its access in (see [`gpg_home_problem`]); `Ok` when it can for
+/// each.
+pub fn check_gpg_homes(inp: &Inputs<'_>) -> std::io::Result<Result<(), String>> {
+    if inp.gpg_homes.is_empty() {
+        return Ok(Ok(()));
+    }
+    let tmpdir = session_tmp(inp.session_id)?;
+    let write = write_folders(inp, &tmpdir);
+    let (protected, _) = protected(inp.rules);
+    for h in inp.gpg_homes {
+        if let Some(why) = gpg_home_problem(h, &write, &protected) {
+            return Ok(Err(why));
+        }
+    }
+    Ok(Ok(()))
 }
 
 /// Build the policy for one command.
 pub fn policy(inp: &Inputs<'_>) -> std::io::Result<Policy> {
     let tmpdir = session_tmp(inp.session_id)?;
+    let mut write = write_folders(inp, &tmpdir);
+    let (mut protected, readable) = protected(inp.rules);
+    let mut sockets = agent_sockets(inp.env);
+    // GPG's homes: those the command line sets that the sandbox can give
+    // GPG (the others get nothing), then the environment's. A home inside
+    // a write folder (a test's, in the project or `$TMPDIR`) is the
+    // command's own and gets nothing more: protecting its keys there
+    // wouldn't keep them from the command (it can move the folder they're
+    // in), would stop an agent started there from reading them (and that
+    // agent keeps running after the command), and on Linux would split
+    // the write folder's rule (see [`cover`]).
+    let folders = write.clone();
+    let inside = |g: &Path| folders.iter().any(|w| g.starts_with(w));
+    let mut homes: Vec<PathBuf> = Vec::new();
+    let mut named = false;
+    for h in inp.gpg_homes {
+        if gpg_home_problem(h, &write, &protected).is_none() {
+            named = true;
+            let h = canonical(h);
+            for s in gpg_sockets(&h) {
+                if !sockets.contains(&s) {
+                    sockets.push(s);
+                }
+            }
+            if !inside(&h) && !homes.contains(&h) {
+                homes.push(h);
+            }
+        }
+    }
+    let line_homes = homes.len();
+    if let Some(g) = gnupg_home(inp.env).map(|g| canonical(&g)) {
+        if !inside(&g) && !homes.contains(&g) {
+            homes.push(g);
+        }
+    }
+    for g in &homes {
+        for name in GPG_SECRETS {
+            // The path, and where a link there points (as for `~/.gnupg`).
+            let p = g.join(name);
+            for q in [p.clone(), canonical(&p)] {
+                let q = q.display().to_string();
+                if !protected.contains(&q) {
+                    protected.push(q);
+                }
+            }
+        }
+        for name in GPG_WRITES {
+            let p = g.join(name);
+            // Never through a symlink: the file itself or nothing.
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+                continue;
+            }
+            if !write.contains(&p) {
+                write.push(p);
+            }
+        }
+    }
+    Ok(Policy {
+        network: match inp.settings.network() {
+            Network::None => Network::None,
+            _ => Network::All,
+        },
+        write,
+        protected,
+        readable,
+        sockets,
+        tmpdir,
+        // When the line sets a home, GPG's failures are put on it alone:
+        // a home of its own inside a write folder isn't listed, and the
+        // environment's isn't the one GPG used.
+        gpg_homes: if named {
+            homes.truncate(line_homes);
+            homes
+        } else {
+            homes
+        },
+    })
+}
+
+/// The folders a command may write, GPG's files aside (see [`policy`]).
+fn write_folders(inp: &Inputs<'_>, tmpdir: &Path) -> Vec<PathBuf> {
     let mut write: Vec<PathBuf> = Vec::new();
     let mut add = |p: PathBuf| {
         let p = canonical(&p);
@@ -708,7 +1109,7 @@ pub fn policy(inp: &Inputs<'_>) -> std::io::Result<Policy> {
             add(g);
         }
     }
-    add(tmpdir.clone());
+    add(tmpdir.to_path_buf());
     add(crate::paths::tmp_dir());
     add(crate::paths::session_output_dir(inp.session_id));
     if inp.settings.caches != Some(false) {
@@ -732,32 +1133,13 @@ pub fn policy(inp: &Inputs<'_>) -> std::io::Result<Policy> {
             add(p);
         }
     }
-    // GPG opens its trust database for writing even to sign, and keeps
-    // its random seed: those two files, nothing else in its folder (a
-    // writable `gpg-agent.conf` could name a program for the agent to
-    // run outside the sandbox).
-    if let Some(g) = gnupg_home(inp.env) {
-        add(g.join("trustdb.gpg"));
-        add(g.join("random_seed"));
-    }
     for d in approved_dirs(inp.rules) {
         add(d);
     }
     for g in inp.grants {
         add(g.clone());
     }
-    let (protected, readable) = protected(inp.rules);
-    Ok(Policy {
-        network: match inp.settings.network() {
-            Network::None => Network::None,
-            _ => Network::All,
-        },
-        write,
-        protected,
-        readable,
-        sockets: agent_sockets(inp.env),
-        tmpdir,
-    })
+    write
 }
 
 /// The git folders a linked worktree writes outside itself: its own git
@@ -812,6 +1194,29 @@ pub fn cover(root: &Path, protected: &[String], readable: &[String]) -> Vec<Path
     out
 }
 
+/// What Landlock grants a command under `policy` (see [`linux`]): the
+/// paths it may read, and the paths it may read and write. Reads cover
+/// everything but the protected paths, their readable carve-outs
+/// included; writes cover the write folders but the protected paths. The
+/// session's own temp folder is in both, even inside a protected path.
+pub fn landlock_paths(policy: &Policy) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let reopened = policy.tmpdir_reopened();
+    let mut readable = policy.readable.clone();
+    if reopened {
+        readable.push(policy.tmpdir.display().to_string());
+    }
+    let reads = cover(Path::new("/"), &policy.protected, &readable);
+    let mut writes: Vec<PathBuf> = policy
+        .write
+        .iter()
+        .flat_map(|w| cover(w, &policy.protected, &[]))
+        .collect();
+    if reopened {
+        writes.push(policy.tmpdir.clone());
+    }
+    (reads, writes)
+}
+
 /// Whether something a pattern covers may be at or under `dir`.
 fn reaches_under(p: &str, dir: &str) -> bool {
     let d = format!("{}/", dir.trim_end_matches('/'));
@@ -851,10 +1256,13 @@ fn walk(
     };
     let mut entries: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
     entries.sort();
+    // A protected path inside a carve-out stays protected.
+    let nested = nested(protected, readable);
     for c in entries {
         let s = c.display().to_string();
         let prot = inside_protected || protected.iter().any(|p| covers(p, &s));
-        let carved = readable.iter().any(|p| covers(p, &s));
+        let carved =
+            readable.iter().any(|p| covers(p, &s)) && !nested.iter().any(|p| covers(p, &s));
         let Ok(meta) = std::fs::symlink_metadata(&c) else {
             continue;
         };
@@ -870,7 +1278,12 @@ fn walk(
             continue;
         }
         if prot && carved {
-            out.push(c);
+            if meta.is_dir() && nested.iter().any(|p| reaches_under(p, &s)) {
+                // Granted entry by entry, but what is protected in it.
+                walk(&c, protected, readable, false, depth + 1, out);
+            } else {
+                out.push(c);
+            }
             continue;
         }
         if meta.is_dir() {
@@ -893,7 +1306,36 @@ fn reaches_any(protected: &[String], dir: &str) -> bool {
 /// sandbox, and that isn't protected. The folder to offer is the path's
 /// own when it is a folder, else the folder it is in (or the nearest one
 /// that exists).
+///
+/// A GPG failure (see [`refusals`]) comes first.
 pub fn refused_write(output: &str, cwd: &Path, policy: &Policy) -> Option<Refusal> {
+    match refusals(output, cwd, policy) {
+        (_, Some(f)) => Some(Refusal::Gpg(f)),
+        (other, None) => other,
+    }
+}
+
+/// What a failed command's output says the sandbox refused, in two parts:
+/// the first refusal that isn't GPG's ([`Refusal::Write`] or
+/// [`Refusal::Protected`], handled as any other), and GPG's failure, if
+/// any (see [`gpg_refusal`]). A command that ran a script setting
+/// `GNUPGHOME` and also wrote somewhere else gets both. GPG's own files
+/// (its lock files and sockets, anywhere) and anything in one of the
+/// policy's GPG homes are never the first part: those folders are never
+/// offered for writing.
+pub fn refusals(
+    output: &str,
+    cwd: &Path,
+    policy: &Policy,
+) -> (Option<Refusal>, Option<GpgFailure>) {
+    (
+        other_refusal(output, cwd, policy),
+        gpg_refusal(output, cwd, policy),
+    )
+}
+
+/// The first refusal in `output` that isn't GPG's (see [`refusals`]).
+fn other_refusal(output: &str, cwd: &Path, policy: &Policy) -> Option<Refusal> {
     for line in output.lines() {
         let lower = line.to_ascii_lowercase();
         if !(lower.contains("operation not permitted")
@@ -902,21 +1344,29 @@ pub fn refused_write(output: &str, cwd: &Path, policy: &Policy) -> Option<Refusa
         {
             continue;
         }
-        for cand in path_candidates(line) {
-            if ignored_refusal(&cand) {
-                continue;
-            }
-            let p = Path::new(&cand);
-            let abs = if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                cwd.join(p)
-            };
-            let real = canonical(&abs);
+        let reals: Vec<PathBuf> = path_candidates(line)
+            .into_iter()
+            .filter(|c| !ignored_refusal(c))
+            .map(|c| {
+                let p = Path::new(&c);
+                if p.is_absolute() {
+                    canonical(p)
+                } else {
+                    canonical(&cwd.join(p))
+                }
+            })
+            .collect();
+        // A line about one of GPG's files is GPG's, whatever else a word
+        // of it looks like (`'…/S.gpg-agent':` is also the word
+        // `…/S.gpg-agent'`).
+        let gpgs = reals
+            .iter()
+            .any(|r| !policy.protects(r) && gpgs_own(r, policy));
+        for real in reals {
             if policy.protects(&real) {
                 return Some(Refusal::Protected(real));
             }
-            if policy.writes(&real) || !writable_without_sandbox(&real) {
+            if gpgs || policy.writes(&real) || !writable_without_sandbox(&real) {
                 continue;
             }
             let folder = if real.is_dir() {
@@ -935,6 +1385,175 @@ pub fn refused_write(output: &str, cwd: &Path, policy: &Policy) -> Option<Refusa
         }
     }
     None
+}
+
+/// Whether `real`, refused, is GPG's and so never a folder to offer: one
+/// of GPG's own lock files or sockets (see [`gpg_file_home`]) anywhere,
+/// anything in one of the policy's GPG homes, or (on Linux) anything in
+/// GPG's socket folder `/run/user/<uid>/gnupg`.
+fn gpgs_own(real: &Path, policy: &Policy) -> bool {
+    is_gpg_file(real)
+        || policy.gpg_homes.iter().any(|h| real.starts_with(h))
+        || (cfg!(target_os = "linux") && in_run_user_gnupg(real))
+}
+
+/// Whether `p` is in `/run/user/<uid>/gnupg`.
+fn in_run_user_gnupg(p: &Path) -> bool {
+    let mut c = p.components().skip(1);
+    c.next().is_some_and(|x| x.as_os_str() == "run")
+        && c.next().is_some_and(|x| x.as_os_str() == "user")
+        && c.next().is_some()
+        && c.next().is_some_and(|x| x.as_os_str() == "gnupg")
+}
+
+/// The lock files GnuPG takes (`<file>.lock`) in its home folder, and in
+/// its `public-keys.d` (keyboxd's database).
+const GPG_LOCKS: &[&str] = &[
+    "pubring.kbx.lock",
+    "pubring.gpg.lock",
+    "secring.gpg.lock",
+    "trustdb.gpg.lock",
+    "gnupg_spawn_agent_sentinel.lock",
+    "gnupg_spawn_keyboxd_sentinel.lock",
+    "pubring.db.lock",
+];
+
+/// The sockets GnuPG's daemons make in their home folder (or, on Linux,
+/// in `/run/user/<uid>/gnupg/…`).
+const GPG_SOCKETS: &[&str] = &[
+    "S.gpg-agent",
+    "S.gpg-agent.ssh",
+    "S.gpg-agent.extra",
+    "S.gpg-agent.browser",
+    "S.keyboxd",
+    "S.scdaemon",
+    "S.dirmngr",
+];
+
+/// Whether `path`'s name is one of GPG's own files: the temporary file
+/// of a dotlock (`.#lk0x<hex>.<host>.<pid>`), one of [`GPG_LOCKS`] or
+/// one of [`GPG_SOCKETS`].
+fn is_gpg_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if let Some(rest) = name.strip_prefix(".#lk0x") {
+        let hex = rest.split('.').next().unwrap_or("");
+        return !hex.is_empty()
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+            && rest.len() > hex.len() + 1;
+    }
+    GPG_LOCKS.contains(&name) || GPG_SOCKETS.contains(&name)
+}
+
+/// The GPG home folder a refused GPG file `path` (absolute, as refused)
+/// is in: the folder it's in, or for keyboxd's `public-keys.d` the one
+/// above. `None` for anything that isn't one of GPG's own files (see
+/// [`is_gpg_file`]), for one in `/` or straight under it, and on Linux
+/// for one in `/run/user/<uid>/gnupg`, which says nothing about which
+/// home. The home comes from what a command printed, so it's only ever
+/// named in a note (quoted as a shell word), never given any access.
+fn gpg_file_home(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() || !is_gpg_file(path) {
+        return None;
+    }
+    if cfg!(target_os = "linux") && in_run_user_gnupg(path) {
+        return None;
+    }
+    let mut home = path.parent()?;
+    if home.file_name().is_some_and(|n| n == "public-keys.d") {
+        home = home.parent()?;
+    }
+    // Not `/` or a folder straight under it (`/tmp`, `/Users`).
+    home.parent()?.parent()?;
+    Some(home.to_path_buf())
+}
+
+/// What a failed command's output says it couldn't do in a GPG home:
+/// - a refused lock file or socket (see [`is_gpg_file`]) in one of the
+///   policy's homes: GPG starting its agent, or locking its keyring when
+///   it says "can't allocate lock";
+/// - any other refused write there (`gpg-agent.conf`, a keyring): the
+///   folder isn't writable from the sandbox;
+/// - a refused lock file or socket anywhere else (a `GNUPGHOME` only the
+///   run knows, set in a script): the same, for the home its path names
+///   (see [`gpg_file_home`]);
+/// - GPG saying it has no agent (or no `keyboxd`), with no refused path
+///   naming a GPG home: the first of the policy's homes (one the command
+///   line names comes first), if it has any.
+///
+/// None of these is a folder to offer. An agent started in the sandbox in
+/// a policy home can't read the private keys, and keeps running that way
+/// after the command; one started in a home only the run knows (whose
+/// keys aren't protected) could read them.
+fn gpg_refusal(output: &str, cwd: &Path, policy: &Policy) -> Option<GpgFailure> {
+    // `gpg: can't allocate lock for '…/pubring.kbx'`: the keyring lock,
+    // before any agent.
+    let lock = output.lines().any(|l| {
+        let l = l.trim_start().to_ascii_lowercase();
+        l.starts_with("gpg:") && l.contains("can't allocate lock for")
+    });
+    let daemon = if lock { GpgKind::Lock } else { GpgKind::Agent };
+    let mut said = false;
+    for line in output.lines() {
+        let lower = line.to_ascii_lowercase();
+        let refused = lower.contains("operation not permitted")
+            || lower.contains("permission denied")
+            || lower.contains("read-only file system");
+        if refused {
+            for cand in path_candidates(line) {
+                if ignored_refusal(&cand) {
+                    continue;
+                }
+                let p = Path::new(&cand);
+                let abs = if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    cwd.join(p)
+                };
+                let real = canonical(&abs);
+                if policy.protects(&real) || policy.writes(&real) {
+                    continue;
+                }
+                let own = is_gpg_file(&real);
+                if let Some(h) = policy.gpg_homes.iter().find(|h| real.starts_with(h)) {
+                    let kind = if own {
+                        daemon.clone()
+                    } else {
+                        GpgKind::Write(real)
+                    };
+                    return Some(GpgFailure {
+                        home: h.clone(),
+                        kind,
+                    });
+                }
+                if let Some(home) = gpg_file_home(&real) {
+                    return Some(GpgFailure {
+                        home,
+                        kind: daemon.clone(),
+                    });
+                }
+            }
+        }
+        // Its key database daemon (`keyboxd`, GnuPG 2.4's default for a
+        // new home) starts the same way.
+        let gpg = lower.trim_start().starts_with("gpg:");
+        let no_daemon = [
+            "can't allocate lock for",
+            "no agent running",
+            "connect to the gpg-agent",
+            "no keybox daemon running",
+            "connect to the keyboxd",
+        ];
+        if gpg && no_daemon.iter().any(|m| lower.contains(m)) {
+            said = true;
+        }
+    }
+    let first = policy.gpg_homes.first()?;
+    said.then(|| GpgFailure {
+        home: first.clone(),
+        kind: daemon,
+    })
 }
 
 /// Refusals that don't make a command fail and aren't worth a folder:
@@ -958,6 +1577,10 @@ pub enum Refusal {
     Write { path: PathBuf, folder: PathBuf },
     /// A protected path.
     Protected(PathBuf),
+    /// GPG couldn't start or reach its agent, or lock its keyring, in a
+    /// GPG home, or something else was refused a write there (see
+    /// [`GpgFailure::note`]).
+    Gpg(GpgFailure),
 }
 
 /// Whether this process (outside any sandbox) could write `path`: it, or
@@ -1013,7 +1636,10 @@ fn path_candidates(line: &str) -> Vec<String> {
     }
     for w in line.split_whitespace() {
         let w = w.trim_matches(|c: char| "'\"`‘’“”(),;".contains(c));
-        let w = w.trim_end_matches(':');
+        // `'/x/f':` is the word `/x/f` too.
+        let w = w
+            .trim_end_matches(':')
+            .trim_matches(|c: char| "'\"`‘’“”".contains(c));
         if w.contains('/') && !w.contains("://") && !out.iter().any(|o| o == w) {
             out.push(w.to_string());
         }
@@ -1053,8 +1679,18 @@ pub fn describe(policy: &Policy) -> String {
             s.push_str(&format!("  {p}\n"));
         }
     }
+    if policy.tmpdir_reopened() {
+        s.push_str(&format!(
+            "TMPDIR is inside those, and stays readable and writable: {}\n",
+            policy.tmpdir.display()
+        ));
+    }
     s.push_str("agent sockets:\n");
     for p in &policy.sockets {
+        s.push_str(&format!("  {}\n", p.display()));
+    }
+    s.push_str("GPG homes:\n");
+    for p in &policy.gpg_homes {
         s.push_str(&format!("  {}\n", p.display()));
     }
     s
@@ -1062,3 +1698,6 @@ pub fn describe(policy: &Policy) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod gpg_tests;
