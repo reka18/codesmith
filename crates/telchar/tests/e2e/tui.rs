@@ -1653,35 +1653,25 @@ async fn the_effort_picker_offers_the_levels_the_api_listed() {
     ui.quit().await;
 }
 
-/// An untested provider is warned about once per run, on first use, with
-/// the links to confirm it works or fix it; switching models on it again
-/// doesn't repeat the warning.
+/// Regression: an untested provider is no longer warned about, at start
+/// or on switching models on it.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_untested_provider_is_warned_about_once() {
+async fn an_untested_provider_is_not_warned_about() {
     let e = Env::new();
     let m = Model::start(Script::new()).await;
     e.config(&m.url, json!({}));
     let Some(mut ui) = Ui::start(&e, "") else {
         return;
     };
-    // Shown at start, after the welcome line.
     ui.wait_for("/help for commands").await;
-    ui.wait_for("fake hasn't been tested").await;
     ui.send(b"/model fake/other\r").await;
     ui.wait_for("model: fake/other").await;
-    ui.send(b"/model fake/m\r").await;
-    ui.wait_for("model: fake/m").await;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    // The screen as drawn (the stream repeats it on every redraw), with
-    // wrapped rows joined back.
+    // The notice came right after the welcome line, before any key was
+    // read: by now it would be on screen.
     let shown = ui.term.screen().contents();
     let text: String = shown.lines().map(str::trim_end).collect();
-    assert_eq!(
-        text.matches("hasn't been tested with Telchar").count(),
-        1,
-        "{shown}"
-    );
-    assert!(text.contains("provider-verified.md"), "{shown}");
+    assert!(!text.contains("hasn't been tested"), "{shown}");
+    assert!(!text.contains("provider-verified"), "{shown}");
     ui.quit().await;
 }
 

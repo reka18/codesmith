@@ -51,14 +51,6 @@ pub fn all() -> Vec<Link> {
             "the project (web fetch user agent, gateway referer)",
         ),
         link(crate::upgrade::RELEASES, "releases (telchar upgrade)"),
-        link(
-            verified::CONTRIBUTING,
-            "contributing guide (untested provider warning)",
-        ),
-        link(
-            verified::ISSUE_FORM,
-            "provider verified issue form (untested provider warning)",
-        ),
     ]);
     out
 }

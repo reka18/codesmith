@@ -33,6 +33,8 @@ pub enum Entry {
     /// Instruction files a read brought in, given to the model in a
     /// message of their own (OpenCode's instruction loads).
     Instructions(Vec<std::path::PathBuf>),
+    /// The rename's summary, drawn in sections. REMOVE-IN-1.1 (D76)
+    Rename(telchar_core::legacy::Summary),
 }
 
 /// A turn's footer, as OpenCode's: `Build · model · 12.3s · 45.2 tok/s`.
@@ -3432,6 +3434,58 @@ mod tests {
         a.on_key(ctrl('u'));
         typ(&mut a, "/zzzz");
         assert!(a.popup.is_none(), "no match, no popup");
+    }
+
+    #[test]
+    fn an_exact_command_stays_offered_until_enter_or_esc() {
+        let mut a = App::new();
+        typ(&mut a, "/provider");
+        let p = a.popup.as_ref().expect("still shown");
+        assert_eq!(p.items[p.sel].label, "provider");
+        assert_eq!(
+            a.on_key(key(KeyCode::Enter)),
+            Some(Action::Slash {
+                name: "provider".into(),
+                args: String::new()
+            }),
+            "Enter runs it"
+        );
+        assert!(a.popup.is_none());
+        // Esc closes it and leaves the text; it stays closed for that text.
+        typ(&mut a, "/provider");
+        assert!(a.popup.is_some());
+        a.on_key(key(KeyCode::Esc));
+        assert!(a.popup.is_none());
+        assert_eq!(a.input.text(), "/provider");
+        // Enter then runs what's typed, as without a popup.
+        assert_eq!(
+            a.on_key(key(KeyCode::Enter)),
+            Some(Action::Slash {
+                name: "provider".into(),
+                args: String::new()
+            })
+        );
+        // Tab on it completes for arguments.
+        typ(&mut a, "/provider");
+        a.on_key(key(KeyCode::Tab));
+        assert_eq!(a.input.text(), "/provider ");
+        assert!(a.popup.is_none(), "a space: arguments, no popup");
+        // A command that is also the start of others: it first, selected,
+        // and Enter runs it rather than a longer one.
+        a.on_key(ctrl('u'));
+        a.set_commands(&[("provider-extra".into(), "a longer one".into())]);
+        typ(&mut a, "/provider");
+        let p = a.popup.as_ref().unwrap();
+        assert_eq!(p.sel, 0);
+        assert_eq!(p.items[0].label, "provider");
+        assert!(p.items.iter().any(|i| i.label == "provider-extra"));
+        assert_eq!(
+            a.on_key(key(KeyCode::Enter)),
+            Some(Action::Slash {
+                name: "provider".into(),
+                args: String::new()
+            })
+        );
     }
 
     #[test]

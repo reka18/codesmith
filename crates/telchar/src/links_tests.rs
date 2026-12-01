@@ -21,14 +21,9 @@ fn every_link_is_https_parses_and_is_listed_once() {
         assert!(!l.what.is_empty(), "{}", l.url);
         assert!(seen.insert(l.url.clone()), "listed twice: {}", l.url);
     }
-    // The pages the untested-provider warning and /login point to.
-    for want in [
-        telchar_core::providers::verified::CONTRIBUTING,
-        telchar_core::providers::verified::ISSUE_FORM,
-        "https://app.fireworks.ai/settings/users/api-keys",
-    ] {
-        assert!(links.iter().any(|l| l.url == want), "{want}");
-    }
+    // A page /login points to.
+    let want = "https://app.fireworks.ai/settings/users/api-keys";
+    assert!(links.iter().any(|l| l.url == want), "{want}");
 }
 
 /// URLs in the source that aren't pages for people: API endpoints, OAuth

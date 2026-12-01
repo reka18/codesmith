@@ -60,6 +60,24 @@ behind it, in
   `~/.cache/codesmith` hold nothing you need and can be deleted. Pairing
   links now start `telchar://` (the Telchar app reads both); Telchar 1.0
   still reads `codesmith://` links. ([D76](DECISIONLOG.md#d76))
+- **The rename's summary reads in sections.** The one summary of what the
+  first run of 1.0 moved is now a heading and short sections (*Moved*,
+  *Not moved*, *Change by hand*, *Safe to delete*), only those that apply,
+  with bullets that wrap under their text at the terminal's width (at most
+  100 columns), in the TUI and on stderr. Nothing it says was dropped.
+  ([D76](DECISIONLOG.md#d76))
+- **No more untested-provider notice.** Telchar no longer warns, at the
+  start of a session, in `/login`, in `telchar auth login` or in
+  `telchar bridge init`, that a provider hasn't been tested and asks for an
+  issue. Untested providers are still tagged `untested` in `/provider`,
+  `/login` and `telchar auth list`, and the *Provider verified* issue form
+  is still how one gets the tag removed (see `CONTRIBUTING.md`).
+- **A slash command typed in full keeps its hint.** In the `/` popup,
+  typing the last letter of a command (`/provider`) no longer hides it: the
+  command stays shown and highlighted until **enter** runs it, **esc**
+  closes the popup or a space starts its arguments. A command that is also
+  the start of others (`/review` beside a `/review-pr` of your own) comes
+  first.
 - **Security: Telchar's own git never runs a program that a
   repository's own config names.** See
   [Telchar's own git](docs/configuration.md#telchars-own-git).

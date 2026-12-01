@@ -177,8 +177,6 @@ struct Runner {
     /// Hand the terminal to `telchar` with these arguments before the
     /// next frame (the sign-in picker's ways to sign in elsewhere).
     handoff: Option<Vec<String>>,
-    /// The untested providers warned about in this run: each once.
-    warned: std::collections::HashSet<String>,
     /// `tui.diffs`, which the diff viewer's remembered layout is kept against.
     diffs: settings::Diffs,
     /// The open session tabs; the fields above from `app` to `jobs` are
@@ -343,28 +341,9 @@ impl Runner {
         if replay {
             self.app.set_entries(app::replay(&s.messages));
         }
-        self.warn_untested(&s.model.provider_id);
         self.learn_mentions();
         self.session_id = s.id.clone();
         self.session = Some(s);
-    }
-
-    /// Say once per run, on first using it, that a provider hasn't been
-    /// tested with Telchar (see `providers::verified`).
-    fn warn_untested(&mut self, pid: &str) {
-        if self.warned.contains(pid) {
-            return;
-        }
-        let name = self
-            .loaded
-            .config
-            .provider(pid)
-            .and_then(|p| p.name)
-            .unwrap_or_else(|| pid.to_string());
-        if let Some(w) = telchar_core::providers::verified::warning(pid, &name) {
-            self.warned.insert(pid.to_string());
-            self.app.notice(format!("⚠︎ {w}"));
-        }
     }
 
     /// Look up the titles of the sessions the transcript mentions that
@@ -2881,7 +2860,6 @@ async fn run_in(
         edit: false,
         setup_token: None,
         handoff: None,
-        warned: Default::default(),
         diffs: settings::Diffs::default(),
         tabs,
         history: history::Store::default(),
@@ -2917,7 +2895,10 @@ async fn run_in(
     // The rename's notices: what moved, and old names still read.
     // REMOVE-IN-1.1 (D76)
     for n in telchar_core::legacy::take() {
-        r.app.notice(n);
+        match n {
+            telchar_core::legacy::Notice::Text(t) => r.app.notice(t),
+            telchar_core::legacy::Notice::Summary(s) => r.app.entries.push(Entry::Rename(s)),
+        }
     }
     r.app.keymap = Arc::new(keymap);
     r.app.show_reasoning = tui.thinking.unwrap_or(false);
@@ -2962,10 +2943,6 @@ async fn run_in(
         });
     }
     let first = r.make(opts.resume.clone())?;
-    // The untested-provider warning waits for the welcome line, which a
-    // new session shows only while its transcript is empty.
-    let pid = first.model.provider_id.clone();
-    let quiet = r.warned.insert(pid.clone());
     r.install(first, opts.resume.is_some());
     r.join_bus();
     r.start_tabs(first_tab, opts.resume.is_some());
@@ -2977,10 +2954,6 @@ async fn run_in(
             r.cwd.display()
         ));
     }
-    if quiet {
-        r.warned.remove(&pid);
-    }
-    r.warn_untested(&pid);
     for f in mcp_failures {
         r.app.notice(f);
     }

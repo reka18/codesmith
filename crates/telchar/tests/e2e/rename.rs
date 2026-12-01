@@ -48,6 +48,27 @@ fn old_home(e: &Env) {
     write(&e.data.join("codesmith/remote-key"), "machine key");
 }
 
+/// The summary on stderr wraps at the terminal's width ($COLUMNS when
+/// stderr isn't a terminal), bullets hanging under their text.
+#[tokio::test]
+async fn the_summary_wraps_at_the_terminal_width() {
+    let e = Env::new();
+    old_home(&e);
+    let out = run_plain(&e, &["debug", "paths"], &[("COLUMNS", "40")]).await;
+    out.ok();
+    let start = out
+        .stderr
+        .find("CodeSmith is now Telchar")
+        .expect("summary");
+    let summary = &out.stderr[start..];
+    let summary = &summary[..summary.find("~/.cache/codesmith").expect("whole")];
+    for l in summary.lines() {
+        assert!(l.chars().count() <= 40, "{l:?}\n{}", out.both());
+    }
+    assert!(summary.contains("\n    "), "a bullet wrapped: {summary}");
+    assert!(summary.contains("\nChange by hand\n"), "{summary}");
+}
+
 #[tokio::test]
 async fn a_codesmith_home_moves_on_the_first_run_with_one_summary() {
     let e = Env::new();
@@ -60,8 +81,21 @@ async fn a_codesmith_home_moves_on_the_first_run_with_one_summary() {
         "{}",
         out.both()
     );
+    // In sections, paths under the home folder shown with ~, and no line
+    // wider than the cap.
     assert!(
-        out.stderr.contains("CodeSmith is now Telchar. Moved:"),
+        out.stderr.contains(
+            "CodeSmith is now Telchar\n\nMoved\n  - ~/.config/codesmith → ~/.config/telchar\n"
+        ),
+        "{}",
+        out.both()
+    );
+    for section in ["\nChange by hand\n", "\nSafe to delete\n"] {
+        assert!(out.stderr.contains(section), "{}", out.both());
+    }
+    assert!(!out.stderr.contains("\nNot moved\n"), "{}", out.both());
+    assert!(
+        out.stderr.lines().all(|l| l.chars().count() <= 100),
         "{}",
         out.both()
     );
@@ -231,7 +265,7 @@ async fn a_data_folder_that_cant_move_is_used_where_it_is() {
     drop(unlock);
     let out = run_plain(&e, &["debug", "paths"], &[]).await;
     out.ok();
-    assert!(out.stderr.contains("Moved:"), "{}", out.both());
+    assert!(out.stderr.contains("\nMoved\n"), "{}", out.both());
     assert!(e.data.join("telchar/auth.json").exists());
     assert!(!old.exists());
 }
