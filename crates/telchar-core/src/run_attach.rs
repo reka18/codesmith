@@ -34,6 +34,24 @@ pub const MAX_FILES: usize = 256;
 /// How much of each file is read to show it can be.
 const PROBE_BYTES: usize = 64 * 1024;
 
+/// Why a guarded secret file can't be attached.
+pub const GUARDED: &str = "it's a secret file Telchar guards, and attaching it doesn't lift the guard (a configured allow rule naming the file does)";
+
+/// The names a file given on the command line is judged by: absolute as
+/// given (`.` and `..` taken out), and with every symlink resolved, so a
+/// symlink to a secret file is judged as that file.
+pub fn names(cwd: &Path, path: &Path) -> Vec<String> {
+    let shown = crate::tool::normalize(&absolute(cwd, path));
+    let mut out = vec![shown.display().to_string()];
+    let real = crate::tool::real_path(&absolute(cwd, path))
+        .display()
+        .to_string();
+    if !out.contains(&real) {
+        out.push(real);
+    }
+    out
+}
+
 /// A file checked readable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Given {

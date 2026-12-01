@@ -201,7 +201,9 @@ path itself, such as `{"action": "read", "resource": "~/.ssh/config",
 The guards cover the `read` tool (files and folder listings), `grep`,
 `glob` (guarded files are left out of a search from elsewhere, and
 searching a guarded folder asks first), files attached to a prompt, and the
-same tools run from Code Mode. Paths are judged by where they really are, so
+same tools run from Code Mode. A file attached to `telchar run` (`-f`,
+`--attach`) that's guarded stops the run before anything is sent, even
+with `--auto`, unless a configured allow lifts the guard as above. Paths are judged by where they really are, so
 a symlink to `~/.ssh/id_ed25519`, or a path through `..`, asks too. A shell
 command that names a guarded file as a word asks for a `read` of it first:
 `cat ~/.ssh/id_ed25519`, `cp "$HOME/.aws/credentials" x`, `wc < ~/.netrc`,

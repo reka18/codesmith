@@ -82,7 +82,7 @@ telchar run --format json "list the TODOs" | jq .
 |---|---|
 | `-m, --model provider/model` | Model to use. |
 | `--agent ID` | Agent to use (otherwise `default_agent`, else `build`). `plan` is read-only. |
-| `-f, --file PATH` | Attach a file (repeatable). Text goes into the message, and images, PDFs and videos are sent for the model to see. |
+| `-f, --file PATH` | Attach a file (repeatable). Text goes into the message, and images, PDFs and videos are sent for the model to see. A [secret file](permissions.md#secret-files), or a symlink to one, stops the run before anything is sent, even with `--auto`, unless an allow rule in your config names it. |
 | `--attach PATH` | A file that came with the request (repeatable), as a [bridge](tailbus.md#attachments) hands one over. Before anything is sent, each must be a regular file you can read, at most 1 GiB; one that's missing, a folder, a symlink, a [secret file](permissions.md#secret-files) or denied by a rule stops the run, naming it. The run's tools may read each of these files, and only them, without a rule or a prompt, and the message lists them. |
 | `--attach-dir DIR` | Attach every file directly in `DIR` as it is when the run starts (repeatable), each as `--attach` does. A folder or symlink in it stops the run; an empty folder attaches nothing. |
 | `--format default\|json` | `json` prints one JSON object per event, for scripts. |

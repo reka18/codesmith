@@ -1561,6 +1561,15 @@ impl Session {
         self.gate.approvals()
     }
 
+    /// Whether a file attached to a run (`-f`, `--attach`), by its names
+    /// ([`crate::run_attach::names`]), is a secret file a built-in guard
+    /// protects and no configured allow naming it lifts the guard: then
+    /// the run is refused before the model is called. Attaching a file
+    /// never lifts a guard, nor does `--auto`.
+    pub fn guarded_attachment(&self, names: &[String]) -> bool {
+        self.gate.guarded("read", names) && !self.gate.allows("read", names)
+    }
+
     /// Let this session read the files a `telchar run` was handed as
     /// attachments, and only those ([`crate::run_attach`],
     /// [`crate::permission::Gate::set_attached`]). Refused, naming the
@@ -1585,11 +1594,8 @@ impl Session {
                 return Err(no(g, "this run has no read or shell tool to read it with"));
             }
             let n = g.names();
-            if self.gate.guarded("read", &n) {
-                return Err(no(
-                    g,
-                    "it's a secret file Telchar guards, and attaching it doesn't lift the guard",
-                ));
+            if self.guarded_attachment(&n) {
+                return Err(no(g, crate::run_attach::GUARDED));
             }
             if self.gate.assert_not_denied("read", &n).is_err() {
                 return Err(no(g, "a permission rule denies reading it"));

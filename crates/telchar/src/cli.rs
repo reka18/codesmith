@@ -4238,6 +4238,9 @@ async fn run_one(cwd: PathBuf, args: RunArgs) -> Result<()> {
             text.trim_end()
         ));
     }
+    // Where relative `-f` and `--attach` paths were given from, before a
+    // worktree changes the folder.
+    let cwd_given = cwd.clone();
     // Attachments are checked before anything else happens: one that can't
     // be read stops the run (D77).
     let attached = telchar_core::run_attach::gather(&cwd, &args.attach, &args.attach_dir)
@@ -4401,6 +4404,16 @@ async fn run_one(cwd: PathBuf, args: RunArgs) -> Result<()> {
     session
         .grant_attachments(&attached)
         .map_err(|e| anyhow!(e))?;
+    // `-f` files get the secret-file guard too: nothing of a guarded file
+    // is sent (its text was read above, but only into this message).
+    for f in &args.files {
+        if session.guarded_attachment(&telchar_core::run_attach::names(&cwd_given, f)) {
+            return Err(anyhow!(telchar_core::run_attach::Refused {
+                path: f.clone(),
+                why: telchar_core::run_attach::GUARDED.into(),
+            }));
+        }
+    }
     if !attached.is_empty() {
         if !message.trim().is_empty() {
             message.push_str("\n\n");

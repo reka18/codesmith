@@ -430,3 +430,73 @@ async fn attachments_alone_make_a_message() {
     out.ok();
     assert_eq!(out.text(), "Seen.");
 }
+
+/// Attachments get the secret-file guard: `-f` naming a guarded file, or a
+/// symlink to one, fails before the model is called, as `--attach` does.
+/// Before, `-f` put the file's text in the message. A configured allow
+/// naming the file lifts the guard, as it does for the read tool.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_flag_naming_a_secret_file_stops_the_run() {
+    let e = Env::new();
+    let m = Model::start(Script::new().titled("t").always(
+        "any",
+        M::tools(),
+        Reply::text("Answered."),
+    ))
+    .await;
+    let key = e.home.join(".ssh/id_ed25519");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, "PRIVATE KEY").unwrap();
+    std::os::unix::fs::symlink(&key, e.path("innocent.txt")).unwrap();
+    e.write("prod.env", "API_KEY=SECRET-VALUE");
+    e.write("notes.txt", "plain notes");
+    e.config(&m.url, json!({}));
+    let key_s = key.display().to_string();
+    for (flag, file, shown) in [
+        ("-f", key_s.as_str(), key_s.clone()),
+        ("-f", "innocent.txt", "innocent.txt".to_string()),
+        ("--file", "prod.env", "prod.env".to_string()),
+        ("--attach", key_s.as_str(), key_s.clone()),
+    ] {
+        for auto in [false, true] {
+            let mut args = vec!["run", flag, file];
+            if auto {
+                args.push("--auto");
+            }
+            args.push("summarize it");
+            let out = e.run(&args).await;
+            assert_ne!(out.code, Some(0), "{args:?}: {}", out.both());
+            assert!(
+                out.stderr.contains(&format!(
+                    "can't read the attachment {shown}: it's a secret file Telchar guards"
+                )),
+                "{args:?}: {}",
+                out.both()
+            );
+            assert!(!out.both().contains("PRIVATE KEY"), "{}", out.both());
+        }
+    }
+    assert!(
+        m.steps().is_empty(),
+        "the model was called: {:?}",
+        m.steps()
+    );
+    // A plain file still goes; so does a guarded one a rule names.
+    let out = e
+        .run(&["run", "--format", "json", "-f", "notes.txt", "summarize it"])
+        .await;
+    out.ok();
+    assert!(model::prompt(&m.steps()[0]).contains("plain notes"));
+    e.config(
+        &m.url,
+        json!({"permissions": [{"action": "read", "resource": e.path("prod.env").display().to_string(), "effect": "allow"}]}),
+    );
+    let out = e
+        .run(&["run", "--format", "json", "-f", "prod.env", "summarize it"])
+        .await;
+    out.ok();
+    assert!(m
+        .steps()
+        .iter()
+        .any(|s| model::prompt(s).contains("SECRET-VALUE")));
+}

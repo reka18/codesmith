@@ -755,6 +755,10 @@ the files that came with its request, as a tailbus bridge has them.
   secret guard is never lifted. A subagent of the run gets the same list.
   The sandbox needs no change: commands read everywhere but its protected
   paths, and a protected file can't be attached.
+- Attachments get the secret-file guard, `-f` files included: a guarded
+  file, judged by its real path so a symlink to one counts, stops the run
+  before anything is sent, `--auto` or not, unless a configured allow
+  naming it lifts the guard (as for the read tool).
 - `--attach-dir DIR` attaches the files directly in `DIR` when the run
   starts, so a bridge can pass tailbus's `{ATTACHMENTS_DIR}` today; a
   folder or symlink in it stops the run.

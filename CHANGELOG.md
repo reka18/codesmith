@@ -72,6 +72,11 @@ behind it, in
   "{ATTACHMENTS_DIR}"]` (see [tailbus](docs/tailbus.md#attachments)).
   Every agent that can read a file is also told to stop when a brief or
   attachment it was given can't be read. ([D77](DECISIONLOG.md#d77))
+- **`telchar run` attachments get the secret-file guard.** A file given
+  with `-f` (or `--attach`) that a built-in guard protects, or a symlink
+  to one, stops the run before anything is sent, even with `--auto`; an
+  allow rule in your config naming the file lifts the guard, as for the
+  read tool. ([D77](DECISIONLOG.md#d77))
 - **Security: Telchar's own git never runs a program that a
   repository's own config names.** See
   [Telchar's own git](docs/configuration.md#telchars-own-git).
