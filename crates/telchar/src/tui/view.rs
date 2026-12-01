@@ -2061,12 +2061,11 @@ const EMBER_HEAT: &[f32] = &[0.15, 0.3, 0.5, 0.7, 0.85, 1.0, 0.85, 0.7, 0.5, 0.3
 /// How long each ember step shows. The event loop ticks at this rate while
 /// busy, so the ember breathes even when nothing else is coming in.
 pub(crate) const FORGE_FRAME: std::time::Duration = std::time::Duration::from_millis(120);
-/// Smithing verbs for the busy indicator. One shows at a time, changing
+/// Forge verbs for the busy indicator. One shows at a time, changing
 /// every [`FORGE_VERB_MS`].
 const FORGE_VERBS: &[&str] = &[
     "Forging",
     "Hammering",
-    "Smithing",
     "Smelting",
     "Tempering",
     "Quenching",
@@ -2146,7 +2145,7 @@ impl ForgeLook {
     }
 }
 
-/// The busy input-box title: a breathing ember, a smithing verb with a hot
+/// The busy input-box title: a breathing ember, a forge verb with a hot
 /// band running along it, and how to stop the turn. Pure in `elapsed`, so it
 /// is deterministic to test; `elapsed` is zero (the first step) when the
 /// turn's start time is not yet known.

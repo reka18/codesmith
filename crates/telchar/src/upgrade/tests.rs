@@ -1682,11 +1682,14 @@ fn strip_colour(s: &str) -> String {
 #[test]
 fn the_coloured_banners_are_the_plain_ones_with_colour_codes() {
     let ok = banner(Ending::Ok, true);
-    assert!(ok.contains("\x1b[1;38;5;226m"), "fire on CODE");
-    assert!(ok.contains("\x1b[1;38;5;117m"), "mithril on SMITH");
+    assert!(ok.contains("\x1b[1;38;5;226m"), "fire on TELCHAR");
+    assert!(ok.contains("\x1b[1;38;5;117m"), "mithril on CODE");
     let failed = banner(Ending::Failed, true);
-    assert!(failed.contains("\x1b[1;38;5;88m"), "cooled embers on CODE");
-    assert!(failed.contains("\x1b[1;38;5;240m"), "ash on SMITH");
+    assert!(
+        failed.contains("\x1b[1;38;5;88m"),
+        "cooled embers on TELCHAR"
+    );
+    assert!(failed.contains("\x1b[1;38;5;240m"), "ash on CODE");
     assert!(
         !failed.contains("\x1b[1;38;5;226m"),
         "no golden fire on failure"
