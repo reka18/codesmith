@@ -346,3 +346,30 @@ async fn a_refused_key_from_the_environment_is_named_not_asked_for_again() {
     assert!(!ui.screen.contains("a-stale-key"));
     ui.quit_reading().await;
 }
+
+/// A terminal without bracketed paste types the key as keystrokes: they go
+/// to the hidden field too, never the prompt.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_typed_as_keystrokes_fills_the_hidden_field_only() {
+    let m = Model::start(Script::new()).await;
+    let base = fake(true).await;
+    let e = world(&m.url, &base);
+    let Some(mut ui) = Ui::start(&e, "") else {
+        return;
+    };
+    ui.wait_for("fake/m").await;
+    ui.send(b"/provider omlx\r").await;
+    ui.wait_for("API key for oMLX").await;
+    ui.send(KEY.as_bytes()).await;
+    ui.wait_for(&"•".repeat(KEY.len())).await;
+    ui.send(b"\r").await;
+    ui.wait_for("Saved").await;
+    ui.send(b"\r").await;
+    ui.send(b"\x1b").await;
+    ui.wait_for("omlx/test-model").await;
+    ui.quit_reading().await;
+    assert!(!ui.screen.contains(KEY), "the key was drawn");
+    let h =
+        std::fs::read_to_string(e.data.join("telchar/prompt-history.jsonl")).unwrap_or_default();
+    assert!(!h.contains(KEY), "{h}");
+}
