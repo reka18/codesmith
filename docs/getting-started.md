@@ -181,10 +181,11 @@ none); each section of
 
 **A local server.** `ollama`, `lmstudio`, `vllm`, `llamacpp` and `omlx` are
 built in at their default ports, and `telchar models` lists what each
-running one has loaded. oMLX usually wants a key: choose *oMLX (local)* in
-`/provider` and Telchar asks for it, and for the port if it isn't on 8000
-(see [oMLX](configuration.md#omlx)) (see
-[local model discovery](configuration.md#local-model-discovery-ollama-lm-studio-vllm-llamacpp-omlx)):
+running one has loaded (see
+[local model discovery](configuration.md#local-model-discovery-ollama-lm-studio-vllm-llamacpp-omlx)).
+oMLX usually wants a key: choose *oMLX (local)* in `/provider` and Telchar
+asks for it, and for the port if it isn't on 8000 (see
+[oMLX](configuration.md#omlx)):
 
 ```sh
 telchar -m ollama/qwen3-coder

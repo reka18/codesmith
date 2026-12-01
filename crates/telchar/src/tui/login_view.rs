@@ -611,7 +611,11 @@ impl LoginView {
                     KeyCode::Enter => {
                         let i = &inputs[*at];
                         if i.required && i.value.trim().is_empty() {
-                            *error = Some(format!("{} is required", i.title));
+                            *error = Some(if i.secret {
+                                "Paste or type the key.".to_string()
+                            } else {
+                                format!("{} is required", i.title)
+                            });
                             return Outcome::Nothing;
                         }
                         *error = None;
@@ -1168,6 +1172,90 @@ mod tests {
         assert!(!f.contains("hasn't been tested"), "{f}");
     }
 
+    const PASTED: &str = "sk-pasted-secret-7f3a9c";
+
+    /// What a paste must never reach: the composer, the history, the
+    /// transcript, the screen.
+    fn assert_kept_out(a: &App) {
+        assert!(a.input.is_empty(), "the composer: {:?}", a.input.text());
+        assert!(!a.history.iter().any(|h| h.contains(PASTED)), "the history");
+        assert!(
+            !format!("{:?}", a.entries).contains(PASTED),
+            "the transcript"
+        );
+        let f = frame(a);
+        assert!(!f.contains(PASTED) && !f.contains("7f3a9c"), "drawn: {f}");
+    }
+
+    #[test]
+    fn a_key_pasted_into_the_direct_key_entry_fills_the_hidden_field_only() {
+        let (mut a, _d) = picker();
+        assert!(view_mut(&mut a).ask_key("fireworks"));
+        a.on_paste(&format!("{PASTED}\n"));
+        assert_kept_out(&a);
+        assert!(
+            frame(&a).contains(&"•".repeat(PASTED.len())),
+            "{}",
+            frame(&a)
+        );
+        let Some(Action::Login(Outcome::Login(req))) = a.on_key(key(KeyCode::Enter)) else {
+            panic!("no login")
+        };
+        assert_eq!(req.key, Some(Secret(PASTED.into())));
+        assert_kept_out(&a);
+    }
+
+    #[test]
+    fn a_key_pasted_into_logins_key_modal_fills_the_hidden_field_only() {
+        let (mut a, _d) = picker();
+        type_text(&mut a, "fireworks");
+        a.on_key(key(KeyCode::Enter));
+        a.on_key(key(KeyCode::Enter));
+        assert!(frame(&a).contains("API key for Fireworks AI"));
+        // Bracketed paste, then a second one appended.
+        a.on_paste(&PASTED[..8]);
+        a.on_paste(&PASTED[8..]);
+        assert_kept_out(&a);
+        let Some(Action::Login(Outcome::Login(req))) = a.on_key(key(KeyCode::Enter)) else {
+            panic!("no login")
+        };
+        assert_eq!(req.key, Some(Secret(PASTED.into())));
+        assert_kept_out(&a);
+    }
+
+    #[test]
+    fn a_paste_into_the_port_dialog_goes_to_its_field() {
+        let mut a = App::new();
+        a.modal = Some(Modal::Port(Box::new(crate::tui::port_view::PortView::new(
+            "omlx",
+            "oMLX (local)",
+            "oMLX isn't answering.",
+        ))));
+        a.on_paste("8001\nsecond line");
+        assert!(a.input.is_empty(), "{:?}", a.input.text());
+        let Some(Modal::Port(v)) = &a.modal else {
+            panic!()
+        };
+        assert_eq!(v.typed, "8001");
+    }
+
+    #[test]
+    fn an_empty_key_entry_sends_nothing() {
+        let (mut a, _d) = picker();
+        assert!(view_mut(&mut a).ask_key("fireworks"));
+        for _ in 0..3 {
+            assert_eq!(a.on_key(key(KeyCode::Enter)), None);
+        }
+        a.on_paste("   \n");
+        assert_eq!(a.on_key(key(KeyCode::Enter)), None);
+        assert!(
+            frame(&a).contains("Paste or type the key."),
+            "{}",
+            frame(&a)
+        );
+        assert!(frame(&a).contains("API key for Fireworks AI"), "still open");
+    }
+
     #[test]
     fn a_local_server_that_wants_a_key_goes_straight_to_the_key_entry() {
         let (mut a, _d) = picker();
@@ -1206,9 +1294,9 @@ mod tests {
         a.on_key(key(KeyCode::Up));
         a.on_key(key(KeyCode::Enter));
         assert!(frame(&a).contains("API key for Fireworks AI"));
-        // Enter with nothing typed asks again.
-        a.on_key(key(KeyCode::Enter));
-        assert!(frame(&a).contains("is required"));
+        // Enter with nothing typed asks again, and sends nothing.
+        assert_eq!(a.on_key(key(KeyCode::Enter)), None);
+        assert!(frame(&a).contains("Paste or type the key."));
         type_text(&mut a, "fw-typed-");
         a.on_paste("secret-0042\nignored second line");
         let f = frame(&a);

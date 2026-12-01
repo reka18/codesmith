@@ -519,6 +519,12 @@ everything in [Using a local server](#using-a-local-server-omlx-lm-studio-llamac
 titles and background summaries wait for the turn, and the prompt prefix
 stays the same for its cache.
 
+A server on another machine (a `host:port` in the port dialog, or a
+`baseURL` you set) gets the key over plain HTTP, so use one only on a
+network you trust; and a saved `baseURL` that isn't on this machine is
+listed in `/provider` and `telchar models` without being asked only with
+`"local": true`.
+
 A server elsewhere, or on another port, needs only the address:
 
 ```jsonc
@@ -530,8 +536,10 @@ A server elsewhere, or on another port, needs only the address:
 **Troubleshooting.**
 
 - *needs a key*, or `401 API key required` / `Invalid API key`: paste the
-  key oMLX was started with (`/login`, *oMLX (local)*). With
-  `OMLX_API_KEY` set, check it's the same key.
+  key oMLX was started with (`/login`, *oMLX (local)*).
+- *refused the key in $OMLX_API_KEY* (or in `settings.apiKey`): those win
+  over a key saved with `/login`, so pasting another doesn't help. Set the
+  variable to the key oMLX was started with, or unset it and paste the key.
 - *not answering*: oMLX isn't running, or is on another port. Start it
   (`omlx serve`), or choose *oMLX (local)* and give the port.
 - *not this server*: another server (often vLLM) has port 8000. Give

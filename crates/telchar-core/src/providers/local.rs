@@ -281,7 +281,8 @@ pub async fn discover(
             vllm(&get_json(client, &format!("{root}/v1/models"), key).await?)?
         }
         Kind::Omlx => {
-            omlx_health(client, root, key).await?;
+            // Only once it's known to be oMLX does the key go out.
+            omlx_health(client, root).await?;
             omlx(&get_json(client, &format!("{root}/v1/models"), key).await?)
                 .map_err(|e| anyhow::Error::new(NotThisServer(format!("{root}: {e}"))))?
         }
@@ -310,27 +311,20 @@ pub fn is_omlx_health(body: &[u8]) -> bool {
         .is_ok_and(|v| v["status"].is_string() && v.get("engine_pool").is_some())
 }
 
-/// Check that oMLX answers at `root`: its `/health` says so. One that
-/// wants a key for `/health` too (401 or 403), or is still loading its
-/// models (503 with oMLX's body), counts; any other answer is another
-/// server.
-async fn omlx_health(client: &reqwest::Client, root: &str, key: Option<&str>) -> Result<()> {
+/// Check that oMLX answers at `root`: its `/health` says so, and oMLX
+/// answers it without a key. It's asked without one, so nothing that
+/// isn't oMLX ever gets the key; any other answer (a 401 included) is
+/// another server's.
+async fn omlx_health(client: &reqwest::Client, root: &str) -> Result<()> {
     let url = format!("{root}/health");
-    let mut rb = client
+    let r = client
         .get(&url)
         .header("accept", "application/json")
-        .timeout(TIMEOUT);
-    if let Some(k) = key.filter(|k| !k.is_empty()) {
-        rb = rb.bearer_auth(k);
-    }
-    let r = rb
+        .timeout(TIMEOUT)
         .send()
         .await
         .map_err(|e| anyhow!("{}", telchar_ai::Error::from(e)))?;
-    let status = r.status().as_u16();
-    if status == 401 || status == 403 {
-        return Ok(());
-    }
+    // A 503 while it loads its models still carries oMLX's body.
     let body = body_capped(r).await.unwrap_or_default();
     if is_omlx_health(&body) {
         return Ok(());
@@ -372,7 +366,7 @@ pub fn omlx(v: &Value) -> Result<Vec<Map<String, Value>>> {
         .filter_map(|m| {
             let id = m["id"].as_str().filter(|i| !i.is_empty())?;
             let mut e = model(id, m["display_name"].as_str(), None);
-            if let Some(c) = m["max_model_len"].as_i64().filter(|c| *c > 0) {
+            if let Some(c) = whole_positive(&m["max_model_len"]) {
                 e.insert("context".into(), json!(c));
             }
             if m["model_type"].as_str() == Some("vlm") {
@@ -381,6 +375,16 @@ pub fn omlx(v: &Value) -> Result<Vec<Map<String, Value>>> {
             Some(e)
         })
         .collect())
+}
+
+/// A positive whole number, written as an integer or as a float with
+/// nothing after the point (`32768.0`).
+fn whole_positive(v: &Value) -> Option<i64> {
+    if let Some(n) = v.as_i64() {
+        return (n > 0).then_some(n);
+    }
+    let f = v.as_f64()?;
+    (f.is_finite() && f >= 1.0 && f.fract() == 0.0 && f <= i64::MAX as f64).then_some(f as i64)
 }
 
 fn list<'a>(v: &'a Value, field: &str) -> Result<&'a Vec<Value>> {
@@ -695,38 +699,68 @@ pub async fn connect(
 
 /// A port, or `host:port`, as typed for a server's address: the base URL
 /// with `/v1`, or why it isn't one. A port alone is on this machine
-/// (`127.0.0.1`).
+/// (`127.0.0.1`); an IPv6 address goes in brackets (`[::1]:8000`).
 pub fn base_from_port(typed: &str) -> std::result::Result<String, String> {
     let t = typed.trim();
     if t.is_empty() {
         return Err("type the port the server listens on, such as 8000".into());
     }
-    let (host, port) = match t.rsplit_once(':') {
-        Some((h, p)) => (h.trim().trim_start_matches('[').trim_end_matches(']'), p),
-        None => ("127.0.0.1", t),
+    let (host, port) = if let Some(rest) = t.strip_prefix('[') {
+        let Some((h, after)) = rest.split_once(']') else {
+            return Err(format!(
+                "{t:?}: close the IPv6 address with ], as in [::1]:8000"
+            ));
+        };
+        let Some(p) = after.strip_prefix(':') else {
+            return Err(format!(
+                "{t:?}: add the port after the address, as in [::1]:8000"
+            ));
+        };
+        (format!("[{h}]"), p)
+    } else {
+        match t.rsplit_once(':') {
+            Some((h, _)) if h.contains(':') => {
+                return Err(format!(
+                    "{t:?}: put an IPv6 address in brackets, as in [::1]:8000"
+                ))
+            }
+            Some((h, p)) => (h.to_string(), p),
+            None => ("127.0.0.1".to_string(), t),
+        }
     };
     let n: u32 = port
-        .trim()
-        .parse()
-        .map_err(|_| format!("{port:?} isn't a port number (1-65535)"))?;
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| port.parse().ok())
+        .flatten()
+        .filter(|_| !port.is_empty())
+        .ok_or_else(|| format!("{port:?} isn't a port number (1-65535)"))?;
     if !(1..=65535).contains(&n) {
         return Err(format!("{n} isn't a port number (1-65535)"));
     }
-    let ok_host = !host.is_empty()
-        && host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'));
-    if !ok_host {
-        return Err(format!("{host:?} isn't a host name or address"));
+    let bad_host = || format!("{host:?} isn't a host name or IP address");
+    match url::Host::parse(&host).map_err(|_| bad_host())? {
+        url::Host::Domain(d) if !valid_domain(&d) || d != host.to_ascii_lowercase() => {
+            return Err(bad_host())
+        }
+        _ => {}
     }
-    let host = if host.contains(':') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    };
     let url = format!("http://{host}:{n}/v1");
     url::Url::parse(&url).map_err(|e| format!("{t}: {e}"))?;
     Ok(url)
+}
+
+/// A DNS name: dot-separated labels of letters, digits and inner hyphens,
+/// each 1 to 63 long, 253 in all.
+fn valid_domain(d: &str) -> bool {
+    d.len() <= 253
+        && d.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+        })
 }
 
 /// Discover the models of the providers `ids` whose endpoint (the

@@ -179,6 +179,10 @@ struct Runner {
     /// Hand the terminal to `telchar` with these arguments before the
     /// next frame (the sign-in picker's ways to sign in elsewhere).
     handoff: Option<Vec<String>>,
+    /// Addresses typed in the port dialog that answered but wanted a key:
+    /// used in this run, and saved only once a key works there (see
+    /// `local_host`).
+    pending_base: std::collections::HashMap<String, String>,
     /// The untested providers warned about in this run: each once.
     warned: std::collections::HashSet<String>,
     /// `tui.diffs`, which the diff viewer's remembered layout is kept against.
@@ -2907,6 +2911,7 @@ async fn run_in(
         edit: false,
         setup_token: None,
         handoff: None,
+        pending_base: Default::default(),
         warned: Default::default(),
         diffs: settings::Diffs::default(),
         tabs,

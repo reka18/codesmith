@@ -221,3 +221,128 @@ async fn esc_cancels_the_port_question_and_changes_nothing() {
     );
     ui.quit_reading().await;
 }
+
+/// Regression (review): a typed port that answered but wanted a key was
+/// saved at once, and a saved address gets the key unprompted. It's saved
+/// only once the key works there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_address_is_saved_only_after_a_key_works_there() {
+    let m = Model::start(Script::new()).await;
+    let omlx = fake(true).await;
+    let first = closed_port();
+    let first_base = format!("http://127.0.0.1:{first}/v1");
+    let e = world(&m.url, &first_base);
+    let Some(mut ui) = Ui::start(&e, "") else {
+        return;
+    };
+    ui.wait_for("fake/m").await;
+    ui.send(b"/provider omlx\r").await;
+    ui.wait_for("Which port is it on?").await;
+    ui.send(format!("{}\r", port(&omlx)).as_bytes()).await;
+    ui.wait_for("API key for oMLX").await;
+    assert_eq!(
+        saved_base(&e).as_deref(),
+        Some(first_base.as_str()),
+        "not saved before a key worked"
+    );
+    ui.send(format!("{KEY}\r").as_bytes()).await;
+    ui.wait_for("Saved").await;
+    ui.send(b"\r").await;
+    ui.send(b"\x1b").await;
+    ui.wait_for("omlx/test-model").await;
+    ui.wait_for("is saved in").await;
+    assert_eq!(saved_base(&e).as_deref(), Some(omlx.as_str()));
+    ui.quit_reading().await;
+}
+
+/// Regression (review): when the address can't be saved, the typed one is
+/// still the one used after the key is given, not the default.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_address_is_used_even_when_it_cant_be_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = Model::start(Script::new()).await;
+    let omlx = fake(true).await;
+    let first = closed_port();
+    let e = world(&m.url, &format!("http://127.0.0.1:{first}/v1"));
+    let before = std::fs::read_to_string(e.config_dir.join("telchar.json")).unwrap();
+    let Some(mut ui) = Ui::start(&e, "") else {
+        return;
+    };
+    ui.wait_for("fake/m").await;
+    // The config folder can't be written from now on.
+    let dir = e.config_dir.clone();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    let _restore = Restore(dir);
+    ui.send(b"/provider omlx\r").await;
+    ui.wait_for("Which port is it on?").await;
+    ui.send(format!("{}\r", port(&omlx)).as_bytes()).await;
+    ui.wait_for("API key for oMLX").await;
+    ui.send(format!("{KEY}\r").as_bytes()).await;
+    ui.wait_for("Saved").await;
+    ui.send(b"\r").await;
+    ui.send(b"\x1b").await;
+    ui.wait_for("could not save its address").await;
+    ui.wait_for("omlx/test-model").await;
+    assert_eq!(
+        std::fs::read_to_string(e.config_dir.join("telchar.json")).unwrap(),
+        before
+    );
+    ui.quit_reading().await;
+}
+
+/// A key pasted into the key entry (bracketed paste, as a terminal sends
+/// Cmd+V) goes into the hidden field: never the prompt, the screen or the
+/// prompt history.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pasted_key_fills_the_hidden_field_only() {
+    let m = Model::start(Script::new()).await;
+    let base = fake(true).await;
+    let e = world(&m.url, &base);
+    let Some(mut ui) = Ui::start(&e, "") else {
+        return;
+    };
+    ui.wait_for("fake/m").await;
+    ui.send(b"/provider omlx\r").await;
+    ui.wait_for("API key for oMLX").await;
+    ui.send(format!("\x1b[200~{KEY}\x1b[201~").as_bytes()).await;
+    ui.wait_for(&"•".repeat(KEY.len())).await;
+    ui.send(b"\r").await;
+    ui.wait_for("Saved").await;
+    ui.send(b"\r").await;
+    ui.send(b"\x1b").await;
+    ui.wait_for("omlx/test-model").await;
+    ui.quit_reading().await;
+    assert!(!ui.screen.contains(KEY), "the key was drawn");
+    let history = e.data.join("telchar/prompt-history.jsonl");
+    let h = std::fs::read_to_string(&history).unwrap_or_default();
+    assert!(!h.contains(KEY), "{h}");
+}
+
+/// Regression (maintainer's report): with a wrong `OMLX_API_KEY`, the
+/// key entry opened again and again ("refused the key") because the
+/// variable wins over a pasted key. Now it names the variable instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_key_from_the_environment_is_named_not_asked_for_again() {
+    let m = Model::start(Script::new()).await;
+    let base = fake(true).await;
+    let e = world(&m.url, &base);
+    let Some(mut ui) = Ui::start_with(&e, "", &[("OMLX_API_KEY", "a-stale-key")]) else {
+        return;
+    };
+    ui.wait_for("fake/m").await;
+    ui.send(b"/provider omlx\r").await;
+    ui.wait_for("refused the key in $OMLX_API_KEY").await;
+    assert!(
+        !ui.screen.contains("API key for oMLX"),
+        "the key entry opened"
+    );
+    assert!(!ui.screen.contains("a-stale-key"));
+    ui.quit_reading().await;
+}

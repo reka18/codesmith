@@ -375,6 +375,23 @@ async fn omlx_and_vllm_on_one_port_tell_each_other_apart() {
         "{:?}",
         v.seen()
     );
+    // Regression (review): the key went to `/health` before anything said
+    // it was oMLX. Neither server ever sees it.
+    let p = local::connect(
+        &omlx_at(&o.base(), json!({})),
+        &live::file(),
+        "omlx",
+        &o.base(),
+        Some(KEY),
+    )
+    .await;
+    assert_eq!(p, Probe::Listed(2));
+    for r in v.seen() {
+        assert_eq!(r.authorization, None, "{r:?}");
+    }
+    for r in o.seen().iter().filter(|r| r.path == "/health") {
+        assert_eq!(r.authorization, None, "{r:?}");
+    }
     // A server whose models are none of oMLX's is another server too.
     let other = serve(Arc::new(|r, _| match r.path.as_str() {
         "/health" => json_answer(200, fixture("health.json")),
@@ -387,6 +404,28 @@ async fn omlx_and_vllm_on_one_port_tell_each_other_apart() {
     let c = omlx_at(&other.base(), json!({}));
     let p = local::connect(&c, &live::file(), "omlx", &other.base(), None).await;
     assert_eq!(p, Probe::NotThisServer);
+}
+
+/// Regression (review): a server that answers 401 to everything counted
+/// as oMLX and got the key on `/v1/models`. It's another server, and it
+/// never sees the key.
+#[tokio::test]
+async fn a_server_refusing_everything_is_not_omlx_and_never_gets_the_key() {
+    let _g = isolated().await;
+    for status in [401u16, 403] {
+        let s = serve(Arc::new(move |_, _| {
+            json_answer(status, fixture("unauthorized.json"))
+        }))
+        .await;
+        let c = omlx_at(&s.base(), json!({}));
+        let p = local::connect(&c, &live::file(), "omlx", &s.base(), Some(KEY)).await;
+        assert_eq!(p, Probe::NotThisServer, "{status}");
+        assert!(!s.seen().is_empty());
+        for r in s.seen() {
+            assert_eq!(r.authorization, None, "{status}: {r:?}");
+            assert_eq!(r.path, "/health");
+        }
+    }
 }
 
 #[tokio::test]
@@ -452,6 +491,25 @@ fn the_omlx_list_reader_is_strict_about_whose_models_they_are() {
     let ids: Vec<&str> = m.iter().map(|e| e["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["neg", "str", "ünï"]);
     assert!(m.iter().all(|e| e.get("context").is_none()));
+    // Regression (review): a whole float is a context too; a fraction,
+    // zero or a negative isn't.
+    let floats = json!({"data": [
+        {"id": "f", "owned_by": "omlx", "max_model_len": 32768.0},
+        {"id": "half", "owned_by": "omlx", "max_model_len": 1.5},
+        {"id": "zero", "owned_by": "omlx", "max_model_len": 0.0},
+        {"id": "neg", "owned_by": "omlx", "max_model_len": -2.0},
+        {"id": "huge", "owned_by": "omlx", "max_model_len": 1e300},
+    ]});
+    let m = local::omlx(&floats).unwrap();
+    let ctx = |id: &str| {
+        m.iter()
+            .find(|e| e["id"] == id)
+            .and_then(|e| e.get("context").cloned())
+    };
+    assert_eq!(ctx("f"), Some(json!(32768)));
+    for id in ["half", "zero", "neg", "huge"] {
+        assert_eq!(ctx(id), None, "{id}");
+    }
     // Health bodies.
     assert!(local::is_omlx_health(fixture("health.json").as_bytes()));
     for not in [
@@ -479,6 +537,9 @@ fn ports_and_host_ports_become_base_urls() {
         ("studio.local:8000", "http://studio.local:8000/v1"),
         ("192.168.1.20:8000", "http://192.168.1.20:8000/v1"),
         ("[::1]:8000", "http://[::1]:8000/v1"),
+        ("Studio.Local:8000", "http://Studio.Local:8000/v1"),
+        ("a-b.c:80", "http://a-b.c:80/v1"),
+        ("[fe80::1]:8000", "http://[fe80::1]:8000/v1"),
     ];
     for (typed, want) in ok {
         assert_eq!(
@@ -504,9 +565,34 @@ fn ports_and_host_ports_become_base_urls() {
         "http://x:8000",
         "h@st:80",
         "ünï:80",
+        // Regressions (review): not hosts, or IPv6 without brackets.
+        "-:80",
+        "-a:80",
+        "a-:80",
+        "a..b:80",
+        ".a:80",
+        "[[::1]]:80",
+        "::1:8000",
+        "fe80::1:8000",
+        "[::1]",
+        "[::1",
+        "[::1]8000",
+        "[nothost]:80",
+        "999.1.1.1:80",
+        "+80",
+        "a_b:80",
     ] {
         assert!(local::base_from_port(bad).is_err(), "{bad:?}");
     }
+    // The errors say what to do.
+    let e = |t: &str| local::base_from_port(t).unwrap_err();
+    assert!(e("::1:8000").contains("brackets"), "{}", e("::1:8000"));
+    assert!(e("[::1]").contains("add the port"), "{}", e("[::1]"));
+    assert!(
+        e("a..b:80").contains("isn't a host name"),
+        "{}",
+        e("a..b:80")
+    );
 }
 
 #[test]

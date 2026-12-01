@@ -68,6 +68,20 @@ impl Runner {
         c.provider(pid).and_then(|p| c.provider_key(pid, &p))
     }
 
+    /// Where `pid`'s key comes from when a setting wins over the one saved
+    /// in the auth store: `$VAR`, or `settings.apiKey`. Pasting a key
+    /// can't replace those, so a refused one is named instead.
+    fn key_overridden_by(&self, pid: &str) -> Option<String> {
+        let p = self.loaded.config.provider(pid)?;
+        if p.settings.api_key.as_deref().is_some_and(|k| !k.is_empty()) {
+            return Some("settings.apiKey".into());
+        }
+        p.env
+            .iter()
+            .find(|v| std::env::var(v).is_ok_and(|k| !k.is_empty()))
+            .map(|v| format!("${v}"))
+    }
+
     /// Ask `pid`'s server at its address for its models, with its key;
     /// the answer comes back as `Ev::Connected`.
     pub(super) fn connect_local(&mut self, pid: &str) {
@@ -130,9 +144,22 @@ impl Runner {
         }
     }
 
-    /// Save `base` as `pid`'s address in the global config, and use it now.
+    /// Use `base` as `pid`'s address in this run, without saving it.
+    fn use_base(&mut self, pid: &str, base: &str) {
+        self.loaded
+            .config
+            .providers
+            .entry(pid.to_string())
+            .or_default()
+            .settings
+            .base_url = Some(base.to_string());
+    }
+
+    /// Save `base` as `pid`'s address in the global config, and use it
+    /// now (also when it can't be saved).
     fn save_base(&mut self, pid: &str, base: &str) {
         let name = self.provider_name(pid);
+        let pending = self.pending_base.get(pid).map(String::as_str) == Some(base);
         let configured = self
             .loaded
             .config
@@ -140,23 +167,16 @@ impl Runner {
             .get(pid)
             .and_then(|p| p.settings.base_url.as_deref())
             == Some(base);
-        if configured {
+        if configured && !pending {
             return;
         }
+        self.use_base(pid, base);
+        self.pending_base.remove(pid);
         match local::save_base_url(&telchar_core::paths::config_dir(), pid, base) {
-            Ok(file) => {
-                self.loaded
-                    .config
-                    .providers
-                    .entry(pid.to_string())
-                    .or_default()
-                    .settings
-                    .base_url = Some(base.to_string());
-                self.app.notice(format!(
-                    "{name}: its address {base} is saved in {}",
-                    file.display()
-                ));
-            }
+            Ok(file) => self.app.notice(format!(
+                "{name}: its address {base} is saved in {}",
+                file.display()
+            )),
             Err(e) => self
                 .app
                 .error(format!("{name}: could not save its address {base}: {e:#}")),
@@ -188,7 +208,14 @@ impl Runner {
                 return;
             }
             self.app.modal = None;
-            self.save_base(&pid, &c.base);
+            if matches!(c.probe, Probe::Listed(_)) {
+                self.save_base(&pid, &c.base);
+            } else {
+                // It wants a key: the address is used, and saved only once
+                // a key works there, since a saved address gets the key.
+                self.use_base(&pid, &c.base);
+                self.pending_base.insert(pid.clone(), c.base.clone());
+            }
         }
         match c.probe {
             Probe::Listed(0) => self.app.notice(format!(
@@ -205,13 +232,21 @@ impl Runner {
                     self.app.error(format!("{e:#}"));
                 }
             }
-            Probe::NeedsKey => {
-                let note = match (&c.why, c.keyed) {
-                    (_, true) => format!("{name} refused the key: paste the one it was started with."),
-                    _ => format!("{name} wants an API key: paste the one it was started with."),
-                };
-                self.ask_key(&pid, &note);
-            }
+            Probe::NeedsKey => match (c.keyed, self.key_overridden_by(&pid)) {
+                // A key from the environment or config wins over a pasted
+                // one, so asking for a paste would loop: say which to fix.
+                (true, Some(from)) => self.app.error(format!(
+                    "{name} refused the key in {from}: set it to the key {name} was started with, or remove it and paste the key in /login"
+                )),
+                (true, None) => self.ask_key(
+                    &pid,
+                    &format!("{name} refused the key: paste the one it was started with."),
+                ),
+                (false, _) => self.ask_key(
+                    &pid,
+                    &format!("{name} wants an API key: paste the one it was started with."),
+                ),
+            },
             Probe::NotAnswering if ASKS_FOR_PORT.contains(&pid.as_str()) => {
                 self.ask_port(&pid, &format!("{name} isn't answering on port {port}."));
             }

@@ -82,7 +82,11 @@ behind it, in
   port each show `not this server` when the other answers. Choosing a
   local server asks it again, with its key, and a key that works saves the
   server's address in the global config, so later listings send the key
-  there (a key never goes to a default port nobody vouched for).
+  there (a key never goes to a default port nobody vouched for). An
+  address typed in the port dialog is saved only once a key works there.
+  A key refused from `OMLX_API_KEY` or `settings.apiKey`, which win over a
+  pasted one, is named instead of asking for a paste again. An empty key
+  entry says "Paste or type the key." and sends nothing.
 - **Security: Telchar's own git never runs a program that a
   repository's own config names.** See
   [Telchar's own git](docs/configuration.md#telchars-own-git).
