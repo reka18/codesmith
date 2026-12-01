@@ -267,11 +267,12 @@ impl Snapshots {
 
     /// A unified diff between two trees.
     pub fn diff(&self, from: &str, to: &str) -> Result<String> {
-        let [ext, textconv] = crate::git::DIFF_SAFETY;
+        let [ext, textconv, submodules] = crate::git::DIFF_SAFETY;
         self.git(&[
             "diff",
             ext,
             textconv,
+            submodules,
             "--no-renames",
             "--no-color",
             from,

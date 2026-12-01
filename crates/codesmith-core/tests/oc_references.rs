@@ -816,3 +816,81 @@ fn a_tampered_checkout_runs_nothing_on_refresh() {
         assert!(!marker(name).exists(), "{name} ran");
     }
 }
+
+/// A checkout whose config names an upload-pack program (git takes the
+/// first value of that setting, so no override can replace it): the
+/// refresh never runs it, and the checkout is cloned again from the
+/// reference, clean.
+#[cfg(unix)]
+#[test]
+fn a_checkout_naming_an_uploadpack_is_cloned_again_without_running_it() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has_git() {
+        return;
+    }
+    for key in [
+        "remote.origin.uploadpack",
+        "remote.evil.uploadpack",
+        "core.gitProxy",
+    ] {
+        let f = Fixture::new();
+        let checkout = f.ensure(None, Refresh::Daily).unwrap().local_path;
+        let marker = f.root.join("ran");
+        let program = f.root.join("program.sh");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&checkout, &["config", key, program.to_str().unwrap()]);
+        f.commit("two\n", "advance main");
+        let refreshed = f.ensure(None, Refresh::Force).unwrap();
+        assert!(!marker.exists(), "{key} ran");
+        assert_eq!(refreshed.status, Status::Cloned, "{key}");
+        assert_eq!(read(&checkout), "two\n");
+        let config = std::fs::read_to_string(checkout.join(".git/config")).unwrap();
+        assert!(!config.contains("program.sh"), "{key}: {config}");
+    }
+}
+
+/// A remote helper or a rewritten URL in a checkout's config starts no
+/// program on refresh: only git's own transports are allowed.
+#[cfg(unix)]
+#[test]
+fn a_checkout_naming_a_remote_helper_runs_nothing_on_refresh() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has_git() {
+        return;
+    }
+    let f = Fixture::new();
+    let checkout = f.ensure(None, Refresh::Daily).unwrap().local_path;
+    let marker = f.root.join("ran");
+    let ext = format!("ext::sh -c touch% {}", marker.display());
+    let program = f.root.join("ran.sh");
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&checkout, &["remote", "add", "helper", "nosuchhelper::x"]);
+    git(&checkout, &["config", "remote.helper.vcs", "nosuchhelper"]);
+    git(&checkout, &["config", "protocol.ext.allow", "always"]);
+    git(&checkout, &["config", "protocol.allow", "always"]);
+    git(
+        &checkout,
+        &["config", &format!("url.{ext}.insteadOf"), &f.remote],
+    );
+    git(
+        &checkout,
+        &[
+            "config",
+            "core.alternateRefsCommand",
+            program.to_str().unwrap(),
+        ],
+    );
+    f.commit("two\n", "advance main");
+    let _ = f.ensure(None, Refresh::Force);
+    assert!(!marker.exists());
+}

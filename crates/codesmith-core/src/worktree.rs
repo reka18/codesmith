@@ -630,7 +630,12 @@ pub fn unsaved_work(dir: &Path, main: &Path) -> Result<Option<String>> {
     let d = dir.display();
     let status = git_raw(
         dir,
-        &["status", "--porcelain=v1", "--untracked-files=normal"],
+        &[
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=normal",
+            crate::git::SUBMODULE_SAFETY,
+        ],
     )?;
     let files: Vec<&str> = status.lines().filter(|l| !l.is_empty()).collect();
     if !files.is_empty() {
@@ -1292,7 +1297,20 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("not on any remote branch"));
-        git(&wt, &["push", "-q", "origin", "feature"]).unwrap();
+        // Fixture git: CodeSmith's own git reaches no transport.
+        let pushed = crate::git::fixture()
+            .current_dir(&wt)
+            .args([
+                "-c",
+                "protocol.file.allow=always",
+                "push",
+                "-q",
+                "origin",
+                "feature",
+            ])
+            .output()
+            .unwrap();
+        assert!(pushed.status.success(), "{pushed:?}");
         remove(&cfg, &r, "pushed", false).unwrap();
 
         // Made from a branch ahead of the main checkout: its base holds

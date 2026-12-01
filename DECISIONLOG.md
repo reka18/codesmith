@@ -411,6 +411,45 @@ docs: [`docs/mcp.md`](docs/mcp.md).
   short, so this rarely matters. If it ever does, QuickJS is the swap to
   weigh, inside the sandboxed helper.
 
+<a id="d74"></a>
+### D74. CodeSmith's own git fails rather than run a repository's program (2026-11-30)
+
+Proposed with the fix in its pull request; the maintainer decides when
+merging. Where a repository's own config names a program that CodeSmith's
+git can't override, its git refuses or stays away from it, rather than
+run it:
+
+- local git calls (snapshots, diffs, `/review`, worktrees) can use no
+  transport, so nothing reaches `remote.*.uploadpack` or the other
+  first-value settings, and a partial clone never fetches a missing
+  object;
+- the reference cache uses only git's built-in `https`, `http`, `ssh` and
+  `git` transports (and `file` for a local reference), and a checkout
+  whose own config sets `remote.*.uploadpack`, `remote.*.receivepack` or
+  `core.gitProxy` is refused, so the cache clones it again;
+- diffs and status pass `--ignore-submodules=dirty`, so they never run
+  `git status` inside a submodule with its own config. A submodule with
+  uncommitted changes no longer shows as changed; one whose commit moved
+  still does;
+- git 2.31 or newer is needed for the overrides. With 2.26 to 2.30, a
+  command in a repository whose own config names a program is refused;
+  older gits can't list the config, and every command is refused.
+
+Design: [`docs/design/git-hardening.md`](docs/design/git-hardening.md),
+which lists each setting and variable and how it's handled. Follows the
+hardened git builder of 0.1.0.
+
+- **Why:** a review found that git keeps the first `remote.*.uploadpack`,
+  so the override appended after the repository's own value did nothing,
+  and a fetch ran the program the repository named. No override can fix a
+  first-value setting, so the only safe choices are to never reach it or
+  to refuse. Silently running the program on an older git, or inside a
+  submodule, is the same hole by another route.
+- **The cost:** a reference checkout someone edited by hand is cloned
+  again; the diff viewer doesn't flag uncommitted changes inside
+  submodules; a reference that needs a remote helper (`<name>::` URLs)
+  doesn't work in the cache; and git older than 2.26 isn't supported.
+
 <a id="d70"></a>
 ### D70. The agent can't read tailbus's store (2026-11-30)
 

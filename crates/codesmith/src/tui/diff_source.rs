@@ -492,6 +492,7 @@ fn changes(
         "diff",
         "--no-renames",
         "--no-ext-diff",
+        codesmith_core::git::SUBMODULE_SAFETY,
         "--name-status",
         "-z",
     ])
@@ -510,17 +511,12 @@ fn changes(
         files.push((status, path.to_string()));
     }
     let mut c = base();
-    c.args([
-        "diff",
-        "--no-renames",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-    ])
-    .arg(format!("-U{CONTEXT}"))
-    .args(range)
-    .arg("--")
-    .args(scope);
+    c.args(["diff", "--no-renames", "--no-color"])
+        .args(codesmith_core::git::DIFF_SAFETY)
+        .arg(format!("-U{CONTEXT}"))
+        .args(range)
+        .arg("--")
+        .args(scope);
     let (text, cut) = run_bounded(c, MAX_TOTAL)?;
     let mut sections: Vec<&str> = Vec::new();
     let mut rest = text.as_str();
