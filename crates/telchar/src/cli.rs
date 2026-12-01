@@ -277,7 +277,8 @@ struct RunArgs {
     #[arg(long)]
     agent: Option<String>,
     /// Attach a file (repeatable): text is added to the message, images,
-    /// PDFs and videos are sent for the model to see.
+    /// PDFs and videos are sent for the model to see. A file that can't be
+    /// read stops the run before anything is sent.
     #[arg(short, long = "file")]
     files: Vec<PathBuf>,
     /// Output format.
@@ -4202,29 +4203,43 @@ async fn run_one(cwd: PathBuf, args: RunArgs) -> Result<()> {
             message.push_str(piped.trim_end());
         }
     }
-    // Images and PDFs (by their bytes) are attached once the config, and so
-    // the image limits, is loaded.
-    let mut media_files = Vec::new();
-    for f in &args.files {
-        let mut head = Vec::new();
-        {
-            use std::io::Read;
-            std::fs::File::open(f)
-                .with_context(|| format!("reading {}", f.display()))?
-                .take(telchar_core::media::SNIFF_BYTES as u64)
-                .read_to_end(&mut head)?;
+    // Every `-f` file is taken before anything else happens, as OpenCode's
+    // `run -f` takes it: opened once, checked through that handle (one
+    // that's missing, a folder, a special file, too large or a guarded
+    // secret file stops the run, naming it), and read through it (D77).
+    // A symlink is followed. The config is loaded here for the guards and
+    // the image limits, before a worktree, MCP or the bus is touched.
+    let mut media_files: Vec<telchar_ai::Media> = Vec::new();
+    if !args.files.is_empty() {
+        let pre = config::load(&cwd)?;
+        let guarded = telchar_core::run_file::guard(&pre.config, args.agent.as_deref());
+        let mut taken = Vec::new();
+        for f in &args.files {
+            taken.push(telchar_core::run_file::take(&cwd, f, &guarded).map_err(|e| anyhow!(e))?);
         }
-        if telchar_core::media::detect(&head).is_some() {
-            media_files.push(f.clone());
-            continue;
+        for c in taken {
+            let name = c.given.display().to_string();
+            let refused = |why: String| {
+                anyhow!(telchar_core::run_file::Refused {
+                    path: c.given.clone(),
+                    why,
+                })
+            };
+            match telchar_core::media::attachment_bytes(&c.bytes, &name, &pre.config.media.image) {
+                Ok(Some(m)) => media_files.push(m),
+                Ok(None) => {
+                    let text = String::from_utf8(c.bytes.clone()).map_err(|_| {
+                        refused("it isn't text (UTF-8), an image, a PDF or a video".into())
+                    })?;
+                    message.push_str(&format!(
+                        "\n\n<file path=\"{}\">\n{}\n</file>",
+                        name,
+                        text.trim_end()
+                    ));
+                }
+                Err(e) => return Err(anyhow!(e)),
+            }
         }
-        let text =
-            std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?;
-        message.push_str(&format!(
-            "\n\n<file path=\"{}\">\n{}\n</file>",
-            f.display(),
-            text.trim_end()
-        ));
     }
     if message.trim().is_empty() && media_files.is_empty() {
         return Err(anyhow!(
@@ -4250,15 +4265,7 @@ async fn run_one(cwd: PathBuf, args: RunArgs) -> Result<()> {
     if let Some(n) = &narrowed {
         loaded.config.overrides.extend(n.rules.iter().cloned());
     }
-    let mut media = Vec::new();
-    for f in &media_files {
-        let name = f.display().to_string();
-        match telchar_core::media::attachment(f, &name, &loaded.config.media.image) {
-            Ok(Some(m)) => media.push(m),
-            Ok(None) => return Err(anyhow!("{name} is not an image, PDF or video")),
-            Err(e) => return Err(anyhow!(e)),
-        }
-    }
+    let media = media_files;
     let (mut agent_arg, mut model_arg) = (args.agent, args.model);
     let mut native: Option<(String, String)> = None;
     let mut custom: Option<(command::Command, String)> = None;
