@@ -7,6 +7,24 @@ All notable changes to CodeSmith are listed here. Versions follow
 
 ## Unreleased
 
+- **The agent can't read tailbus's store.** tailbus keeps every agent's
+  messages in its state folder (`~/.local/state/tailbus`, or where
+  `$TAILBUS_HOME` or `$XDG_STATE_HOME` puts it). Reading or editing
+  anything there now asks, as for other [secret
+  files](docs/permissions.md#secret-files) (a headless run refuses, unless
+  it runs with `--auto`), and the sandbox refuses the agent's commands any
+  access to the folder, its database's `-wal` and `-shm` files and its
+  attachments included. A run tailbus starts as a headless bridge keeps
+  its own `TMPDIR` and attachments, which are in that folder. `tailbus`
+  commands still reach the daemon through its socket, but in the sandbox
+  those that open the store's files fail: a `tailbus call` whose reply is
+  kept as an attachment, `--attach`, and the attachments a message names.
+  A relay bridge's shared session can't read the attachments a message
+  names; give the bridge `attachments = "inline"`. In the sandbox, a
+  command may now look up (not list) the folders that lead to something
+  readable inside a protected path, such as `cd` into its `TMPDIR`, and a
+  protected path inside something readable stays protected.
+  ([D70](DECISIONLOG.md#d70))
 - **Reading sessions never creates the session database.** `session list`,
   `session export` and the other `session` commands that need a session,
   `stats`, `bus inbox`, `generate --session`, `remote pair --session`,

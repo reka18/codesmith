@@ -79,7 +79,7 @@ at the kernel instead of succeeding.
 |---|---|
 | **Write** | The project folder, nested worktrees (`.worktrees/`) included; the session's own temp folder (`TMPDIR` is set to it); CodeSmith's scratch and tool-output folders; and folders you approved for writing (an `external_directory` rule with write access, or an answer in the dialog), for that command. |
 | **Read** | Everywhere, except the protected paths below. Reading outside the project is still governed by permissions; the sandbox only adds the protected list. |
-| **Never read or written** | The secret-file guards' paths: `~/.ssh` (keys; `known_hosts` and `config` stay readable), `~/.aws`, `~/.gnupg` private keys, `~/.netrc`, `~/.docker/config.json`, `~/.kube/config`, the keychains, CodeSmith's `auth.json`, `mcp-auth.json`, `remote-key`, `remote.db` and its runtime folders. Also anything a `deny` rule names. |
+| **Never read or written** | The secret-file guards' paths: `~/.ssh` (keys; `known_hosts` and `config` stay readable), `~/.aws`, `~/.gnupg` private keys, `~/.netrc`, `~/.docker/config.json`, `~/.kube/config`, the keychains, CodeSmith's `auth.json`, `mcp-auth.json`, `remote-key`, `remote.db` and its runtime folders, and tailbus's store (D70). Also anything a `deny` rule names. |
 
 Git, SSH and GPG still work, through their agents rather than their key
 files:

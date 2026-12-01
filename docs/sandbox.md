@@ -90,6 +90,14 @@ protected list, which is never read or written:
   public keyring and trust database stay readable;
 - on macOS, the keychain files (`~/Library/Keychains`,
   `/Library/Keychains`);
+- [tailbus](tailbus.md)'s store, where it keeps every agent's messages:
+  `~/.local/state/tailbus` (and `$XDG_STATE_HOME/tailbus`, `$TAILBUS_HOME`,
+  and the same places for acrbus, which tailbus came from), with its
+  database and its `-wal` and `-shm` files, its log, its attachments and
+  each bridge's runs. Its socket, `bus.sock`, stays reachable: connecting to
+  a socket isn't reading a file, so `tailbus` commands reach the daemon.
+  Those that open the store's files themselves fail (see
+  [tailbus](tailbus.md#a-headless-agent));
 - CodeSmith's own keys and runtime files: `auth.json`, `mcp-auth.json`, the
   global config files and per-repo files (which can hold provider keys), the
   remote-access key and database, and the shell daemon's and the local bus's
@@ -101,6 +109,22 @@ The list comes from the secret-file guards (see
 [Permissions](permissions.md#secret-files)). Guards on a file name anywhere,
 such as `*.env` and `.git-credentials`, stay with the permission rules: the
 sandbox can't refuse them without refusing every project's `.env`.
+
+A protected path is protected whatever way a command reaches it: through a
+symlink, `..`, a hard link it tries to make, or a copy. Two things inside
+the protected paths stay open:
+
+- **What's readable inside them** (`known_hosts`, a tailbus bridge run's
+  own attachments and `TMPDIR`). A command may also look up the folders
+  that lead there (`cd`, `realpath`), but not list them.
+- **The session's own temp folder** (`TMPDIR`), which is never protected. A
+  run that [tailbus](tailbus.md) starts as a bridge has its `TMPDIR` inside
+  tailbus's store, and the session's temp folder is made there, so its
+  commands write their temp files as anywhere else.
+
+A protected path inside what's readable stays protected. On macOS, the
+session temp folders' lock files are protected, and in a tailbus bridge's
+run they're in its open `TMPDIR`: a command still can't list or read them.
 
 ### Agents
 
