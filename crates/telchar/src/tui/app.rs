@@ -1795,7 +1795,17 @@ impl App {
         match p.kind {
             Kind::Slash => {
                 if run {
-                    self.input.set(format!("/{}", item.label));
+                    // The command already typed in full (the cursor may be
+                    // inside it, before its arguments): run what's typed,
+                    // arguments and all.
+                    let typed = self
+                        .input
+                        .text()
+                        .get(p.start + 1..self.input.cursor())
+                        .unwrap_or("");
+                    if typed != item.label {
+                        self.input.set(format!("/{}", item.label));
+                    }
                     return self.submit();
                 }
                 self.input
@@ -3479,6 +3489,34 @@ mod tests {
         assert_eq!(p.sel, 0);
         assert_eq!(p.items[0].label, "provider");
         assert!(p.items.iter().any(|i| i.label == "provider-extra"));
+        assert_eq!(
+            a.on_key(key(KeyCode::Enter)),
+            Some(Action::Slash {
+                name: "provider".into(),
+                args: String::new()
+            })
+        );
+        // Regression (review): arguments after the cursor were dropped
+        // when Enter ran the exact match the popup offered.
+        a.on_key(ctrl('u'));
+        typ(&mut a, "/provider abc");
+        for _ in 0..4 {
+            a.on_key(key(KeyCode::Left));
+        }
+        assert!(a.popup.is_some(), "the exact match is offered");
+        assert_eq!(
+            a.on_key(key(KeyCode::Enter)),
+            Some(Action::Slash {
+                name: "provider".into(),
+                args: "abc".into()
+            })
+        );
+        // A partly typed command with arguments still completes to the
+        // chosen one, as before.
+        typ(&mut a, "/provid abc");
+        for _ in 0..4 {
+            a.on_key(key(KeyCode::Left));
+        }
         assert_eq!(
             a.on_key(key(KeyCode::Enter)),
             Some(Action::Slash {

@@ -36,6 +36,7 @@ regex.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
+# REMOVE-IN-1.1 (D76): only legacy.rs (the rename summary) uses it
 unicode-width.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 telchar-ai.workspace = true
