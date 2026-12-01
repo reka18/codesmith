@@ -46,7 +46,7 @@ on your machine, but that's up to you.
 
 ## Providers
 
-Only Anthropic, Claude Code (`claude-agent`) and Fireworks have been tested
+Only Anthropic, Claude Code (`claude-agent`), Fireworks and oMLX have been tested
 with Telchar. Every other provider is marked `untested`, and Telchar
 warns when one is used.
 

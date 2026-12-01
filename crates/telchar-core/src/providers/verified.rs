@@ -8,8 +8,8 @@
 //! request that links the issue confirming it.
 
 /// The providers tested with Telchar: Anthropic (API key), Claude Code
-/// (Claude Pro/Max) and Fireworks.
-pub const VERIFIED: &[&str] = &["anthropic", "claude-agent", "fireworks"];
+/// (Claude Pro/Max), Fireworks and oMLX.
+pub const VERIFIED: &[&str] = &["anthropic", "claude-agent", "fireworks", "omlx"];
 
 /// The project's repository.
 pub const REPO: &str = "https://github.com/reka18/telchar-code";
@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn only_the_tested_providers_are_verified() {
-        for p in ["anthropic", "claude-agent", "fireworks"] {
+        for p in ["anthropic", "claude-agent", "fireworks", "omlx"] {
             assert!(verified(p), "{p}");
             assert_eq!(warning(p, p), None);
         }

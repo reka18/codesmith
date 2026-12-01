@@ -66,6 +66,23 @@ behind it, in
   home and config, signing commits through a GPG agent with a subkey of
   its own, folders, the step limit and resuming, secrets, exit codes, and
   a setup checklist.
+- **oMLX is built in.** `omlx` (*oMLX (local)*, `http://127.0.0.1:8000/v1`,
+  key in `OMLX_API_KEY` or `telchar auth login omlx`) is a local provider
+  like Ollama and LM Studio, and tested: it's no longer tagged
+  `untested`. Choose it in `/provider` and Telchar asks for its key when
+  it wants one, and for its port when nothing of oMLX's answers on 8000
+  (vLLM's port too), then saves that address in the global
+  `telchar.json`. Its models come from its `/v1/models` with their
+  context windows. A hand-written `providers.omlx` entry with
+  `"discovery": "openai"` keeps working; one with only `baseURL` now gets
+  the rest from the built-in. See [oMLX](docs/configuration.md#omlx).
+- **A local server that wants a key says so.** In `/provider`, a local
+  server answering `401` or `403` shows `needs a key` instead of `not
+  answering`, and choosing it opens its key entry; vLLM and oMLX on one
+  port each show `not this server` when the other answers. Choosing a
+  local server asks it again, with its key, and a key that works saves the
+  server's address in the global config, so later listings send the key
+  there (a key never goes to a default port nobody vouched for).
 - **Security: Telchar's own git never runs a program that a
   repository's own config names.** See
   [Telchar's own git](docs/configuration.md#telchars-own-git).

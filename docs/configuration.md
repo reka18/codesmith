@@ -218,6 +218,7 @@ from `settings.apiKey` in config.
 | `lmstudio` | OpenAI Chat | none (`http://127.0.0.1:1234/v1`) | untested |
 | `llamacpp` | OpenAI Chat | none (`http://127.0.0.1:8080/v1`) | untested |
 | `vllm` | OpenAI Chat | none (`http://127.0.0.1:8000/v1`) | untested |
+| `omlx` | OpenAI Chat | `OMLX_API_KEY`, or `telchar auth login omlx` (`http://127.0.0.1:8000/v1`); see [oMLX](#omlx) | yes |
 | `amazon-bedrock` | Bedrock Converse (Mantle models: Responses, Chat or Messages) | `AWS_BEARER_TOKEN_BEDROCK`, else SigV4 with AWS credentials; see [Amazon Bedrock](#amazon-bedrock) | untested |
 | `google-vertex` | Gemini, Anthropic Messages for Claude, OpenAI Chat for partner models | Application Default Credentials, or `GOOGLE_VERTEX_API_KEY` (Express Mode); see [Google Vertex AI](#google-vertex-ai) | untested |
 | `google-vertex-anthropic` | Anthropic Messages | as `google-vertex` | untested |
@@ -231,8 +232,8 @@ from `settings.apiKey` in config.
 | `sap-ai-core` | OpenAI Chat | `AICORE_SERVICE_KEY` (the service key JSON) and the deployment; see [SAP AI Core](#sap-ai-core) | untested |
 | `claude-agent` | your installed Claude Code | a Claude Code token (recommended, works over SSH) or Claude Code's own login; see [Claude Agent](#claude-agent-your-claude-code-login) | yes |
 
-Only `anthropic`, `claude-agent` and `fireworks` have been tested with
-Telchar. The rest, and any provider you add or run locally, are marked
+Only `anthropic`, `claude-agent`, `fireworks` and `omlx` have been tested
+with Telchar. The rest, and any provider you add or run locally, are marked
 `untested`: `/provider`, `/login` and `telchar auth list` tag them, and
 Telchar warns the first time a run uses one. The warning doesn't stop
 anything. If an untested provider works for you, please
@@ -479,6 +480,70 @@ catalog providers you have a key for) with their configured and catalog chat
 models, `telchar models --refresh` fetches the model catalog first, and
 `telchar models <provider>` asks that provider's API which models it has.
 
+### oMLX
+
+[oMLX](https://github.com/jundot/omlx) is built in as `omlx`, at oMLX's
+default address, `http://127.0.0.1:8000/v1`.
+
+**Connect.** Open `/provider` and choose *oMLX (local)*. Telchar asks the
+server for its models when the picker opens, so the row says what it
+found: its models, `needs a key`, `not answering`, or `not this server`
+(something else, such as vLLM, which uses the same port, answers there).
+Choosing it asks again and then:
+
+- lists its models and switches to one (`/model` picks another);
+- asks for its API key when it wants one;
+- asks which port it's on when nothing of oMLX's answers on 8000: type
+  the port (`8001`), or `host:port` for a server on another machine.
+  Telchar checks it, says why when it doesn't do (nothing answering, or
+  another kind of server), and asks again; **esc** cancels. The address
+  that worked is saved as `providers.omlx.settings.baseURL` in your global
+  `telchar.json` (never a project's config), and Telchar says which file.
+
+**The key.** oMLX started with `--api-key` (or a key set in its admin
+panel) wants it on every request. Give it once in the picker, with
+`/login`, or `telchar auth login omlx`; it goes in Telchar's auth store,
+never in a config file. `OMLX_API_KEY` in the environment works too.
+`/login` changes or removes it as for any provider. A key is sent only to
+an address you vouched for: one saved in your config (connecting from the
+picker saves it), or one you set yourself. On the default port with
+nothing saved, the picker lists the server without the key and says
+`needs a key`; choose it to connect.
+
+**Models.** Telchar reads oMLX's `/v1/models`: the models oMLX serves
+itself (`owned_by: "omlx"`), each with its context window
+(`max_model_len`), so `limit.context` is right without config. Vision
+models take images; embedding, reranking, speech and document-converter
+models are left out of the chat list. As a local server, oMLX gets
+everything in [Using a local server](#using-a-local-server-omlx-lm-studio-llamacpp-ollama):
+titles and background summaries wait for the turn, and the prompt prefix
+stays the same for its cache.
+
+A server elsewhere, or on another port, needs only the address:
+
+```jsonc
+"providers": {
+  "omlx": { "settings": { "baseURL": "http://studio.local:8000/v1" } }
+}
+```
+
+**Troubleshooting.**
+
+- *needs a key*, or `401 API key required` / `Invalid API key`: paste the
+  key oMLX was started with (`/login`, *oMLX (local)*). With
+  `OMLX_API_KEY` set, check it's the same key.
+- *not answering*: oMLX isn't running, or is on another port. Start it
+  (`omlx serve`), or choose *oMLX (local)* and give the port.
+- *not this server*: another server (often vLLM) has port 8000. Give
+  oMLX's port, or set `baseURL`.
+- *busy*: oMLX answers `503` when its request queue is full, and while it
+  loads its models at start. Telchar tries a turn's request again on its
+  own; a model list is asked again the next time the picker opens. oMLX
+  works on a few requests at once (`--max-concurrent-requests`, 8 by
+  default).
+- *lists no models*: load or download one in oMLX's admin panel
+  (`http://127.0.0.1:8000/admin`), then choose oMLX again.
+
 ### Using a local server (oMLX, LM Studio, llama.cpp, Ollama)
 
 A server on your own machine or network usually runs one model and works
@@ -570,7 +635,7 @@ server on another machine), `telchar models` and the model picker
 (`/model`) list what the server serves; the picker shows the list kept
 from the last time at once and asks the server again in the background,
 for at most three seconds, each time it opens (see
-[Local model discovery](#local-model-discovery-ollama-lm-studio-vllm-llamacpp)).
+[Local model discovery](#local-model-discovery-ollama-lm-studio-vllm-llamacpp-omlx)).
 
 Telchar asks two different questions of a server's address:
 
@@ -1508,7 +1573,7 @@ proxy's `<baseURL>/models` (with `MODAL_PROXY_TOKEN` or a saved key), each
 live model built on the catalog model of its base model (`base_model_id`,
 else `hugging_face_id`). Run it again to pick up changes.
 
-### Local model discovery (Ollama, LM Studio, vLLM, llama.cpp)
+### Local model discovery (Ollama, LM Studio, vLLM, llama.cpp, oMLX)
 
 The local providers list what their server has loaded: LM Studio's
 `/api/v1/models` (language and decision
@@ -1516,8 +1581,13 @@ models, with the smallest loaded context), Ollama's `/api/tags` with
 `/api/show` for each model (models that complete text, with their tool and
 vision support and context length; details are asked again only when a
 model's digest changes), vLLM's `/health` then `/v1/models` (the models it
-serves itself, with `max_model_len`), and for `llamacpp` the OpenAI
-`/v1/models`. A discovered model resolves with what the server said (its
+serves itself, with `max_model_len`), oMLX's `/health` (which says it's
+oMLX without needing a key) then `/v1/models` (its own models, with
+`max_model_len`; see [oMLX](#omlx)), and for `llamacpp` the OpenAI
+`/v1/models`. A server that answers `401` or `403` shows as `needs a key`
+in `/provider`, and choosing it asks for the key; vLLM and oMLX, which
+share port 8000, each show `not this server` when the other one answers
+there. A discovered model resolves with what the server said (its
 context window, tools, images); what it does not say takes the
 defaults for a custom model (200,000 tokens of context, no tools).
 
@@ -1532,15 +1602,18 @@ endpoint wherever it is. The list is kept in `live-models.json` for the
 endpoint it came from, through outages until the next success; an empty
 answer brings the catalog's models back.
 
-Any other OpenAI-compatible server (oMLX, a llama.cpp server on another
-port) opts in with `settings.discovery`: `openai` (`GET /v1/models`, reading
-`max_model_len`, `context_length` or llama.cpp's `meta.n_ctx_train` for the
-context), `lmstudio`, `ollama` or `vllm`:
+Any other OpenAI-compatible server (a llama.cpp server on another port, a
+second oMLX) opts in with `settings.discovery`: `openai` (`GET /v1/models`,
+reading `max_model_len`, `context_length` or llama.cpp's
+`meta.n_ctx_train` for the context), `lmstudio`, `ollama`, `vllm` or
+`omlx`:
 
 ```jsonc
 "providers": {
-  "omlx": {
-    "settings": { "baseURL": "http://127.0.0.1:8000/v1", "discovery": "openai" }
+  "studio": {
+    "name": "oMLX on the studio",
+    "local": true,
+    "settings": { "baseURL": "http://studio.local:8000/v1", "discovery": "omlx" }
   }
 }
 ```

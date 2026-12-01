@@ -2551,6 +2551,7 @@ fn draw_modal(f: &mut Frame, area: Rect, m: &Modal, app: &App) {
             (v.title(), v.lines(rows), p.primary)
         }
         Modal::Export(v) => (v.title(), v.lines(), p.primary),
+        Modal::Port(v) => (v.title(), v.lines(), p.primary),
         Modal::Swap(v) => {
             let rows = room.saturating_sub(2).clamp(3, 30);
             let lines = v

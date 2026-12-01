@@ -331,6 +331,8 @@ pub enum Modal {
     Swap(super::swap::SwapView),
     /// The export dialog.
     Export(Box<super::export_view::ExportView>),
+    /// Which port a local server is on.
+    Port(Box<super::port_view::PortView>),
 }
 
 /// Where a question form's answer goes.
@@ -400,6 +402,8 @@ pub enum Action {
     Run(&'static str),
     /// Make the export the dialog asked for (copy or save it).
     Export(super::export_view::Outcome),
+    /// The port dialog's answer.
+    Port(super::port_view::Outcome),
 }
 
 #[derive(Default)]
@@ -1567,6 +1571,7 @@ impl App {
             | Ev::Hangup
             | Ev::Files(_)
             | Ev::LocalModels
+            | Ev::Connected(_)
             | Ev::Swap(_)
             | Ev::Done { .. }
             | Ev::Stopped
@@ -1685,6 +1690,7 @@ impl App {
             }
             // A key or redirect pasted into the sign-in picker.
             Some(Modal::Login(v)) => v.paste(&strip_escapes(s)),
+            Some(Modal::Port(v)) => v.paste(&strip_escapes(s)),
             Some(
                 Modal::Help(_)
                 | Modal::DiffHelp(_)
@@ -2934,6 +2940,14 @@ impl App {
                 return self.preview(before);
             }
             Modal::Panel(_) => return self.panel_key(&k),
+            Modal::Port(v) => {
+                use super::port_view::Outcome;
+                match v.key(&k) {
+                    Outcome::Nothing => {}
+                    Outcome::Close => self.modal = None,
+                    out => return Some(Action::Port(out)),
+                }
+            }
             Modal::Export(v) => {
                 use super::export_view::Outcome;
                 match v.key(&k) {

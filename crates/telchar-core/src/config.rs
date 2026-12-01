@@ -1775,7 +1775,7 @@ pub struct ModelRef {
 }
 
 /// Built-in providers: (id, name, protocol, base URL, key variables).
-/// Local servers need no key.
+/// Local servers need no key, except oMLX's, which usually wants one.
 pub const BUILTIN: &[(&str, &str, Protocol, &str, &[&str])] = &[
     (
         "anthropic",
@@ -1896,6 +1896,14 @@ pub const BUILTIN: &[(&str, &str, Protocol, &str, &[&str])] = &[
         Protocol::OpenaiChat,
         "http://127.0.0.1:8000/v1",
         &[],
+    ),
+    // oMLX's default port is vLLM's too: each checks what answers there.
+    (
+        "omlx",
+        "oMLX (local)",
+        Protocol::OpenaiChat,
+        "http://127.0.0.1:8000/v1",
+        &["OMLX_API_KEY"],
     ),
 ];
 

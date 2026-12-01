@@ -39,6 +39,9 @@ pub enum Ev {
     /// The local servers were asked for their models (the model picker
     /// refreshes its list).
     LocalModels,
+    /// A local server was asked for its models because the user chose it
+    /// (see `connect_local`).
+    Connected(super::local_host::Connected),
     /// A model swap's output line or result (see `swap`).
     Swap(super::swap::Progress),
     Text(String),

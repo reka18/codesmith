@@ -336,6 +336,24 @@ impl LoginView {
         }
     }
 
+    /// Go straight to provider `id`'s key entry (a local server that
+    /// wants a key). False when it isn't listed or takes no key.
+    pub fn ask_key(&mut self, id: &str) -> bool {
+        if !self.focus(id) {
+            return false;
+        }
+        let choice = self.sel;
+        let Some(m) = self.choices[choice]
+            .methods
+            .iter()
+            .position(|m| m.kind == Kind::Key)
+        else {
+            return false;
+        };
+        let _ = self.pick_method(choice, m);
+        true
+    }
+
     /// Ask for a Claude Code token to be pasted for `choice` (after
     /// `claude setup-token` printed none Telchar could read). False when
     /// the choice has no such method.
@@ -1148,6 +1166,22 @@ mod tests {
         let f = frame(&a);
         assert!(f.contains("Paste an API key"), "{f}");
         assert!(!f.contains("hasn't been tested"), "{f}");
+    }
+
+    #[test]
+    fn a_local_server_that_wants_a_key_goes_straight_to_the_key_entry() {
+        let (mut a, _d) = picker();
+        assert!(view_mut(&mut a).ask_key("fireworks"));
+        assert!(
+            frame(&a).contains("API key for Fireworks AI"),
+            "{}",
+            frame(&a)
+        );
+        // Not listed, or without a key entry: nothing changes.
+        let (mut a, _d) = picker();
+        assert!(!view_mut(&mut a).ask_key("no-such-provider"));
+        assert_eq!(view(&a).stage, Stage::List);
+        assert!(!view_mut(&mut a).ask_key("claude-agent"));
     }
 
     #[test]

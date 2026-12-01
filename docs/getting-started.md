@@ -179,17 +179,19 @@ none); each section of
 [SAP AI Core](configuration.md#sap-ai-core) and
 [Modal](configuration.md#live-model-lists-modal-github-copilot-azure).
 
-**A local server.** `ollama`, `lmstudio`, `vllm` and `llamacpp` are built in
-at their default ports, with no key, and `telchar models` lists what each
-running one has loaded (see
-[local model discovery](configuration.md#local-model-discovery-ollama-lm-studio-vllm-llamacpp)):
+**A local server.** `ollama`, `lmstudio`, `vllm`, `llamacpp` and `omlx` are
+built in at their default ports, and `telchar models` lists what each
+running one has loaded. oMLX usually wants a key: choose *oMLX (local)* in
+`/provider` and Telchar asks for it, and for the port if it isn't on 8000
+(see [oMLX](configuration.md#omlx)) (see
+[local model discovery](configuration.md#local-model-discovery-ollama-lm-studio-vllm-llamacpp-omlx)):
 
 ```sh
 telchar -m ollama/qwen3-coder
 ```
 
-Any other OpenAI-compatible server (oMLX, a llama.cpp server on another
-port, and so on) takes a few lines of config. Put this in
+Any other OpenAI-compatible server (a llama.cpp server on another port,
+and so on) takes a few lines of config. Put this in
 `~/.config/telchar/telchar.json`:
 
 ```jsonc

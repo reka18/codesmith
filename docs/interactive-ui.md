@@ -607,17 +607,22 @@ the ends, **enter** chooses, and **esc** closes.
 
 The **provider picker** lists every provider with where it stands: `ready`
 (with where its key or login comes from, and how many models it lists),
-`local` (a server on this machine, with the models it listed, or "not
-answering"), or `sign in`. The current provider comes first, then the ready
-ones, the local ones, and the rest. Choosing a ready provider switches to the
-model you used there last, else its newest; choosing one that needs a key or
-login opens the [sign-in picker](#signing-in-to-providers) on it.
+`local` (a server on this machine, with the models it listed, "needs a key",
+"not answering", or "not this server" when another kind of server answers
+at its address), or `sign in`. The current provider comes first, then the
+ready ones, the local ones, and the rest. Choosing a ready provider switches
+to the model you used there last, else its newest; choosing one that needs a
+key or login opens the [sign-in picker](#signing-in-to-providers) on it.
+Choosing a local server asks it again first: one that wants a key goes to
+its key entry, and [oMLX](configuration.md#omlx), when nothing of its
+answers on its port, asks which port it's on and saves the answer in your
+global config.
 
 The **model picker** lists the current provider's models, newest first
 (favourites and recent ones ahead of the rest), and ends with a row that
 opens the provider picker. For a hosted provider the list is the one its own
 API gives your account ([kept for a day](configuration.md#model-lists-from-the-provider)),
-for a [local server](configuration.md#local-model-discovery-ollama-lm-studio-vllm-llamacpp)
+for a [local server](configuration.md#local-model-discovery-ollama-lm-studio-vllm-llamacpp-omlx)
 the models it serves, and for Claude Code the models it offers. To use any
 other model, type `/model provider/model`.
 
