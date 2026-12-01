@@ -277,19 +277,10 @@ struct RunArgs {
     #[arg(long)]
     agent: Option<String>,
     /// Attach a file (repeatable): text is added to the message, images,
-    /// PDFs and videos are sent for the model to see.
+    /// PDFs and videos are sent for the model to see. A file that can't be
+    /// read stops the run before anything is sent.
     #[arg(short, long = "file")]
     files: Vec<PathBuf>,
-    /// A file that came with the request (repeatable), as a bridge hands
-    /// one over: checked readable before anything is sent, or the run
-    /// stops, and readable by the run's tools, that file alone.
-    #[arg(long = "attach", value_name = "PATH")]
-    attach: Vec<PathBuf>,
-    /// Attach every file directly in this folder as it is when the run
-    /// starts (repeatable), as `--attach` does each: a bridge's
-    /// attachments folder.
-    #[arg(long = "attach-dir", value_name = "DIR")]
-    attach_dir: Vec<PathBuf>,
     /// Output format.
     #[arg(long, value_enum, default_value_t = Format::Default)]
     format: Format,
@@ -841,8 +832,6 @@ impl RunArgs {
             model,
             agent: None,
             files: vec![],
-            attach: vec![],
-            attach_dir: vec![],
             format: Format::Default,
             output: Output::All,
             auto: true,
@@ -4214,6 +4203,16 @@ async fn run_one(cwd: PathBuf, args: RunArgs) -> Result<()> {
             message.push_str(piped.trim_end());
         }
     }
+    // Every `-f` file is checked before anything else happens, as
+    // OpenCode's `run -f` does: one that's missing, a folder, a special
+    // file or too large stops the run, naming it (D77). A symlink is
+    // followed.
+    for f in &args.files {
+        telchar_core::run_file::check(&cwd, f).map_err(|e| anyhow!(e))?;
+    }
+    // Where relative `-f` paths were given from, before a worktree changes
+    // the folder.
+    let cwd_given = cwd.clone();
     // Images and PDFs (by their bytes) are attached once the config, and so
     // the image limits, is loaded.
     let mut media_files = Vec::new();
@@ -4238,14 +4237,7 @@ async fn run_one(cwd: PathBuf, args: RunArgs) -> Result<()> {
             text.trim_end()
         ));
     }
-    // Where relative `-f` and `--attach` paths were given from, before a
-    // worktree changes the folder.
-    let cwd_given = cwd.clone();
-    // Attachments are checked before anything else happens: one that can't
-    // be read stops the run (D77).
-    let attached = telchar_core::run_attach::gather(&cwd, &args.attach, &args.attach_dir)
-        .map_err(|e| anyhow!(e))?;
-    if message.trim().is_empty() && media_files.is_empty() && attached.is_empty() {
+    if message.trim().is_empty() && media_files.is_empty() {
         return Err(anyhow!(
             "no message: pass one as an argument or pipe it on stdin"
         ));
@@ -4399,26 +4391,16 @@ async fn run_one(cwd: PathBuf, args: RunArgs) -> Result<()> {
     if let Some(n) = &narrowed {
         session.tools.retain(|t| n.tools.contains(t));
     }
-    // Readable by this run's tools, those files alone; a guarded or denied
-    // one stops the run before the model is called.
-    session
-        .grant_attachments(&attached)
-        .map_err(|e| anyhow!(e))?;
-    // `-f` files get the secret-file guard too: nothing of a guarded file
-    // is sent (its text was read above, but only into this message).
+    // `-f` files get the secret-file guard, judged by their real path too:
+    // nothing of a guarded file is sent (its text was read above, but only
+    // into this message), `--auto` or not.
     for f in &args.files {
-        if session.guarded_attachment(&telchar_core::run_attach::names(&cwd_given, f)) {
-            return Err(anyhow!(telchar_core::run_attach::Refused {
+        if session.guarded_attachment(&telchar_core::run_file::names(&cwd_given, f)) {
+            return Err(anyhow!(telchar_core::run_file::Refused {
                 path: f.clone(),
-                why: telchar_core::run_attach::GUARDED.into(),
+                why: telchar_core::run_file::GUARDED.into(),
             }));
         }
-    }
-    if !attached.is_empty() {
-        if !message.trim().is_empty() {
-            message.push_str("\n\n");
-        }
-        message.push_str(&telchar_core::run_attach::note(&attached));
     }
     // No key at all: say so before anything is sent, instead of after the
     // provider's refusals.

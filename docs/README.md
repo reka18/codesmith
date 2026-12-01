@@ -9,6 +9,9 @@ New here? Start with [Getting started](getting-started.md).
 - [The interactive UI](interactive-ui.md): keys, slash commands, pickers,
   `@` mentions, attachments, dialogs.
 - [Command line](cli.md): every subcommand and flag.
+- [Running headless](headless.md): Telchar with nobody to answer it (a
+  tailbus bridge, CI, cron, scripts): its own home and config, signing
+  commits, folders, the step limit, secrets, exit codes, and a checklist.
 - [Sessions](sessions.md): continuing, undo and redo, export and import,
   compaction, statistics, worktrees.
 - [Tools](tools.md): what the agent can do, including images and PDFs.

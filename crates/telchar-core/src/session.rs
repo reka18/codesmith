@@ -1561,49 +1561,13 @@ impl Session {
         self.gate.approvals()
     }
 
-    /// Whether a file attached to a run (`-f`, `--attach`), by its names
-    /// ([`crate::run_attach::names`]), is a secret file a built-in guard
+    /// Whether a file attached to a run with `-f`, by its names
+    /// ([`crate::run_file::names`]), is a secret file a built-in guard
     /// protects and no configured allow naming it lifts the guard: then
     /// the run is refused before the model is called. Attaching a file
     /// never lifts a guard, nor does `--auto`.
     pub fn guarded_attachment(&self, names: &[String]) -> bool {
         self.gate.guarded("read", names) && !self.gate.allows("read", names)
-    }
-
-    /// Let this session read the files a `telchar run` was handed as
-    /// attachments, and only those ([`crate::run_attach`],
-    /// [`crate::permission::Gate::set_attached`]). Refused, naming the
-    /// file: a secret file a built-in guard protects (attaching it doesn't
-    /// lift the guard), one a rule denies reading, and any attachment when
-    /// the session has no tool to read it with.
-    pub fn grant_attachments(
-        &mut self,
-        given: &[crate::run_attach::Given],
-    ) -> Result<(), crate::run_attach::Refused> {
-        let mut names: Vec<String> = Vec::new();
-        let no = |g: &crate::run_attach::Given, why: &str| crate::run_attach::Refused {
-            path: g.path.clone(),
-            why: why.into(),
-        };
-        for g in given {
-            if !self
-                .tools
-                .iter()
-                .any(|t| matches!(t, crate::tool::Tool::Read | crate::tool::Tool::Shell))
-            {
-                return Err(no(g, "this run has no read or shell tool to read it with"));
-            }
-            let n = g.names();
-            if self.guarded_attachment(&n) {
-                return Err(no(g, crate::run_attach::GUARDED));
-            }
-            if self.gate.assert_not_denied("read", &n).is_err() {
-                return Err(no(g, "a permission rule denies reading it"));
-            }
-            names.extend(n);
-        }
-        self.gate.set_attached(Arc::new(names));
-        Ok(())
     }
 
     /// Keep `approvals` (from an earlier copy of this session, before it
@@ -4529,8 +4493,6 @@ impl Session {
         .map_err(|e| format!("{e:#}"))?;
         child.depth = self.depth + 1;
         child.lsp = self.lsp.clone();
-        // A run's attachments are the subagent's to read too.
-        child.gate.set_attached(self.gate.attached());
         sink.child_start(&ChildSession {
             id: child.id.clone(),
             parent_id: self.id.clone(),

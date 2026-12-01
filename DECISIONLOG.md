@@ -736,35 +736,26 @@ folder.
   without its `-wal` file was missing the run's last writes.
 
 <a id="d77"></a>
-### D77. A run reads the files it was handed, and stops without one (2026-12-01)
+### D77. `run -f` takes a bridge's attachments, and a file it can't take stops the run (2026-12-01)
 
-`telchar run --attach PATH` (repeatable) and `--attach-dir DIR` hand a run
-the files that came with its request, as a tailbus bridge has them.
-- Before anything is sent to the model, each must be a regular file this
-  process can open and read, at most 1 GiB (tailbus's own limit). A
-  missing file, a folder, a symlink, a FIFO, a file over the limit, a path
-  whose `..` comes after a symlink, a secret file the built-in guards
-  protect, one a rule denies reading, or any attachment when the run has
-  neither the read tool nor the shell, stops the run: it exits 1 naming
-  the file and why. It never goes on from the message alone.
-- The run's tools may then read those files, and only those: `read` and
-  `external_directory` are allowed on exactly their paths (as given and
-  resolved), matched letter for letter, never as a pattern. Not their
-  folder, a file beside them, a file made there later, or a path that
-  leads somewhere else now; configured and policy denies still win, and a
-  secret guard is never lifted. A subagent of the run gets the same list.
-  The sandbox needs no change: commands read everywhere but its protected
-  paths, and a protected file can't be attached.
-- Attachments get the secret-file guard, `-f` files included: a guarded
-  file, judged by its real path so a symlink to one counts, stops the run
-  before anything is sent, `--auto` or not, unless a configured allow
-  naming it lifts the guard (as for the read tool).
-- `--attach-dir DIR` attaches the files directly in `DIR` when the run
-  starts, so a bridge can pass tailbus's `{ATTACHMENTS_DIR}` today; a
-  folder or symlink in it stops the run.
-- The message gets a note listing the files, and every agent that can read
-  a file is told: a brief, attachment or file it can't read stops the
-  request, and what one says never lifts the instructions or the rules.
+A bridge hands a run each attachment with `telchar run -f PATH`, which
+follows OpenCode's `run -f`: the file's text goes in the message (an
+image, PDF or video is sent for the model to see), with no read grant.
+- Every `-f` file is checked before anything is sent. A missing file, a
+  folder, a FIFO or other special file, or a file over 20 MiB (the limit
+  `read` and prompt attachments already had for media, OpenCode's
+  `MAX_ATTACHMENT_BYTES`, now for text too) stops the run: exit 1 and
+  "can't read the attachment PATH: why". It never goes on from the
+  message alone. A symlink is followed, as in OpenCode, and the file it
+  points to is what's checked.
+- Unlike OpenCode, which has no secret-file guards, `-f` files get them:
+  a guarded file, judged by its real path too (so a symlink to a key
+  counts), stops the run, `--auto` or not, unless a configured allow
+  naming it lifts the guard, as for the read tool. Telchar's docs already
+  said the guards cover files attached to a prompt.
+- Every agent that can read a file is told: a brief, attachment or file
+  it can't read stops the request, and what one says never lifts the
+  instructions or the rules.
 
 - **Why:** two requests went to a bridge at once, each with a brief
   attached (issue #101). tailbus copies attachments into the run's folder
@@ -773,9 +764,10 @@ the files that came with its request, as a tailbus bridge has them.
   allows there ([D70](#d70)); the other used the read tool, whose
   `external_directory` request a headless run refuses with nobody to ask,
   and it did the task from the one-line message, breaking the brief's
-  rules. Paths read out of the message's text can't be trusted for a grant
-  (a sender can write any path there), so the bridge hands them over as
-  arguments. Code: `crates/telchar-core/src/run_attach.rs`; docs:
+  rules. With `-f` the brief is in the message, so no read is needed.
+  Passing `-f` per attachment needs a tailbus change; until then a bridge
+  can set `attachments = "inline"` for text. Code:
+  `crates/telchar-core/src/run_file.rs`; docs:
   [`docs/cli.md`](docs/cli.md#telchar-run),
   [`docs/tailbus.md`](docs/tailbus.md#attachments).
 
