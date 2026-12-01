@@ -60,6 +60,18 @@ behind it, in
   `~/.cache/codesmith` hold nothing you need and can be deleted. Pairing
   links now start `telchar://` (the Telchar app reads both); Telchar 1.0
   still reads `codesmith://` links. ([D76](DECISIONLOG.md#d76))
+- **A bridge run reads the files that came with its request, and stops
+  without one.** `telchar run --attach PATH` (repeatable) and
+  `--attach-dir DIR` hand a run its attachments: each is checked readable
+  before the model is called, and one that's missing, a folder, a
+  symlink, too large, a guarded secret file or denied by a rule stops the
+  run with a message naming it. The run's tools can read those files
+  alone, with no rule configured and nobody to ask; before, a headless
+  run's read of a tailbus attachment was refused and the run went on
+  without it. Give a tailbus bridge `extra_args = ["--attach-dir",
+  "{ATTACHMENTS_DIR}"]` (see [tailbus](docs/tailbus.md#attachments)).
+  Every agent that can read a file is also told to stop when a brief or
+  attachment it was given can't be read. ([D77](DECISIONLOG.md#d77))
 - **Security: Telchar's own git never runs a program that a
   repository's own config names.** See
   [Telchar's own git](docs/configuration.md#telchars-own-git).

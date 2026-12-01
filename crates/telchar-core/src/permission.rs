@@ -490,6 +490,8 @@ pub struct Gate {
     /// The session whose request started the turn now running, if another
     /// session's did (shared with clones, so a subagent's asks say so too).
     origin: Arc<Mutex<Option<String>>>,
+    /// The files a run was handed as attachments ([`Gate::set_attached`]).
+    attached: Arc<Vec<String>>,
 }
 
 impl Gate {
@@ -501,7 +503,33 @@ impl Gate {
             durable: None,
             granted: None,
             origin: Arc::default(),
+            attached: Arc::default(),
         }
+    }
+
+    /// Allow `read` and `external_directory` on exactly these paths, the
+    /// files a `telchar run` was handed with `--attach` (see
+    /// [`crate::run_attach`]). A request is let through only when every
+    /// name it carries is one of them letter for letter (the real path
+    /// included, so a path that now leads elsewhere isn't), after the
+    /// configured and policy denies, which still win, and never over a
+    /// secret guard. Replaces any set before.
+    pub fn set_attached(&mut self, files: Arc<Vec<String>>) {
+        self.attached = files;
+    }
+
+    /// The attached files, to hand to a subagent's gate.
+    pub fn attached(&self) -> Arc<Vec<String>> {
+        self.attached.clone()
+    }
+
+    /// Whether the attachment grant covers this request (see
+    /// [`Gate::set_attached`]). The caller has checked the denies.
+    fn attached_allows(&self, action: &str, resources: &[String]) -> bool {
+        matches!(action, "read" | "external_directory")
+            && !resources.is_empty()
+            && resources.iter().all(|r| self.attached.contains(r))
+            && !self.guarded(action, resources)
     }
 
     /// Mark the turns that follow as started by another session's request
@@ -658,6 +686,9 @@ impl Gate {
         {
             return false;
         }
+        if self.attached_allows(action, resources) {
+            return true;
+        }
         let saved = self.saved.lock().unwrap();
         evaluate_all_layers(
             action,
@@ -697,6 +728,9 @@ impl Gate {
                     resource: r.clone(),
                 });
             }
+        }
+        if self.attached_allows(&req.action, &req.resources) {
+            return Ok(());
         }
         let durable = self.durable_rules();
         // Granted rules are judged here, after the configured denies above:

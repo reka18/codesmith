@@ -22,6 +22,9 @@
 //!   every request recorded).
 //! - `run_cli`: `run` (a read → edit → test fix, permission rules, piped
 //!   input, commands), `session` diff/undo/redo/export/import, `stats`.
+//! - `attachments`: `run --attach` / `--attach-dir` (D77): a bridge run
+//!   reads the files it was handed, those alone, and stops before the
+//!   model is called when one can't be read.
 //! - `limits`: output-limit continuation, the step limit, retries, quota,
 //!   content filter.
 //! - `delegation`: the explore subagent, skills, custom commands, `review`.
@@ -74,6 +77,7 @@ mod harness;
 mod model;
 
 mod acp;
+mod attachments;
 mod automation;
 mod bifrost;
 mod bridge;

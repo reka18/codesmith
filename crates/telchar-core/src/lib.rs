@@ -52,6 +52,7 @@ pub mod remote;
 pub mod repository;
 pub mod retry;
 pub mod review;
+pub mod run_attach;
 pub mod runner;
 pub mod sandbox;
 pub mod selection;

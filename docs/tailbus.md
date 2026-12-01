@@ -190,12 +190,14 @@ yours with `telchar --version` and `telchar run --help`.
 | MCP off (`no_mcp_args`) | `["--no-mcp"]` |
 | The answer only (`args`) | `--output final`: stdout is the final answer, without the narration of the steps before it. tailbus's `telchar` kind passes it. |
 | Usage (`[usage]`) | `--usage-log {SESSION_DIR}/usage.jsonl`: one JSON line per model step and tool call. |
+| Attachments (`{ATTACHMENTS_DIR}`) | `--attach-dir {ATTACHMENTS_DIR}`: the run may read the files that came with the message, and stops if one can't be read. See [attachments](#attachments). |
 
 ```toml
 [bridges.telchar]
 owner = "you@example.com"
 command = "/opt/homebrew/bin/telchar"
-args = ["run", "--output", "final", "-m", "{MODEL}", "--usage-log", "{SESSION_DIR}/usage.jsonl"]
+args = ["run", "--output", "final", "-m", "{MODEL}", "--usage-log", "{SESSION_DIR}/usage.jsonl",
+  "--attach-dir", "{ATTACHMENTS_DIR}"]
 model = "anthropic/claude-sonnet-5-5"
 working_directory = "/Users/you/agent-home/workspace"
 home = "/Users/you/agent-home/home"
@@ -256,12 +258,44 @@ folders are [secret files](permissions.md#secret-files), and
 which a headless run refuses, unless it runs with `--auto`, which lets the
 `read` tool through (the sandbox still refuses commands). The run's own
 `TMPDIR` and the attachments its message names, which tailbus puts in that
-folder, stay open to it. `tailbus` commands still reach the daemon through
+folder, stay open to it (for the read tool, pass them with
+[`--attach-dir`](#attachments)). `tailbus` commands still reach the daemon through
 its socket, but in the sandbox those that open the store's files
 themselves fail: `tailbus call` printing a reply too long for a message
 (tailbus keeps it as an attachment), `send` or `call` with `--attach` or a
 message over 64 KiB, and reading the attachments that `inbox` or `recv`
 name.
+
+#### Attachments
+
+tailbus copies a message's attachments into the run's `attachments`
+folder and names them in the message's text. A file there is outside the
+project, so the read tool asks before reading it, and a run with nobody
+at a terminal refuses: the run is told about its brief and can't read it.
+Hand the files over as arguments instead, with `--attach-dir
+{ATTACHMENTS_DIR}`. tailbus's `telchar` kind doesn't pass it yet, so
+give the bridge's table
+
+```toml
+extra_args = ["--attach-dir", "{ATTACHMENTS_DIR}"]
+```
+
+(or `--attach PATH` for each file, for a program that knows them one by
+one). Then, before the model is called:
+
+- Each file must be a regular file the run can read, at most 1 GiB. One
+  that's missing, a folder, a symlink, too large, a
+  [secret file](permissions.md#secret-files) or one a rule denies
+  reading stops the run, which exits 1 and says which file and why. The
+  request fails rather than being done from the message alone.
+- The run's tools may read those files, with no rule and nobody to ask,
+  and only those: not the folder, a file beside them, or one made there
+  later. The message lists them, and the agent is told to stop if a brief
+  or attachment it was given can't be read.
+
+An empty `attachments` folder (a message with none) attaches nothing.
+Attachments named only in the message's text, as an older bridge passes
+them, aren't granted: anyone sending a message can write a path there.
 
 #### Signing in, the model and the effort
 
