@@ -66,14 +66,11 @@ maintainer = "reka18 <reka18@users.noreply.github.com>"
 copyright = "2026 Skeptic Dog Software, 2025 opencode"
 section = "devel"
 depends = ""
-# The package was `codesmith` until 1.0.0 (D76). Installing `telchar`
-# removes it (both ship /usr/bin programs of the same project, and their
-# data is migrated on first run), and nothing is left behind under the old
-# name. TODO(1.1): keep these; they cost nothing and stop a stray old
-# package from coming back.
-conflicts = "codesmith"
-replaces = "codesmith"
-provides = "codesmith"
+# The package had the old name until 1.0.0 (D76): installing `telchar`
+# removes it, so nothing is left behind under that name. REMOVE-IN-1.1 (D76)
+conflicts = "codesmith"  # REMOVE-IN-1.1 (D76)
+replaces = "codesmith"  # REMOVE-IN-1.1 (D76)
+provides = "codesmith"  # REMOVE-IN-1.1 (D76)
 extended-description = """\
 Fully local: no hosted services, no accounts, no telemetry. Every shell \
 command is checked, secret files ask, and your keys are kept from the \

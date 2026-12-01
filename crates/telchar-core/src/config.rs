@@ -1247,7 +1247,7 @@ pub fn layers(
             .collect();
         dirs.reverse();
         for d in dirs {
-            // `.codesmith/` when there's no `.telchar/`, for 1.0 only (D76).
+            // `.codesmith/` when there's no `.telchar/`, for 1.0 only REMOVE-IN-1.1 (D76).
             out.push(Layer::Commands(crate::legacy::project_dir(d)));
         }
     }
@@ -3468,7 +3468,7 @@ mod tests {
         assert_eq!(l.config.title, None);
     }
 
-    /// D76: a repository's `.codesmith/` commands still load in 1.0 when it
+    /// D76: a repository's `.codesmith/` commands still load in 1.0 when it REMOVE-IN-1.1 (D76)
     /// has no `.telchar/`; beside a `.telchar/`, only that one loads.
     #[test]
     fn a_repositorys_old_folder_is_read_for_this_release_unless_a_new_one_is_there() {
@@ -3476,7 +3476,7 @@ mod tests {
         let (global, project) = (t.join("global"), project(&t));
         write(&global.join("telchar.json"), "{}");
         write(
-            &project.join(".codesmith/commands/old.md"),
+            &project.join(".codesmith/commands/old.md"), // REMOVE-IN-1.1 (D76)
             "From the old folder",
         );
         let src = sources(&global);

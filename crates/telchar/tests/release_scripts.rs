@@ -1102,7 +1102,7 @@ fn sign_macos_env() -> [(&'static str, &'static str); 2] {
             "TELCHAR_SIGN_IDENTITY",
             "Developer ID Application: Test (TEAMID)",
         ),
-        ("TELCHAR_NOTARY_PROFILE", "codesmith-notary"),
+        ("TELCHAR_NOTARY_PROFILE", "telchar-notary"),
     ]
 }
 
@@ -2503,10 +2503,11 @@ exec "$STUB_REAL_GIT" "$@"
 // The packages across the rename (D76)
 
 /// The crate, its binary and the .deb are `telchar`, and the .deb takes the
-/// place of the old `codesmith` package (conflicts, replaces, provides), so
-/// installing it removes that and no `codesmith` command is left.
+/// place of the package with the old name (conflicts, replaces, provides),
+/// so installing it removes that and no command of that name is left. In
+/// 1.1 the three fields go. REMOVE-IN-1.1 (D76)
 #[test]
-fn the_package_is_telchar_and_replaces_the_codesmith_package() {
+fn the_package_is_telchar_and_replaces_the_old_package() {
     let text = fs::read_to_string(repo_root().join("crates/telchar/Cargo.toml")).unwrap();
     let doc: toml_edit::DocumentMut = text.parse().unwrap();
     assert_eq!(doc["package"]["name"].as_str(), Some("telchar"));
@@ -2515,7 +2516,7 @@ fn the_package_is_telchar_and_replaces_the_codesmith_package() {
     assert_eq!(names, ["telchar"]);
     let deb = &doc["package"]["metadata"]["deb"];
     for field in ["conflicts", "replaces", "provides"] {
-        assert_eq!(deb[field].as_str(), Some("codesmith"), "{field}");
+        assert_eq!(deb[field].as_str(), Some(old_name().as_str()), "{field}");
     }
     let assets = deb["assets"].as_array().unwrap();
     let first = assets.get(0).unwrap().as_array().unwrap();
@@ -2527,7 +2528,7 @@ fn the_package_is_telchar_and_replaces_the_codesmith_package() {
     // Nothing installs anything under the old name.
     for a in assets.iter() {
         for part in a.as_array().unwrap().iter() {
-            assert!(!part.as_str().unwrap().contains("codesmith"), "{a}");
+            assert!(!part.as_str().unwrap().contains(&old_name()), "{a}");
         }
     }
     let workspace = fs::read_to_string(repo_root().join("Cargo.toml")).unwrap();
@@ -2536,7 +2537,7 @@ fn the_package_is_telchar_and_replaces_the_codesmith_package() {
 
 /// update-homebrew.sh renders `Telchar`'s formula from a release's
 /// SHA256SUMS: the `telchar-<version>-<target>` tarballs from the new
-/// repository, and nothing named codesmith.
+/// repository, and nothing under the old name.
 #[test]
 fn the_homebrew_formula_is_telchars() {
     let dir = tempfile::tempdir().unwrap();
@@ -2573,9 +2574,9 @@ fn the_homebrew_formula_is_telchars() {
         assert!(formula.contains(&format!("sha256 \"{}\"", format!("{i}").repeat(64))));
     }
     assert!(formula.contains("bin.install \"telchar\""), "{formula}");
-    assert!(!formula.to_lowercase().contains("codesmith"), "{formula}");
+    assert!(!formula.to_lowercase().contains(&old_name()), "{formula}");
     // A release that lists only the old names is refused.
-    fs::write(&sums, text.replace("telchar-", "codesmith-")).unwrap();
+    fs::write(&sums, text.replace("telchar-", &format!("{}-", old_name()))).unwrap();
     let status = Command::new("sh")
         .arg(repo_root().join("scripts/update-homebrew.sh"))
         .args(["1.0.0"])
@@ -2585,4 +2586,140 @@ fn the_homebrew_formula_is_telchars() {
         .status()
         .unwrap();
     assert!(!status.success());
+}
+
+// ---------------------------------------------------------------------------
+// The old name (D76)
+
+/// The marker on every line 1.0.0 keeps for the upgrade from the old name and
+/// 1.1.0 deletes: `git grep 'REMOVE-IN-1.1 (D76)'` finds them all.
+const OLD_NAME_MARKER: &str = "REMOVE-IN-1.1 (D76)";
+
+/// The project's name until 1.0.0, spelled so this file doesn't hold it.
+fn old_name() -> String {
+    ["code", "smith"].concat()
+}
+
+/// History, which keeps the name it was written with.
+const OLD_NAME_HISTORY: &[&str] = &["CHANGELOG.md", "DECISIONLOG.md", "LICENSE"];
+
+/// Not ours: the app team's fixtures, copied byte for byte and pinned.
+const OLD_NAME_THEIRS: &[&str] = &[
+    "crates/telchar-core/src/remote/testdata/pairing.json",
+    "crates/telchar-core/src/remote/testdata/remote_events.json",
+];
+
+/// Names others own, kept until they change them: the remote protocol's
+/// wire names (the app team decides) and the default relay's host name.
+fn old_names_kept() -> Vec<String> {
+    let o = old_name();
+    vec![
+        format!("{o}/pair/1"),
+        format!("{o}/remote/1"),
+        format!("application/x-{o}-events"),
+        format!("{o}-pair-check/1"),
+        format!("relay-us.{o}.skepticdogsoftware.com"),
+        format!("relay-eu.{o}.skepticdogsoftware.com"),
+    ]
+}
+
+/// Where the old name is in the files under `root`, outside history,
+/// others' files, the names kept, and what's marked for removal in 1.1: a
+/// line carrying the marker, or a whole file whose first line does.
+fn old_name_hits(root: &Path) -> Vec<String> {
+    let old = old_name();
+    let kept = old_names_kept();
+    let mut hits = vec![];
+    for path in files_to_check(root) {
+        if OLD_NAME_HISTORY.contains(&path.as_str()) || OLD_NAME_THEIRS.contains(&path.as_str()) {
+            continue;
+        }
+        if path.to_lowercase().contains(&old) {
+            hits.push(format!("{path}: in its name"));
+        }
+        let Ok(text) = fs::read(root.join(&path)) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&text);
+        // A file whose first line carries the marker goes as a whole in 1.1.
+        if text
+            .lines()
+            .next()
+            .is_some_and(|l| l.contains(OLD_NAME_MARKER))
+        {
+            continue;
+        }
+        for (i, line) in text.lines().enumerate() {
+            let mut l = line.to_lowercase();
+            if !l.contains(&old) || line.contains(OLD_NAME_MARKER) {
+                continue;
+            }
+            for k in &kept {
+                l = l.replace(k.as_str(), "");
+            }
+            if l.contains(&old) {
+                hits.push(format!("{path}:{}: {}", i + 1, line.trim()));
+            }
+        }
+    }
+    hits
+}
+
+/// The project is Telchar: the old name is only in history, in others'
+/// files, in the names others own, and on lines marked
+/// `REMOVE-IN-1.1 (D76)` (the upgrade from the old name). In 1.1.0 the marked
+/// lines go, and with them this list's last exception.
+#[test]
+fn the_old_name_is_only_where_it_must_be() {
+    let hits = old_name_hits(&repo_root());
+    assert!(
+        hits.is_empty(),
+        "the old name outside history (mark a line `{OLD_NAME_MARKER}` only if 1.1 removes it):\n{}",
+        hits.join("\n")
+    );
+}
+
+#[test]
+fn the_old_name_check_finds_it_in_any_case_and_honours_its_exceptions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let o = old_name();
+    let upper = o.to_uppercase();
+    let files: &[(&str, String)] = &[
+        ("a.rs", format!("let x = \"{upper}_DB\";\n")),
+        ("b.md", format!("Code{}\n", &o[4..])),
+        ("c.rs", format!("// {o} // {OLD_NAME_MARKER}\n")),
+        ("d.md", format!("ALPN `{o}/pair/1`\n")),
+        ("e.md", format!("ALPN `{o}/pair/1` and {o} itself\n")),
+        ("CHANGELOG.md", format!("{o}\n")),
+        (
+            "f.rs",
+            format!("//! Goes in 1.1. {OLD_NAME_MARKER}\nlet a = \"{o}\";\n"),
+        ),
+        (
+            "g.rs",
+            format!("//! Not first.\n// {OLD_NAME_MARKER}\nlet a = \"{o}\";\n"),
+        ),
+        (
+            &*Box::leak(format!("{o}.txt").into_boxed_str()),
+            "x\n".to_string(),
+        ),
+    ];
+    for (p, t) in files {
+        fs::write(root.join(p), t).unwrap();
+    }
+    let hits = old_name_hits(root);
+    let named: Vec<&str> = hits.iter().map(|h| h.split(':').next().unwrap()).collect();
+    assert!(
+        named.contains(&"a.rs") && named.contains(&"b.md"),
+        "{hits:?}"
+    );
+    assert!(
+        named.contains(&"e.md") && named.contains(&"g.rs"),
+        "{hits:?}"
+    );
+    assert!(named.contains(&format!("{o}.txt").as_str()), "{hits:?}");
+    for ok in ["c.rs", "d.md", "f.rs", "CHANGELOG.md"] {
+        assert!(!named.contains(&ok), "{ok}: {hits:?}");
+    }
 }

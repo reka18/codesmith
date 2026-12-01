@@ -1,3 +1,5 @@
+//! REMOVE-IN-1.1 (D76): this whole file goes in 1.1.0.
+//!
 //! The rename from CodeSmith to Telchar ([D76]): what 1.0 still reads under
 //! the old names, for this one release.
 //!
@@ -18,7 +20,7 @@
 //! the data folder's `auth.json`, `mcp-auth.json` and `remote-key`, which
 //! move with the folder), so there are no keychain items to carry over.
 //!
-//! TODO(1.1): remove this module and every call to it. From 1.1 the old
+//! REMOVE-IN-1.1 (D76): remove this module and every call to it. From 1.1 the old
 //! names are ignored.
 //!
 //! [D76]: ../../../DECISIONLOG.md#d76

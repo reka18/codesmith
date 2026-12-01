@@ -33,7 +33,7 @@
 #   TELCHAR_BUILT_SUMS_SHA256  hash of BUILT-SHA256SUMS (see above)
 #   TELCHAR_SIGN_IDENTITY      codesign identity (default: the only
 #                                "Developer ID Application" in the keychain)
-#   TELCHAR_NOTARY_PROFILE     notarytool profile (default codesmith-notary)
+#   TELCHAR_NOTARY_PROFILE     notarytool profile (default telchar-notary)
 #   TELCHAR_REPO               GitHub repo (default reka18/telchar-code)
 #   TELCHAR_TAP                Homebrew tap repo (default reka18/homebrew-tap)
 #   TELCHAR_APT                apt repository repo (default reka18/apt)
@@ -58,7 +58,7 @@ cd "$root"
 repo=${TELCHAR_REPO:-reka18/telchar-code}
 tap=${TELCHAR_TAP:-reka18/homebrew-tap}
 aptrepo=${TELCHAR_APT:-reka18/apt}
-profile=${TELCHAR_NOTARY_PROFILE:-codesmith-notary}
+profile=${TELCHAR_NOTARY_PROFILE:-telchar-notary}
 dist="$root/dist/$version"
 
 # ------------------------------------------------------------- pre-flight

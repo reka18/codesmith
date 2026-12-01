@@ -11,8 +11,8 @@ This is the wire protocol between a Telchar machine's gateway
 (`telchar __remoted`) and a client such as a phone app. It's public:
 anyone may write a client.
 
-The project was named CodeSmith until 1.0.0 ([D76](../DECISIONLOG.md#d76)).
-The names on the wire kept it, so paired phones keep working: the ALPNs
+The names on the wire are unchanged from before 1.0.0
+([D76](../DECISIONLOG.md#d76)), so paired phones keep working: the ALPNs
 `codesmith/pair/1` and `codesmith/remote/1`, the media type
 `application/x-codesmith-events-1` and the check code's
 `codesmith-pair-check/1`. Only the pairing link's scheme is moving (see
@@ -132,13 +132,12 @@ client treats an unknown code by its status.
 The QR code holds a link:
 
 ```
-codesmith://pair?v=1&n=<node id>&r=<relay URL>&a=<addresses>&m=<machine>&s=<session>&c=<code>
+telchar://pair?v=1&n=<node id>&r=<relay URL>&a=<addresses>&m=<machine>&s=<session>&c=<code>
 ```
 
-The scheme is moving to `telchar://` (the project was named CodeSmith
-until 1.0.0, [D76](../DECISIONLOG.md#d76)). A machine still writes
-`codesmith://` until the Telchar app that reads `telchar://` has shipped,
-then writes `telchar://`. A client must read both, in any case; the rest of
+The scheme is case-insensitive. Until the Telchar app that reads it has
+shipped, a machine writes the scheme from before 1.0.0, `codesmith://`, <!-- REMOVE-IN-1.1 (D76) -->
+and a client must read both ([D76](../DECISIONLOG.md#d76)); the rest of
 the link is the same under either.
 
 | Key | | |

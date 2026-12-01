@@ -238,8 +238,8 @@ async fn a_websocket_opens_with_a_single_use_ticket() {
     assert_eq!(r.status(), 401);
     // The header's name before the rename works in 1.0 (D76); only "1".
     for (name, value, status) in [
-        ("x-codesmith-ticket", "1", 200),
-        ("x-codesmith-ticket", "0", 403),
+        ("x-codesmith-ticket", "1", 200), // REMOVE-IN-1.1 (D76)
+        ("x-codesmith-ticket", "0", 403), // REMOVE-IN-1.1 (D76)
         ("x-telchar-ticket", "yes", 403),
     ] {
         let r = s

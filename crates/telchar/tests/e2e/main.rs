@@ -64,9 +64,9 @@
 //!   paths` names it, `session list --children`, and `run` leaving
 //!   `telchar.db` whole (on error and Ctrl-C too, and with another
 //!   process holding it).
-//! - `rename`: a CodeSmith home's folders moved on the first run,
-//!   `CODESMITH_*` variables and a repository's `.codesmith/` read for 1.0
-//!   with a notice once (D76).
+//! - `rename`: the upgrade from the old name (D76): a 0.8 home's folders
+//!   moved on the first run, its variables and a repository's old folder
+//!   read for 1.0 with a notice once. REMOVE-IN-1.1 (D76)
 //! - `outside`: a headless run whose shell commands name a repository
 //!   beside the project (`git -C`, `rm`, `perl -i`, `cp`): all refused.
 
@@ -90,7 +90,7 @@ mod outside;
 mod pty;
 #[cfg(all(unix, feature = "remote"))]
 mod remote;
-mod rename;
+mod rename; // REMOVE-IN-1.1 (D76)
 mod repo_config;
 mod run_bridge;
 mod run_cli;

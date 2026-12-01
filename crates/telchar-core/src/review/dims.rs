@@ -36,7 +36,7 @@ pub struct Calibration {
 pub const VERSION: u32 = 1;
 
 pub fn path(root: &Path) -> PathBuf {
-    // `.codesmith/` when there's no `.telchar/`, for 1.0 only (D76).
+    // `.codesmith/` when there's no `.telchar/`, for 1.0 only REMOVE-IN-1.1 (D76).
     crate::legacy::project_dir(root).join("review.json")
 }
 

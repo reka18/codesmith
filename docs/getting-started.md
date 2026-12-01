@@ -71,19 +71,19 @@ and cargo copies are left to `brew upgrade`, `sudo apt upgrade` and
 `cargo install`. Telchar never checks for updates on its own unless you
 [opt in](cli.md#update-checks). See [`telchar upgrade`](cli.md#telchar-upgrade).
 
-**From CodeSmith.** Telchar is CodeSmith renamed, from 1.0.0
-([D76](../DECISIONLOG.md#d76)); there is no `codesmith` command any more.
-`codesmith upgrade` can't cross the rename, so install Telchar once:
+**From CodeSmith.** Telchar is CodeSmith renamed, from 1.0.0 <!-- REMOVE-IN-1.1 (D76) -->
+([D76](../DECISIONLOG.md#d76)); there is no `codesmith` command any more. <!-- REMOVE-IN-1.1 (D76) -->
+`codesmith upgrade` can't cross the rename, so install Telchar once: <!-- REMOVE-IN-1.1 (D76) -->
 `brew update && brew upgrade` (the tap renames the formula), `sudo apt
-install telchar` (it replaces the `codesmith` package), the install script
-again (it removes the `codesmith` it installed), or `cargo uninstall
-codesmith` and the `cargo install` above. Quit CodeSmith first. The first
-run of `telchar` moves `~/.config/codesmith` and the data folder to their
-Telchar names, renames `codesmith.json[c]` and `codesmith.db`, and prints
-what moved and what's left for you: `CODESMITH_*` variables to rename
+install telchar` (it replaces the `codesmith` package), the install script <!-- REMOVE-IN-1.1 (D76) -->
+again (it removes the `codesmith` it installed), or `cargo uninstall <!-- REMOVE-IN-1.1 (D76) -->
+codesmith` and the `cargo install` above. Quit CodeSmith first. The first <!-- REMOVE-IN-1.1 (D76) -->
+run of `telchar` moves `~/.config/codesmith` and the data folder to their <!-- REMOVE-IN-1.1 (D76) -->
+Telchar names, renames `codesmith.json[c]` and `codesmith.db`, and prints <!-- REMOVE-IN-1.1 (D76) -->
+what moved and what's left for you: `CODESMITH_*` variables to rename <!-- REMOVE-IN-1.1 (D76) -->
 `TELCHAR_*` (1.0 still reads them, with a warning), scripts and editor
-settings that run `codesmith`, tailbus bridges of kind `codesmith`, and a
-repository's `.codesmith/` folder (`git mv .codesmith .telchar`; 1.0 still
+settings that run `codesmith`, tailbus bridges of kind `codesmith`, and a <!-- REMOVE-IN-1.1 (D76) -->
+repository's `.codesmith/` folder (`git mv .codesmith .telchar`; 1.0 still <!-- REMOVE-IN-1.1 (D76) -->
 reads it, with a notice). From 1.1 the old names are ignored.
 
 Maintainers: see [RELEASING.md](../RELEASING.md).

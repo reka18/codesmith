@@ -30,7 +30,7 @@ pub mod hg;
 pub mod home;
 pub mod instruction_state;
 pub mod instructions;
-pub mod legacy;
+pub mod legacy; // REMOVE-IN-1.1 (D76)
 pub mod lsp;
 pub mod markdown;
 pub mod mcp;

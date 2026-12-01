@@ -47,9 +47,9 @@ pub(crate) use cli::{all_commands_with, connect_mcp, serve_bifrost_fetch};
 /// Run the Telchar command line with these plugins installed (after the
 /// built-in ones, such as `/goal`), then exit.
 pub fn main(plugins: Vec<Arc<dyn plugin::Plugin>>) -> ! {
-    // Before anything reads one, and before any thread starts: CodeSmith's
-    // `CODESMITH_*` variables are read as `TELCHAR_*` for this release
-    // (D76). TODO(1.1): remove.
+    // Before anything reads one, and before any thread starts: CodeSmith's REMOVE-IN-1.1 (D76)
+    // `CODESMITH_*` variables are read as `TELCHAR_*` for this release REMOVE-IN-1.1 (D76)
+    // REMOVE-IN-1.1 (D76): remove.
     telchar_core::legacy::adopt_env();
     // Code Mode programs run in a child copy of this binary.
     telchar_core::codemode::child_main_if_requested();

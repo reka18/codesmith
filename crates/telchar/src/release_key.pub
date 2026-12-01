@@ -7,8 +7,8 @@
 # starting with RW). Lines starting with # and blank lines are ignored. List
 # two keys while rotating from one to the next.
 #
-# The Telchar release key: ~/.minisign/codesmith.pub on the minisign Mac, the
-# Mac that holds its secret key (~/.minisign/codesmith.key) and signs every
+# The Telchar release key: ~/.minisign/telchar.pub on the minisign Mac, the
+# Mac that holds its secret key (~/.minisign/telchar.key) and signs every
 # release's SHA256SUMS with scripts/sign-release.sh. A file holding only the
 # line PLACEHOLDER (no key) makes upgrades check SHA256SUMS only; one with
 # neither a key nor PLACEHOLDER refuses upgrades.

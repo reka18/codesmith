@@ -2914,7 +2914,8 @@ async fn run_in(
     {
         r.app.error(w.clone());
     }
-    // The rename's notices (D76): what moved, and old names still read.
+    // The rename's notices: what moved, and old names still read.
+    // REMOVE-IN-1.1 (D76)
     for n in telchar_core::legacy::take() {
         r.app.notice(n);
     }

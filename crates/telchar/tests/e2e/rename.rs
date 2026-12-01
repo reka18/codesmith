@@ -1,3 +1,5 @@
+//! REMOVE-IN-1.1 (D76): this whole file goes in 1.1.0.
+//!
 //! The rename from CodeSmith (D76), through the real binary: a 0.8 home's
 //! folders move on the first run (with one summary), `CODESMITH_*`
 //! variables are read once with a warning, and a repository's

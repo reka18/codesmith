@@ -1,7 +1,7 @@
 //! The pairing link, the pairing code and the check code.
 //!
 //! The link is
-//! `codesmith://pair?v=1&n=<node id>&r=<relay URL>&a=<addresses>&m=<machine>&s=<session>&c=<code>`
+//! `codesmith://pair?v=1&n=<node id>&r=<relay URL>&a=<addresses>&m=<machine>&s=<session>&c=<code>` REMOVE-IN-1.1 (D76)
 //! (see [`SCHEME`]; `telchar://` once the phone app reads it),
 //! every value percent-encoded with only RFC 3986's unreserved characters
 //! left as they are; `r`, `a` and `s` are optional. [`Link::parse`] reads
@@ -11,7 +11,7 @@
 use base64::Engine;
 use sha2::{Digest, Sha256};
 
-/// The scheme of the links this machine writes. Still `codesmith`: the
+/// The scheme of the links this machine writes. Still `codesmith`: the REMOVE-IN-1.1 (D76)
 /// phone app reads `telchar://` only from its next release, and a link it
 /// can't read would make pairing fail.
 // TODO(D76): switch to TELCHAR_SCHEME once the Telchar app that reads
@@ -24,7 +24,7 @@ pub const TELCHAR_SCHEME: &str = "telchar";
 
 /// The scheme from before the rename (D76), which [`Link::parse`] keeps
 /// reading so that links from older machines and the app's vectors work.
-pub const OLD_SCHEME: &str = "codesmith";
+pub const OLD_SCHEME: &str = "codesmith"; // REMOVE-IN-1.1 (D76)
 
 /// What a pairing link carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,7 +148,7 @@ impl Link {
     }
 
     /// Read a link as the phone apps do, with either scheme
-    /// (`telchar://` or `codesmith://`, in any case).
+    /// (`telchar://` or `codesmith://`, in any case). REMOVE-IN-1.1 (D76)
     pub fn parse(text: &str) -> Result<Link, LinkError> {
         let t = text.trim();
         let t = t.split('#').next().unwrap_or("");
@@ -339,7 +339,7 @@ mod tests {
             // What the builder writes from it reads back the same.
             let again = l.url();
             assert_eq!(Link::parse(&again).unwrap(), l, "{url} -> {again}");
-            assert!(again.starts_with("codesmith://pair?v=1&n="), "{again}");
+            assert!(again.starts_with("codesmith://pair?v=1&n="), "{again}"); // REMOVE-IN-1.1 (D76)
         }
     }
 
@@ -362,9 +362,10 @@ mod tests {
         for v in f["valid"].as_array().unwrap() {
             let url = v["url"].as_str().unwrap();
             let (scheme, rest) = url.split_once("://").unwrap();
-            assert!(scheme.trim().eq_ignore_ascii_case("codesmith"), "{url}");
+            assert!(scheme.trim().eq_ignore_ascii_case(OLD_SCHEME), "{url}");
             let old = Link::parse(url).unwrap();
-            for scheme in ["telchar://", "TELCHAR://", "Telchar://", "CodeSmith://"] {
+            let mixed = format!("{}{}://", OLD_SCHEME[..1].to_uppercase(), &OLD_SCHEME[1..]);
+            for scheme in ["telchar://", "TELCHAR://", "Telchar://", &mixed] {
                 let other = format!("{scheme}{rest}");
                 assert_eq!(Link::parse(&other), Ok(old.clone()), "{other}");
             }
@@ -373,7 +374,7 @@ mod tests {
             let url = v["url"].as_str().unwrap();
             let Some((_, rest)) = url
                 .split_once("://")
-                .filter(|(scheme, _)| scheme.trim().eq_ignore_ascii_case("codesmith"))
+                .filter(|(scheme, _)| scheme.trim().eq_ignore_ascii_case(OLD_SCHEME))
             else {
                 continue;
             };
@@ -401,7 +402,7 @@ mod tests {
             "telchar://pairs",
             "telchar://other",
             "telchar://pair//",
-            "codesmithx://pair",
+            "codesmithx://pair", // REMOVE-IN-1.1 (D76)
             "https://pair",
             "tel\u{0441}har://pair",
             "",
@@ -418,7 +419,7 @@ mod tests {
     /// old scheme; the switch is the one constant.
     #[test]
     fn links_are_still_written_with_the_old_scheme() {
-        assert_eq!(SCHEME, "codesmith");
+        assert_eq!(SCHEME, "codesmith"); // REMOVE-IN-1.1 (D76)
         let l = Link {
             node_id: MACHINE.into(),
             relay: None,
@@ -429,7 +430,7 @@ mod tests {
         };
         assert_eq!(
             l.url(),
-            format!("codesmith://pair?v=1&n={MACHINE}&m=mini&c=pn00cOpwBxfLmPR62H1EaQ")
+            format!("codesmith://pair?v=1&n={MACHINE}&m=mini&c=pn00cOpwBxfLmPR62H1EaQ") // REMOVE-IN-1.1 (D76)
         );
     }
 

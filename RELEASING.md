@@ -86,13 +86,23 @@ Signing is split across two Macs, and each key stays on its own Mac:
 
 | Mac | Holds | Runs |
 |---|---|---|
-| **The mini** | the Developer ID Application key, the `codesmith-notary` notarytool profile | `scripts/sign-macos.sh`: codesign, notarize, rewrite `SHA256SUMS`, upload |
-| **The minisign Mac** | the minisign secret key `~/.minisign/codesmith.key` | `scripts/sign-release.sh`: check the draft, sign `SHA256SUMS`, upload `SHA256SUMS.minisig` |
+| **The mini** | the Developer ID Application key, the `telchar-notary` notarytool profile | `scripts/sign-macos.sh`: codesign, notarize, rewrite `SHA256SUMS`, upload |
+| **The minisign Mac** | the minisign secret key `~/.minisign/telchar.key` | `scripts/sign-release.sh`: check the draft, sign `SHA256SUMS`, upload `SHA256SUMS.minisig` |
 
-The project was named CodeSmith until 1.0.0 ([D76](DECISIONLOG.md#d76)).
-The notarytool profile and the minisign key's files keep their old names on
-these Macs (the key itself is the same one), so nothing there changes; to
-rename them, set `TELCHAR_NOTARY_PROFILE` and `TELCHAR_MINISIGN_KEY`.
+**Once, before 1.0.0** ([D76](DECISIONLOG.md#d76)): give the key files and
+the profile their new names. The key itself is the same one, so releases
+verify as before. <!-- REMOVE-IN-1.1 (D76) -->
+
+```sh
+# on the minisign Mac  # REMOVE-IN-1.1 (D76)
+mv ~/.minisign/codesmith.key ~/.minisign/telchar.key  # REMOVE-IN-1.1 (D76)
+mv ~/.minisign/codesmith.pub ~/.minisign/telchar.pub  # REMOVE-IN-1.1 (D76)
+# on the mini: store the same credentials under the new name  # REMOVE-IN-1.1 (D76)
+xcrun notarytool store-credentials telchar-notary --apple-id APPLE_ID --team-id TEAM_ID  # REMOVE-IN-1.1 (D76)
+```
+
+The offline backup image keeps its files; rename them in it when you next
+update it.
 
 `scripts/release.sh` (build and draft upload) runs on either; both are Apple
 Silicon Macs with the build setup below. The order matters: the mini changes
@@ -180,7 +190,7 @@ after a failure; each step already done is skipped. It:
    asked for the Mac's login password); without that, `gh` cannot read its
    token and sees no draft, and `notarytool` cannot read its profile;
 2. checks that `gh` can see the draft, finds the one `Developer ID
-   Application` identity and its Team ID, checks the `codesmith-notary`
+   Application` identity and its Team ID, checks the `telchar-notary`
    profile and the minisign key, and takes the `BUILT-SHA256SUMS` hash from
    `dist/<version>/` on this Mac, where `release.sh` built it (set
    `TELCHAR_BUILT_SUMS_SHA256` when the build was elsewhere);
@@ -254,7 +264,7 @@ One-time setup on the mini:
 # The Developer ID Application identity must be in the login keychain:
 security find-identity -v -p codesigning
 # Store notarization credentials (an app-specific password or an API key):
-xcrun notarytool store-credentials codesmith-notary \
+xcrun notarytool store-credentials telchar-notary \
   --apple-id you@example.com --team-id TEAMID
 gh auth login   # with write access to reka18/telchar-code
 ```
@@ -266,9 +276,9 @@ identity works.
 ## Signing the checksums (the minisign Mac)
 
 The minisign secret key never leaves the minisign Mac. It is the
-password-protected file `~/.minisign/codesmith.key` there, outside every
+password-protected file `~/.minisign/telchar.key` there, outside every
 repository; only the public key (the second line of
-`~/.minisign/codesmith.pub`) is committed, in `release_key.pub` and as
+`~/.minisign/telchar.pub`) is committed, in `release_key.pub` and as
 `RELEASE_KEYS` in `install.sh`. A test fails unless the two lists match, and
 another pins the key itself, so a changed key never slips through.
 
@@ -308,7 +318,7 @@ Run it from a checkout of the tag: it trusts that checkout's
 minisign signs the trusted comment as well, and `telchar upgrade` and
 `install.sh` refuse a comment that names another version, so an older
 release's signed `SHA256SUMS` can't be replayed as a newer or older one. The
-key defaults to `~/.minisign/codesmith.key`; set `TELCHAR_MINISIGN_KEY`
+key defaults to `~/.minisign/telchar.key`; set `TELCHAR_MINISIGN_KEY`
 for another path. The script refuses a key inside the repository (also
 through a symlink).
 
@@ -320,19 +330,19 @@ brew install minisign gh && gh auth login   # with write access to reka18/telcha
 
 ### Backing up the key
 
-Keep an **encrypted offline copy** of `~/.minisign/codesmith.key` and,
+Keep an **encrypted offline copy** of `~/.minisign/telchar.key` and,
 separately, its password (the password manager entry). Without both,
 releases can't be signed for builds that trust only this key, and their
 users would have to reinstall with `install.sh`. For example, an encrypted
 disk image on a USB drive kept off-site:
 
 ```sh
-hdiutil create -size 10m -fs APFS -encryption AES-256 -volname codesmith-key \
-  ~/codesmith-key.dmg            # asks for the image's own password
-hdiutil attach ~/codesmith-key.dmg
-cp ~/.minisign/codesmith.key ~/.minisign/codesmith.pub /Volumes/codesmith-key/
-hdiutil detach /Volumes/codesmith-key
-# move codesmith-key.dmg to the offline drive, then delete the local copy
+hdiutil create -size 10m -fs APFS -encryption AES-256 -volname telchar-key \
+  ~/telchar-key.dmg            # asks for the image's own password
+hdiutil attach ~/telchar-key.dmg
+cp ~/.minisign/telchar.key ~/.minisign/telchar.pub /Volumes/telchar-key/
+hdiutil detach /Volumes/telchar-key
+# move telchar-key.dmg to the offline drive, then delete the local copy
 ```
 
 The key file is already encrypted with its minisign password; the disk
@@ -348,8 +358,8 @@ The Telchar key was generated on the minisign Mac with:
 ```sh
 brew install minisign
 mkdir -p ~/.minisign && chmod 700 ~/.minisign
-minisign -G -p ~/.minisign/codesmith.pub -s ~/.minisign/codesmith.key
-chmod 600 ~/.minisign/codesmith.key
+minisign -G -p ~/.minisign/telchar.pub -s ~/.minisign/telchar.key
+chmod 600 ~/.minisign/telchar.key
 ```
 
 `minisign -G` asks for a password for the secret key: use a strong one and
@@ -374,10 +384,10 @@ A build trusts the keys it was compiled with, and a release carries one
 signature. To move to a new key, all on the minisign Mac unless it says otherwise:
 
 1. **Generate** the new key ("Generating a key") as
-   `~/.minisign/codesmith-2.key` / `codesmith-2.pub`, and **back it up**
+   `~/.minisign/telchar-2.key` / `telchar-2.pub`, and **back it up**
    ("Backing up the key") before it signs anything.
 2. **Pin both keys:** add the new public key (the second line of
-   `codesmith-2.pub`) as a second key line in `release_key.pub`, update the
+   `telchar-2.pub`) as a second key line in `release_key.pub`, update the
    comment there, and add it to `RELEASE_KEYS` in `install.sh`,
    space-separated, in the same order. Update `TELCHAR_KEY` in the test
    that pins the key (`crates/telchar/src/upgrade/tests.rs`) to list both.
@@ -386,7 +396,7 @@ signature. To move to a new key, all on the minisign Mac unless it says otherwis
    checklist). That release trusts both keys.
 4. Once that release has been out long enough that users have it, **sign
    with the new key**:
-   `TELCHAR_MINISIGN_KEY=~/.minisign/codesmith-2.key scripts/sign-release.sh vX.Y.Z`.
+   `TELCHAR_MINISIGN_KEY=~/.minisign/telchar-2.key scripts/sign-release.sh vX.Y.Z`.
 5. **Drop the old key** from `release_key.pub`, `install.sh` and the test, in
    a later release. Keep the old key's backup until no supported build
    trusts it, then destroy it.
@@ -429,7 +439,7 @@ in step 8, after both signing steps.
    ```sh
    TELCHAR_BUILT_SUMS_SHA256=<the hash from step 4> \
    TELCHAR_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
-   TELCHAR_NOTARY_PROFILE=codesmith-notary \
+   TELCHAR_NOTARY_PROFILE=telchar-notary \
    scripts/sign-macos.sh v0.2.0
    ```
 
@@ -456,7 +466,7 @@ in step 8, after both signing steps.
    ```sh
    gh release download v0.2.0 --repo reka18/telchar-code --dir /tmp/v0.2.0 \
      --pattern SHA256SUMS --pattern SHA256SUMS.minisig
-   minisign -V -p ~/.minisign/codesmith.pub -m /tmp/v0.2.0/SHA256SUMS
+   minisign -V -p ~/.minisign/telchar.pub -m /tmp/v0.2.0/SHA256SUMS
    ```
 
    The trusted comment it prints must be `telchar 0.2.0 SHA256SUMS ...`.
@@ -467,7 +477,7 @@ in step 8, after both signing steps.
    Mac, `codesign -dv --verbose=2 ~/.local/bin/telchar`
    should show your Developer ID and `flags=0x10000(runtime)`, and on
    the mini `xcrun notarytool history --keychain-profile
-   codesmith-notary` should list both submissions as Accepted. From an older
+   telchar-notary` should list both submissions as Accepted. From an older
    install, `telchar upgrade 0.2.0` should succeed.
 10. **Update the Homebrew tap** (below).
 11. **Update the apt repository** (below), and check it on a Debian or
@@ -507,20 +517,21 @@ Users then run `brew install reka18/tap/telchar`, and `brew upgrade` picks up
 new versions.
 
 **Once, with 1.0.0** (the first Telchar release, [D76](DECISIONLOG.md#d76)):
-rename the formula in the tap, so `brew upgrade` moves CodeSmith users to
-Telchar and removes `codesmith`:
+rename the formula in the tap, so `brew upgrade` moves users of the old
+formula to Telchar and removes the old command: <!-- REMOVE-IN-1.1 (D76) -->
 
 ```sh
 cd ../homebrew-tap
-git rm Formula/codesmith.rb
-printf '{\n  "codesmith": "telchar"\n}\n' > formula_renames.json
+git rm Formula/codesmith.rb  # REMOVE-IN-1.1 (D76)
+printf '{\n  "codesmith": "telchar"\n}\n' > formula_renames.json  # REMOVE-IN-1.1 (D76)
 git add formula_renames.json Formula/telchar.rb
-git commit -m "telchar 1.0.0 (formerly codesmith)" && git push
+git commit -m "telchar 1.0.0, renamed" && git push
 ```
 
-Keep `formula_renames.json` from then on. On a Mac with 0.8 installed,
-`brew update && brew upgrade` should then install `telchar`, and
-`command -v codesmith` find nothing.
+On a Mac with 0.8 installed, `brew update && brew upgrade` should then
+install `telchar`, and the old command be gone. With 1.1.0, delete
+`formula_renames.json` from the tap, and the old package's versions from
+the apt repository.
 
 ## apt repository
 

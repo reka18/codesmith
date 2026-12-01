@@ -47,9 +47,9 @@ fn gh(root: &Path, args: &[&str]) -> Result<String> {
 
 /// Telchar's own review settings are not part of the change under review.
 const EXCLUDE: &str = ":(exclude).telchar/review.json";
-/// The same file in a `.codesmith/` folder, read for 1.0 only (D76).
-/// TODO(1.1): remove.
-const OLD_EXCLUDE: &str = ":(exclude).codesmith/review.json";
+/// The same file in a `.codesmith/` folder, read for 1.0 only REMOVE-IN-1.1 (D76).
+/// REMOVE-IN-1.1 (D76): remove.
+const OLD_EXCLUDE: &str = ":(exclude).codesmith/review.json"; // REMOVE-IN-1.1 (D76)
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Target {

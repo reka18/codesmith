@@ -273,10 +273,10 @@ impl Pairing {
 
     /// The newest link on the screen after `from`.
     async fn link(&self, from: usize) -> (Link, usize) {
-        let at = self.until(from, "Link: codesmith://pair?").await;
+        let at = self.until(from, "Link: codesmith://pair?").await; // REMOVE-IN-1.1 (D76)
         let end = self.until(at, "\n").await;
         let s = self.screen.lock().unwrap();
-        let url = format!("codesmith://pair?{}", s[at..end].trim());
+        let url = format!("codesmith://pair?{}", s[at..end].trim()); // REMOVE-IN-1.1 (D76)
         (Link::parse(&url).unwrap(), end)
     }
 
@@ -413,7 +413,7 @@ async fn pairing_at_a_terminal_refuses_everything_but_yes() {
 /// before its "Not paired" note).
 fn newest_link(p: &Pairing) -> Link {
     let s = p.screen.lock().unwrap().clone();
-    let i = s.rfind("Link: codesmith://pair?").unwrap();
+    let i = s.rfind("Link: codesmith://pair?").unwrap(); // REMOVE-IN-1.1 (D76)
     let rest = &s[i + "Link: ".len()..];
     let end = rest.find('\n').unwrap();
     Link::parse(rest[..end].trim()).unwrap()

@@ -408,7 +408,7 @@ like `swift-otter`. The name needs the `=`: in
   checkout; `~` is not expanded) puts new worktrees somewhere else. A
   folder inside the repository is added to `.git/info/exclude` the same
   way (`/build/trees/` for `build/trees`); one outside it is left alone.
-- Worktrees made by CodeSmith 0.6.1 and earlier under the data folder's
+- Worktrees made by 0.6.1 and earlier under the data folder's
   `worktree/<project>/` stay where they are and keep working: git tracks
   them, so `worktree list` shows them and `worktree remove NAME` finds
   them there by name.

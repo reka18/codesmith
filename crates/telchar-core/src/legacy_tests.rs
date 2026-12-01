@@ -1,3 +1,5 @@
+//! REMOVE-IN-1.1 (D76): this whole file goes in 1.1.0.
+//!
 //! The rename's one-release compatibility (D76): folders, files, variables
 //! and a repository's old folder. Every test works in its own temporary
 //! folder: never the real config, data folder or keychain.

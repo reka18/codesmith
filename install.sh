@@ -241,18 +241,18 @@ banner() {
     fi
 }
 
-# CodeSmith was renamed Telchar in 1.0.0, and no `codesmith` command is
+# CodeSmith was renamed Telchar in 1.0.0, and no `codesmith` command is REMOVE-IN-1.1 (D76)
 # kept: remove the one an earlier run of this script installed beside it,
-# once it says it is CodeSmith. Anything else of that name is left, with a
-# note. TODO(1.1): remove.
-remove_codesmith() {
-    old="${INSTALL_DIR}/codesmith"
+# once it says it is CodeSmith. Anything else of that name is left, with a REMOVE-IN-1.1 (D76)
+# note. REMOVE-IN-1.1 (D76): remove.
+remove_codesmith() {  # REMOVE-IN-1.1 (D76)
+    old="${INSTALL_DIR}/codesmith"  # REMOVE-IN-1.1 (D76)
     [ -f "$old" ] && [ ! -L "$old" ] || return 0
     case $("$old" --version 2>/dev/null | head -n 1) in
-        "codesmith "[0-9]*)
-            rm -f "$old" && say "removed ${old}: CodeSmith is now Telchar (run telchar)"
+        "codesmith "[0-9]*)  # REMOVE-IN-1.1 (D76)
+            rm -f "$old" && say "removed ${old}: CodeSmith is now Telchar (run telchar)"  # REMOVE-IN-1.1 (D76)
             ;;
-        *) say "note: ${old} is not CodeSmith, so it was left" ;;
+        *) say "note: ${old} is not CodeSmith, so it was left" ;;  # REMOVE-IN-1.1 (D76)
     esac
 }
 
@@ -309,7 +309,7 @@ main() {
     chmod 755 "${INSTALL_DIR}/.telchar.new"
     mv -f "${INSTALL_DIR}/.telchar.new" "${INSTALL_DIR}/telchar"
     say "installed telchar ${version} to ${INSTALL_DIR}/telchar"
-    remove_codesmith
+    remove_codesmith  # REMOVE-IN-1.1 (D76)
 
     case ":${PATH}:" in
         *":${INSTALL_DIR}:"*) ;;

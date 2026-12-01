@@ -11,8 +11,7 @@
 //! - [`settings`]: the `remote.*` settings, read only from the global config.
 //! - [`key`]: the machine key (`remote-key`), whose public key is the
 //!   machine's node id.
-//! - [`link`]: the pairing link (`codesmith://pair?…`, read as
-//!   `telchar://` too) and the check code.
+//! - [`link`]: the pairing link (`telchar://pair?…`) and the check code.
 //! - [`store`]: `remote.db`, the devices, their grants and the audit log.
 //! - [`gateway`]: the gateway process and its endpoint.
 //! - [`control`]: the gateway's local socket, which `telchar remote …`

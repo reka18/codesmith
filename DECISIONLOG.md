@@ -91,8 +91,7 @@ repository's `.telchar/`, `TELCHAR_*`. The phone app is Telchar too
   with a notice once per project to `git mv .codesmith .telchar`.
   `CODESMITH_*` variables are read as `TELCHAR_*` when those are unset, with
   a warning naming them, and taken out of the environment so no program
-  Telchar starts sees them. From 1.1 the old names are ignored: the code
-  that reads them is marked `TODO(1.1)` and goes then.
+  Telchar starts sees them. From 1.1 the old names are ignored.
 - **No `codesmith` command is left.** No shim, alias or transitional
   package. The `telchar` .deb conflicts with, replaces and provides
   `codesmith`, so installing it removes the old package; the tap renames
@@ -113,10 +112,21 @@ repository's `.telchar/`, `TELCHAR_*`. The phone app is Telchar too
   `codesmith/remote/1`, the media type `application/x-codesmith-events-1`
   and the check code's `codesmith-pair-check/1`; renaming them would break
   every paired phone for no gain.
-- **Kept:** `LICENSE`'s notices, released changelog sections and these
-  entries as written, the default relay's host name, and on the maintainer's
-  Macs the minisign key's file name and the notarytool profile's name (the
-  key itself is unchanged).
+- **Where the old name stays** (the maintainer, 2026-12-01: "Git and other
+  historical documents should keep those references. Everything else
+  goes."): history (git, released changelog sections, the entries above
+  this one in this log); what 1.0.0's upgrade needs and 1.1.0 deletes, each
+  line tagged `REMOVE-IN-1.1 (D76)` (or a whole file, on its first line), so
+  the removal is a grep; names others own: the remote protocol's wire names
+  above (the app team decides any change), the app team's fixtures copied
+  byte for byte, and the default relay's host name. A test fails on the old
+  name anywhere else.
+- **The order:** 1.0.0 migrates and keeps the marked compatibility. 1.1.0
+  removes every `REMOVE-IN-1.1 (D76)` line and file, the tap's old formula
+  and its `formula_renames.json` entry, and the old package's versions in
+  the apt repository; the test's exceptions shrink to history and others'
+  names. The app and tailbus drop their old-name aliases on their own
+  schedules.
 - **Why:** the name "Codesmith" is taken by a coding-education company and
   an App Store app. The phone app was renamed Telchar, and the project
   follows it.

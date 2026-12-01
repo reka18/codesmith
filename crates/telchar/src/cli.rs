@@ -1082,9 +1082,9 @@ pub(crate) fn help(path: &[&str]) -> String {
 /// Parse the command line and run it; returns the exit code.
 pub async fn entry() -> i32 {
     let cli = Cli::parse();
-    // The first run after CodeSmith: move its folders (D76), before
+    // The first run after CodeSmith: move its folders (D76), before REMOVE-IN-1.1 (D76)
     // anything reads them. The TUI shows what this says on its own screen.
-    // TODO(1.1): remove.
+    // REMOVE-IN-1.1 (D76): remove.
     if cli.command.is_none() && std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
         telchar_core::legacy::hold();
     }

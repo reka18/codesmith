@@ -982,8 +982,8 @@ pub fn secret_guards() -> Vec<Rule> {
     };
     let mut homes: Vec<std::path::PathBuf> = dirs::home_dir().into_iter().collect();
     homes = resolved(homes);
-    // CodeSmith's folders too, which 1.0 may leave beside Telchar's (D76):
-    // they hold the same kind of keys. TODO(1.1): remove.
+    // CodeSmith's folders too, which 1.0 may leave beside Telchar's REMOVE-IN-1.1 (D76):
+    // they hold the same kind of keys. REMOVE-IN-1.1 (D76): remove.
     let mut configs = vec![
         crate::paths::config_dir(),
         crate::legacy::Place::beside(&crate::paths::config_dir()).old,
@@ -1194,7 +1194,7 @@ pub fn secret_guards_for(
     }
     for c in config {
         let c = shown(c);
-        // The old names too (D76). TODO(1.1): only `NAMES`.
+        // The old names too REMOVE-IN-1.1 (D76): only `NAMES`.
         for name in crate::config::NAMES
             .iter()
             .chain(&crate::legacy::OLD_CONFIG_NAMES)

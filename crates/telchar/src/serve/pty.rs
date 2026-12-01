@@ -45,8 +45,8 @@ use tokio_tungstenite::tungstenite::Message;
 /// preflight the request, so other sites cannot mint tickets.
 pub(super) const TICKET_HEADER: &str = "x-telchar-ticket";
 /// Its name before the rename, also accepted in 1.0 (D76): a custom
-/// header, so a browser preflights it just the same. TODO(1.1): remove.
-const OLD_TICKET_HEADER: &str = "x-codesmith-ticket";
+/// header, so a browser preflights it just the same. REMOVE-IN-1.1 (D76): remove.
+const OLD_TICKET_HEADER: &str = "x-codesmith-ticket"; // REMOVE-IN-1.1 (D76)
 
 pub(super) fn routes() -> Router<St> {
     Router::new()

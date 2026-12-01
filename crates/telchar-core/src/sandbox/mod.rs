@@ -590,8 +590,8 @@ fn own_protected(tmp_root: &Path) -> Vec<String> {
         state.join("bus").display().to_string(),
         format!("{}/remote*", state.display()),
     ];
-    // And in CodeSmith's data folder, which 1.0 may leave beside Telchar's
-    // (D76). TODO(1.1): only `data`.
+    // And in CodeSmith's data folder, which 1.0 may leave beside Telchar's REMOVE-IN-1.1 (D76)
+    // REMOVE-IN-1.1 (D76): only `data`.
     for d in [data.clone(), crate::legacy::Place::beside(&data).old] {
         out.extend([
             format!("{}/remote-key*", d.display()),

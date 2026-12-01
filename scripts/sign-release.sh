@@ -36,7 +36,7 @@
 #                           printed it (required, except for --check)
 #   TELCHAR_TEAM_ID       the Apple Team ID the macOS binaries must be
 #                           signed by (required, except for --check)
-#   TELCHAR_MINISIGN_KEY  the secret key (default ~/.minisign/codesmith.key);
+#   TELCHAR_MINISIGN_KEY  the secret key (default ~/.minisign/telchar.key);
 #                           minisign asks for its password
 #   TELCHAR_REPO          GitHub repo (default reka18/telchar-code)
 #   TELCHAR_DRY_RUN=1     download, check and sign, but upload nothing; the
@@ -54,7 +54,7 @@ tag="$1"
 case "$tag" in v*|--check) ;; -*) die "usage: $0 TAG | --check" ;; *) tag="v$tag" ;; esac
 version="${tag#v}"
 repo="${TELCHAR_REPO:-reka18/telchar-code}"
-key="${TELCHAR_MINISIGN_KEY:-${HOME}/.minisign/codesmith.key}"
+key="${TELCHAR_MINISIGN_KEY:-${HOME}/.minisign/telchar.key}"
 dry="${TELCHAR_DRY_RUN:-0}"
 root=$(cd "$(dirname "$0")/.." && pwd)
 pubfile="${root}/crates/telchar/src/release_key.pub"

@@ -1,7 +1,7 @@
 # Telchar context store fixtures
 
 Hand-written `telchar session export` files, in the record format of
-CodeSmith 0.5 (records `message`, `checkpoint`, `snapshot`, `revert`,
+version 0.5 (records `message`, `checkpoint`, `snapshot`, `revert`,
 `step`, and a kind from a newer Telchar). No real transcripts, names or
 keys. `*.golden` files are the normalised import text each mode makes;
 rerun the tests with `UPDATE_GOLDEN=1` after an intended change.

@@ -1,5 +1,5 @@
 {
-  "about": "CodeSmith's framed event stream (docs/remote-protocol.md, Compression). Each of frames is one event: flags, a 3-byte big-endian length, the payload. Decoding frame with the dictionary must give exactly event, as bytes. An encoder needn't produce these exact bytes: only decoding is pinned. Each of refused is a frame a client must refuse.",
+  "about": "Telchar's framed event stream (docs/remote-protocol.md, Compression). Each of frames is one event: flags, a 3-byte big-endian length, the payload. Decoding frame with the dictionary must give exactly event, as bytes. An encoder needn't produce these exact bytes: only decoding is pinned. Each of refused is a frame a client must refuse.",
   "dictionary": {
     "bytes": 8192,
     "file": "events-1.dict",
