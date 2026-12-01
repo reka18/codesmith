@@ -373,9 +373,11 @@ pub fn token_text(tokens: u64) -> String {
     "text".repeat(tokens as usize)
 }
 
-/// Wait (at most five seconds) until `done` holds.
+/// Wait until `done` holds. The limit only stops a broken test from
+/// hanging: it is far above what a loaded CI machine needs (five seconds
+/// once ran out on one).
 pub async fn until(mut done: impl FnMut() -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !done() {
         assert!(std::time::Instant::now() < deadline, "timed out");
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;

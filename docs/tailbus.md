@@ -305,3 +305,25 @@ instead, quoted so the shell leaves the `#` alone:
 It should print the model's answer and nothing else on stdout. An error
 about a missing key means the bridge needs one of the sign-ins above; an
 unknown model or effort is reported before anything is sent.
+
+#### Auditing a run
+
+A headless bridge run keeps its sessions in the database its
+`CODESMITH_DB` names. With `{SESSION_DIR}/codesmith.db`, that's in the
+folder tailbus gives the run, not in the bridge home's data folder and not
+in yours. Each `usage.jsonl` line has the run's `session` id (see
+[the run's session id](cli.md#codesmith-run)). To read the run, point
+`CODESMITH_DB` at that file for just those commands, so your own sessions
+stay where they are:
+
+```sh
+DB=/path/to/the/run/folder/codesmith.db
+CODESMITH_DB=$DB codesmith debug paths                    # its db line: the path, "set by CODESMITH_DB"
+CODESMITH_DB=$DB codesmith session list --all --children  # the run's sessions, subagents under theirs
+CODESMITH_DB=$DB codesmith session export ses_01J... > run.json
+```
+
+The run copies its write-ahead log into `codesmith.db` when it ends, so
+the file alone can be copied elsewhere and read there. Reading never
+creates a database: pointed at the wrong place, `session list` says
+there's no session database at that path, rather than "No sessions."

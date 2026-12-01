@@ -60,6 +60,10 @@
 //! - `remote`: `codesmith remote pair` at a pseudo-terminal with a fake
 //!   phone claiming its code, every answer, and nothing on the network
 //!   until you opt in.
+//! - `session_audit`: reading sessions never creates the database, `debug
+//!   paths` names it, `session list --children`, and `run` leaving
+//!   `codesmith.db` whole (on error and Ctrl-C too, and with another
+//!   process holding it).
 //! - `outside`: a headless run whose shell commands name a repository
 //!   beside the project (`git -C`, `rm`, `perl -i`, `cp`): all refused.
 
@@ -88,6 +92,7 @@ mod run_bridge;
 mod run_cli;
 mod sandbox;
 mod serve;
+mod session_audit;
 mod swap;
 mod tailbus_store;
 mod tui;

@@ -351,6 +351,18 @@ pub fn host() -> Result<Arc<Host>, HostError> {
     Ok(h)
 }
 
+/// [`host`], unless opening it would create the session database: `None`
+/// when no host is installed and nothing is at
+/// [`crate::store::default_path`] yet. For work that only matters when
+/// something is stored, run whenever config loads (D73: a command that
+/// only reads never creates the database).
+pub(crate) fn existing_host() -> Result<Option<Arc<Host>>, HostError> {
+    if HOST.read().unwrap().is_none() && !crate::store::default_path().exists() {
+        return Ok(None);
+    }
+    host().map(Some)
+}
+
 /// Whether this process has a plugin host yet (one was installed or used):
 /// without one, nothing can have admitted a compaction.
 pub(crate) fn host_in_use() -> bool {
