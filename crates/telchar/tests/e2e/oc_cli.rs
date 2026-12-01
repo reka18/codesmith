@@ -551,7 +551,7 @@ async fn a_failed_upgrade_ends_with_the_failure_banner() {
     assert_eq!(out.code, Some(1), "{}", out.both());
     let err = &out.stderr;
     let error = err.find("Invalid version").expect("the error");
-    let banner = err.find("Telchar forge failed").expect("the banner");
+    let banner = err.find("Telchar Code forge failed").expect("the banner");
     assert!(error < banner, "{err}");
     assert!(err.contains("The anvil cracked"), "{err}");
     assert!(!err.contains("Press Enter"), "nothing waits: {err}");

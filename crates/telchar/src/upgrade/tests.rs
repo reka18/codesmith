@@ -244,7 +244,7 @@ async fn oc_upgrade_detects_the_installation_method_and_resolves_the_latest_vers
     assert!(ok, "{out}");
     assert_eq!(fake.events, ["method", "latest", "upgrade 0.0.1-beta-new"]);
     assert!(out.contains("Upgrade complete"), "{out}");
-    assert!(out.contains("Telchar forged successfully"), "{out}");
+    assert!(out.contains("Telchar Code forged successfully"), "{out}");
 }
 
 #[tokio::test]
@@ -1252,7 +1252,7 @@ fn install_sh_checks_the_signature_when_minisign_is_installed() {
     let (ok, err, dir) = run_install_sh(&server, &key, Some(good));
     assert!(ok && installed(&dir), "{err}");
     assert!(err.contains("signature ok"), "{err}");
-    assert!(err.contains("Telchar forged successfully"), "{err}");
+    assert!(err.contains("Telchar Code forged successfully"), "{err}");
     assert!(!err.contains("forge failed"), "{err}");
     assert!(
         !err.contains("Press Enter"),
@@ -1266,7 +1266,7 @@ fn install_sh_checks_the_signature_when_minisign_is_installed() {
         !err.contains("forged successfully"),
         "no success banner on failure: {err}"
     );
-    assert!(err.contains("Telchar forge failed"), "{err}");
+    assert!(err.contains("Telchar Code forge failed"), "{err}");
 
     let (ok, err, dir) = run_install_sh(
         &server,
@@ -1548,12 +1548,12 @@ fn columns(line: &str) -> usize {
 const BANNERS: [(&str, &str, &str); 2] = [
     (
         BANNER_OK,
-        "⚒\u{fe0e}  Telchar forged successfully",
+        "⚒\u{fe0e}  Telchar Code forged successfully",
         "[ Press Enter to continue ]",
     ),
     (
         BANNER_FAILED,
-        "⚠\u{fe0e}  Telchar forge failed",
+        "⚠\u{fe0e}  Telchar Code forge failed",
         "[ Press Enter to exit ]",
     ),
 ];

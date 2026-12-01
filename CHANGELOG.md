@@ -66,6 +66,11 @@ behind it, in
   with bullets that wrap under their text at the terminal's width (at most
   100 columns), in the TUI and on stderr. Nothing it says was dropped.
   ([D76](DECISIONLOG.md#d76))
+- **The install banner says Telchar Code.** The box install.sh,
+  `telchar upgrade` and the Homebrew formula show at the end reads TELCHAR
+  over CODE in block letters, as the README's art does, under "Telchar
+  Code forged successfully" (or "Telchar Code forge failed"). The command
+  is still `telchar`.
 - **No more untested-provider notice.** Telchar no longer warns, at the
   start of a session, in `/login`, in `telchar auth login` or in
   `telchar bridge init`, that a provider hasn't been tested and asks for an
