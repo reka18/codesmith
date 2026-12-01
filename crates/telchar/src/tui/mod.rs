@@ -183,6 +183,11 @@ struct Runner {
     /// used in this run, and saved only once a key works there (see
     /// `local_host`).
     pending_base: std::collections::HashMap<String, String>,
+    /// Local servers being asked because the user chose one: what's
+    /// pasted meanwhile, with no dialog open, waits for the dialog that
+    /// answer may open (its key entry), not the prompt (see `local_host`).
+    connecting: usize,
+    held_pastes: Vec<String>,
     /// The untested providers warned about in this run: each once.
     warned: std::collections::HashSet<String>,
     /// `tui.diffs`, which the diff viewer's remembered layout is kept against.
@@ -2339,6 +2344,12 @@ impl Runner {
                     self.app.error(format!("{e:#}"));
                 }
             }
+            // A key pasted while a server the user chose is asked, before
+            // its key entry opens, waits for it rather than landing in
+            // the prompt.
+            Ev::Paste(s) if self.connecting > 0 && self.app.modal.is_none() => {
+                self.held_pastes.push(s)
+            }
             Ev::Paste(s) => self.app.on_paste(&s),
             Ev::Wheel { col, row, up } => {
                 if let Some(Action::Preview(Pick::Theme, id)) = self.app.wheel(col, row, up) {
@@ -2912,6 +2923,8 @@ async fn run_in(
         setup_token: None,
         handoff: None,
         pending_base: Default::default(),
+        connecting: 0,
+        held_pastes: Vec::new(),
         warned: Default::default(),
         diffs: settings::Diffs::default(),
         tabs,

@@ -94,6 +94,11 @@ impl Runner {
     }
 
     fn connect_at(&mut self, pid: &str, base: &str, why: Why) {
+        if why == Why::Choose {
+            self.app
+                .notice(format!("Asking {} at {base}…", self.provider_name(pid)));
+        }
+        self.connecting += 1;
         let cfg = self.loaded.config.clone();
         let key = self.local_key(pid);
         let (tx, pid, base) = (self.tx.clone(), pid.to_string(), base.to_string());
@@ -185,6 +190,18 @@ impl Runner {
 
     /// What asking a server the user chose found.
     pub(super) fn connected(&mut self, c: Connected) {
+        self.connecting = self.connecting.saturating_sub(1);
+        self.answered(c);
+        // What was pasted meanwhile goes where a paste goes now: the key
+        // entry this answer opened, else the prompt as usual.
+        if self.connecting == 0 {
+            for s in std::mem::take(&mut self.held_pastes) {
+                self.app.on_paste(&s);
+            }
+        }
+    }
+
+    fn answered(&mut self, c: Connected) {
         let name = self.provider_name(&c.provider);
         let pid = c.provider.clone();
         let port = port_of(&c.base);

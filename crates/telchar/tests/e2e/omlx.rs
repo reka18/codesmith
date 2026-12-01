@@ -26,6 +26,11 @@ fn fixture(name: &str) -> String {
 /// A fake server; `omlx` says whether it answers as oMLX (with a key) or
 /// as vLLM.
 async fn fake(omlx: bool) -> String {
+    fake_with(omlx, Duration::ZERO).await
+}
+
+/// [`fake`], answering `/v1/models` only after `delay`.
+async fn fake_with(omlx: bool, delay: Duration) -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move {
@@ -44,6 +49,9 @@ async fn fake(omlx: bool) -> String {
                 let keyed = head
                     .lines()
                     .any(|l| l.eq_ignore_ascii_case(&format!("authorization: Bearer {KEY}")));
+                if path == "/v1/models" {
+                    tokio::time::sleep(delay).await;
+                }
                 let (status, body) = match (omlx, path.as_str(), keyed) {
                     (true, "/health", _) => (200, fixture("health.json")),
                     (true, "/v1/models", true) => (200, fixture("models.json")),
@@ -372,4 +380,31 @@ async fn a_key_typed_as_keystrokes_fills_the_hidden_field_only() {
     let h =
         std::fs::read_to_string(e.data.join("telchar/prompt-history.jsonl")).unwrap_or_default();
     assert!(!h.contains(KEY), "{h}");
+}
+
+/// Regression (maintainer's report): a key pasted right after choosing
+/// oMLX, while the server is still being asked and before the key entry
+/// opens, landed in the prompt. It waits for the key entry instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_pasted_before_the_key_entry_opens_waits_for_it() {
+    let m = Model::start(Script::new()).await;
+    let base = fake_with(true, Duration::from_millis(1500)).await;
+    let e = world(&m.url, &base);
+    let Some(mut ui) = Ui::start(&e, "") else {
+        return;
+    };
+    ui.wait_for("fake/m").await;
+    ui.send(b"/provider omlx\r").await;
+    ui.wait_for("Asking oMLX").await;
+    ui.send(format!("\x1b[200~{KEY}\x1b[201~").as_bytes()).await;
+    ui.wait_for("API key for oMLX").await;
+    ui.wait_for(&"•".repeat(KEY.len())).await;
+    assert!(!ui.screen.contains(KEY), "the key was drawn");
+    ui.send(b"\r").await;
+    ui.wait_for("Saved").await;
+    ui.send(b"\r").await;
+    ui.send(b"\x1b").await;
+    ui.wait_for("omlx/test-model").await;
+    ui.quit_reading().await;
+    assert!(!ui.screen.contains(KEY), "the key was drawn");
 }

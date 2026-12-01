@@ -99,7 +99,9 @@ behind it, in
   address typed in the port dialog is saved only once a key works there.
   A key refused from `OMLX_API_KEY` or `settings.apiKey`, which win over a
   pasted one, is named instead of asking for a paste again. An empty key
-  entry says "Paste or type the key." and sends nothing.
+  entry says "Paste or type the key." and sends nothing. A key pasted
+  while the chosen server is still being asked waits for its key entry
+  instead of landing in the prompt.
 - **Security: Telchar's own git never runs a program that a
   repository's own config names.** See
   [Telchar's own git](docs/configuration.md#telchars-own-git).
