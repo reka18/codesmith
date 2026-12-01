@@ -114,20 +114,139 @@ async fn get(client: &reqwest::Client, url: &str, key: Option<&str>) -> Result<r
         .await
         .map_err(|e| anyhow!("{}", telchar_ai::Error::from(e)))?;
     if !r.status().is_success() {
-        return Err(anyhow::Error::new(Status(r.status().as_u16()))
-            .context(format!("{url}: HTTP {}", r.status().as_u16())));
+        let code = r.status().as_u16();
+        let body = body_capped(r).await.unwrap_or_default();
+        return Err(Status {
+            url: url.to_string(),
+            code,
+            reason: reason_of(&body),
+        }
+        .into());
     }
     Ok(r)
 }
 
-/// A server's answer that wasn't a success: its HTTP status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Status(pub u16);
+/// A server's answer that wasn't a success: where it came from, its HTTP
+/// status and the reason it gave, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub url: String,
+    pub code: u16,
+    pub reason: Option<String>,
+}
 
 impl std::fmt::Display for Status {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "HTTP {}", self.0)
+        write!(f, "{}: HTTP {}", self.url, self.code)?;
+        match &self.reason {
+            Some(r) => write!(f, ": {r}"),
+            None => Ok(()),
+        }
     }
+}
+
+/// Most of a reason kept from an error body.
+const MAX_REASON: usize = 200;
+
+/// The reason in an error body: OpenAI's `error.message`, a string
+/// `error`, FastAPI's `detail` or a `message`; printable and short.
+pub fn reason_of(body: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    let r = [
+        &v["error"]["message"],
+        &v["error"],
+        &v["detail"],
+        &v["message"],
+    ]
+    .into_iter()
+    .find_map(|r| r.as_str().filter(|s| !s.trim().is_empty()))?;
+    let clean: String = r
+        .chars()
+        .filter(|c| !c.is_control() && !crate::unicode::format_char(*c))
+        .take(MAX_REASON)
+        .collect();
+    Some(clean.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// The refused answer in an error's chain (401 or 403), if that's what
+/// it was.
+pub fn refused(e: &anyhow::Error) -> Option<&Status> {
+    e.chain()
+        .find_map(|c| c.downcast_ref::<Status>())
+        .filter(|s| s.code == 401 || s.code == 403)
+}
+
+/// Where provider `pid`'s key comes from, as said to the user, with its
+/// last four characters: `the saved key (…Hlub)`, `the key in $VAR
+/// (…Hlub)`, `the key in settings.apiKey (…Hlub)`. `None`
+/// when it has none. The key itself is never in it.
+pub fn key_source(config: &crate::config::Config, pid: &str) -> Option<String> {
+    let p = config.provider(pid)?;
+    let tail = |k: &str| {
+        let c: Vec<char> = k.chars().collect();
+        if c.len() >= 8 {
+            format!("…{}", c[c.len() - 4..].iter().collect::<String>())
+        } else {
+            "…".into()
+        }
+    };
+    if let Some(k) = p.settings.api_key.as_deref().filter(|k| !k.is_empty()) {
+        return Some(format!("the key in settings.apiKey ({})", tail(k)));
+    }
+    for v in &p.env {
+        if let Some(k) = std::env::var(v).ok().filter(|k| !k.is_empty()) {
+            return Some(format!("the key in ${v} ({})", tail(&k)));
+        }
+    }
+    crate::auth::key(pid).map(|k| format!("the saved key ({})", tail(&k)))
+}
+
+/// Why provider `pid`'s server at `base` refused: where it is, what key
+/// went (and from where), the server's reason, and where the right key
+/// lives. For oMLX: its settings on the machine running it.
+pub fn refusal(
+    config: &crate::config::Config,
+    pid: &str,
+    base: &str,
+    keyed: bool,
+    reason: Option<&str>,
+) -> String {
+    let name = config
+        .provider(pid)
+        .and_then(|p| p.name)
+        .unwrap_or_else(|| pid.to_string());
+    let at = reqwest::Url::parse(base)
+        .ok()
+        .and_then(|u| {
+            let h = u.host_str()?.to_string();
+            Some(match u.port_or_known_default() {
+                Some(p) => format!("{h}:{p}"),
+                None => h,
+            })
+        })
+        .unwrap_or_else(|| base.to_string());
+    let source = keyed.then(|| key_source(config, pid)).flatten();
+    let what = match &source {
+        Some(s) => format!("{name} at {at} rejected {s}"),
+        None => format!("{name} at {at} wants an API key"),
+    };
+    let why = reason.map(|r| format!(": {r}")).unwrap_or_default();
+    let here = reqwest::Url::parse(base)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .is_some_and(|h| crate::config::is_loopback_url(&format!("http://{h}/")));
+    let hint = match (pid, here) {
+        ("omlx", true) => "Use the API key from this machine's oMLX settings (oMLX app → Settings, or ~/.omlx/settings.json auth.api_key); a key from another machine's oMLX won't work here.".to_string(),
+        ("omlx", false) => format!("Use the API key from the oMLX settings on {at}'s machine (oMLX app → Settings, or ~/.omlx/settings.json auth.api_key, on the machine running it)."),
+        _ => "Use the API key that server was started with.".to_string(),
+    };
+    let wins = match &source {
+        Some(s) if !s.starts_with("the saved key") => {
+            " That key wins over one saved with /login: change it or remove it.".to_string()
+        }
+        _ => String::new(),
+    };
+    format!("{what}{why}. {hint}{wins}")
 }
 
 impl std::error::Error for Status {}
@@ -169,8 +288,8 @@ impl Probe {
             Err(e) => e,
         };
         for c in e.chain() {
-            if let Some(Status(s)) = c.downcast_ref::<Status>() {
-                return match s {
+            if let Some(s) = c.downcast_ref::<Status>() {
+                return match s.code {
                     401 | 403 => Probe::NeedsKey,
                     _ => Probe::Failed(format!("{e:#}")),
                 };
@@ -676,25 +795,44 @@ pub async fn connect(
     base_url: &str,
     key: Option<&str>,
 ) -> Probe {
+    connect_with_reason(config, path, id, base_url, key).await.0
+}
+
+/// [`connect`], with the reason the server gave when it refused (the
+/// message of its 401 or 403).
+pub async fn connect_with_reason(
+    config: &crate::config::Config,
+    path: &Path,
+    id: &str,
+    base_url: &str,
+    key: Option<&str>,
+) -> (Probe, Option<String>) {
     let Some(kind) = config.provider(id).and_then(|p| kind(id, &p.settings)) else {
-        return Probe::Failed(format!("{id} is not a local provider"));
+        return (Probe::Failed(format!("{id} is not a local provider")), None);
     };
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_millis(500))
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap_or_default();
-    let p = match tokio::time::timeout(
+    let (p, reason) = match tokio::time::timeout(
         Duration::from_secs(6),
         refresh(&client, path, id, kind, base_url, key),
     )
     .await
     {
-        Ok(r) => Probe::of(&r),
-        Err(_) => Probe::NotAnswering,
+        Ok(r) => {
+            let reason = r
+                .as_ref()
+                .err()
+                .and_then(refused)
+                .and_then(|s| s.reason.clone());
+            (Probe::of(&r), reason)
+        }
+        Err(_) => (Probe::NotAnswering, None),
     };
     set_probe(id, p.clone());
-    p
+    (p, reason)
 }
 
 /// A port, or `host:port`, as typed for a server's address: the base URL

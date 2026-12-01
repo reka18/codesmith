@@ -314,7 +314,7 @@ fn a_local_server_that_wants_a_key_or_is_another_server_says_so() {
     for s in [
         Status::Local(0),
         Status::Local(2),
-        Status::Ready("$OMLX_API_KEY".into()),
+        Status::Ready("saved key".into()),
     ] {
         let items = provider_items(&[prov("omlx", "oMLX (local)", s, 2)], "");
         assert!(!items[0].detail.contains("untested"), "{}", items[0].detail);
@@ -325,7 +325,8 @@ fn a_local_server_that_wants_a_key_or_is_another_server_says_so() {
 fn omlx_is_listed_as_a_local_server_with_or_without_a_key() {
     use telchar_core::providers::local::{set_probe, Probe};
     let c: Config = serde_json::from_value(json!({})).unwrap();
-    // Its sign-in entry (it has OMLX_API_KEY) doesn't make it a sign-in row.
+    // Its sign-in entry (its key is entered in Telchar) doesn't make it a
+    // sign-in row.
     let choices = vec![choice("omlx", "oMLX (local)", State::None)];
     let row = |c: &Config, ch: &[Choice]| {
         providers(c, ch)
@@ -347,7 +348,7 @@ fn omlx_is_listed_as_a_local_server_with_or_without_a_key() {
     let saved = vec![choice(
         "omlx",
         "oMLX (local)",
-        State::Env("OMLX_API_KEY".into()),
+        State::Saved("saved key".into()),
     )];
     assert!(
         matches!(row(&c, &saved).status, Status::Local(_) | Status::Ready(_)),

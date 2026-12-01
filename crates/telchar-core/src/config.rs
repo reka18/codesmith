@@ -1775,7 +1775,8 @@ pub struct ModelRef {
 }
 
 /// Built-in providers: (id, name, protocol, base URL, key variables).
-/// Local servers need no key, except oMLX's, which usually wants one.
+/// Local servers need no key (oMLX's, which usually wants one, is entered
+/// in Telchar and saved: see `signin::methods_known`).
 pub const BUILTIN: &[(&str, &str, Protocol, &str, &[&str])] = &[
     (
         "anthropic",
@@ -1903,7 +1904,8 @@ pub const BUILTIN: &[(&str, &str, Protocol, &str, &[&str])] = &[
         "oMLX (local)",
         Protocol::OpenaiChat,
         "http://127.0.0.1:8000/v1",
-        &["OMLX_API_KEY"],
+        // No variable: its key is entered in Telchar and saved.
+        &[],
     ),
 ];
 

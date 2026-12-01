@@ -55,6 +55,12 @@ async fn fake_with(omlx: bool, delay: Duration) -> String {
                 let (status, body) = match (omlx, path.as_str(), keyed) {
                     (true, "/health", _) => (200, fixture("health.json")),
                     (true, "/v1/models", true) => (200, fixture("models.json")),
+                    // A key, but not the one oMLX was started with.
+                    (true, _, false)
+                        if head.to_ascii_lowercase().contains("\r\nauthorization:") =>
+                    {
+                        (401, fixture("invalid-key.json"))
+                    }
                     (true, _, _) => (401, fixture("unauthorized.json")),
                     (false, "/health", _) => (200, String::new()),
                     (false, _, _) => (
@@ -75,6 +81,23 @@ async fn fake_with(omlx: bool, delay: Duration) -> String {
         }
     });
     format!("http://{addr}/v1")
+}
+
+/// `telchar auth login omlx` with `key` typed: how a key is saved from a
+/// terminal, the only way besides the key entry in the UI.
+async fn auth_login(e: &Env, key: &str, vars: &[(&str, &str)]) -> crate::harness::Out {
+    use tokio::io::AsyncWriteExt as _;
+    let mut c = e.command(&["auth", "login", "omlx"]);
+    c.envs(vars.iter().copied())
+        .stdin(std::process::Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(format!("{key}\n").as_bytes())
+        .await
+        .unwrap();
+    drop(stdin);
+    crate::harness::finish(child).await
 }
 
 /// A port nothing listens on.
@@ -163,7 +186,8 @@ async fn not_found_on_its_port_it_asks_which_port_and_saves_the_answer() {
     let vllm = fake(false).await;
     let first = closed_port();
     let e = world(&m.url, &format!("http://127.0.0.1:{first}/v1"));
-    let key = [("OMLX_API_KEY", KEY)];
+    auth_login(&e, KEY, &[]).await.ok();
+    let key: [(&str, &str); 0] = [];
     let Some(mut ui) = Ui::start_with(&e, "", &key) else {
         return;
     };
@@ -333,26 +357,77 @@ async fn a_pasted_key_fills_the_hidden_field_only() {
     assert!(!h.contains(KEY), "{h}");
 }
 
-/// Regression (maintainer's report): with a wrong `OMLX_API_KEY`, the
-/// key entry opened again and again ("refused the key") because the
-/// variable wins over a pasted key. Now it names the variable instead.
+/// The maintainer's decision: no variable for oMLX's key. A garbage
+/// `OMLX_API_KEY` is ignored; the key saved with `telchar auth login omlx`
+/// is used, and stays saved for the next start.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_key_from_the_environment_is_named_not_asked_for_again() {
+async fn the_saved_key_is_used_and_the_variable_never_is() {
     let m = Model::start(Script::new()).await;
     let base = fake(true).await;
     let e = world(&m.url, &base);
-    let Some(mut ui) = Ui::start_with(&e, "", &[("OMLX_API_KEY", "a-stale-key")]) else {
+    let garbage = [("OMLX_API_KEY", "garbage-from-the-environment")];
+    auth_login(&e, KEY, &garbage).await.ok();
+    for _ in 0..2 {
+        // Each start uses the saved key, never asking again.
+        let Some(mut ui) = Ui::start_with(&e, "", &garbage) else {
+            return;
+        };
+        ui.wait_for("fake/m").await;
+        ui.send(b"/provider omlx\r").await;
+        ui.wait_for("model: omlx/test-model").await;
+        assert!(!ui.screen.contains("API key for oMLX"), "asked again");
+        assert!(!ui.screen.contains("garbage"));
+        ui.quit_reading().await;
+    }
+}
+
+/// A key saved from another terminal while the UI runs is the one its
+/// next probe sends (the maintainer's UI kept an older one).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_saved_elsewhere_is_used_by_a_running_ui() {
+    let m = Model::start(Script::new()).await;
+    let base = fake(true).await;
+    let e = world(&m.url, &base);
+    auth_login(&e, "sk-old-wrong-key-0000", &[]).await.ok();
+    let Some(mut ui) = Ui::start(&e, "") else {
         return;
     };
     ui.wait_for("fake/m").await;
     ui.send(b"/provider omlx\r").await;
-    ui.wait_for("refused the key in $OMLX_API_KEY").await;
-    assert!(
-        !ui.screen.contains("API key for oMLX"),
-        "the key entry opened"
-    );
-    assert!(!ui.screen.contains("a-stale-key"));
+    // The refusal says where, why, and which key.
+    ui.wait_for("rejected the saved key (…0000): Invalid API key")
+        .await;
+    // Out of the key entry, its methods and the list.
+    for _ in 0..3 {
+        ui.send(b"\x1b").await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    ui.wait_gone("Sign in").await;
+    auth_login(&e, KEY, &[]).await.ok();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    ui.send(b"/provider omlx\r").await;
+    ui.wait_for("model: omlx/test-model").await;
     ui.quit_reading().await;
+}
+
+/// `telchar models omlx` with a refused key says the same, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn models_with_a_refused_key_says_where_why_and_which_key() {
+    let m = Model::start(Script::new()).await;
+    let base = fake(true).await;
+    let e = world(&m.url, &base);
+    auth_login(&e, "sk-old-wrong-key-0000", &[]).await.ok();
+    let mut c = e.command(&["models", "omlx"]);
+    c.env("OMLX_API_KEY", KEY);
+    let out = crate::harness::finish(c.spawn().unwrap()).await;
+    let err = out.stderr.clone();
+    let at = base.trim_start_matches("http://").trim_end_matches("/v1");
+    assert!(
+        err.contains(&format!("oMLX (local) at {at} rejected the saved key (…0000): Invalid API key. Use the API key from this machine's oMLX settings")),
+        "{err}"
+    );
+    assert!(!err.contains("HTTP 401: HTTP 401"), "{err}");
+    assert!(!err.contains("sk-old-wrong") && !err.contains(KEY), "{err}");
 }
 
 /// A terminal without bracketed paste types the key as keystrokes: they go

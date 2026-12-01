@@ -29,6 +29,8 @@ pub struct Connected {
     /// Whether a key was sent.
     pub keyed: bool,
     pub probe: Probe,
+    /// What the server said when it refused (its 401's message).
+    pub reason: Option<String>,
 }
 
 /// The providers whose server Telchar asks for its port when it isn't at
@@ -103,7 +105,7 @@ impl Runner {
         let key = self.local_key(pid);
         let (tx, pid, base) = (self.tx.clone(), pid.to_string(), base.to_string());
         tokio::spawn(async move {
-            let probe = local::connect(
+            let (probe, reason) = local::connect_with_reason(
                 &cfg,
                 &telchar_core::providers::live::file(),
                 &pid,
@@ -117,6 +119,7 @@ impl Runner {
                 why,
                 keyed: key.is_some(),
                 probe,
+                reason,
             }));
         });
     }
@@ -249,21 +252,21 @@ impl Runner {
                     self.app.error(format!("{e:#}"));
                 }
             }
-            Probe::NeedsKey => match (c.keyed, self.key_overridden_by(&pid)) {
-                // A key from the environment or config wins over a pasted
-                // one, so asking for a paste would loop: say which to fix.
-                (true, Some(from)) => self.app.error(format!(
-                    "{name} refused the key in {from}: set it to the key {name} was started with, or remove it and paste the key in /login"
-                )),
-                (true, None) => self.ask_key(
+            Probe::NeedsKey => {
+                let why = local::refusal(
+                    &self.loaded.config,
                     &pid,
-                    &format!("{name} refused the key: paste the one it was started with."),
-                ),
-                (false, _) => self.ask_key(
-                    &pid,
-                    &format!("{name} wants an API key: paste the one it was started with."),
-                ),
-            },
+                    &c.base,
+                    c.keyed,
+                    c.reason.as_deref(),
+                );
+                match (c.keyed, self.key_overridden_by(&pid)) {
+                    // A key from the environment or config wins over a
+                    // pasted one, so asking for a paste would loop.
+                    (true, Some(_)) => self.app.error(why),
+                    _ => self.ask_key(&pid, &why),
+                }
+            }
             Probe::NotAnswering if ASKS_FOR_PORT.contains(&pid.as_str()) => {
                 self.ask_port(&pid, &format!("{name} isn't answering on port {port}."));
             }

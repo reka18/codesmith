@@ -344,6 +344,8 @@ fn needs_nothing(id: &str, p: &ProviderConfig) -> bool {
 fn methods_known(id: &str) -> Option<()> {
     [
         "anthropic",
+        // A local server, but its key is entered here: always offered.
+        "omlx",
         claude_agent::ID,
         chatgpt::ID,
         xai::ID,

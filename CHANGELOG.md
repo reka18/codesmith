@@ -80,7 +80,7 @@ behind it, in
   its own, folders, the step limit and resuming, secrets, exit codes, and
   a setup checklist.
 - **oMLX is built in.** `omlx` (*oMLX (local)*, `http://127.0.0.1:8000/v1`,
-  key in `OMLX_API_KEY` or `telchar auth login omlx`) is a local provider
+  its key entered in Telchar and saved) is a local provider
   like Ollama and LM Studio, and tested: it's no longer tagged
   `untested`. Choose it in `/provider` and Telchar asks for its key when
   it wants one, and for its port when nothing of oMLX's answers on 8000
@@ -97,11 +97,19 @@ behind it, in
   server's address in the global config, so later listings send the key
   there (a key never goes to a default port nobody vouched for). An
   address typed in the port dialog is saved only once a key works there.
-  A key refused from `OMLX_API_KEY` or `settings.apiKey`, which win over a
-  pasted one, is named instead of asking for a paste again. An empty key
+  A refused key is explained: the server's address, its reason, which key
+  was sent and its last four characters, and (for oMLX) where the right
+  key is; `telchar models` says the same instead of "HTTP 401: HTTP 401".
+  oMLX's key is only ever entered in Telchar (the key entry or `telchar
+  auth login omlx`), saved, and read again on each probe. An empty key
   entry says "Paste or type the key." and sends nothing. A key pasted
   while the chosen server is still being asked waits for its key entry
   instead of landing in the prompt.
+- **Error messages show the server's words.** A failed or retried request
+  whose answer is an OpenAI-style error shows its `error.message` (or
+  `detail`) as text, not the raw JSON. An HTTP 507 (the server can't hold
+  the model, as oMLX says when it doesn't fit in memory) is no longer
+  retried: the turn fails at once and says so.
 - **Security: Telchar's own git never runs a program that a
   repository's own config names.** See
   [Telchar's own git](docs/configuration.md#telchars-own-git).

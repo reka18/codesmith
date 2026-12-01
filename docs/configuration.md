@@ -218,7 +218,7 @@ from `settings.apiKey` in config.
 | `lmstudio` | OpenAI Chat | none (`http://127.0.0.1:1234/v1`) | untested |
 | `llamacpp` | OpenAI Chat | none (`http://127.0.0.1:8080/v1`) | untested |
 | `vllm` | OpenAI Chat | none (`http://127.0.0.1:8000/v1`) | untested |
-| `omlx` | OpenAI Chat | `OMLX_API_KEY`, or `telchar auth login omlx` (`http://127.0.0.1:8000/v1`); see [oMLX](#omlx) | yes |
+| `omlx` | OpenAI Chat | entered in Telchar: `/provider` or `telchar auth login omlx` (`http://127.0.0.1:8000/v1`); see [oMLX](#omlx) | yes |
 | `amazon-bedrock` | Bedrock Converse (Mantle models: Responses, Chat or Messages) | `AWS_BEARER_TOKEN_BEDROCK`, else SigV4 with AWS credentials; see [Amazon Bedrock](#amazon-bedrock) | untested |
 | `google-vertex` | Gemini, Anthropic Messages for Claude, OpenAI Chat for partner models | Application Default Credentials, or `GOOGLE_VERTEX_API_KEY` (Express Mode); see [Google Vertex AI](#google-vertex-ai) | untested |
 | `google-vertex-anthropic` | Anthropic Messages | as `google-vertex` | untested |
@@ -501,10 +501,15 @@ Choosing it asks again and then:
   `telchar.json` (never a project's config), and Telchar says which file.
 
 **The key.** oMLX started with `--api-key` (or a key set in its admin
-panel) wants it on every request. Give it once in the picker, with
-`/login`, or `telchar auth login omlx`; it goes in Telchar's auth store,
-never in a config file. `OMLX_API_KEY` in the environment works too.
-`/login` changes or removes it as for any provider. A key is sent only to
+panel) wants it on every request. It's the key in the oMLX settings of the
+machine running it (oMLX app → Settings, or `~/.omlx/settings.json`,
+`auth.api_key`); a key from another machine's oMLX won't work. Enter it
+once in Telchar: in the picker, with `/login`, or `telchar auth login
+omlx`. It's saved in Telchar's auth store (`auth.json`, readable only by
+you), never in a config file, and used on every later start; a key saved
+from another terminal is used by a running Telchar the next time it asks
+the server. Entering a key again replaces it, and `/login` removes it. No
+environment variable is read for oMLX's key. A key is sent only to
 an address you vouched for: one saved in your config (connecting from the
 picker saves it), or one you set yourself. On the default port with
 nothing saved, the picker lists the server without the key and says
@@ -535,11 +540,11 @@ A server elsewhere, or on another port, needs only the address:
 
 **Troubleshooting.**
 
-- *needs a key*, or `401 API key required` / `Invalid API key`: paste the
-  key oMLX was started with (`/login`, *oMLX (local)*).
-- *refused the key in $OMLX_API_KEY* (or in `settings.apiKey`): those win
-  over a key saved with `/login`, so pasting another doesn't help. Set the
-  variable to the key oMLX was started with, or unset it and paste the key.
+- *needs a key*, or `rejected the saved key (…1234): Invalid API key`:
+  the message names the server's address, its reason and the last four
+  characters of the key sent. Paste the key from the oMLX settings of the
+  machine at that address (`/login`, *oMLX (local)*); it replaces the
+  saved one.
 - *not answering*: oMLX isn't running, or is on another port. Start it
   (`omlx serve`), or choose *oMLX (local)* and give the port.
 - *not this server*: another server (often vLLM) has port 8000. Give
@@ -549,6 +554,9 @@ A server elsewhere, or on another port, needs only the address:
   own; a model list is asked again the next time the picker opens. oMLX
   works on a few requests at once (`--max-concurrent-requests`, 8 by
   default).
+- *can't load this model* (`HTTP 507`): the model doesn't fit in the
+  memory oMLX may use. Telchar doesn't retry it; close other apps or
+  choose a smaller model.
 - *lists no models*: load or download one in oMLX's admin panel
   (`http://127.0.0.1:8000/admin`), then choose oMLX again.
 
@@ -782,7 +790,7 @@ Host cluster
       "local": true,
       "settings": {
         "baseURL": "http://192.0.2.10:8000/v1",
-        "apiKey": "{env:OMLX_API_KEY}",        // the key you already use for chat, never the admin key
+        "apiKey": "{env:CLUSTER_API_KEY}",     // the key you already use for chat, never the admin key
         "discovery": "openai"
       },
       "models": {

@@ -204,7 +204,7 @@ fn omlx_is_built_in_and_local() {
         p.settings.base_url.as_deref(),
         Some("http://127.0.0.1:8000/v1")
     );
-    assert_eq!(p.env, ["OMLX_API_KEY"]);
+    assert!(p.env.is_empty(), "no key variable: {:?}", p.env);
     assert!(local::providers(&c).contains(&"omlx".to_string()));
     assert_eq!(local::kind("omlx", &p.settings), Some(Kind::Omlx));
     assert!(telchar_core::providers::verified::verified("omlx"));
@@ -226,7 +226,7 @@ fn a_user_entry_with_only_a_base_url_keeps_the_rest_of_the_built_in() {
     let c = omlx_at("http://127.0.0.1:8001/v1", json!({}));
     let p = c.provider("omlx").unwrap();
     assert_eq!(p.name.as_deref(), Some("oMLX (local)"));
-    assert_eq!(p.env, ["OMLX_API_KEY"]);
+    assert!(p.env.is_empty(), "no key variable: {:?}", p.env);
     assert_eq!(
         p.settings.base_url.as_deref(),
         Some("http://127.0.0.1:8001/v1")
@@ -711,7 +711,7 @@ async fn saving_writes_only_the_global_file() {
         p.settings.base_url.as_deref(),
         Some("http://127.0.0.1:8001/v1")
     );
-    assert_eq!(p.env, ["OMLX_API_KEY"]);
+    assert!(p.env.is_empty(), "no key variable: {:?}", p.env);
 }
 
 // ---------------------------------------------------------------------------
@@ -868,4 +868,245 @@ async fn a_busy_server_is_tried_again() {
     sess.prompt("Say hello", &mut Quiet).await.unwrap();
     assert_eq!(last_text(&sess), "Hello from oMLX.");
     assert_eq!(*chat_calls.lock().unwrap(), 2);
+}
+
+// ---------------------------------------------------------------------------
+// Saying why a key was refused.
+
+/// A key long enough to show its last four characters.
+const SAVED: &str = "sk-saved-key-0000Hlub";
+
+#[tokio::test]
+async fn a_refusal_names_the_server_its_reason_the_key_and_where_the_right_one_is() {
+    let _g = isolated().await;
+    let s = serve(omlx_handler()).await;
+    let at = s.origin.trim_start_matches("http://").to_string();
+    let c = omlx_at(&s.base(), json!({}));
+    // No key: the server's own reason, and where the key lives.
+    let (p, reason) = local::connect_with_reason(&c, &live::file(), "omlx", &s.base(), None).await;
+    assert_eq!(p, Probe::NeedsKey);
+    assert_eq!(reason.as_deref(), Some("API key required"));
+    let m = local::refusal(&c, "omlx", &s.base(), false, reason.as_deref());
+    assert_eq!(
+        m,
+        format!("oMLX (local) at {at} wants an API key: API key required. Use the API key from this machine's oMLX settings (oMLX app → Settings, or ~/.omlx/settings.json auth.api_key); a key from another machine's oMLX won't work here.")
+    );
+    // A saved key that's wrong (another machine's).
+    telchar_core::auth::set_in(&telchar_core::paths::auth_file(), "omlx", SAVED).unwrap();
+    let key = c.provider_key("omlx", &c.provider("omlx").unwrap());
+    let (p, reason) =
+        local::connect_with_reason(&c, &live::file(), "omlx", &s.base(), key.as_deref()).await;
+    assert_eq!(p, Probe::NeedsKey);
+    assert_eq!(reason.as_deref(), Some("Invalid API key"));
+    let m = local::refusal(&c, "omlx", &s.base(), true, reason.as_deref());
+    assert!(
+        m.starts_with(&format!("oMLX (local) at {at} rejected the saved key (…Hlub): Invalid API key. Use the API key from this machine's oMLX settings")),
+        "{m}"
+    );
+    assert!(!m.contains(SAVED) && !m.contains("wins over"), "{m}");
+    // No variable is read for oMLX: the saved key is what's sent.
+    std::env::set_var("OMLX_API_KEY", "garbage-from-the-environment");
+    let m = local::refusal(&c, "omlx", &s.base(), true, Some("Invalid API key"));
+    assert!(m.contains("rejected the saved key (…Hlub)"), "{m}");
+    assert!(!m.contains("OMLX_API_KEY") && !m.contains("garbage"), "{m}");
+    assert_eq!(
+        c.provider_key("omlx", &c.provider("omlx").unwrap())
+            .as_deref(),
+        Some(SAVED)
+    );
+    std::env::remove_var("OMLX_API_KEY");
+    // Config's key, likewise; a short key shows no characters.
+    let c2 = omlx_at(
+        &s.base(),
+        json!({"providers": {"omlx": {"settings": {"apiKey": "short"}}}}),
+    );
+    let m = local::refusal(&c2, "omlx", &s.base(), true, None);
+    assert!(
+        m.contains("rejected the key in settings.apiKey (…). Use"),
+        "{m}"
+    );
+    assert!(!m.contains("short"), "{m}");
+    telchar_core::auth::remove_in(&telchar_core::paths::auth_file(), "omlx").ok();
+}
+
+#[test]
+fn a_refusal_elsewhere_or_from_another_server_says_so() {
+    let c = omlx_at("http://192.168.1.20:8000/v1", json!({}));
+    let m = local::refusal(&c, "omlx", "http://192.168.1.20:8000/v1", false, None);
+    assert!(
+        m.contains("on 192.168.1.20:8000's machine") && !m.contains("this machine"),
+        "{m}"
+    );
+    // Not oMLX: no oMLX path.
+    let c = config(
+        json!({"providers": {"lmstudio": {"settings": {"baseURL": "http://127.0.0.1:1234/v1"}}}}),
+    );
+    let m = local::refusal(
+        &c,
+        "lmstudio",
+        "http://127.0.0.1:1234/v1",
+        false,
+        Some("Unauthorized"),
+    );
+    assert_eq!(
+        m,
+        "LM Studio (local) at 127.0.0.1:1234 wants an API key: Unauthorized. Use the API key that server was started with."
+    );
+}
+
+#[tokio::test]
+async fn an_http_error_says_its_status_once_with_the_servers_reason() {
+    let _g = isolated().await;
+    let s = serve(omlx_handler()).await;
+    let d = tempfile::tempdir().unwrap();
+    let e = local::refresh(
+        &reqwest::Client::new(),
+        &d.path().join("live.json"),
+        "omlx",
+        Kind::Omlx,
+        &s.base(),
+        Some("wrong"),
+    )
+    .await
+    .unwrap_err();
+    let text = format!("{e:#}");
+    assert_eq!(text.matches("HTTP 401").count(), 1, "{text}");
+    assert!(
+        text.contains("/v1/models: HTTP 401: Invalid API key"),
+        "{text}"
+    );
+    assert!(!text.contains("wrong"), "{text}");
+    let st = local::refused(&e).unwrap();
+    assert_eq!(
+        (st.code, st.reason.as_deref()),
+        (401, Some("Invalid API key"))
+    );
+}
+
+#[test]
+fn reasons_are_read_from_the_usual_error_bodies_and_kept_printable() {
+    let r = |b: &str| local::reason_of(b.as_bytes());
+    assert_eq!(
+        r(&fixture("invalid-key.json")).as_deref(),
+        Some("Invalid API key")
+    );
+    assert_eq!(
+        r(r#"{"error": "Unauthorized"}"#).as_deref(),
+        Some("Unauthorized")
+    );
+    assert_eq!(
+        r(r#"{"detail": "Not authenticated"}"#).as_deref(),
+        Some("Not authenticated")
+    );
+    assert_eq!(r(r#"{"message": "nope"}"#).as_deref(), Some("nope"));
+    for none in [
+        "",
+        "not json",
+        "{}",
+        r#"{"error": {"message": "  "}}"#,
+        r#"{"error": 5}"#,
+    ] {
+        assert_eq!(r(none), None, "{none:?}");
+    }
+    let odd = r("{\"error\": {\"message\": \"bad\\u001b[2J key\\u202e\"}}").unwrap();
+    assert_eq!(odd, "bad[2J key");
+    let long = r(&json!({"error": {"message": "x".repeat(10_000)}}).to_string()).unwrap();
+    assert_eq!(long.chars().count(), 200);
+}
+
+/// The key entered in Telchar is the only one: saved in the auth store,
+/// read again on every probe (a key saved by another process is used at
+/// once), never from a variable.
+#[tokio::test]
+async fn the_saved_key_is_read_again_on_every_probe_and_no_variable_is() {
+    let _g = isolated().await;
+    let s = serve(omlx_handler()).await;
+    let c = omlx_at(&s.base(), json!({}));
+    let file = telchar_core::paths::auth_file();
+    std::env::set_var("OMLX_API_KEY", KEY);
+    let key = || c.provider_key("omlx", &c.provider("omlx").unwrap());
+    telchar_core::auth::remove_in(&file, "omlx").ok();
+    assert_eq!(key(), None, "the variable is never read");
+    // Another process saves a wrong key, then the right one: each probe
+    // sends what's saved now.
+    telchar_core::auth::set_in(&file, "omlx", "sk-wrong-key-0000").unwrap();
+    let found = local::discover_providers(&c, &live::file(), &["omlx".into()]).await;
+    assert!(found.is_empty());
+    assert_eq!(local::probe("omlx"), Some(Probe::NeedsKey));
+    telchar_core::auth::set_in(&file, "omlx", KEY).unwrap();
+    let found = local::discover_providers(&c, &live::file(), &["omlx".into()]).await;
+    assert_eq!(found, ["omlx"]);
+    let sent: Vec<Option<String>> = s
+        .seen()
+        .into_iter()
+        .filter(|r| r.path == "/v1/models")
+        .map(|r| r.authorization)
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            Some("Bearer sk-wrong-key-0000".to_string()),
+            Some(format!("Bearer {KEY}"))
+        ]
+    );
+    // The auth store is private to the user.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    std::env::remove_var("OMLX_API_KEY");
+    telchar_core::auth::remove_in(&file, "omlx").ok();
+}
+
+#[test]
+fn omlx_always_offers_a_key_entry() {
+    let c = config(json!({}));
+    let d = tempfile::tempdir().unwrap();
+    let choices = telchar_core::providers::signin::choices(
+        &c,
+        &d.path().join("auth.json"),
+        &telchar_core::providers::process_env(),
+    );
+    let o = choices.iter().find(|ch| ch.id == "omlx").expect("offered");
+    assert!(o
+        .methods
+        .iter()
+        .any(|m| m.kind == telchar_core::providers::signin::Kind::Key));
+}
+
+/// Regression (maintainer's first run): oMLX's 507 (the model doesn't fit
+/// in memory) was retried with the raw JSON shown. The turn fails at once
+/// with the server's words.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_that_does_not_fit_fails_at_once_in_plain_words() {
+    let _g = isolated().await;
+    let dir = tempfile::tempdir().unwrap();
+    let ok = omlx_handler();
+    let s = serve(Arc::new(move |r, n| {
+        if r.path == "/v1/chat/completions" {
+            return json_answer(
+                507,
+                r#"{"error":{"message":"Model 'test-model' (42.30GB) does not fit under the dynamic memory ceiling (12.51GB). Close other apps and retry.","type":"server_error","param":null,"code":null}}"#.into(),
+            );
+        }
+        ok(r, n)
+    }))
+    .await;
+    let mut sess = session(dir.path(), &s.base(), json!({}));
+    let started = std::time::Instant::now();
+    let e = sess.prompt("Say hello", &mut Quiet).await.unwrap_err();
+    let text = format!("{e:#}");
+    assert!(text.contains("can't load this model"), "{text}");
+    assert!(
+        text.contains("HTTP 507: Model 'test-model' (42.30GB) does not fit under the dynamic memory ceiling (12.51GB)."),
+        "{text}"
+    );
+    assert!(
+        !text.contains("server_error") && !text.contains("{\""),
+        "{text}"
+    );
+    assert_eq!(chats(&s).len(), 1, "not retried");
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
