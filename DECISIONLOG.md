@@ -228,7 +228,7 @@ Design: [`docs/design/sandbox.md`](docs/design/sandbox.md).
 
 - **Why:** command analysis can only check what it understands. The kernel
   makes anything the analysis misses fail instead of succeed.
-- **The details** (all Ray, 2026-11-27):
+- **The details** (all decided by the maintainer, 2026-11-27):
   - you opt out, never in;
   - the network starts at `all`;
   - package caches are writable;
@@ -241,23 +241,24 @@ Design: [`docs/design/sandbox.md`](docs/design/sandbox.md).
   `GNUPGHOME` now gets too. A home inside a folder commands may write
   (the project, the session's temp folder, an approved folder) is just
   files in that folder: its private keys are not protected, as on main
-  (Ray, 2026-11-30). Protecting them there wouldn't hold (a command can
-  move the folder) and would cripple an agent started there. Homes
-  elsewhere (`~/.gnupg`, a tools folder) keep their keys protected. A
-  value that would widen anything (`/`, the home folder or above it, a
-  shared temp folder, a protected path, a link to one, a folder that
-  isn't a GPG home, a linked `trustdb.gpg`) refuses the command with the
-  reason. Elsewhere a command can't start `gpg-agent`: when GPG fails
-  to, the output says to start the agent outside CodeSmith, and the
-  folder is never offered, headless or not. That holds for a home
-  CodeSmith can't see on the command line too (set in a script): when
-  GPG is refused one of its lock files or sockets, the note names the
-  home from that file's path (`<home>/.#lk0x…`,
+  (the maintainer, 2026-11-30). Protecting them there wouldn't hold (a
+  command can move the folder) and would cripple an agent started there.
+  Homes elsewhere (`~/.gnupg`, a tools folder) keep their keys
+  protected. A value that would widen anything (`/`, the home folder or
+  above it, a shared temp folder, a protected path, a link to one, a
+  folder that isn't a GPG home, a linked `trustdb.gpg`) refuses the
+  command with the reason. Elsewhere a command can't start `gpg-agent`:
+  when GPG fails to, the output says to start the agent outside
+  CodeSmith, and the folder is never offered, headless or not. That
+  holds for a home CodeSmith can't see on the command line too (set in a
+  script): when GPG is refused one of its lock files or sockets, the
+  note names the home from that file's path (`<home>/.#lk0x…`,
   `<home>/pubring.kbx.lock`, `<home>/S.gpg-agent`) and says to start the
   agent there with `GNUPGHOME=<home> gpg-connect-agent /bye`, not to
-  sign another way (Ray, 2026-11-30). Offering it would let an agent
-  started in a writable home read the keys, which aren't protected
-  there. Any other refusal in the same command is handled as before.
+  sign another way (the maintainer, 2026-11-30). Offering it would let
+  an agent started in a writable home read the keys, which aren't
+  protected there. Any other refusal in the same command is handled as
+  before.
   Every agent with the shell is told to stop and say so when a commit
   can't be signed as configured, never to sign another way or turn
   signing off.
@@ -472,7 +473,7 @@ stays. Design, approved:
 [`docs/design/mouse.md`](docs/design/mouse.md), built in six phases.
 Phase 1 (reporting and the wheel) is built; the rest is planned.
 
-- **The details** (all Ray, 2026-11-29):
+- **The details** (all decided by the maintainer, 2026-11-29):
   - the mouse and hover are on by default; `tui.hover: false` turns off
     just hover;
   - copying is what's shown, and only on a key (Ctrl+C while a selection
@@ -526,6 +527,38 @@ session", never "always". Design: [`docs/design/bus.md`](docs/design/bus.md).
 
 - **Why:** a bridge's reply should be the answer, not the model's narration
   along the way.
+
+<a id="d73"></a>
+### D73. Reading sessions never creates the database; a run leaves it whole (2026-11-30)
+
+The session database is `$CODESMITH_DB`, else `codesmith.db` in the data
+folder.
+- What stores a new session creates it: `run`, the UI, `serve`, ACP,
+  `session import` and the like. Commands that only read sessions or need
+  one that's already there (`session list`, `export`, `messages`, `diff`,
+  `stats`, `debug paths`, `bus inbox`, `generate --session`, `remote pair
+  --session`), and those that only load config, never do. When it isn't
+  there they say so, with its full path: `session list` exits 0 (`[]` with
+  `--json`), and a command that needs a session exits 1. The
+  `permissions` and `automation` commands, which keep their own tables in
+  the same file, still open it as before, creating it.
+- An existing database is opened as before: opening still tightens its
+  permissions and adds the core tables an old one lacks, and a newer
+  schema is refused with "upgrade codesmith". The reads themselves create
+  no table, so a read-only copy is read, and so is a database a run is
+  writing, without waiting for its write lock.
+- `codesmith run` copies the write-ahead log into the database file when it
+  ends, on the error and interrupt paths too, so `codesmith.db` alone holds
+  the run. It's best effort, waiting at most half a second per lock, and
+  never fails the run.
+- `debug paths` shows the database and whether `CODESMITH_DB` set it. An
+  empty `CODESMITH_DB` means unset, as an empty `XDG_*` variable does.
+
+- **Why:** an operator auditing a bridge run listed sessions with the wrong
+  data folder. `session list` created an empty database there and said "No
+  sessions.", which read as an answer about the run. A bridge run's
+  database is wherever its bridge points `CODESMITH_DB`, and a copy of it
+  without its `-wal` file was missing the run's last writes.
 
 ## Remote access (CodeSmith Mobile)
 
@@ -818,6 +851,9 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#low-detail).
 Requirements L1–L18. Asked for by the app team and confirmed by them
 choice by choice.
 
+[D75](#d75) makes the pages of `/messages` join up to the full snapshot,
+the summary checkpoint included.
+
 - **Why:** nearly all of what a phone downloads in a turn is output and
   reasoning it rarely shows. Leaving that out, with a way to fetch it on
   a tap, makes a session usable where the full stream isn't. Trimming at
@@ -891,6 +927,32 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#events)
 
 - **Why:** a permission request a phone can't see holds the turn until
   someone answers it at the terminal, or it times out.
+
+<a id="d75"></a>
+### D75. Pages of a session's history join up to its full snapshot (2026-11-30)
+
+A compacted history opens with messages that have no seq: the summary
+checkpoint, or the messages a provider's own compaction stands for.
+`/messages?before=` left them out, so a phone that opened a session with
+`?limit=` ([D63](#d63)) and paged back to the start never showed the
+summary, and showed less than a full load.
+
+- **The page that reaches the start carries them,** at its front with
+  `null` in `seqs`, and says `more: false`. No other page has a `null`.
+- **They come together:** a page or a limited snapshot that would cut
+  them leaves them for the next page, and the page with only them has
+  them all, even past `limit`.
+- **Pages are the full snapshot, paged:** the same messages and seqs, in
+  the same shapes for each `media` and `detail`. Nothing the newest
+  compaction replaced, or an undo hid, comes back for any `before`.
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#paging).
+Asked for by the app team, whose page reader already takes leading
+`null`s on a page with `more: false`.
+
+- **Why:** a phone that pages should show what a full load shows. The
+  leading messages can't be split, because a page's first seq is where
+  the next page starts.
 
 ## Planned
 

@@ -1,8 +1,8 @@
 #!/bin/sh
 # Sign a CodeSmith draft release's SHA256SUMS with minisign and upload
-# SHA256SUMS.minisig. Run this on Skeptic-Mac, the Mac that holds the
+# SHA256SUMS.minisig. Run this on the minisign Mac, the Mac that holds the
 # minisign secret key (the key never leaves it), after scripts/sign-macos.sh
-# has run on skeptic-macmini: that signs and notarizes the macOS binaries,
+# has run on the mini: that signs and notarizes the macOS binaries,
 # rewrites SHA256SUMS and uploads both, so the SHA256SUMS signed here is the
 # final one.
 #

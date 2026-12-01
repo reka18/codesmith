@@ -436,6 +436,279 @@ fn the_cover_is_exact_over_random_trees() {
     }
 }
 
+// ---------- what to do about a refusal ----------
+
+/// The facts for a machine whose home is `home` and rustup's folder
+/// `rustup`, without the Linux split.
+fn facts(home: &Path, rustup: Option<&Path>) -> AdviceFacts {
+    AdviceFacts {
+        home: Some(home.to_path_buf()),
+        rustup: rustup.map(Path::to_path_buf),
+        split: false,
+    }
+}
+
+fn general(folder: &Path) -> String {
+    format!(
+        "To let commands write to {} from the start, add it to \"sandbox\": {{\"write\": [...]}} in your config.",
+        folder.display()
+    )
+}
+
+fn narrower(folder: &Path) -> String {
+    format!(
+        "CodeSmith doesn't offer {} for writing; add a narrower folder to \"sandbox\": {{\"write\": [...]}} in your config if commands need it.",
+        folder.display()
+    )
+}
+
+#[test]
+fn write_advice_names_the_folder_or_rustups() {
+    let d = tempfile::tempdir().unwrap();
+    let b = d.path().canonicalize().unwrap();
+    let home = b.join("home");
+    let rustup = home.join(".rustup");
+    let out = b.join("out");
+    let f = facts(&home, Some(&rustup));
+    assert_eq!(write_advice(&out.join("f"), &out, &f), general(&out));
+    // Under rustup's folder: that folder, and rustup run yourself, even
+    // when the folder refused is the home folder (rustup's not made yet).
+    for (p, folder) in [
+        (rustup.clone(), home.clone()),
+        (rustup.join("tmp"), home.clone()),
+        (rustup.join("tmp/x_file"), rustup.join("tmp")),
+        (rustup.join("toolchains/1.70.0-x/lib"), rustup.join("tmp")),
+    ] {
+        let a = write_advice(&p, &folder, &f);
+        assert!(a.contains("rustup's toolchains"), "{a}");
+        assert!(a.contains("run that rustup step yourself"), "{a}");
+        assert!(
+            a.contains(&format!("add {} to \"sandbox\"", rustup.display())),
+            "{a}"
+        );
+        assert!(!a.contains("/tmp to"), "names rustup's folder: {a}");
+        assert!(!a.contains("narrower"), "{a}");
+    }
+    // A name that only starts like it isn't rustup's folder.
+    for p in [home.join(".rustup-other/f"), home.join(".rustupx")] {
+        let a = write_advice(&p, &home, &f);
+        assert!(!a.contains("rustup"), "{a}");
+    }
+    // Without a rustup folder, the general advice.
+    assert_eq!(
+        write_advice(
+            &rustup.join("tmp/f"),
+            &rustup.join("tmp"),
+            &facts(&home, None)
+        ),
+        general(&rustup.join("tmp"))
+    );
+}
+
+/// `/`, the home folder and the folders above it are never suggested:
+/// adding one would make the whole home folder writable. Not even as
+/// rustup's folder, when `RUSTUP_HOME` names one.
+#[test]
+fn write_advice_never_suggests_the_home_folder_or_above() {
+    let home = PathBuf::from("/u/me");
+    for folder in ["/", "/u", "/u/me"] {
+        let folder = Path::new(folder);
+        let a = write_advice(&folder.join("new"), folder, &facts(&home, None));
+        assert_eq!(a, narrower(folder));
+    }
+    // Rustup's folder set to the home folder, or `/`.
+    for r in ["/u/me", "/"] {
+        let a = write_advice(
+            Path::new("/u/me/x"),
+            &home,
+            &facts(&home, Some(Path::new(r))),
+        );
+        assert_eq!(a, narrower(&home), "RUSTUP_HOME={r}");
+    }
+    // Without a home folder, `/` still isn't.
+    let none = AdviceFacts::default();
+    assert_eq!(
+        write_advice(Path::new("/x"), Path::new("/"), &none),
+        narrower(Path::new("/"))
+    );
+    assert_eq!(
+        write_advice(Path::new("/u/x"), Path::new("/u"), &none),
+        general(Path::new("/u"))
+    );
+    // Just under the home folder is fine.
+    assert_eq!(
+        write_advice(
+            Path::new("/u/me/a/f"),
+            Path::new("/u/me/a"),
+            &facts(&home, None)
+        ),
+        general(Path::new("/u/me/a"))
+    );
+    assert!(too_broad(Path::new("/u/me"), Some(&home)));
+    assert!(too_broad(Path::new("/"), None));
+    assert!(!too_broad(Path::new("/u/me/a"), Some(&home)));
+    assert!(!too_broad(Path::new("/u/mex"), Some(&home)));
+}
+
+/// Where adding the folder would let commands write only to what it holds
+/// now (Landlock, with something protected under it), the advice names
+/// the new folder the command was making, to make and add.
+#[test]
+fn write_advice_for_a_split_folder_names_what_to_make() {
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().canonicalize().unwrap();
+    std::fs::create_dir_all(t.join("codesmith")).unwrap();
+    std::fs::write(t.join("codesmith/codesmith.json"), "{}").unwrap();
+    std::fs::create_dir_all(t.join("othertool")).unwrap();
+    std::fs::write(t.join("old"), "").unwrap();
+    let protected = vec![format!("{}/codesmith/codesmith.json", t.display())];
+    // `splits` is exactly when `cover` doesn't grant the folder whole.
+    assert!(splits(&t, &protected));
+    assert_ne!(cover(&t, &protected, &[]), vec![t.clone()]);
+    assert!(!splits(&t.join("othertool"), &protected));
+    assert_eq!(
+        cover(&t.join("othertool"), &protected, &[]),
+        vec![t.join("othertool")]
+    );
+    let f = AdviceFacts {
+        split: true,
+        ..facts(Path::new("/nowhere"), None)
+    };
+    let a = write_advice(&t.join("newtool/sub/f"), &t, &f);
+    assert!(
+        a.contains(&format!(
+            "create {} yourself, then add that",
+            t.join("newtool").display()
+        )),
+        "{a}"
+    );
+    assert!(!a.contains("from the start"), "{a}");
+    // What the folder holds already can be granted with it.
+    let a = write_advice(&t.join("old"), &t, &f);
+    assert!(
+        a.contains(&format!("write to what {} holds now", t.display())),
+        "{a}"
+    );
+    assert!(a.contains("new entries directly in it stay refused"), "{a}");
+    // The split is only ever reported on Linux.
+    let p = Policy {
+        protected: protected.clone(),
+        ..policy(&Inputs {
+            project: None,
+            session_id: "advice-split",
+            settings: &Settings::default(),
+            grants: &[],
+            rules: &[],
+            env: None,
+            gpg_homes: &[],
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        AdviceFacts::for_refusal(&t, &p, None, &t).split,
+        cfg!(target_os = "linux")
+    );
+}
+
+/// Rustup's folder from the command's environment: absolute, through a
+/// symlink (its real path, as a refusal names it), relative to the
+/// command's folder (as rustup takes it), and `~/.rustup` when empty or
+/// unset.
+#[test]
+fn rustup_home_reads_the_commands_environment() {
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().canonicalize().unwrap();
+    let real = t.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = t.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let env = |v: Option<&str>| {
+        let mut m = std::collections::BTreeMap::new();
+        if let Some(v) = v {
+            m.insert("RUSTUP_HOME".to_string(), v.to_string());
+        }
+        m
+    };
+    let at = |v: Option<&str>, cwd: &Path| rustup_home(Some(&env(v)), cwd).unwrap();
+    let default = canonical(&dirs::home_dir().unwrap().join(".rustup"));
+    let cwd = t.join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    assert_eq!(at(Some(&real.display().to_string()), &cwd), real);
+    assert_eq!(at(Some(&link.display().to_string()), &cwd), real);
+    assert_eq!(at(Some("../real"), &cwd), real);
+    assert_eq!(at(Some("../link/x"), &cwd), real.join("x"));
+    assert_eq!(at(Some("rel"), &cwd), cwd.join("rel"));
+    assert_eq!(at(Some(""), &cwd), default);
+    assert_eq!(at(None, &cwd), default);
+    // Unicode and spaces are kept as they are.
+    assert_eq!(at(Some("é x"), &cwd), cwd.join("é x"));
+}
+
+/// Over random paths, against a model written apart from the code (by
+/// path components, never by text): the advice is rustup's exactly when
+/// the path is in rustup's folder; otherwise the folder offered, unless it
+/// is `/`, the home folder or above it, which is never suggested. Hostile
+/// names (quotes, newlines, `..`, long ones) change nothing.
+#[test]
+fn write_advice_over_random_paths() {
+    let mut g = Gen(0x5eed_ad71);
+    let home = PathBuf::from("/h");
+    let rustup = home.join(".rustup");
+    const PARTS: &[&str] = &[
+        "h",
+        ".rustup",
+        ".rustup2",
+        "rustup",
+        "tmp",
+        "toolchains",
+        "x y",
+        "é",
+        "..r",
+        "..",
+        "a\nb",
+        "q\"t",
+        "a",
+        "llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll",
+    ];
+    let f = facts(&home, Some(&rustup));
+    let (mut in_rustup, mut broad, mut other) = (0, 0, 0);
+    for _ in 0..2000 {
+        // Half the paths start in the home folder, a quarter in rustup's.
+        let mut parts: Vec<&str> = match g.next() % 4 {
+            0 => vec!["h", ".rustup"],
+            1 => vec!["h"],
+            _ => vec![],
+        };
+        for _ in 0..(1 + g.next() % 4) {
+            parts.push(g.pick(PARTS));
+        }
+        let mut p = PathBuf::from("/");
+        for part in &parts {
+            p.push(part);
+        }
+        let folder = p.parent().unwrap_or(Path::new("/")).to_path_buf();
+        let a = write_advice(&p, &folder, &f);
+        assert!(a.contains("\"sandbox\": {\"write\": [...]}"), "{a}");
+        let fparts = parts[..parts.len() - 1].to_vec();
+        if parts.len() >= 2 && parts[0] == "h" && parts[1] == ".rustup" {
+            in_rustup += 1;
+            assert!(a.contains("rustup's toolchains"), "{p:?}: {a}");
+            assert!(a.contains("add /h/.rustup to"), "{p:?}: {a}");
+        } else if fparts.is_empty() || fparts == ["h"] {
+            broad += 1;
+            assert_eq!(a, narrower(&folder), "{p:?}");
+        } else {
+            other += 1;
+            assert_eq!(a, general(&folder), "{p:?}");
+        }
+    }
+    // Each answer is reached often.
+    assert!(
+        in_rustup > 300 && broad > 100 && other > 300,
+        "{in_rustup} {broad} {other}"
+    );
+}
+
 // ---------- reading a refusal ----------
 
 #[test]
@@ -998,6 +1271,18 @@ async fn a_refused_write_offers_that_folder_and_reruns_with_only_it() {
     assert_eq!(std::fs::read_to_string(one.join("f")).unwrap(), "a\n");
     assert!(!two.join("g").exists(), "{o}");
     assert!(o.contains("ran again"), "{o}");
+    // The second folder isn't offered; the output says what would let it.
+    assert!(
+        o.contains("CodeSmith offers one folder per command."),
+        "{o}"
+    );
+    assert!(
+        o.contains(&format!(
+            "To let commands write to {} from the start",
+            two.display()
+        )),
+        "{o}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1010,8 +1295,306 @@ async fn with_nobody_to_ask_a_refused_write_is_reported() {
     };
     assert!(o.contains("The sandbox refused a write to"), "{o}");
     assert!(o.contains(&out.join("f").display().to_string()), "{o}");
+    // It says what would let the write: the folder, in `sandbox.write`.
+    assert!(
+        o.contains(&format!(
+            "To let commands write to {} from the start, add it to \"sandbox\": {{\"write\": [...]}}",
+            out.display()
+        )),
+        "{o}"
+    );
     assert!(!out.join("f").exists());
     assert_eq!(rec.actions(), vec!["external_directory".to_string()]);
+}
+
+/// A rule that refuses the folder: the rerun isn't asked about, and the
+/// output says the rule refuses it, without suggesting `sandbox.write`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_refusing_the_folder_isnt_suggested_for_sandbox_write() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().canonicalize().unwrap();
+    // Anyone asked would allow it: only the rule refuses.
+    let env = Env {
+        dir: tempfile::tempdir().unwrap(),
+        gate: crate::permission::Gate::new(
+            vec![
+                Rule::new("*", "*", Effect::Allow),
+                Rule::new(
+                    "external_directory",
+                    &format!("{}/*", out.display()),
+                    Effect::Deny,
+                ),
+            ],
+            Arc::new(crate::permission::Fixed(Reply::Once)),
+        ),
+    };
+    let ctx = env.ctx();
+    // In a script, where the command's checks can't see the path.
+    std::fs::write(
+        env.root().join("w.sh"),
+        format!("echo a > '{}/f'\n", out.display()),
+    )
+    .unwrap();
+    let Some(o) = sandboxed(&ctx, "sh w.sh").await else {
+        return;
+    };
+    assert!(o.contains("Permission denied: a rule blocks"), "{o}");
+    // Adding the folder to `sandbox.write` would get around the rule for
+    // commands the checks can't see (this one), and not for those they
+    // can: it isn't suggested.
+    assert!(!o.contains("To let commands write to"), "{o}");
+    assert!(!o.contains("\"sandbox\": {\"write\""), "{o}");
+    assert!(!out.join("f").exists());
+}
+
+/// Which refusals by the rules get advice, with nobody to ask: a policy
+/// statement refusing the folder, or a blanket deny (an unattended run's
+/// own, before `automation.permissions`), gets none; a later rule allowing
+/// the folder (as `automation.permissions` do) lets the advice through.
+#[tokio::test(flavor = "multi_thread")]
+async fn advice_follows_what_all_the_rules_say_about_the_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().canonicalize().unwrap();
+    let glob = format!("{}/*", out.display());
+    let mut statement = crate::permission::Policy::tool(
+        crate::permission::PolicyEffect::Deny,
+        &format!("external_directory:{glob}"),
+    );
+    statement.message = Some("Writes there are blocked by policy.".into());
+    let allow = Rule::new("*", "*", Effect::Allow);
+    let deny_all = Rule::new("external_directory", "*", Effect::Deny);
+    let cases: Vec<(&str, Vec<Rule>, Option<&str>)> = vec![
+        (
+            "policy",
+            vec![allow.clone(), statement.rule().unwrap()],
+            Some("Permission denied: Writes there are blocked by policy."),
+        ),
+        (
+            "blanket deny",
+            vec![allow.clone(), deny_all.clone()],
+            Some("Permission denied: a rule blocks external_directory"),
+        ),
+        (
+            "deny then allow",
+            vec![
+                allow.clone(),
+                deny_all.clone(),
+                // A folder named in an allow is writable from the start
+                // (see `approved_dirs`); a wildcard isn't.
+                Rule::new("external_directory", "*", Effect::Allow),
+            ],
+            None,
+        ),
+    ];
+    for (name, rules, refused) in cases {
+        let (env, rec) = Env::recording(rules);
+        rec.deny_action("external_directory");
+        let ctx = env.ctx();
+        std::fs::write(
+            env.root().join("w.sh"),
+            format!("echo a > '{}/f'\n", out.display()),
+        )
+        .unwrap();
+        let Some(o) = sandboxed(&ctx, "sh w.sh").await else {
+            return;
+        };
+        assert!(!out.join("f").exists(), "{name}: {o}");
+        assert!(o.contains("The sandbox refused a write to"), "{name}: {o}");
+        let advice = format!("To let commands write to {} from the start", out.display());
+        match refused {
+            Some(why) => {
+                assert!(o.contains(why), "{name}: {o}");
+                assert!(!o.contains("\"sandbox\": {\"write\""), "{name}: {o}");
+            }
+            None => assert!(o.contains(&advice), "{name}: {o}"),
+        }
+    }
+}
+
+/// A second refused folder that is the home folder (a path made directly
+/// in it): the output doesn't suggest making the home folder writable,
+/// any more than the first refusal would offer it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_refused_folder_too_broad_to_offer_isnt_suggested() {
+    let (env, rec) = Env::recording(vec![Rule::new("*", "*", Effect::Allow)]);
+    let ctx = env.ctx();
+    let (_d, one) = outside(&env);
+    let home = canonical(&dirs::home_dir().unwrap());
+    // Never made: the sandbox refuses it (and it is removed if not).
+    let probe = home.join(format!("codesmith-test-probe-{}", std::process::id()));
+    std::fs::write(env.root().join("h"), probe.display().to_string()).unwrap();
+    let o = sandboxed(&ctx, r#"echo a > "$(cat p)/f"; mkdir "$(cat h)""#).await;
+    let made = probe.exists();
+    let _ = std::fs::remove_dir(&probe);
+    let Some(o) = o else { return };
+    assert!(!made, "{o}");
+    assert_eq!(rec.asked.lock().unwrap().len(), 1, "{o}");
+    assert_eq!(std::fs::read_to_string(one.join("f")).unwrap(), "a\n");
+    assert!(o.contains("ran again"), "{o}");
+    assert!(
+        o.contains(&format!(
+            "CodeSmith doesn't offer {} for writing; add a narrower folder",
+            home.display()
+        )),
+        "{o}"
+    );
+    assert!(
+        !o.contains(&format!("To let commands write to {}", home.display())),
+        "{o}"
+    );
+}
+
+/// A second refused folder that a rule refuses: the output says the rule
+/// refuses it, and doesn't suggest `sandbox.write`, which would get around
+/// the rule for commands the checks can't see.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_refused_folder_a_rule_refuses_isnt_suggested() {
+    let d2 = tempfile::tempdir().unwrap();
+    let two = d2.path().canonicalize().unwrap();
+    let (env, rec) = Env::recording(vec![
+        Rule::new("*", "*", Effect::Allow),
+        Rule::new(
+            "external_directory",
+            &format!("{}/*", two.display()),
+            Effect::Deny,
+        ),
+    ]);
+    let ctx = env.ctx();
+    let (_d1, one) = outside(&env);
+    // In a script: a computed path is refused outright where a rule
+    // denies some folders.
+    std::fs::write(
+        env.root().join("w.sh"),
+        format!(
+            "echo a > '{}/f'; echo b > '{}/g'\n",
+            one.display(),
+            two.display()
+        ),
+    )
+    .unwrap();
+    let Some(o) = sandboxed(&ctx, "sh w.sh").await else {
+        return;
+    };
+    assert_eq!(rec.asked.lock().unwrap().len(), 1, "{o}");
+    assert_eq!(std::fs::read_to_string(one.join("f")).unwrap(), "a\n");
+    assert!(!two.join("g").exists(), "{o}");
+    assert!(
+        o.contains(&format!(
+            "Permission denied: a rule blocks external_directory for {}/*",
+            two.display()
+        )),
+        "{o}"
+    );
+    assert!(!o.contains("To let commands write to"), "{o}");
+    assert!(!o.contains("\"sandbox\": {\"write\""), "{o}");
+}
+
+/// On Linux a write folder holding something the sandbox protects is
+/// granted as the entries it holds now (Landlock can only allow), so
+/// adding it wouldn't let a command make something new in it: the advice
+/// names the new folder to make and add instead. Elsewhere, the folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_holding_a_protected_file_gets_advice_that_works() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().canonicalize().unwrap();
+    std::fs::write(out.join("secret.txt"), "s").unwrap();
+    let (env, rec) = Env::recording(vec![
+        Rule::new("*", "*", Effect::Allow),
+        Rule::new(
+            "read",
+            &format!("{}/secret.txt", out.display()),
+            Effect::Deny,
+        ),
+    ]);
+    rec.deny_action("external_directory");
+    let ctx = env.ctx();
+    std::fs::write(
+        env.root().join("w.sh"),
+        format!("mkdir '{}/newtool'\n", out.display()),
+    )
+    .unwrap();
+    let Some(o) = sandboxed(&ctx, "sh w.sh").await else {
+        return;
+    };
+    assert!(!out.join("newtool").exists(), "{o}");
+    let general = format!("To let commands write to {} from the start", out.display());
+    if cfg!(target_os = "linux") {
+        assert!(!o.contains(&general), "{o}");
+        assert!(
+            o.contains(&format!(
+                "create {} yourself, then add that",
+                out.join("newtool").display()
+            )),
+            "{o}"
+        );
+    } else {
+        assert!(o.contains(&general), "{o}");
+    }
+}
+
+/// `RUSTUP_HOME` is read from the session's own environment when it sets
+/// one (as `codesmith serve` lets a client), not CodeSmith's.
+#[tokio::test(flavor = "multi_thread")]
+async fn rustups_folder_comes_from_the_sessions_environment() {
+    let (env, _rec) = allow_all();
+    let ctx = env.ctx();
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path().canonicalize().unwrap().join("rustup");
+    std::fs::create_dir_all(r.join("tmp")).unwrap();
+    ctx.jobs
+        .as_ref()
+        .unwrap()
+        .set_environment(Some(env_with(&[("RUSTUP_HOME", &r.display().to_string())])));
+    std::fs::write(env.root().join("w.sh"), "echo x > \"$RUSTUP_HOME/tmp/f\"\n").unwrap();
+    let Some(o) = sandboxed(&ctx, "sh w.sh").await else {
+        return;
+    };
+    assert!(!r.join("tmp/f").exists(), "{o}");
+    assert!(o.contains("rustup's toolchains"), "{o}");
+    assert!(
+        o.contains(&format!("add {} to \"sandbox\"", r.display())),
+        "{o}"
+    );
+}
+
+/// Many commands refused at once with nobody to ask: each returns, with
+/// its own folder's advice, and nothing is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_refused_writes_at_once_each_say_what_to_add() {
+    if !supported() {
+        return;
+    }
+    let (env, rec) = allow_all();
+    let env = Arc::new(env);
+    let dirs: Vec<tempfile::TempDir> = (0..16).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut tasks = Vec::new();
+    for (i, d) in dirs.iter().enumerate() {
+        let dir = d.path().canonicalize().unwrap();
+        std::fs::write(env.root().join(format!("p{i}")), dir.display().to_string()).unwrap();
+        let env = env.clone();
+        tasks.push(tokio::spawn(async move {
+            let ctx = env.ctx();
+            let o = tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                sh(&ctx, &format!(r#"echo pwn > "$(cat p{i})/f""#)),
+            )
+            .await
+            .expect("a refused command returns")
+            .unwrap_or_else(|e| e);
+            assert!(
+                o.contains(&format!(
+                    "To let commands write to {} from the start",
+                    dir.display()
+                )),
+                "{o}"
+            );
+            assert!(!dir.join("f").exists());
+        }));
+    }
+    for t in tasks {
+        t.await.unwrap();
+    }
+    assert_eq!(rec.actions().len(), 16);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -63,7 +63,7 @@ come from the same release as the tarballs, so anyone able to replace both
 could ship a bad binary with a matching checksum.
 
 **Known limitations:** the signature proves a release was signed with the
-minisign key on Skeptic-Mac; it can't help if that key is stolen (rotate it,
+minisign key on the minisign Mac; it can't help if that key is stolen (rotate it,
 below). `install.sh` checks it only when `minisign` is installed on the
 user's machine, and fetches its keys from the same repository it is served
 from. The Homebrew formula pins the sha256 values `update-homebrew.sh` copied
@@ -75,7 +75,7 @@ signature.
 
 Releases are created as **drafts** with `gh release create --draft` and stay
 drafts until both signing steps are done (the macOS binaries on the mini,
-then `SHA256SUMS.minisig` on Skeptic-Mac), so nobody downloads an unsigned
+then `SHA256SUMS.minisig` on the minisign Mac), so nobody downloads an unsigned
 build from `/releases/latest` (which is also what `codesmith upgrade` reads),
 and a build that pins the key never sees a release it would refuse. Neither
 signing script publishes; both refuse a release that is no longer a draft.
@@ -86,8 +86,8 @@ Signing is split across two Macs, and each key stays on its own Mac:
 
 | Mac | Holds | Runs |
 |---|---|---|
-| **skeptic-macmini** | the Developer ID Application key, the `codesmith-notary` notarytool profile | `scripts/sign-macos.sh`: codesign, notarize, rewrite `SHA256SUMS`, upload |
-| **Skeptic-Mac** | the minisign secret key `~/.minisign/codesmith.key` | `scripts/sign-release.sh`: check the draft, sign `SHA256SUMS`, upload `SHA256SUMS.minisig` |
+| **The mini** | the Developer ID Application key, the `codesmith-notary` notarytool profile | `scripts/sign-macos.sh`: codesign, notarize, rewrite `SHA256SUMS`, upload |
+| **The minisign Mac** | the minisign secret key `~/.minisign/codesmith.key` | `scripts/sign-release.sh`: check the draft, sign `SHA256SUMS`, upload `SHA256SUMS.minisig` |
 
 `scripts/release.sh` (build and draft upload) runs on either; both are Apple
 Silicon Macs with the build setup below. The order matters: the mini changes
@@ -158,10 +158,10 @@ signed. With the CodeSmith key pinned it proceeds; the draft it creates is
 unsigned and stays a draft until `sign-release.sh` has uploaded
 `SHA256SUMS.minisig`.
 
-## Signing and shipping in one run (Skeptic-Mac)
+## Signing and shipping in one run (the minisign Mac)
 
 When the macOS identity, the notary profile and the minisign key are all on
-Skeptic-Mac, one script does everything after `release.sh` has made the
+the minisign Mac, one script does everything after `release.sh` has made the
 draft:
 
 ```sh
@@ -208,9 +208,9 @@ says which key).
 
 The sections below describe each script on its own, and the two-Mac setup.
 
-## Signing the macOS binaries (skeptic-macmini)
+## Signing the macOS binaries (the mini)
 
-The Developer ID private key never leaves skeptic-macmini.
+The Developer ID private key never leaves the mini.
 `scripts/sign-macos.sh` runs there once the draft release exists. It:
 
 1. refuses unless `CODESMITH_BUILT_SUMS_SHA256` is set (the hash
@@ -243,7 +243,7 @@ looks the ticket up online the first time it checks a quarantined copy.
 Downloads through `curl`, `install.sh` and Homebrew aren't quarantined, so for
 them the signature is what matters.
 
-One-time setup on skeptic-macmini:
+One-time setup on the mini:
 
 ```sh
 # The Developer ID Application identity must be in the login keychain:
@@ -258,9 +258,9 @@ gh auth login   # with write access to reka18/codesmith
 results in `./codesmith-signed-<version>/`, which is handy for checking the
 identity works.
 
-## Signing the checksums (Skeptic-Mac)
+## Signing the checksums (the minisign Mac)
 
-The minisign secret key never leaves Skeptic-Mac. It is the
+The minisign secret key never leaves the minisign Mac. It is the
 password-protected file `~/.minisign/codesmith.key` there, outside every
 repository; only the public key (the second line of
 `~/.minisign/codesmith.pub`) is committed, in `release_key.pub` and as
@@ -307,7 +307,7 @@ key defaults to `~/.minisign/codesmith.key`; set `CODESMITH_MINISIGN_KEY`
 for another path. The script refuses a key inside the repository (also
 through a symlink).
 
-One-time setup on Skeptic-Mac:
+One-time setup on the minisign Mac:
 
 ```sh
 brew install minisign gh && gh auth login   # with write access to reka18/codesmith
@@ -333,12 +333,12 @@ hdiutil detach /Volumes/codesmith-key
 The key file is already encrypted with its minisign password; the disk
 image is a second layer. Check the backup once by restoring it and running
 `scripts/sign-release.sh --check` with `CODESMITH_MINISIGN_KEY` pointing at
-the restored copy. If Skeptic-Mac is replaced, restore the key to
+the restored copy. If the minisign Mac is replaced, restore the key to
 `~/.minisign/` on the new Mac (`chmod 700 ~/.minisign`, `chmod 600` the key).
 
 ### Generating a key
 
-The CodeSmith key was generated on Skeptic-Mac with:
+The CodeSmith key was generated on the minisign Mac with:
 
 ```sh
 brew install minisign
@@ -366,7 +366,7 @@ install that one with `install.sh` or by hand.
 ### Rotating the key
 
 A build trusts the keys it was compiled with, and a release carries one
-signature. To move to a new key, all on Skeptic-Mac unless it says otherwise:
+signature. To move to a new key, all on the minisign Mac unless it says otherwise:
 
 1. **Generate** the new key ("Generating a key") as
    `~/.minisign/codesmith-2.key` / `codesmith-2.pub`, and **back it up**
@@ -418,7 +418,7 @@ in step 8, after both signing steps.
    tarballs, `SHA256SUMS` and `BUILT-SHA256SUMS`, unsigned. **Copy the
    `BUILT-SHA256SUMS sha256` it prints** and take it to both signing Macs
    yourself, not through the draft.
-5. **Sign and notarize the macOS binaries on skeptic-macmini**, at a
+5. **Sign and notarize the macOS binaries on the mini**, at a
    checkout of the tag:
 
    ```sh
@@ -432,7 +432,7 @@ in step 8, after both signing steps.
    This signs and notarizes the macOS binaries, rewrites `SHA256SUMS` and
    uploads the tarballs and `SHA256SUMS`. It ends with: run
    `scripts/sign-release.sh v0.2.0` on the minisign Mac.
-6. **Sign the checksums on Skeptic-Mac**, at a checkout of the tag:
+6. **Sign the checksums on the minisign Mac**, at a checkout of the tag:
 
    ```sh
    git fetch --tags && git checkout v0.2.0
@@ -446,7 +446,7 @@ in step 8, after both signing steps.
    and the macOS binaries' Team ID, then signs it (minisign asks for the key's password),
    verifies the signature against `release_key.pub` and uploads
    `SHA256SUMS.minisig`.
-7. **Check the signature** on the draft (Skeptic-Mac) before publishing:
+7. **Check the signature** on the draft (the minisign Mac) before publishing:
 
    ```sh
    gh release download v0.2.0 --repo reka18/codesmith --dir /tmp/v0.2.0 \
@@ -461,7 +461,7 @@ in step 8, after both signing steps.
    Linux box, with minisign installed (it should print `signature ok`); on the
    Mac, `codesign -dv --verbose=2 ~/.local/bin/codesmith`
    should show your Developer ID and `flags=0x10000(runtime)`, and on
-   skeptic-macmini `xcrun notarytool history --keychain-profile
+   the mini `xcrun notarytool history --keychain-profile
    codesmith-notary` should list both submissions as Accepted. From an older
    install, `codesmith upgrade 0.2.0` should succeed.
 10. **Update the Homebrew tap** (below).

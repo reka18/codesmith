@@ -110,7 +110,9 @@ pub(crate) fn no_terminal(req: &Request) -> String {
 
 /// The permission gate the commands read stores through: the default
 /// agent's rules (built-in, configured, secret guards) and the project's
-/// saved approvals, asking on the terminal when there is one.
+/// saved approvals, asking on the terminal when there is one. The saved
+/// approvals live in the session database, which is only read here: a
+/// missing one has none, and isn't created (D73).
 fn gate(loaded: Option<&codesmith_core::config::Loaded>, cwd: &Path) -> Gate {
     let rules = loaded
         .and_then(|l| {
@@ -135,8 +137,9 @@ fn gate(loaded: Option<&codesmith_core::config::Loaded>, cwd: &Path) -> Gate {
         Arc::new(NoTerminal)
     };
     let mut g = Gate::new(rules, asker);
-    if let Some(book) = crate::cli::open_store()
+    if let Some(book) = crate::sessionctl::open_existing(&codesmith_core::store::location())
         .ok()
+        .flatten()
         .and_then(|s| s.path())
         .and_then(|p| codesmith_core::approvals::Book::open(&p).ok())
     {

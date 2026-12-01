@@ -735,6 +735,10 @@ enum SessionCmd {
         /// List the archived sessions instead.
         #[arg(long)]
         archived: bool,
+        /// Also list subagent sessions, each under the session that
+        /// started it (in JSON, each has its `parent_id`).
+        #[arg(long)]
+        children: bool,
         /// Only sessions whose title contains this (case-insensitive; `%`
         /// and `_` match any run and any one character).
         #[arg(long)]
@@ -1409,8 +1413,17 @@ async fn run(cli: Cli) -> Result<()> {
                     (Some(d.display().to_string()), d.display().to_string())
                 }
             };
+            // Stats read the database; they never create it (D73).
+            let loc = store::location();
+            let db = match crate::sessionctl::open_existing(&loc)? {
+                Some(db) => db,
+                None => {
+                    eprintln!("No sessions: {}.", crate::sessionctl::missing(&loc));
+                    Store::memory()?
+                }
+            };
             let s = stats::compute(
-                &open_store()?,
+                &db,
                 &stats::Query {
                     from,
                     to,
@@ -1656,6 +1669,10 @@ fn debug(cwd: PathBuf, what: Debug) -> Result<()> {
             println!("output  {}", paths::tool_output_dir().display());
             println!("tmp     {}", paths::tmp_dir().display());
             println!("cache   {}", paths::cache_dir().display());
+            println!(
+                "db      {}",
+                crate::sessionctl::describe(&store::location())
+            );
         }
         Debug::Config => {
             let loaded = config::load(&cwd)?;
@@ -3643,6 +3660,16 @@ async fn generate_cmd(
     }
     let text = match session_id {
         Some(id) => {
+            // The session must be there already, so a missing database is
+            // said, not created (D73).
+            let loc = store::location();
+            let Some(db) = crate::sessionctl::open_existing(&loc)? else {
+                return Err(anyhow!(
+                    "no session {}: {}",
+                    crate::sessionctl::one_line(&id),
+                    crate::sessionctl::missing(&loc)
+                ));
+            };
             let mut s = Session::new(
                 &loaded,
                 cwd.to_path_buf(),
@@ -3657,7 +3684,7 @@ async fn generate_cmd(
                     mcp: None,
                 },
                 Arc::new(Fixed(Reply::Reject(None))),
-                Some(open_store()?),
+                Some(db),
             )?;
             s.generate(&prompt).await?
         }
@@ -3820,46 +3847,92 @@ fn permissions_cmd(cwd: &std::path::Path, what: PermissionsCmd) -> Result<()> {
 }
 
 fn session_cmd(cwd: PathBuf, what: SessionCmd) -> Result<()> {
-    let mut db = open_store()?;
+    use crate::sessionctl;
+    // Only `import` creates the database; the rest say it isn't there (D73).
+    let loc = store::location();
+    let found = match &what {
+        SessionCmd::Import { .. } => Some(open_store()?),
+        _ => sessionctl::open_existing(&loc)?,
+    };
+    let Some(mut db) = found else {
+        let why = sessionctl::missing(&loc);
+        let no = |id: &str| anyhow!("no session {}: {why}", sessionctl::one_line(id));
+        let latest = |id: Option<String>| match id {
+            Some(id) => no(&id),
+            None => anyhow!("no session in {}: {why}", sessionctl::shown(&cwd)),
+        };
+        return match what {
+            // Nothing to list is a list of nothing, for scripts too.
+            SessionCmd::List { json: true, .. } => {
+                println!("[]");
+                eprintln!("No sessions: {why}.");
+                Ok(())
+            }
+            SessionCmd::List { .. } | SessionCmd::MigrateMedia { id: None } => {
+                println!("No sessions: {why}.");
+                Ok(())
+            }
+            SessionCmd::Delete { id }
+            | SessionCmd::Export { id, .. }
+            | SessionCmd::Archive { id }
+            | SessionCmd::Unarchive { id }
+            | SessionCmd::MigrateMedia { id: Some(id) } => Err(no(&id)),
+            SessionCmd::Messages { id }
+            | SessionCmd::Fork { id, .. }
+            | SessionCmd::Undo { id }
+            | SessionCmd::Redo { id }
+            | SessionCmd::Diff { id, .. } => Err(latest(id)),
+            SessionCmd::Import { .. } => unreachable!("import opens or creates it"),
+        };
+    };
     match what {
         SessionCmd::List {
             all,
             archived,
+            children,
             search,
             json,
         } => {
             let dir = cwd.display().to_string();
-            let mut list =
-                db.list_archived(if all { None } else { Some(&dir) }, false, Some(archived))?;
-            if let Some(text) = &search {
-                list.retain(|i| {
-                    i.title
-                        .as_deref()
-                        .is_some_and(|t| codesmith_core::store::title_matches(t, text))
-                });
+            let listed = db.list(if all { None } else { Some(&dir) }, children)?;
+            let rows = if children {
+                sessionctl::tree(listed)
+            } else {
+                listed.into_iter().map(|i| (0, i)).collect()
+            };
+            // Archiving and the title search pick the top-level sessions;
+            // subagent sessions go with theirs.
+            let mut list = Vec::new();
+            let mut keep = false;
+            for (depth, i) in rows {
+                if depth == 0 {
+                    keep = db.archived(&i.id)?.is_some() == archived
+                        && search.as_deref().is_none_or(|text| {
+                            i.title
+                                .as_deref()
+                                .is_some_and(|t| codesmith_core::store::title_matches(t, text))
+                        });
+                }
+                if keep {
+                    list.push((depth, i));
+                }
             }
             if json {
-                println!("{}", serde_json::to_string_pretty(&list)?);
+                let flat: Vec<&store::Info> = list.iter().map(|(_, i)| i).collect();
+                println!("{}", serde_json::to_string_pretty(&flat)?);
                 return Ok(());
             }
             if list.is_empty() {
                 println!(
-                    "No sessions{}.",
-                    if all {
-                        ""
-                    } else {
-                        " in this directory (use --all for every directory)"
-                    }
+                    "{}",
+                    sessionctl::none_listed(&loc, all, archived, search.as_deref())
                 );
             }
-            for s in list {
-                let when = chrono_like(s.updated);
-                let title = s.title.as_deref().unwrap_or("(untitled)");
-                if all {
-                    println!("{}  {when}  {title}  \x1b[2m{}\x1b[0m", s.id, s.directory);
-                } else {
-                    println!("{}  {when}  {title}", s.id);
-                }
+            for (depth, s) in list {
+                println!(
+                    "{}",
+                    sessionctl::line(depth, &s, &chrono_like(s.updated), all)
+                );
             }
         }
         SessionCmd::Delete { id } => {
@@ -4076,7 +4149,24 @@ fn chrono_like(ms: i64) -> String {
         .unwrap_or_else(|| secs.to_string())
 }
 
+/// [`run_one`], then the session database's write-ahead log copied into
+/// the file, however the run ended (an answer, an error, or the first
+/// Ctrl-C or SIGTERM, which end it through here too), so `codesmith.db`
+/// alone holds the run, ready to copy. Best effort: while another process
+/// is reading, part of the log may stay (still valid), and the run waits
+/// only briefly for it.
 async fn run_prompt(cwd: PathBuf, args: RunArgs) -> Result<()> {
+    let result = run_one(cwd, args).await;
+    checkpoint_db();
+    result
+}
+
+/// See [`store::checkpoint`]: bounded, never fails or creates anything.
+fn checkpoint_db() {
+    store::checkpoint(&store::default_path(), store::CHECKPOINT_WAIT);
+}
+
+async fn run_one(cwd: PathBuf, args: RunArgs) -> Result<()> {
     let db = match open_store() {
         Ok(s) => Some(s),
         Err(e) => {
@@ -4479,6 +4569,7 @@ async fn run_turn(
         interrupt_signal().await;
         eprintln!("\x1b[2minterrupted again: exiting\x1b[0m");
         reaper.kill_all();
+        checkpoint_db();
         std::process::exit(130);
     });
     let outcome = {

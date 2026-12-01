@@ -431,7 +431,7 @@ fn gpgs_failure_to_start_its_agent_is_never_a_folder_to_offer() {
 /// after a `cd`) isn't put on the policy's home (before the first fix,
 /// the note named `~/.gnupg`, whose agent has nothing to do with it).
 /// The note names the home the refused lock file or socket is in, and
-/// the folder is never offered (Ray, 2026-11-30: before, it was, as any
+/// the folder is never offered (the maintainer, 2026-11-30: before, it was, as any
 /// other folder, and an agent started there could read the keys).
 #[test]
 fn a_failure_in_a_home_the_policy_doesnt_know_names_that_home() {
@@ -1381,7 +1381,7 @@ fn has_gpg_note(o: &str, h: &Path) -> bool {
     o.contains(&gpg_note(h)) || o.contains(&gpg_lock_note(h))
 }
 
-/// Regression (Ray, 2026-11-30): a `GNUPGHOME` set only inside a script,
+/// Regression (the maintainer, 2026-11-30): a `GNUPGHOME` set only inside a script,
 /// no agent running. The output names the home, from the path of the
 /// lock file GPG was refused, with the GPG note (start the agent outside
 /// CodeSmith, don't sign another way), and the folder is never offered

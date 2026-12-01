@@ -29,6 +29,53 @@ All notable changes to CodeSmith are listed here. Versions follow
   report a commit it can't sign as configured, never to sign with
   another key or method, turn signing off, or push such commits. See
   [Agents](docs/sandbox.md#agents). ([D15](DECISIONLOG.md#d15))
+- **Reading sessions never creates the session database.** `session list`,
+  `session export` and the other `session` commands that need a session,
+  `stats`, `bus inbox`, `generate --session`, `remote pair --session`,
+  and every command that only loads config (`debug config`, `models`, …)
+  no longer create `codesmith.db` where it isn't. They say there's no
+  session database at its full path and whether `CODESMITH_DB` set it:
+  `session list` exits 0 (`[]` with `--json`), and a command that needs a
+  session exits 1. A database that's there but has nothing to list is
+  named too: `No sessions for this folder in PATH (--all lists every
+  folder's).`
+  `session import`, `run` and the UI still create it, and so do the
+  `permissions` and `automation` commands, as before.
+  Reading also works on a read-only copy of a database, and no longer
+  waits for, or fails on, a run holding its write lock (the reads used to
+  create tables). ([D73](DECISIONLOG.md#d73))
+- **`codesmith run` leaves `codesmith.db` whole.** When a run ends (an
+  answer, an error, Ctrl-C or SIGTERM), its write-ahead log is copied into
+  the database file, so the file alone, copied anywhere, holds the run.
+  It's best effort and bounded: another process holding the database never
+  makes the run wait long or fail. ([D73](DECISIONLOG.md#d73))
+- **`session list --children`** lists subagent sessions too, each under the
+  session that started it (nested ones further in), with `--all` and
+  `--archived` as well; with `--json` each has its `parent_id`. Titles,
+  folders and paths in `session list` are printed with control characters
+  escaped.
+- **`codesmith debug paths` shows the session database**: its full path,
+  whether `CODESMITH_DB` set it, and whether it's been created yet. An
+  empty `CODESMITH_DB` now means the data folder's database, as an empty
+  `XDG_*` variable means its default (it used to open a temporary database
+  that vanished with the process). ([D73](DECISIONLOG.md#d73))
+- **Docs:** the `session` field of every `--usage-log` line and of
+  `--format json`'s `done` event is the supported way for a caller such as
+  a bridge to learn a run's session id ([`codesmith run`](docs/cli.md#codesmith-run)),
+  and [Auditing a run](docs/tailbus.md#auditing-a-run) shows how to read
+  a bridge run's database.
+- **A refused write says what would allow it.** When the sandbox refuses a
+  write and the command isn't run again (nobody to ask, as in
+  `codesmith run` without a terminal, a bridge or an automation; the answer
+  was no; or a second folder in one command), the output the model sees
+  names the folder to add to `sandbox.write`. A write under rustup's folder
+  says to run that `rustup` step yourself or add rustup's folder itself,
+  since toolchains stay unwritable on purpose. `/`, the home folder and
+  above are never named, nor a folder a deny rule or policy refuses; on
+  Linux a folder holding a protected path names the new folder to create
+  and add instead. See
+  [docs/sandbox.md](docs/sandbox.md#when-the-sandbox-refuses-a-write).
+  ([D15](DECISIONLOG.md#d15))
 - **Import a Claude Code session.** `/context-import` brings another
   session's conversation into the current one: pick Claude Code or
   CodeSmith, then a session (this folder's first; type to search titles

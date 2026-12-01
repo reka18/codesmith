@@ -1464,7 +1464,7 @@ fn scratch_files_are_private() {
     assert!(private_file(&file).is_err(), "only a new file");
 }
 
-/// The CodeSmith release key (`~/.minisign/codesmith.pub` on Skeptic-Mac).
+/// The CodeSmith release key (`~/.minisign/codesmith.pub` on the minisign Mac).
 const CODESMITH_KEY: &str = "RWTFKe6qhvSs57s1pw5x6aJRK0jdZr42tg1NgNp3a9rAJ3HersFsRoMV";
 
 #[test]

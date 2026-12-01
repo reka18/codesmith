@@ -138,7 +138,7 @@ pub struct Message {
     /// The sender's project folder.
     #[serde(default)]
     pub project: String,
-    /// Where a relayed request came from (`tailbus: crucible@stable-mac`).
+    /// Where a relayed request came from (`tailbus: helper@other-mac`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
 }

@@ -233,6 +233,8 @@ pub struct Ready {
     pub node_id: String,
     pub addrs: Vec<std::net::SocketAddr>,
     pub stop: watch::Sender<bool>,
+    /// Its places to send media from.
+    pub places: super::light::Places,
 }
 
 /// The relays `relay` names, as iroh takes them.
@@ -314,6 +316,8 @@ struct State {
     control_grants: Option<(bool, Vec<String>)>,
     /// Photos devices uploaded and haven't sent yet.
     uploads: Arc<super::uploads::Uploads>,
+    /// Where media fetches are sent from, [`super::light::AT_ONCE`] at once.
+    places: super::light::Places,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -375,6 +379,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
         &serde_json::to_vec(&reg).map_err(io::Error::other)?,
     )?;
     let (stop_tx, mut stop) = watch::channel(false);
+    let places = super::light::Places::default();
     let state: Shared = Arc::new(Mutex::new(State {
         opts: opts.clone(),
         store,
@@ -389,6 +394,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
         owners: Default::default(),
         control_grants: None,
         uploads: uploads.clone(),
+        places: places.clone(),
     }));
     {
         // A session no process holds any more takes its photos with it.
@@ -413,6 +419,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
             node_id: node_id.clone(),
             addrs: endpoint.bound_sockets(),
             stop: stop_tx.clone(),
+            places,
         });
     }
     let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -1521,6 +1528,7 @@ async fn route(
             deadline: st.opts.control_deadline,
             grace: st.opts.control_grace,
             uploads: st.uploads.clone(),
+            places: st.places.clone(),
             snapshots: st.opts.snapshots.clone().unwrap_or_else(|| {
                 st.opts
                     .db
@@ -1612,7 +1620,7 @@ mod tests {
         let mut many = vec![
             a("[2605::1]:5"),
             a("192.168.1.2:5"),
-            a("100.72.137.44:5"),
+            a("100.64.0.7:5"),
             a("192.168.1.2:5"),
             a("10.0.0.1:5"),
         ];
@@ -1621,10 +1629,7 @@ mod tests {
         }
         let out = link_addrs(many);
         assert_eq!(out.len(), LINK_ADDRS);
-        assert_eq!(
-            &out[..3],
-            ["100.72.137.44:5", "10.0.0.1:5", "192.168.1.2:5"]
-        );
+        assert_eq!(&out[..3], ["100.64.0.7:5", "10.0.0.1:5", "192.168.1.2:5"]);
         assert!(out[3].starts_with('['));
     }
 
@@ -1659,7 +1664,7 @@ mod tests {
 
     #[test]
     fn names_are_cleaned_and_cut() {
-        assert_eq!(clean("  \u{1b}[1mRay\u{202e}  ", 64), "[1mRay");
+        assert_eq!(clean("  \u{1b}[1mMac\u{202e}  ", 64), "[1mMac");
         assert_eq!(clean(&"é".repeat(100), 64).chars().count(), 64);
         assert_eq!(clean("\u{7}\u{7}", 64), "");
     }

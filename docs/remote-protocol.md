@@ -154,7 +154,7 @@ On `codesmith/pair/1`:
 ```
 POST /v1/pair/claim
 {"code": "pn00cOpwBxfLmPR62H1EaQ",
- "device": {"name": "Ray's iPhone", "platform": "ios"},
+ "device": {"name": "My iPhone", "platform": "ios"},
  "push": {"kind": "apns", "token": "…"},
  "unlock_key": {"alg": "ES256", "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE…"}}
 ```
@@ -190,8 +190,8 @@ claim.
 A 200's body:
 
 ```json
-{"machine": {"id": "<node id>", "name": "Rays-Mac-mini"},
- "device": {"id": "<the device's node id>", "name": "Ray's iPhone", "platform": "ios"},
+{"machine": {"id": "<node id>", "name": "my-mac"},
+ "device": {"id": "<the device's node id>", "name": "My iPhone", "platform": "ios"},
  "grants": [{"session": "ses_1a21547aca5e297de", "scope": "control"}]}
 ```
 
@@ -252,7 +252,7 @@ a grant on the session may use all of them: every grant is control.
 ### The machine
 
 ```json
-{"id": "<node id>", "name": "Rays-Mac-mini", "version": "0.8.0", "protocol": 1,
+{"id": "<node id>", "name": "my-mac", "version": "0.8.0", "protocol": 1,
  "features": ["watch", "control", "session_reply", "attachments", "undo", "diff", "jobs", "read_state",
               "media_meta", "detail_low", "tool_output", "snapshot_limit", "compression"]}
 ```
@@ -292,7 +292,7 @@ sessions it holds with the gateway itself.
 
 ```json
 [{"id": "ses_1a2b", "title": "fix the login page", "agent": "build",
-  "model": "anthropic/claude-sonnet-4-5", "directory": "/Users/ray/app",
+  "model": "anthropic/claude-sonnet-4-5", "directory": "/Users/you/app",
   "busy": true, "owner": "tui", "scope": "control"}]
 ```
 
@@ -313,7 +313,7 @@ has the held sessions and the 200 most recently changed closed ones.
 | `events_seq` | The last event seq whose effect is in this snapshot. 0 before any event. |
 | `turn` | `null` while idle; `{id, start_seq}` while a turn runs. |
 | `messages` | The stored history, in serve's record format: a role, then parts with a type and data (text as a string or `{text}`; `tool_call {id, name, input}`; `tool_result {id, name, content, is_error}`). A user's message with text or media also has `text`: the prompt exactly as typed, as its `user_message` had it, and `""` for photos sent without text. Show that rather than its text parts. Messages stored before CodeSmith kept the typed prompt have their stored text there instead. A prompt and tool results never share a message: a step's tool results come in a user message of their own, with no `text`. |
-| `seqs` | Each message's record seq (`null` for a summary checkpoint). |
+| `seqs` | Each message's record seq, `null` for the messages that open a compacted history: see [Paging](#paging). |
 | `effort` | The reasoning effort, when one was set. |
 | `last_seq` | As in the list: the newest stored record's seq, `null` with none. |
 
@@ -332,10 +332,39 @@ only with `partial` there.
 `before`, oldest first: `{"messages": [...], "seqs": [...], "more": true}`.
 `more` says whether older ones remain.
 
+<a id="paging"></a>
+**Paging.** The pages of `/messages`, each put in front of the last, are
+the full snapshot's `messages` and `seqs` exactly, in the same shapes for
+the same `media` and `detail`:
+
+- **A compacted history opens with messages that have no seq:** the
+  summary checkpoint, or the messages a provider's own compaction stands
+  for. They come first, `null` in `seqs`, and nothing numbered comes
+  before them. After them the numbered messages follow, their seqs rising.
+  Only the newest compaction counts, and an undo back across it takes it
+  away (then the history has no `null`). An imported context is
+  numbered when it's shown (only one with images is: its text is the
+  model's), a fork's notice to the model is never shown, and a fork keeps
+  its source's seqs.
+- **The page that reaches the start of the history carries them,** at
+  its front, and says `more: false`. No other page has a `null`, so a
+  page with `more: true` starts with a seq to page on from.
+- **They come together.** A page (or a snapshot with `limit`) that would
+  cut them leaves them all for the next page, so it may have fewer than
+  `limit` messages. The page that has only them has all of them, even
+  past `limit`.
+- **What a compaction replaced isn't history.** No `before` returns a
+  message the newest compaction replaced, or one an undo hid: a page
+  below the first kept message has only the leading messages. The `reset`
+  `history` that follows a compaction or an undo means the pages a client
+  already has may no longer be history: reload them from the new
+  snapshot, and don't keep a page of seqs that the new pages don't give.
+
 **A recent snapshot.** `GET /v1/sessions/{id}?limit=N` carries only the
 newest N stored messages, N from 0 to 500, and adds `more`: whether older
 ones were left out. `seqs` matches `messages` as always, so the older ones
-come from `/messages?before=<the first seq>`. `limit=0` gives the
+come from `/messages?before=<the first seq>` until a page says `more:
+false` ([Paging](#paging)). `limit=0` gives the
 session's state with no messages: its cursor, `turn`, `busy`, `last_seq`
 and selection. Everything else in the snapshot is the same whatever the
 limit, the cursor above all: a running turn still comes from the stream.

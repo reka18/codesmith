@@ -120,9 +120,16 @@ pub async fn run(cwd: PathBuf, what: BusCmd) -> Result<()> {
             let session = match session {
                 Some(s) => s,
                 None => {
-                    let db = crate::cli::open_store()?;
+                    // Only reads the latest session: never creates the
+                    // database (D73).
+                    use crate::sessionctl;
+                    let loc = codesmith_core::store::location();
+                    let in_cwd = || format!("no session in {}", sessionctl::shown(&cwd));
+                    let Some(db) = sessionctl::open_existing(&loc)? else {
+                        return Err(anyhow!("{}: {}", in_cwd(), sessionctl::missing(&loc)));
+                    };
                     db.latest(&cwd.display().to_string())?
-                        .ok_or_else(|| anyhow!("no session in {}", cwd.display()))?
+                        .ok_or_else(|| anyhow!(in_cwd()))?
                         .id
                 }
             };

@@ -123,6 +123,11 @@ async fn a_low_stream_is_the_full_one_trimmed_and_resumes_the_same() {
     let mut full = subscribe(&c, "ses_a").await;
     let mut low = stream(&c, "/v1/sessions/ses_a/events?detail=low", Some(&start)).await;
     assert_eq!(low.status, 200);
+    // A 200 is sent once the subscribe is on its way to the hub, not once
+    // the hub has it: wait for both to attach, so the turn reaches them
+    // live, one event a push, and not merged in a running turn's replay
+    // (S19), which a slow machine otherwise gets.
+    assert!(w.hub.sync().await);
     turn(&tap);
     let full = until(&mut full, "done").await;
     let low = until(&mut low, "done").await;

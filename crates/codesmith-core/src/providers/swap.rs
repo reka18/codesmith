@@ -3,9 +3,9 @@
 //! two-Mac oMLX cluster that serves one model at a time).
 //!
 //! ```json
-//! "providers": {"stable": {"swap": {
-//!     "list": ["ssh", "stable", "/usr/local/bin/tblink", "models", "--json"],
-//!     "use": ["ssh", "stable", "/usr/local/bin/tblink", "use", "{model}", "--json"],
+//! "providers": {"cluster": {"swap": {
+//!     "list": ["ssh", "cluster", "/usr/local/bin/tblink", "models", "--json"],
+//!     "use": ["ssh", "cluster", "/usr/local/bin/tblink", "use", "{model}", "--json"],
 //!     "timeout": 1200
 //! }}}
 //! ```
@@ -618,7 +618,7 @@ mod tests {
     #[test]
     fn names() {
         for ok in [
-            "Qwen3.5-122B-A10B-oQ3.5e-mtp",
+            "Big-Model3.5-122B-A10B-q3.5e-mtp",
             "llama3:8b",
             "qwen:7b",
             "qwen2.5-coder:32b-instruct-q4_K_M",
@@ -692,12 +692,12 @@ mod tests {
 
     #[test]
     fn the_model_is_one_element() {
-        let t: Vec<String> = ["ssh", "stable", "tblink", "use", "{model}", "--json"]
+        let t: Vec<String> = ["ssh", "cluster", "tblink", "use", "{model}", "--json"]
             .map(String::from)
             .to_vec();
         assert_eq!(
             argv(&t, "m x"),
-            ["ssh", "stable", "tblink", "use", "m x", "--json"]
+            ["ssh", "cluster", "tblink", "use", "m x", "--json"]
         );
     }
 
