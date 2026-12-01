@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regenerate crates/codesmith-core/PARITY.md from an OpenCode checkout.
+# Regenerate crates/telchar-core/PARITY.md from an OpenCode checkout.
 # Usage: scripts/parity/core/run.sh <opencode checkout>
 # Needs node 18+ and the `typescript` package on NODE_PATH (see README.md).
 set -eu
@@ -11,7 +11,7 @@ tests="$opencode/packages/core/test"
 out="$repo/target/parity-core"
 mkdir -p "$out"
 node "$here/extract.js" "$tests" "$out"
-node "$here/match.js" "$repo/crates/codesmith-core" "$out"
+node "$here/match.js" "$repo/crates/telchar-core" "$out"
 node "$here/classify.js" "$out"
-node "$here/render.js" "$out" "$repo/crates/codesmith-core/PARITY.md"
-echo "wrote crates/codesmith-core/PARITY.md"
+node "$here/render.js" "$out" "$repo/crates/telchar-core/PARITY.md"
+echo "wrote crates/telchar-core/PARITY.md"

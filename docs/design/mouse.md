@@ -9,14 +9,14 @@ not. The terminal table below is not yet checked by hand.
 ## Why
 
 Ray, 2026-11-27: "My mouse can select text and I can press buttons in the
-terminal to expand content." Today CodeSmith never turns on mouse
+terminal to expand content." Today Telchar never turns on mouse
 reporting, so the terminal selects natively but nothing in the UI can be
 clicked, and the wheel sends arrow keys in most terminals (which step
 through the prompt history).
 
 The 2026-11-20 rule ("the mouse only copies and pastes") was there because
 an app that takes the mouse breaks the terminal's own selection. This
-design answers that by drawing the selection inside CodeSmith and copying
+design answers that by drawing the selection inside Telchar and copying
 it itself. Every key stays: the mouse adds a way in.
 
 ## What the code does today
@@ -44,7 +44,7 @@ it itself. Every key stays: the mouse adds a way in.
   also the keymap command `tui.mouse.toggle`, with **no default key**
   (Ctrl+X m stays the model picker); bind one in `tui.keybinds` if you
   want it.
-- **The modes:** CodeSmith writes its own sequences, not crossterm's
+- **The modes:** Telchar writes its own sequences, not crossterm's
   `EnableMouseCapture`, which also asks for the old urxvt encoding
   (`?1015`):
   - `?1000h ?1002h ?1006h`: clicks, drags and the wheel, SGR-encoded (so
@@ -93,7 +93,7 @@ else.
 
 URLs and file paths in the transcript are clickable. They are found in the
 text as drawn (after `display_safe`), so what you see is exactly what
-opens: CodeSmith never draws a link whose target differs from its text.
+opens: Telchar never draws a link whose target differs from its text.
 
 - **What counts:**
   - **URLs:** `http://` and `https://` only, with a host, parsed with a
@@ -125,7 +125,7 @@ opens: CodeSmith never draws a link whose target differs from its text.
   to null, not waited on. URLs start with `http`, and paths are made
   absolute, so the argument can never be read as an option.
 - **Over SSH** (`SSH_CONNECTION` or `SSH_TTY` set), a click **copies** the
-  link (through OSC 52) and says so: "Copied https://…: CodeSmith runs on
+  link (through OSC 52) and says so: "Copied https://…: Telchar runs on
   another machine, so links don't open from here." Not OSC 8, because:
   - a file path names a file on the remote machine, so an OSC 8 `file://`
     link would open the wrong file, or nothing, on yours;
@@ -155,7 +155,7 @@ opens: CodeSmith never draws a link whose target differs from its text.
 - Motion arrives fast. The event loop already drains its queue before each
   frame, so many moves cost one frame, and a frame is drawn only when the
   hovered target changes.
-- **`tui.hover: false`** turns only hover off: CodeSmith then asks for
+- **`tui.hover: false`** turns only hover off: Telchar then asks for
   clicks and drags (`?1002`), not every move, which helps over slow SSH
   links.
 
@@ -245,12 +245,12 @@ Ctrl+C decides in this order, first match wins:
 
 So Ctrl+C never quits or clears while something is selected; Esc drops
 the selection first. Super+C copies too where the terminal passes it on.
-Cmd+C usually doesn't reach CodeSmith on macOS: the terminal takes it and
+Cmd+C usually doesn't reach Telchar on macOS: the terminal takes it and
 copies its own (empty) native selection.
 
 ### How it copies
 
-| Where CodeSmith runs | How |
+| Where Telchar runs | How |
 |---|---|
 | Locally, macOS | `pbcopy`, and OSC 52 |
 | Locally, Linux | `wl-copy` with `WAYLAND_DISPLAY`, else `xclip -selection clipboard` or `xsel -b` with `DISPLAY`, and OSC 52 |
@@ -264,7 +264,7 @@ copies its own (empty) native selection.
   larger ones silently). A larger selection goes through a local helper
   only; over SSH it isn't copied, and the toast says so and points to
   `/export`.
-- OSC 52 has no reply, so CodeSmith can't know a terminal ignored it. Where
+- OSC 52 has no reply, so Telchar can't know a terminal ignored it. Where
   it's known not to work (below) and no helper is available, the toast
   says so instead of "Copied", and names the native-selection key.
 - Ctrl+C in the prompt, `session.copy.id` and links copied over SSH use
@@ -306,10 +306,10 @@ table moves to the user docs with what was found.
 | VS Code | Yes | Depends on version and settings (to confirm) | Option-drag on macOS with `terminal.integrated.macOptionClickForcesSelection`, Shift elsewhere |
 | GNOME Terminal and other VTE | Yes | No: local helper only | Shift-drag |
 | Windows Terminal, over SSH | Yes | Yes | Shift-drag |
-| tmux | Only with `set -g mouse on`; otherwise CodeSmith gets no mouse and behaves as today | Through `load-buffer -w` | Shift-drag reaches the outer terminal |
+| tmux | Only with `set -g mouse on`; otherwise Telchar gets no mouse and behaves as today | Through `load-buffer -w` | Shift-drag reaches the outer terminal |
 | GNU screen | Only with `mousetrack on` | Through passthrough, chunked | the outer terminal's key |
 
-- A terminal that sends no mouse events leaves CodeSmith as it is today.
+- A terminal that sends no mouse events leaves Telchar as it is today.
 - `?1006` (SGR) is required; a terminal that only knows the old X10
   encoding gets no clicks past column 223. crossterm parses both.
 
@@ -326,13 +326,13 @@ table moves to the user docs with what was found.
 
 ## Elsewhere
 
-- **`codesmith run`, ACP, `serve`, the remote protocol:** unchanged.
+- **`telchar run`, ACP, `serve`, the remote protocol:** unchanged.
 - **Slim mode** ([D23](../../DECISIONLOG.md#d23)), when it's built, follows
   the same rules.
 - **Docs that change with phase 1:** `interactive-ui.md` (its "the mouse has
   no effect" paragraph and the tool groups' "no mouse" note),
   `configuration.md` (`tui.mouse`, `tui.hover`), `tool-groups.md` ("Keys
-  (no mouse)"), and `troubleshooting.md` (`reset` after CodeSmith was
+  (no mouse)"), and `troubleshooting.md` (`reset` after Telchar was
   killed with the mouse on).
 
 ## Tests

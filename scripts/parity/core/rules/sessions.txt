@@ -64,7 +64,7 @@
 362 :: design :: storage-model :: synthetic metadata stripping
 
 @session-list.test.ts
-* :: design :: storage-model :: cursor paging of the session list (CodeSmith lists in full)
+* :: design :: storage-model :: cursor paging of the session list (Telchar lists in full)
 
 @session-log.test.ts
 * :: design :: storage-model :: public session event log replay
@@ -79,12 +79,12 @@
 182,187,207,222 :: feature :: Old Image Eviction :: oldest images replaced to cap the retained payload
 
 @session-model-transport-live.test.ts
-67,234,258 :: ported :: tests/websocket_session.rs :: one connection for the whole turn (see also codesmith-ai src/parity_ws.rs)
-* :: design :: other :: WebSocket edge cases are covered at the provider layer (codesmith-ai/src/parity_ws.rs) or not reproduced
+67,234,258 :: ported :: tests/websocket_session.rs :: one connection for the whole turn (see also telchar-ai src/parity_ws.rs)
+* :: design :: other :: WebSocket edge cases are covered at the provider layer (telchar-ai/src/parity_ws.rs) or not reproduced
 
 @session-model-transport.test.ts
 376 :: ported :: tests/websocket_session.rs :: one physical connection for sequential calls
-* :: design :: other :: WebSocket connection pool internals (affinity, rotation, poisoning); the provider layer covers the protocol in codesmith-ai/src/parity_ws.rs
+* :: design :: other :: WebSocket connection pool internals (affinity, rotation, poisoning); the provider layer covers the protocol in telchar-ai/src/parity_ws.rs
 
 @session-move.test.ts
 * :: design :: deliberate :: session.rs: no moving sessions between Locations

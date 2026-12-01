@@ -11,9 +11,9 @@
 # The packages hold the released Linux binaries, nothing rebuilt: this
 # downloads the published release's SHA256SUMS, its minisign signature and
 # the two Linux tarballs, and refuses unless the signature verifies with a
-# key in crates/codesmith/src/release_key.pub, its trusted comment names this
+# key in crates/telchar/src/release_key.pub, its trusted comment names this
 # version, and each tarball matches SHA256SUMS. cargo-deb then packages each
-# binary with the tag's own crates/codesmith/Cargo.toml
+# binary with the tag's own crates/telchar/Cargo.toml
 # ([package.metadata.deb]) and files, this checks that each package holds
 # exactly the released binary, and the apt checkout's scripts/publish.sh
 # adds them and signs the index (gpg asks for the apt key's passphrase, if
@@ -24,7 +24,7 @@
 # publish.sh accepts as already published.
 #
 # Environment (optional):
-#   CODESMITH_REPO   GitHub repo (default reka18/codesmith)
+#   TELCHAR_REPO   GitHub repo (default reka18/telchar-code)
 set -eu
 
 die() { printf 'update-apt: error: %s\n' "$*" >&2; exit 1; }
@@ -42,8 +42,8 @@ apt=$(cd "$2" 2>/dev/null && pwd) || die "no such directory: $2"
 [ -x "$apt/scripts/publish.sh" ] || die "$apt is not a checkout of the apt repository (no scripts/publish.sh)"
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-repo=${CODESMITH_REPO:-reka18/codesmith}
-pubfile="$root/crates/codesmith/src/release_key.pub"
+repo=${TELCHAR_REPO:-reka18/telchar-code}
+pubfile="$root/crates/telchar/src/release_key.pub"
 targets="x86_64-unknown-linux-musl aarch64-unknown-linux-musl"
 
 command -v gh >/dev/null || die "gh not found (brew install gh)"
@@ -51,7 +51,7 @@ command -v minisign >/dev/null || die "minisign not found (brew install minisign
 command -v cargo >/dev/null || die "cargo not found"
 cargo deb --version >/dev/null 2>&1 || die "cargo-deb not found (cargo install --locked cargo-deb)"
 keys=$(grep '^RW' "$pubfile" 2>/dev/null || true)
-[ -n "$keys" ] || die "no key in crates/codesmith/src/release_key.pub"
+[ -n "$keys" ] || die "no key in crates/telchar/src/release_key.pub"
 git -C "$root" rev-parse -q --verify "refs/tags/$tag" >/dev/null || die "no tag $tag here (git fetch --tags)"
 
 work=$(mktemp -d)
@@ -67,7 +67,7 @@ draft=$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft) \
 mkdir "$work/dl"
 gh release download "$tag" --repo "$repo" --dir "$work/dl" \
     --pattern SHA256SUMS --pattern SHA256SUMS.minisig \
-    --pattern "codesmith-${version}-*-linux-musl.tar.gz" >/dev/null \
+    --pattern "telchar-${version}-*-linux-musl.tar.gz" >/dev/null \
     || die "cannot download $tag's assets"
 sums="$work/dl/SHA256SUMS"
 if [ ! -f "$sums" ] || [ ! -f "${sums}.minisig" ]; then
@@ -82,9 +82,9 @@ for k in $keys; do
         break
     fi
 done
-[ -n "$verified" ] || die "$tag's SHA256SUMS signature doesn't verify with any key in crates/codesmith/src/release_key.pub"
+[ -n "$verified" ] || die "$tag's SHA256SUMS signature doesn't verify with any key in crates/telchar/src/release_key.pub"
 case "$comment" in
-    "codesmith ${version} SHA256SUMS "*) ;;
+    "telchar ${version} SHA256SUMS "*) ;;
     *) die "unexpected trusted comment: $comment" ;;
 esac
 say "SHA256SUMS verified with $verified"
@@ -94,9 +94,9 @@ say "SHA256SUMS verified with $verified"
 src="$work/src"
 mkdir "$src"
 git -C "$root" archive --format=tar "$tag" | tar -x -C "$src"
-manifest="$src/crates/codesmith/Cargo.toml"
+manifest="$src/crates/telchar/Cargo.toml"
 if ! grep -q '^\[package\.metadata\.deb\]' "$manifest" 2>/dev/null; then
-    die "$tag's crates/codesmith/Cargo.toml has no [package.metadata.deb]: that release predates apt packaging"
+    die "$tag's crates/telchar/Cargo.toml has no [package.metadata.deb]: that release predates apt packaging"
 fi
 # Same packages on every run for this tag (see the top).
 SOURCE_DATE_EPOCH=$(git -C "$root" log -1 --format=%ct "$tag") || die "cannot read $tag's commit time"
@@ -114,7 +114,7 @@ for t in $targets; do
         x86_64-*) arch=amd64 ;;
         aarch64-*) arch=arm64 ;;
     esac
-    tarball="codesmith-${version}-${t}.tar.gz"
+    tarball="telchar-${version}-${t}.tar.gz"
     [ -f "$work/dl/$tarball" ] || die "$tag has no $tarball"
     want=$(awk -v f="$tarball" '$2 == f || $2 == "*" f { print $1 }' "$sums")
     [ -n "$want" ] || die "SHA256SUMS has no line for $tarball"
@@ -123,11 +123,11 @@ for t in $targets; do
 
     bin="$src/target/$t/release"
     mkdir -p "$bin"
-    if ! tar -xzOf "$work/dl/$tarball" "codesmith-${version}-${t}/codesmith" > "$bin/codesmith" 2>/dev/null \
-        || [ ! -s "$bin/codesmith" ]; then
-        die "$tarball has no codesmith-${version}-${t}/codesmith"
+    if ! tar -xzOf "$work/dl/$tarball" "telchar-${version}-${t}/telchar" > "$bin/telchar" 2>/dev/null \
+        || [ ! -s "$bin/telchar" ]; then
+        die "$tarball has no telchar-${version}-${t}/telchar"
     fi
-    chmod 755 "$bin/codesmith"
+    chmod 755 "$bin/telchar"
     out="$work/deb-$t"
     mkdir "$out"
     cargo deb --manifest-path "$manifest" --target "$t" --no-build --no-strip \
@@ -137,11 +137,11 @@ for t in $targets; do
         die "cargo deb made no single package for $t"
     fi
     deb=$1
-    [ "${deb##*/}" = "codesmith_${debversion}_${arch}.deb" ] \
-        || die "cargo deb made ${deb##*/}, not codesmith_${debversion}_${arch}.deb"
+    [ "${deb##*/}" = "telchar_${debversion}_${arch}.deb" ] \
+        || die "cargo deb made ${deb##*/}, not telchar_${debversion}_${arch}.deb"
     # The package must hold exactly the released binary.
-    inside=$(ar -p "$deb" data.tar.xz | tar -xJOf - ./usr/bin/codesmith | shasum -a 256 | awk '{print $1}')
-    [ "$inside" = "$(shasum -a 256 "$bin/codesmith" | awk '{print $1}')" ] \
+    inside=$(ar -p "$deb" data.tar.xz | tar -xJOf - ./usr/bin/telchar | shasum -a 256 | awk '{print $1}')
+    [ "$inside" = "$(shasum -a 256 "$bin/telchar" | awk '{print $1}')" ] \
         || die "${deb##*/} doesn't hold the released binary"
     mv "$deb" "$work/debs/"
     say "built ${deb##*/}"

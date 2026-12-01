@@ -1,0 +1,29 @@
+{
+  "turns": 2,
+  "before_summary": 0,
+  "has_summary": false,
+  "first_prompt": "The login check fails for empty passwords. Fix it.\n[image: error.png]",
+  "last_reply": "[sub-agent] find callers of check → Two callers: src/api.rs and src/cli.rs.\nBoth callers trim now.",
+  "redactions": {
+    "credential": 0,
+    "private_key": 0,
+    "key": 0,
+    "authorization": 0,
+    "jwt": 0,
+    "assignment": 1
+  },
+  "last": {
+    "turns": 2,
+    "tokens": 258,
+    "fits": true
+  },
+  "full": {
+    "turns": 2,
+    "tokens": 258,
+    "fits": true
+  },
+  "budget": 100000,
+  "skipped": {
+    "unknown kind": 1
+  }
+}

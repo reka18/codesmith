@@ -1,30 +1,30 @@
 # Performance
 
-How CodeSmith behaves on large repositories and long sessions, and how to
+How Telchar behaves on large repositories and long sessions, and how to
 measure it.
 
 ## Running the benchmarks
 
 ```sh
 # Tools, snapshots, the session store and stats. Builds a 20,000-file tree
-# (CODESMITH_PERF_FILES sets the count), or searches CODESMITH_PERF_TREE.
-cargo bench -p codesmith-core --bench perf [name-filter]
+# (TELCHAR_PERF_FILES sets the count), or searches TELCHAR_PERF_TREE.
+cargo bench -p telchar-core --bench perf [name-filter]
 
 # File watching only: start-up, idle CPU and a burst of writes.
-# CODESMITH_PERF_IDLE sets the idle seconds (default 10).
-cargo bench -p codesmith-core --bench perf watch
+# TELCHAR_PERF_IDLE sets the idle seconds (default 10).
+cargo bench -p telchar-core --bench perf watch
 
 # Per-call costs only: shell scan, schema checks, permission rules,
 # webfetch's URL checks and HTML conversion. `turn` runs whole turns
 # against a scripted model on loopback.
-cargo bench -p codesmith-core --bench perf call
-cargo bench -p codesmith-core --bench perf turn
+cargo bench -p telchar-core --bench perf call
+cargo bench -p telchar-core --bench perf turn
 
-# TUI transcript drawing and @ completion (CODESMITH_PERF_TREE for the index).
-cargo test --release -p codesmith tui::bench -- --ignored --nocapture
+# TUI transcript drawing and @ completion (TELCHAR_PERF_TREE for the index).
+cargo test --release -p telchar tui::bench -- --ignored --nocapture
 ```
 
-`CODESMITH_PERF_RUNS` caps the runs per benchmark. Each line prints the
+`TELCHAR_PERF_RUNS` caps the runs per benchmark. Each line prints the
 minimum and median.
 
 ## Results
@@ -101,7 +101,7 @@ to one change.
 ### Per call
 
 What each tool call, request or page pays, in microseconds (medians of
-10 runs of about 50 ms each; `cargo bench -p codesmith-core --bench perf
+10 runs of about 50 ms each; `cargo bench -p telchar-core --bench perf
 call`, or a name). Two runs each gave the same numbers within 5%.
 
 | Benchmark | µs |

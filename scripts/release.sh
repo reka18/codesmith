@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build, smoke-test and package a CodeSmith release on this Mac, and with
+# Build, smoke-test and package a Telchar release on this Mac, and with
 # --draft-upload create the draft GitHub release. See RELEASING.md.
 #
 #   scripts/release.sh VERSION [--dry-run | --draft-upload] [--targets "T1 T2"]
@@ -13,8 +13,8 @@
 #                                               as the C compiler and linker
 #                                               (bundled SQLite, ring, zstd)
 #
-# Results go to dist/<version>/: codesmith-<version>-<target>.tar.gz, each
-# holding codesmith-<version>-<target>/ with the binary, LICENSE, README.md,
+# Results go to dist/<version>/: telchar-<version>-<target>.tar.gz, each
+# holding telchar-<version>-<target>/ with the binary, LICENSE, README.md,
 # CHANGELOG.md and docs/, plus SHA256SUMS, BUILT-SHA256SUMS (the manifest the
 # signing scripts check the draft against; its SHA-256 is printed at the end)
 # and the rendered Homebrew formula.
@@ -27,7 +27,7 @@
 #   --draft-upload  also run `gh release create vVERSION --draft --verify-tag`
 #                   with the tarballs, SHA256SUMS and BUILT-SHA256SUMS. Needs a clean tree at
 #                   the pushed tag vVERSION, and a release key in
-#                   crates/codesmith/src/release_key.pub. The draft stays
+#                   crates/telchar/src/release_key.pub. The draft stays
 #                   a draft: scripts/sign-macos.sh signs its macOS binaries
 #                   on the mini, scripts/sign-release.sh adds
 #                   SHA256SUMS.minisig on the minisign Mac, and only then is it
@@ -36,11 +36,11 @@
 #                   only allowed with --dry-run.
 #
 # Environment:
-#   CODESMITH_REPO               GitHub repo (default reka18/codesmith)
+#   TELCHAR_REPO               GitHub repo (default reka18/telchar-code)
 #   MACOSX_DEPLOYMENT_TARGET     oldest macOS the binaries run on (default 11.0)
-#   CODESMITH_SKIP_DOCKER=1      don't run the Linux binaries in containers
-#   CODESMITH_SKIP_LINKS=1       don't check the outside links the binary shows
-#                                (codesmith debug links --check; a broken one
+#   TELCHAR_SKIP_DOCKER=1      don't run the Linux binaries in containers
+#   TELCHAR_SKIP_LINKS=1       don't check the outside links the binary shows
+#                                (telchar debug links --check; a broken one
 #                                stops a --draft-upload)
 #
 # One-time setup (Apple Silicon Mac with Xcode or its command line tools):
@@ -93,7 +93,7 @@ done
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-repo="${CODESMITH_REPO:-reka18/codesmith}"
+repo="${TELCHAR_REPO:-reka18/telchar-code}"
 tag="v${version}"
 dist="${root}/dist/${version}"
 target_dir="${CARGO_TARGET_DIR:-${root}/target}"
@@ -133,9 +133,9 @@ done
 # pin a release key (release_key.pub) and sign-release.sh signs SHA256SUMS
 # with it. Without a pinned key there would be nothing to sign with.
 keys=$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' -e '^PLACEHOLDER$' \
-    crates/codesmith/src/release_key.pub || true)
+    crates/telchar/src/release_key.pub || true)
 if [ -z "$keys" ]; then
-    [ "$mode" = upload ] && die "no release key in crates/codesmith/src/release_key.pub, so this release could not be signed; generate one first (RELEASING.md, \"Signing the checksums\")"
+    [ "$mode" = upload ] && die "no release key in crates/telchar/src/release_key.pub, so this release could not be signed; generate one first (RELEASING.md, \"Signing the checksums\")"
     printf 'release: note: no release key yet; a --draft-upload would refuse (RELEASING.md)\n' >&2
 fi
 sdk=$(xcrun --sdk macosx --show-sdk-path 2>/dev/null) || die "no macOS SDK: install Xcode or run xcode-select --install"
@@ -153,13 +153,13 @@ fi
 # help pages) must still be there: a provider that moved a page would ship
 # a dead link. Gone pages stop an upload; a dry run only reports them.
 # Pages that moved permanently, block scripts or had a server error are
-# warnings to look at. CODESMITH_SKIP_LINKS=1 skips this (offline).
-if [ "${CODESMITH_SKIP_LINKS:-}" = 1 ]; then
-    printf 'release: note: CODESMITH_SKIP_LINKS=1, outside links not checked\n' >&2
+# warnings to look at. TELCHAR_SKIP_LINKS=1 skips this (offline).
+if [ "${TELCHAR_SKIP_LINKS:-}" = 1 ]; then
+    printf 'release: note: TELCHAR_SKIP_LINKS=1, outside links not checked\n' >&2
 else
     say "outside links"
-    if ! cargo run --locked -q -p codesmith -- debug links --check >&2; then
-        [ "$mode" = upload ] && die "outside links are broken (above); fix them, or set CODESMITH_SKIP_LINKS=1 when offline"
+    if ! cargo run --locked -q -p telchar -- debug links --check >&2; then
+        [ "$mode" = upload ] && die "outside links are broken (above); fix them, or set TELCHAR_SKIP_LINKS=1 when offline"
         printf 'release: warning: outside links are broken (above); an upload would stop here\n' >&2
     fi
 fi
@@ -169,20 +169,20 @@ fi
 for t in $targets; do
     say "build $t"
     case "$t" in
-        *apple-darwin) SDKROOT="$sdk" cargo build --release --locked -p codesmith --target "$t" ;;
-        *linux-musl) cargo zigbuild --release --locked -p codesmith --target "$t" ;;
+        *apple-darwin) SDKROOT="$sdk" cargo build --release --locked -p telchar --target "$t" ;;
+        *linux-musl) cargo zigbuild --release --locked -p telchar --target "$t" ;;
     esac
 done
 
 # ---------------------------------------------------------------- smoke tests
 
 docker_ok=no
-if [ "${CODESMITH_SKIP_DOCKER:-}" != 1 ] && command -v docker >/dev/null 2>&1 \
+if [ "${TELCHAR_SKIP_DOCKER:-}" != 1 ] && command -v docker >/dev/null 2>&1 \
     && docker info >/dev/null 2>&1; then
     docker_ok=yes
 fi
 
-expect="codesmith ${version}"
+expect="telchar ${version}"
 check_output() { # TARGET HOW OUTPUT
     [ "$3" = "$expect" ] || die "$1 ($2) printed '$3', expected '$expect'"
     printf '  %s: %s ok\n' "$2" "$3" >&2
@@ -190,7 +190,7 @@ check_output() { # TARGET HOW OUTPUT
 
 for t in $targets; do
     say "smoke test $t"
-    bin="${target_dir}/${t}/release/codesmith"
+    bin="${target_dir}/${t}/release/telchar"
     [ -x "$bin" ] || die "$bin was not built"
     file "$bin" >&2
     printf '  size: %s bytes\n' "$(wc -c < "$bin" | tr -d ' ')" >&2
@@ -218,7 +218,7 @@ for t in $targets; do
                 for image in alpine:3.20 debian:12-slim; do
                     out=$(docker run --rm --network none --platform "$platform" \
                         -v "${target_dir}/${t}/release:/release:ro" "$image" \
-                        /release/codesmith --version) || die "$t did not run in $image ($platform)"
+                        /release/telchar --version) || die "$t did not run in $image ($platform)"
                     check_output "$t" "$image $platform" "$out"
                 done
             else
@@ -234,9 +234,9 @@ say "package into dist/${version}"
 rm -rf "$dist"
 mkdir -p "$dist"
 for t in $targets; do
-    name="codesmith-${version}-${t}"
+    name="telchar-${version}-${t}"
     mkdir "${dist}/${name}"
-    cp "${target_dir}/${t}/release/codesmith" "${dist}/${name}/"
+    cp "${target_dir}/${t}/release/telchar" "${dist}/${name}/"
     # The README links into docs/, so ship the guide too. Only what HEAD
     # tracks: an ignored or untracked file under docs/ never ships.
     git archive --format=tar HEAD LICENSE README.md CHANGELOG.md docs \
@@ -247,12 +247,12 @@ for t in $targets; do
         -czf "${dist}/${name}.tar.gz" "$name"
     rm -rf "${dist:?}/${name}"
 done
-(cd "$dist" && shasum -a 256 codesmith-*.tar.gz > SHA256SUMS)
+(cd "$dist" && shasum -a 256 telchar-*.tar.gz > SHA256SUMS)
 cat "${dist}/SHA256SUMS" >&2
 count=$(wc -l < "${dist}/SHA256SUMS" | tr -d ' ')
 for t in $targets; do
-    tar -tzf "${dist}/codesmith-${version}-${t}.tar.gz" \
-        | grep -qx "codesmith-${version}-${t}/codesmith" || die "the ${t} tarball has no binary"
+    tar -tzf "${dist}/telchar-${version}-${t}.tar.gz" \
+        | grep -qx "telchar-${version}-${t}/telchar" || die "the ${t} tarball has no binary"
 done
 
 # BUILT-SHA256SUMS: what this Mac built, for the signing Macs to check the
@@ -266,7 +266,7 @@ done
 built="${dist}/BUILT-SHA256SUMS"
 : > "${built}.tmp"
 for t in $targets; do
-    name="codesmith-${version}-${t}"
+    name="telchar-${version}-${t}"
     (cd "$dist" && shasum -a 256 "${name}.tar.gz") >> "${built}.tmp"
     case "$t" in
         *apple-darwin)
@@ -291,8 +291,8 @@ built_sha=$(shasum -a 256 "$built" | cut -c1-64)
 # The formula and install.sh must work with what was built.
 if [ "$targets" = "$all" ]; then
     [ "$count" -eq 4 ] || die "expected 4 tarballs, found $count"
-    scripts/update-homebrew.sh "$version" "${dist}/SHA256SUMS" "${dist}/codesmith.rb"
-    printf '  rendered dist/%s/codesmith.rb\n' "$version" >&2
+    scripts/update-homebrew.sh "$version" "${dist}/SHA256SUMS" "${dist}/telchar.rb"
+    printf '  rendered dist/%s/telchar.rb\n' "$version" >&2
 fi
 case " $targets " in
     *" aarch64-apple-darwin "*)
@@ -306,11 +306,11 @@ case " $targets " in
         check_dir=$(mktemp -d)
         bin_dir="${check_dir}/bin"
         mkdir "${check_dir}/release" "$bin_dir"
-        cp "${dist}/SHA256SUMS" "${dist}/codesmith-${version}-aarch64-apple-darwin.tar.gz" "${check_dir}/release/"
+        cp "${dist}/SHA256SUMS" "${dist}/telchar-${version}-aarch64-apple-darwin.tar.gz" "${check_dir}/release/"
         if command -v minisign >/dev/null 2>&1; then
             minisign -G -W -p "${check_dir}/check.pub" -s "${check_dir}/check.key" >/dev/null
             minisign -S -s "${check_dir}/check.key" -m "${check_dir}/release/SHA256SUMS" \
-                -t "codesmith ${version} SHA256SUMS" >/dev/null
+                -t "telchar ${version} SHA256SUMS" >/dev/null
             check_key=$(sed -n 2p "${check_dir}/check.pub")
             sed "s|^RELEASE_KEYS=.*|RELEASE_KEYS=\"${check_key}\"|" install.sh > "${check_dir}/install.sh"
             grep -q "^RELEASE_KEYS=\"${check_key}\"$" "${check_dir}/install.sh" \
@@ -319,9 +319,9 @@ case " $targets " in
             printf '  note: minisign is not installed; install.sh checks SHA256SUMS only\n' >&2
             cp install.sh "${check_dir}/install.sh"
         fi
-        CODESMITH_VERSION="$version" CODESMITH_BASE_URL="file://${check_dir}/release" \
-            CODESMITH_INSTALL_DIR="$bin_dir" CODESMITH_NO_PROMPT=1 sh "${check_dir}/install.sh"
-        installed=$("${bin_dir}/codesmith" --version)
+        TELCHAR_VERSION="$version" TELCHAR_BASE_URL="file://${check_dir}/release" \
+            TELCHAR_INSTALL_DIR="$bin_dir" TELCHAR_NO_PROMPT=1 sh "${check_dir}/install.sh"
+        installed=$("${bin_dir}/telchar" --version)
         rm -rf "$check_dir"
         # <<< install check
         check_output aarch64-apple-darwin install.sh "$installed"
@@ -330,15 +330,15 @@ esac
 
 # ---------------------------------------------------------------- release
 
-set -- "${dist}"/codesmith-*.tar.gz "${dist}/SHA256SUMS" "$built"
+set -- "${dist}"/telchar-*.tar.gz "${dist}/SHA256SUMS" "$built"
 built_note() {
     printf '\nBUILT-SHA256SUMS sha256: %s\n' "$built_sha" >&2
     printf '  Give this hash to the signing Macs yourself (not through the draft):\n' >&2
-    printf '  CODESMITH_BUILT_SUMS_SHA256=%s\n' "$built_sha" >&2
+    printf '  TELCHAR_BUILT_SUMS_SHA256=%s\n' "$built_sha" >&2
 }
 if [ "$mode" = dry-run ]; then
     say "dry run: not creating a release. With --draft-upload this runs:"
-    printf '  gh release create %s --repo %s --draft --verify-tag --title "CodeSmith %s" --generate-notes \\\n' \
+    printf '  gh release create %s --repo %s --draft --verify-tag --title "Telchar %s" --generate-notes \\\n' \
         "$tag" "$repo" "$tag" >&2
     for f in "$@"; do printf '    %s\n' "${f#"${root}/"}" >&2; done
     built_note
@@ -347,9 +347,9 @@ fi
 
 say "create the draft release ${tag}"
 gh release create "$tag" "$@" --repo "$repo" --draft --verify-tag \
-    --title "CodeSmith ${tag}" --generate-notes
+    --title "Telchar ${tag}" --generate-notes
 say "done: the draft ${tag} is NOT signed yet, and stays a draft. Next:"
-printf '  1. on the mini:         CODESMITH_BUILT_SUMS_SHA256=%s scripts/sign-macos.sh %s   (Developer ID, notarization, final SHA256SUMS)\n' "$built_sha" "$tag" >&2
-printf '  2. on the minisign Mac: CODESMITH_BUILT_SUMS_SHA256=%s CODESMITH_TEAM_ID=<team> scripts/sign-release.sh %s (minisign: uploads SHA256SUMS.minisig)\n' "$built_sha" "$tag" >&2
+printf '  1. on the mini:         TELCHAR_BUILT_SUMS_SHA256=%s scripts/sign-macos.sh %s   (Developer ID, notarization, final SHA256SUMS)\n' "$built_sha" "$tag" >&2
+printf '  2. on the minisign Mac: TELCHAR_BUILT_SUMS_SHA256=%s TELCHAR_TEAM_ID=<team> scripts/sign-release.sh %s (minisign: uploads SHA256SUMS.minisig)\n' "$built_sha" "$tag" >&2
 printf '  3. check and publish (RELEASING.md, "Checklist")\n' >&2
 built_note

@@ -1,6 +1,6 @@
 # MCP servers
 
-CodeSmith is a [Model Context Protocol](https://modelcontextprotocol.io)
+Telchar is a [Model Context Protocol](https://modelcontextprotocol.io)
 client. Tools, resources, prompts and events from MCP servers become
 available to the agent. The config shape follows OpenCode's.
 
@@ -39,7 +39,7 @@ available to the agent. The config shape follows OpenCode's.
 }
 ```
 
-- **`local`** servers are programs CodeSmith starts and talks to over stdio.
+- **`local`** servers are programs Telchar starts and talks to over stdio.
   Their stderr goes to the data folder's `log/mcp-<name>.log`. Fields:
   `command`, `environment`, `cwd` (relative to the project root, which is
   also the default), `disabled`, `codemode`, `timeout`.
@@ -56,22 +56,22 @@ its pending requests fail with that reason.
 
 A tool call that times out is cancelled on the server
 (`notifications/cancelled`). If a local server's process exits, its tools
-stop being offered and calls to them say the server exited. CodeSmith
+stop being offered and calls to them say the server exited. Telchar
 starts it again once, on the next call or before the model's next step;
 if that fails too, the server stays unavailable until the session is
 restarted.
 A remote server that answers `404` to a request in its session (it
 restarted, or expired the session) gets a new session, as the MCP spec
-asks: CodeSmith initializes again, lists its tools, and sends the tool call
+asks: Telchar initializes again, lists its tools, and sends the tool call
 or resource read once more. That happens once per call; concurrent calls
 share the one new session, and a 404 outside a session is an error like
 any other.
 
-`codesmith mcp list` connects to each server and shows its status and tools.
+`telchar mcp list` connects to each server and shows its status and tools.
 
 MCP servers come only from your own config: the global file, a
-[per-repo file](configuration.md#per-repo-config), `$CODESMITH_CONFIG` or
-`$CODESMITH_CONFIG_CONTENT`. A repository's `codesmith.json` is never read,
+[per-repo file](configuration.md#per-repo-config), `$TELCHAR_CONFIG` or
+`$TELCHAR_CONFIG_CONTENT`. A repository's `telchar.json` is never read,
 so a repository can't add a server or change where one connects.
 
 ## Permissions
@@ -94,7 +94,7 @@ Names keep only `[A-Za-z0-9_-]`, so two tools can end up with the same name
 its server and tool, such as `x_y_z_1a2b3c4d`, stable across restarts, and
 its description says which server and tool it is. A rule denying the
 shared name still denies both; one allowing it (or asking) applies to
-neither, so use the suffixed names for those (`codesmith mcp list` shows
+neither, so use the suffixed names for those (`telchar mcp list` shows
 them) or rename a server.
 
 Providers accept tool names of at most 64 characters. A longer name is cut
@@ -154,7 +154,7 @@ and the [`fetch`](#fetch) global, which goes through the same checks as the
 
 - at most 50 tool calls and three minutes per program, with bounded loops and
   recursion;
-- each program runs in a child `codesmith` process that is killed at the
+- each program runs in a child `telchar` process that is killed at the
   timeout, with a CPU-time limit, a 512 MiB resident-memory limit, and on
   Linux an address-space limit. It starts with an empty environment, so your
   API keys never reach it, and where the session's shell commands are
@@ -163,7 +163,7 @@ and the [`fetch`](#fetch) global, which goes through the same checks as the
 - single buffers, typed arrays and repeated strings are capped, so
   `new ArrayBuffer(2**30)` fails with a `RangeError`.
 
-(A program that embeds `codesmith-core` without calling
+(A program that embeds `telchar-core` without calling
 `codemode::child_main_if_requested` runs programs on a thread instead, where
 only the loop, recursion and size caps apply.)
 
@@ -197,7 +197,7 @@ Mode is never nested in the other. A server with
   are offered directly (`codemode: false`).
 - PostHog (`mcp.posthog.com`, `mcp-eu.posthog.com`, `mcp.us.posthog.com`,
   `mcp.eu.posthog.com`) wraps its tools in one Code Mode tool unless asked
-  for plain ones, so CodeSmith sends `x-posthog-mcp-mode: tools` and keeps
+  for plain ones, so Telchar sends `x-posthog-mcp-mode: tools` and keeps
   its own Code Mode, unless the URL's `?mode=` or a header of yours already
   picks a mode.
 
@@ -225,8 +225,8 @@ return res.ok ? await res.json() : res.status;
   becomes a GET without a body. A public host may not redirect to
   `localhost` or a loopback, private or link-local address. The time spent
   answering does not count toward the 30 seconds.
-- CodeSmith adds no credentials and keeps no cookies. Its own User-Agent is
-  `codesmith`.
+- Telchar adds no credentials and keeps no cookies. Its own User-Agent is
+  `telchar`.
 - A response is read whole, at most 5 MiB, within 30 seconds; `fetch`
   resolves to a `Response` with `status`, `ok`, `headers`, `url`,
   `redirected`, `text()`, `json()`, `bytes()`, `arrayBuffer()` and a
@@ -306,14 +306,14 @@ is hidden.
 ## OAuth
 
 Remote servers that require OAuth show as needing authorization in
-`codesmith mcp list`. Log in with:
+`telchar mcp list`. Log in with:
 
 ```sh
-codesmith mcp auth docs      # opens the browser
-codesmith mcp logout docs    # forget the tokens
+telchar mcp auth docs      # opens the browser
+telchar mcp logout docs    # forget the tokens
 ```
 
-Without a name, `codesmith mcp auth` lists the remote servers that take an
+Without a name, `telchar mcp auth` lists the remote servers that take an
 OAuth sign-in (marking those signed in, and those whose tokens expired with
 no way to refresh them) and asks for one; without a terminal it needs the
 name.
@@ -366,7 +366,7 @@ Other `oauth` settings:
   URL with a path). When the authorization server accepts such documents
   from public clients (`client_id_metadata_document_supported` and the
   `none` auth method), its URL is the client ID instead of registering a
-  client. CodeSmith publishes no document of its own and never uses another
+  client. Telchar publishes no document of its own and never uses another
   application's client ID; without this setting it registers a client.
 
 `"oauth": false` turns OAuth off for a server.
@@ -393,7 +393,7 @@ as `[Resource <uri> (<type>)]` and the text. Anything else is saved to a
 file in the session's tool-output folder (owner-only, kept for a week like
 other saved output) and the result says where:
 `[Binary resource <uri> (<type>, <n> bytes) saved to <path>]`. The file is
-named by CodeSmith (`tool_<id>` and an extension chosen from its media
+named by Telchar (`tool_<id>` and an extension chosen from its media
 type); nothing the server sends, such as the URI, goes into the path. This
 applies to tool results, in Code Mode too, and to `read_mcp_resource`.
 
@@ -407,7 +407,7 @@ that contains spaces:
 /docs:summarize "getting started" short
 ```
 
-`codesmith commands` lists them with their argument names.
+`telchar commands` lists them with their argument names.
 
 ## Elicitation
 
@@ -421,19 +421,19 @@ requests.
 - A form request asks each field: free text, a number, Yes or No, a choice
   or several. A field that depends on another's answer is asked once it
   applies. An empty form is accepted without asking.
-- A URL request asks you to open the URL and confirm with Done; CodeSmith
+- A URL request asks you to open the URL and confirm with Done; Telchar
   shows the URL and never opens it. Only `https` URLs are shown; any other
   is declined without asking. A server that announces the request complete
   (`notifications/elicitation/complete`) settles it without you.
 - A server may have 4 requests waiting on you at once and start 10 a
   minute; more are declined without asking.
 - Dismissing the question declines it, and so does the server giving up
-  (`notifications/cancelled`). Where nobody can answer (`codesmith run
+  (`notifications/cancelled`). Where nobody can answer (`telchar run
   --auto`, automations), the request is declined at once.
 
 ## Servers a client attaches
 
-Besides the configured servers, a client embedding CodeSmith's core can
+Besides the configured servers, a client embedding Telchar's core can
 attach an MCP server it hosts itself over a connection it opened
 (`Mcp::attach`, newline-delimited JSON-RPC), scoped to whoever holds the
 attachment: dropping it, or the connection closing, detaches it. An attached
@@ -442,13 +442,13 @@ server:
 - Its tools are offered as `<name>_<tool>` (in Code Mode by default) and
   go through the same permission rules, plugin hooks and output handling as
   a configured server's. Each call carries the session's ID in
-  `_meta["codesmith/sessionId"]`.
+  `_meta["telchar/sessionId"]`.
 - Attaching again under the same name stacks: the newest connection serves
   the name's tools, and when it closes the one below takes over, listing
   its tools again (and keeping those it had if that fails). A connection
   below the top that closes changes nothing visible.
 - An attached connection's tools shadow a configured server's tools of the
-  same name, and it never shows in `codesmith mcp list` or the MCP dialog.
+  same name, and it never shows in `telchar mcp list` or the MCP dialog.
 
 A configured server can also be added, removed or reconnected while the
 session runs (`Mcp::add`, `Mcp::remove`, `Mcp::restart`); the MCP dialog

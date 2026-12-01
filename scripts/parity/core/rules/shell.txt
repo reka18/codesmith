@@ -6,7 +6,7 @@
 153,202,224 :: feature :: Shell Daemon :: commands run as the daemon's pipe processes
 
 @process/process.test.ts
-* :: design :: effect-internal :: OpenCode's Effect process wrapper (CodeSmith uses tokio::process directly)
+* :: design :: effect-internal :: OpenCode's Effect process wrapper (Telchar uses tokio::process directly)
 
 @shell-cleanup.test.ts
 * :: portable :: tool::shell output files :: expired output files removed across projects (S)
@@ -86,7 +86,7 @@
 12 :: design :: platform :: PowerShell
 
 @shell-scan/oracle.test.ts
-* :: ported :: tests/shell_differential.rs :: real-shell oracle (CodeSmith's differential runner checks the scanner against Bash, Zsh, sh, Dash and Bash 3.2)
+* :: ported :: tests/shell_differential.rs :: real-shell oracle (Telchar's differential runner checks the scanner against Bash, Zsh, sh, Dash and Bash 3.2)
 
 @shell-scan/parity-regressions.test.ts
 78 :: portable :: tests/shell_differential.rs :: the extracted command really executes (M)
@@ -107,7 +107,7 @@
 * :: design :: platform :: PowerShell
 
 @shell.test.ts
-27,35,40,49,77,93 :: feature :: Shell Resolution Rules :: shell name normalization, login shells, fallbacks and blacklists (CodeSmith uses config, then $SHELL, then /bin/sh)
+27,35,40,49,77,93 :: feature :: Shell Resolution Rules :: shell name normalization, login shells, fallbacks and blacklists (Telchar uses config, then $SHELL, then /bin/sh)
 54 :: portable :: tool::shell :: POSIX shell args (`-c`; zsh `+o nomatch`) (S)
 69 :: portable :: tool::shell :: an unmatched zsh glob is passed through (S)
 * :: design :: platform :: Windows / Git Bash / PowerShell / app execution aliases

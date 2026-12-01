@@ -1,5 +1,5 @@
-//! A custom CodeSmith with one plugin compiled in. Build and run it like the
-//! stock binary: `cargo run -p codesmith-plugin-example -- run "..."`.
+//! A custom Telchar with one plugin compiled in. Build and run it like the
+//! stock binary: `cargo run -p telchar-plugin-example -- run "..."`.
 //!
 //! The plugin adds:
 //! - a `todo_scan` tool that lists TODO/FIXME comments in the project (a
@@ -12,16 +12,16 @@
 //!   the model is reminded to check the changelog for it,
 //! - an HTTP hook that tags the agent's own model requests with a header.
 //!
-//! Configure it in codesmith.json: `"plugins": {"example": {"greeting": "Morning"}}`,
+//! Configure it in telchar.json: `"plugins": {"example": {"greeting": "Morning"}}`,
 //! or turn it off with `"plugins": {"example": false}`.
 
-use codesmith::core::config::Config;
-use codesmith::plugin::{
+use serde_json::{json, Value};
+use std::sync::Arc;
+use telchar::core::config::Config;
+use telchar::plugin::{
     self, reqwest, AssertPermission, BoxFuture, Command, CommandContext, Context, Hook, Part,
     Plugin, Prompt, RequestKind, RequestScope, Tool, ToolCall, ToolContext,
 };
-use serde_json::{json, Value};
-use std::sync::Arc;
 
 struct Example;
 
@@ -173,5 +173,5 @@ impl Command for Remember {
 }
 
 fn main() {
-    codesmith::main(vec![Arc::new(Example)]);
+    telchar::main(vec![Arc::new(Example)]);
 }

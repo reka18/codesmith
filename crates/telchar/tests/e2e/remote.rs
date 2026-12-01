@@ -1,0 +1,1515 @@
+//! Remote access through the real binary: `telchar remote pair` in a
+//! pseudo-terminal that is its controlling terminal, a fake phone (its own
+//! device key, loopback iroh, relays off) claiming the code from the link
+//! it prints, and every answer the confirmation takes. Also: nothing
+//! touches the network until you opt in (a loopback stand-in relay that
+//! records every connection), and a piped `y` with no terminal refuses.
+
+use crate::harness::{Env, BIN};
+use crate::model::{Model, Reply, Script, M};
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use telchar::core::remote::{link::Link, phone};
+
+const WAIT: Duration = Duration::from_secs(30);
+
+/// Remote access set up in `e`'s global config, relays off (or `relay`).
+fn remote_config(e: &Env, enabled: bool, relay: &str) {
+    e.config(
+        "http://127.0.0.1:9/v1",
+        json!({"remote": {"enabled": enabled, "relay": relay}}),
+    );
+}
+
+fn vars(e: &Env) -> Vec<(String, String)> {
+    let mut v = e.vars();
+    v.push(("TELCHAR_REMOTE_IDLE_MS".into(), "3000".into()));
+    v
+}
+
+async fn run(e: &Env, args: &[&str]) -> crate::harness::Out {
+    let mut c = e.command(args);
+    c.env_clear().envs(vars(e));
+    crate::harness::finish(c.spawn().unwrap()).await
+}
+
+/// A loopback listener standing in for a relay: it records every
+/// connection and answers nothing.
+struct Recorder {
+    url: String,
+    hits: Arc<Mutex<usize>>,
+}
+
+async fn recorder() -> Recorder {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let hits = Arc::new(Mutex::new(0usize));
+    let h = hits.clone();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            *h.lock().unwrap() += 1;
+            drop(s);
+        }
+    });
+    Recorder { url, hits }
+}
+
+/// G1: with nothing opted in, no command contacts the relay or starts the
+/// gateway, a session's run included; `telchar remote start` (an opt-in)
+/// does both, which shows the stand-in would have seen it.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_touches_the_network_until_you_opt_in() {
+    let e = Env::new();
+    let relay = recorder().await;
+    let m = Model::start(Script::new().titled("Hi").then(
+        "hi",
+        M::prompt("hi"),
+        Reply::text("Hello."),
+    ))
+    .await;
+    e.config(
+        &m.url,
+        json!({"remote": {"enabled": false, "relay": relay.url}}),
+    );
+    for args in [
+        vec!["remote", "id"],
+        vec!["remote", "status"],
+        vec!["remote", "status", "--json"],
+        vec!["remote", "devices"],
+        vec!["remote", "stop"],
+        vec!["run", "hi"],
+        vec!["debug", "config"],
+    ] {
+        let out = run(&e, &args).await;
+        assert_ne!(out.code, None, "{args:?}");
+    }
+    let revoke = run(&e, &["remote", "revoke", "abcd"]).await;
+    assert_ne!(revoke.code, Some(0), "no such device");
+    assert_eq!(*relay.hits.lock().unwrap(), 0, "the relay was contacted");
+    assert!(
+        !e.root.join("rm").join("remote.json").exists(),
+        "a gateway started"
+    );
+    assert!(
+        !e.data.join("telchar/remote.db").exists(),
+        "remote.db was made"
+    );
+    // `remote id` made the key only (no network).
+    let id = run(&e, &["remote", "id"]).await;
+    let id = id.stdout.trim().to_string();
+    assert_eq!(id.len(), 64, "{id}");
+    // Opting in reaches the relay.
+    let out = run(&e, &["remote", "start"]).await;
+    assert_eq!(out.code, Some(0), "{}", out.both());
+    assert!(out.stdout.contains(&id), "{}", out.stdout);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while *relay.hits.lock().unwrap() == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the relay was never tried"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // And `start` turned remote access on in the global config.
+    let cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(e.config_dir.join("telchar.json")).unwrap())
+            .unwrap();
+    assert_eq!(cfg["remote"]["enabled"], json!(true));
+    let st = run(&e, &["remote", "status", "--json"]).await;
+    let st: Value = serde_json::from_str(&st.stdout).unwrap();
+    assert_eq!(st["running"], json!(true));
+    assert_eq!(st["gateway"]["node_id"], json!(id));
+    let out = run(&e, &["remote", "stop"]).await;
+    assert_eq!(out.code, Some(0), "{}", out.both());
+    assert!(out.stdout.contains("stopped"), "{}", out.stdout);
+}
+
+/// P10, X3: a piped `y` with no terminal refuses, before anything starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_piped_yes_with_no_terminal_refuses() {
+    let e = Env::new();
+    let relay = recorder().await;
+    remote_config(&e, false, &relay.url);
+    let mut c = e.command(&["remote", "pair"]);
+    c.env_clear()
+        .envs(vars(&e))
+        .stdin(std::process::Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut stdin = child.stdin.take().unwrap();
+        // It refuses without reading its input, so it may have exited
+        // already: a broken pipe here is fine.
+        let _ = stdin.write_all(b"y\ny\nyes\n").await;
+    }
+    let out = crate::harness::finish(child).await;
+    assert_ne!(out.code, Some(0));
+    assert!(
+        out.stderr.contains("needs you at a terminal"),
+        "{}",
+        out.both()
+    );
+    assert_eq!(*relay.hits.lock().unwrap(), 0);
+    assert!(!e.root.join("rm").join("remote.json").exists());
+    // Remote access wasn't turned on either.
+    let cfg = std::fs::read_to_string(e.config_dir.join("telchar.json")).unwrap();
+    let cfg: Value = serde_json::from_str(&cfg).unwrap();
+    assert_eq!(cfg["remote"]["enabled"], json!(false));
+}
+
+/// `telchar remote pair` with a pseudo-terminal as its controlling
+/// terminal.
+struct Pairing {
+    master: std::fs::File,
+    screen: Arc<Mutex<String>>,
+    child: tokio::process::Child,
+}
+
+impl Pairing {
+    fn start(e: &Env, args: &[&str], extra: &[(&str, &str)]) -> Pairing {
+        Pairing::start_on(e, args, extra, false)
+    }
+
+    /// The terminal app, drawing on the pseudo-terminal (stdio on it too).
+    fn app(e: &Env, args: &[&str]) -> Pairing {
+        Pairing::start_on(e, args, &[("TERM", "xterm-256color")], true)
+    }
+
+    fn start_on(e: &Env, args: &[&str], extra: &[(&str, &str)], stdio: bool) -> Pairing {
+        let (mut m, mut s) = (0, 0);
+        let mut ws = libc::winsize {
+            ws_row: 60,
+            ws_col: 200,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: openpty fills two descriptors this test then owns.
+        let r = unsafe {
+            libc::openpty(
+                &mut m,
+                &mut s,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                // A raw pointer: the window size is `*mut` on macOS and
+                // `*const` on Linux, and `&mut` trips clippy on Linux.
+                std::ptr::addr_of_mut!(ws),
+            )
+        };
+        assert_eq!(r, 0);
+        // SAFETY: fresh descriptors from openpty.
+        let (master, slave) = unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
+        let mut c = tokio::process::Command::new(BIN);
+        c.args(args)
+            .current_dir(&e.project)
+            .env_clear()
+            .envs(vars(e))
+            .envs(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())))
+            .kill_on_drop(true);
+        if stdio {
+            let io = |f: &OwnedFd| std::process::Stdio::from(f.try_clone().unwrap());
+            c.stdin(io(&slave)).stdout(io(&slave)).stderr(io(&slave));
+        } else {
+            c.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+        }
+        let fd = slave.as_raw_fd();
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            c.pre_exec(move || {
+                libc::setsid();
+                if libc::ioctl(fd, libc::TIOCSCTTY as _, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = c.spawn().unwrap();
+        drop(slave);
+        let master: std::fs::File = master.into();
+        let screen = Arc::new(Mutex::new(String::new()));
+        let (sc, mut rd) = (screen.clone(), master.try_clone().unwrap());
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = rd.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                sc.lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        });
+        Pairing {
+            master,
+            screen,
+            child,
+        }
+    }
+
+    /// Wait until the screen, from `from` on, contains `text`; the
+    /// screen's length then.
+    async fn until(&self, from: usize, text: &str) -> usize {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            {
+                let s = self.screen.lock().unwrap();
+                if let Some(i) = s.get(from..).and_then(|t| t.find(text)) {
+                    return from + i + text.len();
+                }
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{text:?} never showed; the screen:\n{}",
+                self.screen.lock().unwrap().get(from..).unwrap_or("")
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The newest link on the screen after `from`.
+    async fn link(&self, from: usize) -> (Link, usize) {
+        let at = self.until(from, "Link: telchar://pair?").await;
+        let end = self.until(at, "\n").await;
+        let s = self.screen.lock().unwrap();
+        let url = format!("telchar://pair?{}", s[at..end].trim());
+        (Link::parse(&url).unwrap(), end)
+    }
+
+    fn keys(&mut self, text: &str) {
+        use std::io::Write;
+        self.master.write_all(text.as_bytes()).unwrap();
+    }
+}
+
+fn addrs(l: &Link) -> Vec<SocketAddr> {
+    // The phone is on this machine and bound to loopback, which reaches
+    // the gateway at the port its IPv4 addresses share.
+    let a: SocketAddr = l
+        .addrs
+        .iter()
+        .map(|a| a.parse::<SocketAddr>().unwrap())
+        .find(|a| a.is_ipv4())
+        .expect("an IPv4 direct address in the link");
+    vec![SocketAddr::from(([127, 0, 0, 1], a.port()))]
+}
+
+/// A phone claims the code in `l`; its response, once `answer` is typed
+/// after the confirmation shows (from `from` on the screen).
+async fn claim_and_answer(
+    p: &mut Pairing,
+    phone: &phone::Phone,
+    l: &Link,
+    from: usize,
+    answer: &[&str],
+) -> (u16, Value, usize) {
+    let conn = phone
+        .connect(&l.node_id, &addrs(l), telchar::core::remote::PAIR_ALPN)
+        .await
+        .unwrap();
+    let body = json!({"code": l.code, "device": {"name": "Test Phone", "platform": "ios"}});
+    let claim = tokio::spawn(async move { phone::claim(&conn, &body).await.unwrap() });
+    let at = p.until(from, "Check code on the phone: ").await;
+    // The confirmation takes keys once it shows "Answer:".
+    let mut at = p.until(at, "Answer: ").await;
+    for (i, a) in answer.iter().enumerate() {
+        if i > 0 {
+            at = p.until(at, "Type \"all\" to confirm").await;
+        }
+        p.keys(a);
+    }
+    let r = tokio::time::timeout(WAIT, claim).await.unwrap().unwrap();
+    (r.status, r.body, at)
+}
+
+fn have_pty() -> bool {
+    std::path::Path::new("/dev/ptmx").exists()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_at_a_terminal_refuses_everything_but_yes() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    let e = Env::new();
+    remote_config(&e, false, "none");
+    let mut p = Pairing::start(
+        &e,
+        &[
+            "remote",
+            "pair",
+            "--session",
+            "ses_test1",
+            "--title",
+            "fix the login page",
+        ],
+        &[("TELCHAR_REMOTE_CONFIRM_MS", "4000")],
+    );
+    let phone = phone::Phone::new().await.unwrap();
+    let (l, at) = p.link(0).await;
+    assert_eq!(l.session.as_deref(), Some("ses_test1"));
+    assert_eq!(newest_link(&p), l);
+    p.keys("c");
+    let at = p.until(at, "Link copied").await;
+    let mut at = at;
+    // n, Enter alone, Esc, `a` then anything but "all", and no answer in
+    // time each refuse, and a new code shows.
+    for answer in [&["n\r"][..], &["\r"], &["\x1b"], &["a\r", "yes\r"], &[]] {
+        let l = newest_link(&p);
+        let (status, body, next) = claim_and_answer(&mut p, &phone, &l, at, answer).await;
+        assert_eq!(status, 403, "{answer:?}: {body}");
+        assert_eq!(body["error"]["code"], "pairing_refused");
+        let why = if answer.is_empty() {
+            "Not paired: no answer in time"
+        } else {
+            "Not paired: refused at the terminal"
+        };
+        at = p.until(next, why).await;
+    }
+    // The prompt showed the device, its short id and the check code.
+    {
+        let s = p.screen.lock().unwrap();
+        let short = &phone.id()[..10];
+        assert!(
+            s.contains(&format!(
+                "Allow \"Test Phone\" (ios, {short}) to control \"fix the login page\"?"
+            )),
+            "{s}"
+        );
+    }
+    // y allows, with control of the session.
+    let l = newest_link(&p);
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["y\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["grants"],
+        json!([{"session": "ses_test1", "scope": "control"}])
+    );
+    let check = telchar::core::remote::link::check_code(&l.code, &l.node_id, &phone.id());
+    assert!(p.screen.lock().unwrap().contains(&check));
+    let out = tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(out.success());
+    let devs = run(&e, &["remote", "devices", "--json"]).await;
+    let devs: Value = serde_json::from_str(&devs.stdout).unwrap();
+    assert_eq!(devs[0]["id"], json!(phone.id()));
+    assert_eq!(devs[0]["grants"][0]["scope"], json!("control"));
+    // Revoked from the command line, it's gone.
+    let out = run(&e, &["remote", "revoke", &phone.id()[..10]]).await;
+    assert_eq!(out.code, Some(0), "{}", out.both());
+    let devs = run(&e, &["remote", "devices", "--json"]).await;
+    assert_eq!(devs.stdout.trim(), "[]");
+    let _ = run(&e, &["remote", "stop"]).await;
+}
+
+/// The newest link on the screen (a new one shows after each refusal,
+/// before its "Not paired" note).
+fn newest_link(p: &Pairing) -> Link {
+    let s = p.screen.lock().unwrap().clone();
+    let i = s.rfind("Link: telchar://pair?").unwrap();
+    let rest = &s[i + "Link: ".len()..];
+    let end = rest.find('\n').unwrap();
+    Link::parse(rest[..end].trim()).unwrap()
+}
+
+/// D62: `w`, once watch only, refuses like any other answer; `y` then
+/// gives control, and pairing again with `a` + "all" adds every session.
+#[tokio::test(flavor = "multi_thread")]
+async fn w_grants_nothing_and_all_sessions_needs_its_second_confirmation() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    let e = Env::new();
+    remote_config(&e, true, "none");
+    let phone = phone::Phone::new().await.unwrap();
+    let args = ["remote", "pair", "--session", "ses_w", "--title", "t"];
+    let mut p = Pairing::start(&e, &args, &[]);
+    let (l, at) = p.link(0).await;
+    let (status, body, next) = claim_and_answer(&mut p, &phone, &l, at, &["w\r"]).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"]["code"], "pairing_refused");
+    let at = p.until(next, "Not paired: refused at the terminal").await;
+    // The confirmation has been drawn and answered by now.
+    {
+        let screen = p.screen.lock().unwrap();
+        assert!(screen.contains("[a] all sessions"), "the choices showed");
+        assert!(
+            !screen.to_lowercase().contains("watch"),
+            "no watch choice is offered"
+        );
+    }
+    let devs = run(&e, &["remote", "devices", "--json"]).await;
+    assert_eq!(devs.stdout.trim(), "[]", "w paired nothing");
+    let l = newest_link(&p);
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["y\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["grants"],
+        json!([{"session": "ses_w", "scope": "control"}])
+    );
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    // Paired again: it says so, and `a` + "all" adds every session.
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &[],
+    );
+    let (l, at) = p.link(0).await;
+    let (status, body, at) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    let _ = at;
+    assert!(p.screen.lock().unwrap().contains("(paired device)"));
+    let grants = body["grants"].as_array().unwrap();
+    assert_eq!(
+        grants,
+        &[
+            json!({"session": "*", "scope": "control"}),
+            json!({"session": "ses_w", "scope": "control"}),
+        ],
+        "{body}"
+    );
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let out = run(&e, &["remote", "devices"]).await;
+    assert!(
+        out.stdout.contains("control: every session"),
+        "{}",
+        out.stdout
+    );
+    assert!(out.stdout.contains("control: ses_w"), "{}", out.stdout);
+    assert!(!out.stdout.contains("watch"), "{}", out.stdout);
+    let _ = run(&e, &["remote", "stop"]).await;
+}
+
+/// D62: `--watch` is gone, and says so, before anything starts: no
+/// terminal is needed to hear it, nothing is turned on, no relay is
+/// reached. It's hidden from the help.
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_watch_says_it_was_removed_and_starts_nothing() {
+    let e = Env::new();
+    let relay = recorder().await;
+    remote_config(&e, false, &relay.url);
+    for args in [
+        &["remote", "pair", "--watch"][..],
+        &["remote", "pair", "--session", "ses_1", "--watch"],
+        &["remote", "pair", "--all", "--watch"],
+    ] {
+        let out = run(&e, args).await;
+        assert_ne!(out.code, Some(0), "{args:?}");
+        assert!(
+            out.stderr.contains("--watch is gone")
+                && out.stderr.contains("controls the sessions it's granted"),
+            "{args:?}: {}",
+            out.both()
+        );
+    }
+    assert_eq!(*relay.hits.lock().unwrap(), 0);
+    assert!(!e.root.join("rm").join("remote.json").exists());
+    let cfg = std::fs::read_to_string(e.config_dir.join("telchar.json")).unwrap();
+    let cfg: Value = serde_json::from_str(&cfg).unwrap();
+    assert_eq!(cfg["remote"]["enabled"], json!(false));
+    let help = run(&e, &["remote", "pair", "--help"]).await;
+    assert!(!help.stdout.contains("--watch"), "{}", help.stdout);
+}
+
+/// A GET through the phone's connection to the gateway.
+async fn phone_get(c: &phone::Connection, path: &str) -> Value {
+    let r = tokio::time::timeout(WAIT, phone::request(c, "GET", path, &[], b""))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(r.status, 200, "{path}: {}", r.body);
+    r.body
+}
+
+/// S7, S25: a prompt typed in the terminal reaches a paired phone exactly
+/// as typed, live (`user_message`) and in the snapshot (`text`), though
+/// the stored message has the mentioned skill's content in it too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_typed_in_the_terminal_reaches_the_phone_as_typed() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    let e = Env::new();
+    let m = Model::start(Script::new().titled("Effect").then(
+        "answer",
+        M::tools().and(M::prompt("Use Effect")),
+        Reply::text("Using it."),
+    ))
+    .await;
+    e.config(
+        &m.url,
+        json!({"remote": {"enabled": true, "relay": "none"}}),
+    );
+    let dir = e.project.join(".telchar/skills/effect");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: effect\ndescription: The effect skill\n---\nUse Effect\n",
+    )
+    .unwrap();
+    // A phone with control of every session.
+    let phone = phone::Phone::new().await.unwrap();
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &[],
+    );
+    let (l, at) = p.link(0).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let c = phone
+        .connect(&l.node_id, &addrs(&l), telchar::core::remote::REMOTE_ALPN)
+        .await
+        .unwrap();
+    // The terminal app sends the prompt as it opens.
+    let typed = "Use @effect here";
+    let ui = Pairing::app(&e, &["--prompt", typed]);
+    ui.until(0, "Using").await;
+    // Its session is held by the terminal app, and its turn is over.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let (sid, snap) = loop {
+        let list = phone_get(&c, "/v1/sessions").await;
+        let held = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["owner"] != "closed")
+            .and_then(|s| s["id"].as_str().map(str::to_string));
+        if let Some(sid) = held {
+            let snap = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+            if snap["busy"] == json!(false)
+                && snap["messages"].as_array().is_some_and(|m| m.len() >= 2)
+            {
+                break (sid, snap);
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no idle held session: {list}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let user = &snap["messages"][0];
+    assert_eq!(user["role"], "user", "{snap}");
+    assert_eq!(user["text"], typed, "{user}");
+    assert!(
+        user.to_string().contains("Use Effect"),
+        "the stored parts have the skill's content: {user}"
+    );
+    // Live, the turn's `user_message` is the same text.
+    let cursor = format!("{}:0", snap["epoch"].as_str().unwrap());
+    let mut ev = tokio::time::timeout(
+        WAIT,
+        phone::events(&c, &format!("/v1/sessions/{sid}/events"), Some(&cursor)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(ev.status, 200);
+    let said = loop {
+        let (_, v) = tokio::time::timeout(WAIT, ev.event())
+            .await
+            .unwrap()
+            .expect("the stream is open");
+        if v["type"] == "user_message" {
+            break v;
+        }
+    };
+    assert_eq!(said["text"], typed, "{said}");
+    drop(ui);
+    let _ = run(&e, &["remote", "stop"]).await;
+}
+
+/// Phase B (C1, C2, S9, S11): a phone sends a prompt to a real terminal
+/// app; the turn runs there as the phone's (`📱 From Test Phone`), its
+/// permission request shows on both, the phone's answer wins and the
+/// terminal's dialog closes, and the session goes idle (C10).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_drives_the_terminal_app() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    let e = Env::new();
+    let check = M::tools().and(M::prompt("run the check"));
+    let m = Model::start(
+        Script::new()
+            .titled("Check")
+            .then(
+                "run",
+                check.clone().and(M::step(0)),
+                Reply::call(
+                    "shell",
+                    json!({"command": "echo CHECKED", "description": "Check"}),
+                ),
+            )
+            .then("end", check.and(M::step(1)), Reply::text("All checked."))
+            .then(
+                "slow",
+                M::tools().and(M::prompt("take your time")),
+                Reply::text("Thinking it over").then_stall(),
+            ),
+    )
+    .await;
+    e.config(
+        &m.url,
+        json!({"remote": {"enabled": true, "relay": "none"},
+               "permissions": [{"action": "shell", "resource": "*", "effect": "ask"}]}),
+    );
+    let phone = phone::Phone::new().await.unwrap();
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &[],
+    );
+    let (l, at) = p.link(0).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let c = phone
+        .connect(&l.node_id, &addrs(&l), telchar::core::remote::REMOTE_ALPN)
+        .await
+        .unwrap();
+    let ui = Pairing::app(&e, &[]);
+    // The terminal app's session, once it's held.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let sid = loop {
+        let list = phone_get(&c, "/v1/sessions").await;
+        if let Some(s) = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["owner"] == "tui")
+        {
+            break s["id"].as_str().unwrap().to_string();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not held: {list}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let snap = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+    let cursor = format!(
+        "{}:{}",
+        snap["epoch"].as_str().unwrap(),
+        snap["events_seq"].as_u64().unwrap()
+    );
+    let mut ev = tokio::time::timeout(
+        WAIT,
+        phone::events(&c, &format!("/v1/sessions/{sid}/events"), Some(&cursor)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut until = async |t: &str| -> Value {
+        loop {
+            let (_, v) = tokio::time::timeout(WAIT, ev.event())
+                .await
+                .unwrap_or_else(|_| panic!("no {t}"))
+                .expect("the stream is open");
+            if v["type"] == t {
+                return v;
+            }
+        }
+    };
+    let post = |path: String, body: Value| {
+        let c = c.clone();
+        async move {
+            let b = serde_json::to_vec(&body).unwrap();
+            tokio::time::timeout(WAIT, phone::request(&c, "POST", &path, &[], &b))
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let r = post(
+        format!("/v1/sessions/{sid}/messages"),
+        json!({"text": "run the check", "client_id": "c1"}),
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.body);
+    let start = until("turn_start").await;
+    assert_eq!(start["turn"], r.body["turn"]);
+    assert_eq!(
+        start["origin"],
+        json!({"kind": "device", "name": "Test Phone"})
+    );
+    let said = until("user_message").await;
+    assert_eq!(said["text"], "run the check");
+    assert_eq!(said["client_id"], "c1");
+    // The emoji and the name are drawn apart: look for the name.
+    let at = ui.until(0, "From Test Phone").await;
+    let perm = until("permission").await;
+    assert_eq!(perm["action"], "shell");
+    // The terminal shows the request too.
+    let at = ui.until(at, "echo CHECKED").await;
+    let busy = post(format!("/v1/sessions/{sid}/messages"), json!({"text": "x"})).await;
+    assert_eq!(busy.status, 409);
+    let r = post(
+        format!(
+            "/v1/sessions/{sid}/permissions/{}",
+            perm["id"].as_str().unwrap()
+        ),
+        json!({"reply": "once"}),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let resolved = until("prompt_resolved").await;
+    assert_eq!(
+        resolved["by"],
+        json!({"kind": "device", "name": "Test Phone"})
+    );
+    ui.until(at, "Answered on Test Phone").await;
+    let done = until("done").await;
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(until("session_status").await["busy"], false);
+    ui.until(at, "checked.").await;
+    // A turn the phone stops: a snapshot afterwards still has it, as the
+    // store does, so a phone opening the session then doesn't lose it.
+    let r = post(
+        format!("/v1/sessions/{sid}/messages"),
+        json!({"text": "take your time"}),
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.body);
+    until("text").await;
+    let r = post(format!("/v1/sessions/{sid}/abort"), json!({})).await;
+    assert_eq!(r.body["aborted"], true, "{}", r.body);
+    assert_eq!(until("done").await["error"], "aborted");
+    assert_eq!(until("session_status").await["busy"], false);
+    let snap = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+    let typed: Vec<&str> = snap["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["text"].as_str())
+        .collect();
+    assert_eq!(typed, ["run the check", "take your time"], "{snap}");
+    assert!(snap["turn"].is_null());
+    drop(ui);
+    let _ = run(&e, &["remote", "stop"]).await;
+}
+
+/// D51 end to end: a phone uploads a photo to a session the terminal app
+/// holds and sends it with a message; the terminal shows it under the
+/// phone's text, the stream's `user_message` lists it without its data,
+/// and the scripted model gets the image after the text.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phones_photo_reaches_the_model() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let e = Env::new();
+    let m = Model::start(Script::new().titled("Photo").then(
+        "look",
+        M::tools().and(M::f(|b| b.to_string().contains("look at the photo"))),
+        Reply::text("A single dot."),
+    ))
+    .await;
+    e.config(
+        &m.url,
+        json!({"remote": {"enabled": true, "relay": "none"}}),
+    );
+    let phone = phone::Phone::new().await.unwrap();
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &[],
+    );
+    let (l, at) = p.link(0).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let c = phone
+        .connect(&l.node_id, &addrs(&l), telchar::core::remote::REMOTE_ALPN)
+        .await
+        .unwrap();
+    let ui = Pairing::app(&e, &[]);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let sid = loop {
+        let list = phone_get(&c, "/v1/sessions").await;
+        if let Some(s) = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["owner"] == "tui")
+        {
+            break s["id"].as_str().unwrap().to_string();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not held: {list}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let snap = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+    let cursor = format!(
+        "{}:{}",
+        snap["epoch"].as_str().unwrap(),
+        snap["events_seq"].as_u64().unwrap()
+    );
+    let mut ev = tokio::time::timeout(
+        WAIT,
+        phone::events(&c, &format!("/v1/sessions/{sid}/events"), Some(&cursor)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let png = telchar::core::media::unbase64(PIXEL).unwrap();
+    let up = tokio::time::timeout(
+        WAIT,
+        phone::request(
+            &c,
+            "POST",
+            &format!("/v1/sessions/{sid}/attachments?name=dot.png"),
+            &[],
+            &png,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(up.status, 200, "{}", up.body);
+    let b = serde_json::to_vec(
+        &json!({"text": "look at the photo", "attachments": [{"id": up.body["id"]}]}),
+    )
+    .unwrap();
+    let r = tokio::time::timeout(
+        WAIT,
+        phone::request(&c, "POST", &format!("/v1/sessions/{sid}/messages"), &[], &b),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(r.status, 202, "{}", r.body);
+    let said = loop {
+        let (_, v) = tokio::time::timeout(WAIT, ev.event())
+            .await
+            .unwrap()
+            .expect("the stream is open");
+        if v["type"] == "user_message" {
+            break v;
+        }
+    };
+    assert_eq!(said["attachments"][0]["name"], "dot.png");
+    assert!(said["attachments"][0].get("data").is_none());
+    // Words are drawn apart: look for the photo's name, then the answer.
+    let at = ui.until(0, "dot.png,").await;
+    ui.until(at, "single").await;
+    let asked = m.by("look");
+    assert_eq!(asked.len(), 1);
+    let sent = asked[0].to_string();
+    assert!(
+        sent.contains(&format!("data:image/png;base64,{PIXEL}")),
+        "the model got the photo: {sent}"
+    );
+    drop(ui);
+    let _ = run(&e, &["remote", "stop"]).await;
+}
+
+/// D52 end to end: a phone's message makes the terminal app's model write
+/// a file; the phone undoes the turn (the file goes, the stream gets
+/// `reset history`, the terminal says so), redoes it (the file is back),
+/// and its diff shows the change; undo while a turn runs is busy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_undoes_and_redoes_a_turn_in_the_terminal_app() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    let e = Env::new();
+    let ask = M::tools().and(M::prompt("write the note"));
+    let m = Model::start(
+        Script::new()
+            .titled("Note")
+            .then(
+                "write",
+                ask.clone().and(M::step(0)),
+                Reply::call("write", json!({"path": "note.txt", "content": "hello\n"})),
+            )
+            .then("done", ask.and(M::step(1)), Reply::text("Wrote it.")),
+    )
+    .await;
+    e.config(
+        &m.url,
+        json!({"remote": {"enabled": true, "relay": "none"}}),
+    );
+    let phone = phone::Phone::new().await.unwrap();
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &[],
+    );
+    let (l, at) = p.link(0).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let c = phone
+        .connect(&l.node_id, &addrs(&l), telchar::core::remote::REMOTE_ALPN)
+        .await
+        .unwrap();
+    let ui = Pairing::app(&e, &[]);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let sid = loop {
+        let list = phone_get(&c, "/v1/sessions").await;
+        if let Some(s) = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["owner"] == "tui")
+        {
+            break s["id"].as_str().unwrap().to_string();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not held: {list}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let snap = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+    let cursor = format!(
+        "{}:{}",
+        snap["epoch"].as_str().unwrap(),
+        snap["events_seq"].as_u64().unwrap()
+    );
+    let mut ev = tokio::time::timeout(
+        WAIT,
+        phone::events(&c, &format!("/v1/sessions/{sid}/events"), Some(&cursor)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut until = async |t: &str| -> Value {
+        loop {
+            let (_, v) = tokio::time::timeout(WAIT, ev.event())
+                .await
+                .unwrap_or_else(|_| panic!("no {t}"))
+                .expect("the stream is open");
+            if v["type"] == t {
+                return v;
+            }
+        }
+    };
+    let post = |path: String| {
+        let c = c.clone();
+        async move {
+            tokio::time::timeout(WAIT, phone::request(&c, "POST", &path, &[], b""))
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let b = serde_json::to_vec(&json!({"text": "write the note"})).unwrap();
+    let r = tokio::time::timeout(
+        WAIT,
+        phone::request(&c, "POST", &format!("/v1/sessions/{sid}/messages"), &[], &b),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(r.status, 202, "{}", r.body);
+    until("session_status").await;
+    let note = e.project.join("note.txt");
+    assert!(note.exists());
+    let d = phone_get(&c, &format!("/v1/sessions/{sid}/diff")).await;
+    assert_eq!(
+        d["files"],
+        json!([{"path": "note.txt", "status": "added"}]),
+        "{d}"
+    );
+    assert!(d["diff"].as_str().unwrap().contains("+hello"));
+    let r = post(format!("/v1/sessions/{sid}/undo")).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.body, json!({"done": true, "files": ["note.txt"]}));
+    assert!(!note.exists(), "undone");
+    assert_eq!(until("reset").await["reason"], "history");
+    ui.until(0, "undid").await;
+    let r = post(format!("/v1/sessions/{sid}/redo")).await;
+    assert_eq!(r.body["done"], true, "{}", r.body);
+    assert!(note.exists(), "redone");
+    assert_eq!(until("reset").await["reason"], "history");
+    drop(ui);
+    let _ = run(&e, &["remote", "stop"]).await;
+}
+
+/// D61, through the real binary's TUI: a phone sends a photo with no text.
+/// The terminal shows `📱 From <device>` and the photo's line; the scripted
+/// model gets a user message of the image alone (no text block, none made
+/// up) and no title request; the phone then loads the session with
+/// `?media=meta`, which describes the photo without its data, and fetches
+/// it by its `ref`: the same bytes the model got.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phones_photo_without_text_is_loaded_light_and_fetched() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let url = format!("data:image/png;base64,{PIXEL}");
+    let alone = json!([{"type": "image_url", "image_url": {"url": url}}]);
+    let want = alone.clone();
+    let e = Env::new();
+    let m = Model::start(Script::new().titled("Photo").then(
+        "photo",
+        M::tools().and(M::f(move |b| {
+            b["messages"]
+                .as_array()
+                .and_then(|m| m.last())
+                .is_some_and(|m| m["role"] == "user" && m["content"] == want)
+        })),
+        Reply::text("A lone dot."),
+    ))
+    .await;
+    e.config(
+        &m.url,
+        json!({"remote": {"enabled": true, "relay": "none"}}),
+    );
+    let phone = phone::Phone::new().await.unwrap();
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &[],
+    );
+    let (l, at) = p.link(0).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let c = phone
+        .connect(&l.node_id, &addrs(&l), telchar::core::remote::REMOTE_ALPN)
+        .await
+        .unwrap();
+    let ui = Pairing::app(&e, &[]);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let sid = loop {
+        let list = phone_get(&c, "/v1/sessions").await;
+        if let Some(s) = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["owner"] == "tui")
+        {
+            break s["id"].as_str().unwrap().to_string();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not held: {list}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let features = phone_get(&c, "/v1/machine").await;
+    assert!(features["features"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("media_meta")));
+    let snap = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+    let cursor = format!(
+        "{}:{}",
+        snap["epoch"].as_str().unwrap(),
+        snap["events_seq"].as_u64().unwrap()
+    );
+    let mut ev = tokio::time::timeout(
+        WAIT,
+        phone::events(&c, &format!("/v1/sessions/{sid}/events"), Some(&cursor)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let png = telchar::core::media::unbase64(PIXEL).unwrap();
+    let up = tokio::time::timeout(
+        WAIT,
+        phone::request(
+            &c,
+            "POST",
+            &format!("/v1/sessions/{sid}/attachments?name=dot.png"),
+            &[],
+            &png,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(up.status, 200, "{}", up.body);
+    let b = serde_json::to_vec(&json!({"attachments": [{"id": up.body["id"]}]})).unwrap();
+    let r = tokio::time::timeout(
+        WAIT,
+        phone::request(&c, "POST", &format!("/v1/sessions/{sid}/messages"), &[], &b),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(r.status, 202, "{}", r.body);
+    let mut said = None;
+    loop {
+        let (_, v) = tokio::time::timeout(WAIT, ev.event())
+            .await
+            .unwrap()
+            .expect("the stream is open");
+        if v["type"] == "user_message" {
+            said = Some(v.clone());
+        }
+        if v["type"] == "session_status" && v["busy"] == false && said.is_some() {
+            break;
+        }
+    }
+    let said = said.unwrap();
+    assert_eq!(said["text"], "", "nothing made up");
+    assert_eq!(said["attachments"][0]["name"], "dot.png");
+    // `📱 From Test Phone`, then the photo's line on the next row: no
+    // empty line for the text it didn't have.
+    let from = ui.until(0, "Test Phone").await;
+    let at = ui.until(from, "[Photo dot.png,").await;
+    {
+        let screen = ui.screen.lock().unwrap();
+        // The row of the last cursor move (`ESC[<row>;<col>H`) before `end`.
+        let row = |end: usize| -> u32 {
+            let mut s = &screen[..end];
+            loop {
+                let i = s.rfind("\x1b[").unwrap();
+                let rest = &screen[i + 2..];
+                let n = rest
+                    .find(|c: char| !c.is_ascii_digit() && c != ';')
+                    .unwrap();
+                if rest[n..].starts_with('H') {
+                    if let Some((r, _)) = rest[..n].split_once(';') {
+                        if let Ok(r) = r.parse() {
+                            return r;
+                        }
+                    }
+                }
+                s = &screen[..i];
+            }
+        };
+        let photo = at - "[Photo dot.png,".len();
+        assert_eq!(row(photo), row(from) + 1, "{:?}", &screen[from - 40..at]);
+    }
+    ui.until(at, "lone").await;
+    assert_eq!(m.by("photo").len(), 1, "the model got the image alone");
+    assert!(m.unmatched().is_empty(), "{:?}", m.unmatched());
+    assert!(m.by("title").is_empty(), "no title from no text");
+    // Light: the photo described, without its data, and fetched by ref.
+    let light = phone_get(&c, &format!("/v1/sessions/{sid}?media=meta")).await;
+    assert!(!light.to_string().contains(PIXEL), "no data: {light}");
+    let msg = light["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "user" && m["text"] == "")
+        .unwrap_or_else(|| panic!("the photo's message: {light}"));
+    let parts = msg["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 1, "the photo alone, no text part: {msg}");
+    let d = &parts[0]["data"];
+    assert_eq!(
+        (d["type"].clone(), d["name"].clone(), d["bytes"].clone()),
+        (json!("image/png"), json!("dot.png"), json!(png.len()))
+    );
+    assert_eq!(
+        (d["width"].clone(), d["height"].clone()),
+        (json!(1), json!(1))
+    );
+    let got = tokio::time::timeout(
+        WAIT,
+        phone::fetch(
+            &c,
+            &format!("/v1/sessions/{sid}/media/{}", d["ref"].as_str().unwrap()),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(got.status, 200);
+    assert_eq!(got.header("content-type"), Some("image/png"));
+    assert_eq!(got.body, png, "the bytes the model got");
+    drop(ui);
+    let _ = run(&e, &["remote", "stop"]).await;
+}
+
+/// D63 end to end, through the real binary's TUI: a phone follows in low
+/// detail while the model reads a long file. Its stream has no output or
+/// reasoning events and a cut `tool_end` that says how much there is; the
+/// whole result comes from the output route, page by page, and is what
+/// the full snapshot has; a limited low snapshot carries the newest
+/// messages only, with the result cut the same way. D64: a second stream
+/// of the same turn, framed, carries the same events in far fewer bytes,
+/// and the output's pages come coded when asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_follows_in_low_detail_and_fetches_a_calls_output() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    let e = Env::new();
+    let rows: String = (0..3000).map(|i| format!("row {i:04} é\n")).collect();
+    std::fs::write(e.project.join("big.txt"), &rows).unwrap();
+    let ask = M::tools().and(M::prompt("read the log"));
+    let m = Model::start(
+        Script::new()
+            .titled("Log")
+            .then(
+                "read",
+                ask.clone().and(M::step(0)),
+                Reply::call("read", json!({"path": "big.txt"})),
+            )
+            .then("done", ask.and(M::step(1)), Reply::text("Read it.")),
+    )
+    .await;
+    e.config(
+        &m.url,
+        json!({"remote": {"enabled": true, "relay": "none"}}),
+    );
+    let phone = phone::Phone::new().await.unwrap();
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &[],
+    );
+    let (l, at) = p.link(0).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let c = phone
+        .connect(&l.node_id, &addrs(&l), telchar::core::remote::REMOTE_ALPN)
+        .await
+        .unwrap();
+    let ui = Pairing::app(&e, &[]);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let sid = loop {
+        let list = phone_get(&c, "/v1/sessions").await;
+        if let Some(s) = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["owner"] == "tui")
+        {
+            break s["id"].as_str().unwrap().to_string();
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not held: {list}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let features = phone_get(&c, "/v1/machine").await["features"].clone();
+    for f in ["detail_low", "tool_output", "snapshot_limit", "compression"] {
+        assert!(
+            features.as_array().unwrap().contains(&json!(f)),
+            "{features}"
+        );
+    }
+    // The state alone, then the stream from its cursor, both in low detail.
+    let snap = phone_get(&c, &format!("/v1/sessions/{sid}?limit=0&detail=low")).await;
+    assert_eq!(snap["messages"], json!([]));
+    let cursor = format!(
+        "{}:{}",
+        snap["epoch"].as_str().unwrap(),
+        snap["events_seq"].as_u64().unwrap()
+    );
+    let mut ev = tokio::time::timeout(
+        WAIT,
+        phone::events(
+            &c,
+            &format!("/v1/sessions/{sid}/events?detail=low"),
+            Some(&cursor),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut framed = tokio::time::timeout(
+        WAIT,
+        phone::frames(
+            &c,
+            &format!("/v1/sessions/{sid}/events?detail=low"),
+            Some(&cursor),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        framed.content_type,
+        telchar::core::remote::frames::MEDIA_TYPE
+    );
+    let b = serde_json::to_vec(&json!({"text": "read the log"})).unwrap();
+    let r = tokio::time::timeout(
+        WAIT,
+        phone::request(&c, "POST", &format!("/v1/sessions/{sid}/messages"), &[], &b),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(r.status, 202, "{}", r.body);
+    let mut got: Vec<Value> = vec![];
+    loop {
+        let (_, v) = tokio::time::timeout(WAIT, ev.event())
+            .await
+            .expect("an event in time")
+            .expect("the stream is open");
+        let idle = v["type"] == "session_status";
+        got.push(v);
+        if idle {
+            break;
+        }
+    }
+    let kinds: Vec<&str> = got.iter().map(|v| v["type"].as_str().unwrap()).collect();
+    for left_out in ["tool_output", "tool_progress", "reasoning"] {
+        assert!(!kinds.contains(&left_out), "{kinds:?}");
+    }
+    let mut prev = 0;
+    for v in &got {
+        let seq = v["seq"].as_u64().unwrap();
+        assert!(seq > prev, "{kinds:?}");
+        prev = seq;
+    }
+    let end = got.iter().find(|v| v["type"] == "tool_end").unwrap();
+    let short = end["output"].as_str().unwrap();
+    let full_bytes = end["full_bytes"].as_u64().unwrap() as usize;
+    assert_eq!(end["truncated"], json!(true), "{end}");
+    assert!(
+        full_bytes > rows.len() / 2 && short.len() < 4300,
+        "{full_bytes}, {}",
+        short.len()
+    );
+    assert!(short.contains(" bytes not sent]\n"), "{short}");
+    assert!(
+        short.contains("row 0000") && !short.contains("row 0100"),
+        "{short}"
+    );
+    let text: String = got
+        .iter()
+        .filter(|v| v["type"] == "text")
+        .map(|v| v["delta"].as_str().unwrap())
+        .collect();
+    assert_eq!(text, "Read it.");
+    ui.until(0, "Read a file").await;
+    // The framed stream: the same events (text may be merged at other
+    // moments), for far fewer bytes.
+    let mut same: Vec<Value> = vec![];
+    loop {
+        let (id, v) = tokio::time::timeout(WAIT, framed.event())
+            .await
+            .expect("a frame in time")
+            .expect("the framed stream is open");
+        assert_eq!(
+            id,
+            Some(format!("{}:{}", v["epoch"].as_str().unwrap(), v["seq"]))
+        );
+        let idle = v["type"] == "session_status";
+        same.push(v);
+        if idle {
+            break;
+        }
+    }
+    assert!(framed.refused.is_none());
+    let rest = |evs: &[Value]| -> Vec<Value> {
+        evs.iter()
+            .filter(|v| v["type"] != "text")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(rest(&same), rest(&got));
+    let said: String = same
+        .iter()
+        .filter(|v| v["type"] == "text")
+        .map(|v| v["delta"].as_str().unwrap())
+        .collect();
+    assert_eq!(said, "Read it.");
+    assert!(
+        framed.received * 2 < ev.received,
+        "{} of {}",
+        framed.received,
+        ev.received
+    );
+    // The whole result, in pages.
+    let call = end["id"].as_str().unwrap();
+    let (mut whole, mut offset, mut pages) = (String::new(), 0u64, 0);
+    loop {
+        let page = phone_get(
+            &c,
+            &format!("/v1/sessions/{sid}/tools/{call}/output?offset={offset}"),
+        )
+        .await;
+        assert_eq!(
+            (page["running"].clone(), page["error"].clone()),
+            (json!(false), json!(false))
+        );
+        whole.push_str(page["output"].as_str().unwrap());
+        offset = page["next"].as_u64().unwrap();
+        pages += 1;
+        if page["more"] == json!(false) {
+            break;
+        }
+    }
+    assert_eq!(whole.len(), full_bytes);
+    assert!(whole.contains("row 0100") && whole.contains("row 0999"));
+    // A page, coded: the same JSON in a fraction of the bytes.
+    let page = format!("/v1/sessions/{sid}/tools/{call}/output");
+    let plain = phone::fetch(&c, &page).await.unwrap();
+    let coded = phone::fetch_with(&c, &page, &[("accept-encoding", "zstd, gzip")])
+        .await
+        .unwrap();
+    assert_eq!(plain.header("content-encoding"), None);
+    assert_eq!(coded.header("content-encoding"), Some("zstd"));
+    assert!(coded.body.len() * 4 < plain.body.len());
+    assert_eq!(
+        telchar::core::remote::frames::decode(&coded.body, "zstd", 1 << 20).unwrap(),
+        plain.body
+    );
+    assert_eq!(pages, full_bytes.div_ceil(64 * 1024));
+    // It's what the full snapshot has, and the low one has it cut.
+    let result = |snap: &Value| -> Value {
+        snap["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["parts"].as_array().unwrap().clone())
+            .find(|p| p["type"] == "tool_result")
+            .unwrap_or_else(|| panic!("a result in {snap}"))["data"]
+            .clone()
+    };
+    let full = phone_get(&c, &format!("/v1/sessions/{sid}")).await;
+    assert_eq!(result(&full)["content"], json!(whole));
+    let n = full["messages"].as_array().unwrap().len();
+    let low = phone_get(
+        &c,
+        &format!("/v1/sessions/{sid}?detail=low&limit={}", n - 1),
+    )
+    .await;
+    assert_eq!(low["messages"].as_array().unwrap().len(), n - 1);
+    assert_eq!(low["more"], json!(true));
+    assert_eq!(
+        (low["epoch"].clone(), low["events_seq"].clone()),
+        (full["epoch"].clone(), full["events_seq"].clone())
+    );
+    let cut = result(&low);
+    assert_eq!(cut["content"], json!(short));
+    assert_eq!(
+        (cut["truncated"].clone(), cut["full_bytes"].clone()),
+        (json!(true), json!(full_bytes))
+    );
+    assert!(low.to_string().len() * 3 < full.to_string().len());
+    drop(ui);
+    let _ = run(&e, &["remote", "stop"]).await;
+}

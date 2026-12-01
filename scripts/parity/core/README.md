@@ -1,6 +1,6 @@
 # Core parity inventory generator
 
-Builds [`crates/codesmith-core/PARITY.md`](../../../crates/codesmith-core/PARITY.md):
+Builds [`crates/telchar-core/PARITY.md`](../../../crates/telchar-core/PARITY.md):
 every test in OpenCode's `packages/core/test`, bucketed as ported, ported
 after a fix, missing feature, by design, not yet ported or found bug.
 

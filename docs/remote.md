@@ -6,8 +6,8 @@
 > devices, and watching and driving sessions from the phone. Remote
 > terminals and push notifications come next.
 
-Remote access lets you pair a phone with CodeSmith by scanning a QR code.
-Skeptic Dog's CodeSmith Mobile app is the first client; the
+Remote access lets you pair a phone with Telchar by scanning a QR code.
+Skeptic Dog's Telchar app is the first client; the
 [protocol](remote-protocol.md) is public, so anyone can write another.
 
 - [Before you start](#before-you-start)
@@ -24,7 +24,7 @@ Skeptic Dog's CodeSmith Mobile app is the first client; the
 
 Nothing about remote access touches the network until you opt in. No
 socket opens and no relay is contacted until you run `/mobile`,
-`codesmith remote pair` or `codesmith remote start`, or set
+`telchar remote pair` or `telchar remote start`, or set
 `"remote": {"enabled": true}` yourself. Those first three set it for you,
 and say so.
 
@@ -37,15 +37,15 @@ phones you hold, and compare the check code every time.
 In a session, type `/mobile`. Or, from a shell:
 
 ```sh
-codesmith remote pair --session SESSION_ID
+telchar remote pair --session SESSION_ID
 ```
 
-CodeSmith starts its gateway if it isn't running, waits up to five seconds
+Telchar starts its gateway if it isn't running, waits up to five seconds
 for its relay, and shows:
 
 - a QR code to scan with the app;
 - this machine's name, the session, and the relay;
-- the `codesmith://pair?…` link as text, for a phone that can't scan;
+- the `telchar://pair?…` link as text, for a phone that can't scan;
 - a countdown. The code in the QR lasts three minutes, then a new one
   shows, until you close the dialog with `q` or Esc. `c` copies the link,
   where your terminal allows it.
@@ -54,13 +54,13 @@ for its relay, and shows:
 |---|---|
 | `/mobile` | Control of this session. |
 | `/mobile all` | Every session on this machine, now and future. |
-| `codesmith remote pair --session ID` | Control of that session. |
-| `codesmith remote pair --all` | Every session on this machine. |
-| `codesmith remote pair` | Nothing yet: the phone is paired, and you grant it sessions later. |
+| `telchar remote pair --session ID` | Control of that session. |
+| `telchar remote pair --all` | Every session on this machine. |
+| `telchar remote pair` | Nothing yet: the phone is paired, and you grant it sessions later. |
 
 There's no watch-only pairing: a paired phone controls the sessions it's
 granted ([D62](../DECISIONLOG.md#d62)). `/mobile watch` and
-`codesmith remote pair --watch` say so and do nothing.
+`telchar remote pair --watch` say so and do nothing.
 
 Each code works once. Opening `/mobile` somewhere else replaces the code
 showing here: one pairing dialog runs at a time.
@@ -91,15 +91,15 @@ meant for something else can't answer it. A phone that's already paired is
 marked `(paired device)` and gets only the new grant.
 
 The answer is read from your terminal itself, never from piped input: a
-`y` piped into `codesmith remote pair`, or a run with no terminal (as the
+`y` piped into `telchar remote pair`, or a run with no terminal (as the
 agent's own commands are), refuses before anything starts.
 
 ## Devices and revoking
 
 ```sh
-codesmith remote devices          # paired devices and their grants
-codesmith remote devices --all    # revoked ones too
-codesmith remote revoke DEVICE    # its id, a prefix of it, or its name
+telchar remote devices          # paired devices and their grants
+telchar remote devices --all    # revoked ones too
+telchar remote revoke DEVICE    # its id, a prefix of it, or its name
 ```
 
 In a session, `/mobile devices` and `/mobile revoke DEVICE` do the same.
@@ -108,36 +108,36 @@ again, pair it again.
 
 ## The gateway
 
-The gateway, `codesmith __remoted`, is the part a phone connects to. It's
-the same program as CodeSmith, one per user on each machine. It runs while
+The gateway, `telchar __remoted`, is the part a phone connects to. It's
+the same program as Telchar, one per user on each machine. It runs while
 a device is paired and `remote.enabled` is on, or while a pairing dialog is
 open, and stops a minute after there's nothing to do.
 
 | Command | |
 |---|---|
-| `codesmith remote start` | Starts the gateway (and turns `remote.enabled` on). |
-| `codesmith remote stop` | Stops it. |
-| `codesmith remote status [--json]` | Whether it's running, its relay, its direct addresses and connections, and how many devices are paired. |
-| `codesmith remote id` | This machine's node id (it makes the machine key the first time). |
+| `telchar remote start` | Starts the gateway (and turns `remote.enabled` on). |
+| `telchar remote stop` | Stops it. |
+| `telchar remote status [--json]` | Whether it's running, its relay, its direct addresses and connections, and how many devices are paired. |
+| `telchar remote id` | This machine's node id (it makes the machine key the first time). |
 
 `/mobile status`, `/mobile id` and `/mobile stop` do the same in a session.
 
 The gateway opens no listening TCP port. A phone reaches it by its node id,
-through a relay or straight over your network or tailnet. When CodeSmith is
+through a relay or straight over your network or tailnet. When Telchar is
 upgraded, the new version's gateway takes over from the old one.
 
 ## Settings
 
 Remote access is set only in your own global config
-(`~/.config/codesmith/codesmith.json`). A `remote` key anywhere else (a
-per-repo file in `projects/`, `$CODESMITH_CONFIG`,
-`$CODESMITH_CONFIG_CONTENT`) is ignored, and `codesmith debug config` warns
+(`~/.config/telchar/telchar.json`). A `remote` key anywhere else (a
+per-repo file in `projects/`, `$TELCHAR_CONFIG`,
+`$TELCHAR_CONFIG_CONTENT`) is ignored, and `telchar debug config` warns
 about it, so a project can never turn remote access on or change its
 relay.
 
 ```jsonc
 "remote": {
-  "enabled": false,       // set by /mobile, `codesmith remote pair` and `start`
+  "enabled": false,       // set by /mobile, `telchar remote pair` and `start`
   "relay": "default",     // "default", a relay URL of your own, or "none"
   "prompt_timeout": "30m" // how long a prompt a phone may answer waits; 0 for ever
 }
@@ -148,7 +148,7 @@ relay.
 | `enabled` | `false` | The gateway runs only while this is on. Turning it off stops a running gateway within a few seconds. |
 | `relay` | `"default"` | `"default"` is Skeptic Dog's relays (`relay-us.codesmith.skepticdogsoftware.com`; more regions to come). n0's public relays are never used by default. A URL (`https://…`) uses that one relay. `"none"` uses direct addresses only: your LAN and tailnet. |
 
-| `prompt_timeout` | `"30m"` | In a session a phone has control of, how long a permission request or question waits for an answer from anywhere before it's refused (`"90s"`, `"2h"`, …; `0` waits for ever). In `codesmith serve`, it replaces the 30-second refusal of prompts no client sees. |
+| `prompt_timeout` | `"30m"` | In a session a phone has control of, how long a permission request or question waits for an answer from anywhere before it's refused (`"90s"`, `"2h"`, …; `0` waits for ever). In `telchar serve`, it replaces the 30-second refusal of prompts no client sees. |
 
 A wrong value is an error, not a fallback, so a typo can't send traffic
 somewhere you didn't mean.
@@ -166,7 +166,7 @@ and how they were answered, and when a turn ends. If the phone loses its
 connection in the middle of a turn, it picks up where it left off, with
 nothing missing or twice.
 
-A session you have open in CodeSmith (the TUI, `codesmith serve`, or an
+A session you have open in Telchar (the TUI, `telchar serve`, or an
 editor over ACP) shows live. One that's open nowhere shows as closed: the
 phone can read its history but nothing new happens in it. The phone sees
 it come alive when you open it again.
@@ -202,7 +202,7 @@ watch-only grant. In a session that's open somewhere, the phone can:
   as it gets a pasted image, made to fit the `media.image` limits; a model
   that can't see images is told so. The terminal shows it as
   `[Photo <name>, <width>×<height>]` under the phone's text, an editor
-  over ACP as an image in the prompt, and `codesmith serve`'s clients in
+  over ACP as an image in the prompt, and `telchar serve`'s clients in
   the stored message. A message can be photos alone, with no text: nothing
   is written in for it.
 - **Load a session light.** The app can open a session with its images
@@ -239,15 +239,15 @@ or archive sessions, see your environment, or edit your saved permission
 rules.
 
 How each process finds the gateway: while `remote.enabled` is on and the
-gateway runs, every CodeSmith you have open registers its sessions with it
+gateway runs, every Telchar you have open registers its sessions with it
 over its private socket (with the same token and user check as
-`codesmith remote` uses), and tries again every few seconds, so a gateway
+`telchar remote` uses), and tries again every few seconds, so a gateway
 started later, by `/mobile` elsewhere, finds them.
 
 ## Security
 
 - **Keys.** The machine key is `remote-key` in the data folder
-  (`~/.local/share/codesmith`), only readable by you. Each phone has its
+  (`~/.local/share/telchar`), only readable by you. Each phone has its
   own key; a device's id is the key its connection proved, never what it
   says about itself.
 - **The code.** It's 16 random bytes, valid for three minutes and for one
@@ -260,7 +260,7 @@ started later, by `/mobile` elsewhere, finds them.
 - **From the agent.** The agent runs commands as you, so the remote files
   are guarded: reading or writing `remote-key`, `remote.db` or the
   gateway's folder always asks, whatever you've allowed before. Its
-  `codesmith remote` commands always ask too, except `id` and `status`.
+  `telchar remote` commands always ask too, except `id` and `status`.
 - **The gateway's socket** is yours alone: in a private folder, checked
   for your user id, with a token only you can read.
 - **Names.** A device's name is cut to 64 characters, with control and
@@ -275,6 +275,6 @@ it with:
 cargo build --release --no-default-features
 ```
 
-Such a build has no `codesmith remote` command, `/mobile` says it's
+Such a build has no `telchar remote` command, `/mobile` says it's
 missing, and no networking code for it is compiled in. The guards on the
 remote files stay, in case another build left them.

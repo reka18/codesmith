@@ -4,7 +4,7 @@
 
 Prebuilt binaries for macOS (Apple Silicon and Intel) and Linux (x86_64 and
 arm64) are attached to each
-[GitHub Release](https://github.com/reka18/codesmith/releases). None have been
+[GitHub Release](https://github.com/reka18/telchar-code/releases). None have been
 published yet, so for now build from source as described below. Releases are
 published only after the macOS binaries are signed with a Developer ID and
 notarized by Apple. The Linux binaries are statically linked (musl) and run
@@ -13,27 +13,27 @@ on any distribution.
 **Install script** (macOS and Linux). It downloads the release tarball for
 your platform, checks it against the release's `SHA256SUMS` (and, if
 [minisign](https://jedisct1.github.io/minisign/) is installed, checks that
-`SHA256SUMS` is signed by a CodeSmith release key), and puts `codesmith` in
+`SHA256SUMS` is signed by a Telchar release key), and puts `telchar` in
 `~/.local/bin`. It sends nothing anywhere else.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/reka18/codesmith/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/reka18/telchar-code/main/install.sh | sh
 ```
 
-Set `CODESMITH_VERSION=0.1.0` to pick a version, `CODESMITH_INSTALL_DIR`
-to install somewhere else, and `CODESMITH_BASE_URL` to download the release
+Set `TELCHAR_VERSION=0.1.0` to pick a version, `TELCHAR_INSTALL_DIR`
+to install somewhere else, and `TELCHAR_BASE_URL` to download the release
 files from a mirror. You can [read the script](../install.sh) first.
 
 **Homebrew**
 
 ```sh
-brew install reka18/tap/codesmith
+brew install reka18/tap/telchar
 ```
 
 **apt** (Debian and Ubuntu, amd64 and arm64). reka18's
-[apt repository](https://github.com/reka18/apt) has a `codesmith` package
+[apt repository](https://github.com/reka18/apt) has a `telchar` package
 holding the same static binary as the release tarball, installed as
-`/usr/bin/codesmith`. The repository's files are the assets of its
+`/usr/bin/telchar`. The repository's files are the assets of its
 `stable` release, which keeps the ten newest versions. Set the repository up once; `signed-by` makes apt
 trust its key for this repository only:
 
@@ -42,40 +42,58 @@ sudo install -d -m 755 /etc/apt/keyrings
 sudo curl -fsSL https://raw.githubusercontent.com/reka18/apt/main/reka18-apt.asc -o /etc/apt/keyrings/reka18-apt.asc
 echo "deb [signed-by=/etc/apt/keyrings/reka18-apt.asc] https://github.com/reka18/apt/releases/download/stable ./" \
   | sudo tee /etc/apt/sources.list.d/reka18.list
-sudo apt update && sudo apt install codesmith
+sudo apt update && sudo apt install telchar
 ```
 
 The repository's README has the key's fingerprint, to check the download
 with `gpg --show-keys /etc/apt/keyrings/reka18-apt.asc`.
 
-**Manually.** Download `codesmith-<version>-<target>.tar.gz`,
+**Manually.** Download `telchar-<version>-<target>.tar.gz`,
 `SHA256SUMS` and `SHA256SUMS.minisig` from the release. Check the signature
 with `minisign -V -P <key> -m SHA256SUMS`, using the key in
-[`release_key.pub`](../crates/codesmith/src/release_key.pub), and that its
+[`release_key.pub`](../crates/telchar/src/release_key.pub), and that its
 trusted comment names the version; then check the tarball with
-`shasum -a 256 -c SHA256SUMS --ignore-missing`, unpack, and put `codesmith`
+`shasum -a 256 -c SHA256SUMS --ignore-missing`, unpack, and put `telchar`
 on your `PATH`.
 
 **From source** (Rust 1.91 or later):
 
 ```sh
-cargo install --locked --git https://github.com/reka18/codesmith codesmith
+cargo install --locked --git https://github.com/reka18/telchar-code telchar
 # or, from a checkout
-cargo install --locked --path crates/codesmith
+cargo install --locked --path crates/telchar
 ```
 
-**Upgrading.** `codesmith upgrade` upgrades a copy from the install script
+**Upgrading.** `telchar upgrade` upgrades a copy from the install script
 or a tarball, after checking the signature of `SHA256SUMS` with the release
 key built into it and the new tarball against `SHA256SUMS`. Homebrew, apt
 and cargo copies are left to `brew upgrade`, `sudo apt upgrade` and
-`cargo install`. CodeSmith never checks for updates on its own unless you
-[opt in](cli.md#update-checks). See [`codesmith upgrade`](cli.md#codesmith-upgrade).
+`cargo install`. Telchar never checks for updates on its own unless you
+[opt in](cli.md#update-checks). See [`telchar upgrade`](cli.md#telchar-upgrade).
+
+**From CodeSmith.** Telchar is CodeSmith renamed, from 1.0.0 <!-- REMOVE-IN-1.1 (D76) -->
+([D76](../DECISIONLOG.md#d76)), and there is no old command any more.
+**First,** while `codesmith` still runs (the reinstall removes it): stop its <!-- REMOVE-IN-1.1 (D76) -->
+remote access if it's on (`codesmith remote stop`) and quit every session. <!-- REMOVE-IN-1.1 (D76) -->
+**Then** install Telchar once, since `codesmith upgrade` can't cross the <!-- REMOVE-IN-1.1 (D76) -->
+rename: `brew update && brew upgrade` (the tap renames the formula), `sudo
+apt install telchar` (it replaces the old package), the install script
+again (it removes the old binary it installed), or `cargo uninstall
+codesmith` and the `cargo install` above. The first run of `telchar` moves <!-- REMOVE-IN-1.1 (D76) -->
+`~/.config/codesmith` and the data folder to their Telchar names, renames <!-- REMOVE-IN-1.1 (D76) -->
+`codesmith.json[c]` and `codesmith.db`, and prints what moved and what's <!-- REMOVE-IN-1.1 (D76) -->
+left for you: `CODESMITH_*` variables to rename `TELCHAR_*` (1.0 still <!-- REMOVE-IN-1.1 (D76) -->
+reads them, with a warning), scripts and editor settings that run
+`codesmith`, config rules naming it (1.0 applies them to `telchar` too, <!-- REMOVE-IN-1.1 (D76) -->
+with a warning), tailbus bridges ([kind](tailbus.md#by-hand)), and a
+repository's `.codesmith/` folder (`git mv .codesmith .telchar`; 1.0 still <!-- REMOVE-IN-1.1 (D76) -->
+reads it, with a notice). From 1.1 the old names are ignored.
 
 Maintainers: see [RELEASING.md](../RELEASING.md).
 
 ## Choose a model
 
-CodeSmith has no account of its own. It needs a model from a provider you
+Telchar has no account of its own. It needs a model from a provider you
 choose. With no model set (no `-m` and no `"model"` in config), a session
 runs the newest model available to you: the newest chat
 model, by catalog release date, of a configured provider, a provider whose
@@ -84,12 +102,12 @@ key you have set or saved, or a local server. Set `"model"` to choose.
 **A hosted provider.** Set its key and pick a model:
 
 ```sh
-export ANTHROPIC_API_KEY=...          # or: codesmith auth login anthropic
-codesmith -m anthropic/claude-sonnet-4-5
+export ANTHROPIC_API_KEY=...          # or: telchar auth login anthropic
+telchar -m anthropic/claude-sonnet-4-5
 ```
 
 Or [sign in](#signing-in) from a list: `/login` in the UI, or
-`codesmith auth login` alone.
+`telchar auth login` alone.
 
 The built-in providers are `anthropic`, `openai`, `google`, `azure`,
 `openrouter`, `groq`, `deepseek`, `mistral`, `xai`, `together`, `fireworks`
@@ -99,19 +117,19 @@ key variables (`azure` also needs its resource name).
 Several sign in their own way:
 
 ```sh
-export CODESMITH_COPILOT_CLIENT_ID=Iv1.…          # your GitHub OAuth app, device flow on
-codesmith auth login github-copilot              # GitHub's device flow (or set COPILOT_GITHUB_TOKEN)
-codesmith -m github-copilot/claude-sonnet-4.6
+export TELCHAR_COPILOT_CLIENT_ID=Iv1.…          # your GitHub OAuth app, device flow on
+telchar auth login github-copilot              # GitHub's device flow (or set COPILOT_GITHUB_TOKEN)
+telchar -m github-copilot/claude-sonnet-4.6
 
 export AWS_PROFILE=work                           # or AWS keys, SSO, AWS_BEARER_TOKEN_BEDROCK
-codesmith -m amazon-bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0
+telchar -m amazon-bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0
 
 gcloud auth application-default login             # Application Default Credentials
-codesmith auth login google-vertex --project my-project
-codesmith -m google-vertex/gemini-2.5-pro
+telchar auth login google-vertex --project my-project
+telchar -m google-vertex/gemini-2.5-pro
 ```
 
-The Copilot login needs a GitHub OAuth app of your own (CodeSmith ships
+The Copilot login needs a GitHub OAuth app of your own (Telchar ships
 none); [GitHub Copilot](configuration.md#github-copilot) says how to register
 one. See [Amazon Bedrock](configuration.md#amazon-bedrock),
 [Google Vertex AI](configuration.md#google-vertex-ai) and
@@ -120,37 +138,37 @@ one. See [Amazon Bedrock](configuration.md#amazon-bedrock),
 Others take a key plus an account or resource, or a browser login:
 
 ```sh
-codesmith auth login cloudflare-ai-gateway       # token, then account and gateway ids
-codesmith -m cloudflare-ai-gateway/anthropic/claude-sonnet-4.6
+telchar auth login cloudflare-ai-gateway       # token, then account and gateway ids
+telchar -m cloudflare-ai-gateway/anthropic/claude-sonnet-4.6
 
-az login && codesmith auth login azure --cli --field resourceName=my-resource
-codesmith models azure                            # lists the resource's deployments
-codesmith -m azure/my-deployment
+az login && telchar auth login azure --cli --field resourceName=my-resource
+telchar models azure                            # lists the resource's deployments
+telchar -m azure/my-deployment
 
 export SNOWFLAKE_ACCOUNT=myorg-myaccount SNOWFLAKE_CORTEX_PAT=...
-codesmith -m snowflake-cortex/claude-sonnet-4-6
+telchar -m snowflake-cortex/claude-sonnet-4-6
 
-codesmith auth login poe --oauth --client-id <your Poe OAuth client>
+telchar auth login poe --oauth --client-id <your Poe OAuth client>
 ```
 
 **Your Claude Code login.** With [Claude Code](https://code.claude.com/docs/en/setup)
 installed and signed in (`claude auth login`), the `claude-agent` provider
-runs it as the model, with CodeSmith's tools, permissions and history.
-CodeSmith never sees or stores its credentials:
+runs it as the model, with Telchar's tools, permissions and history.
+Telchar never sees or stores its credentials:
 
 ```sh
-codesmith auth login claude-agent      # checks claude and saves its model list
-codesmith -m claude-agent/sonnet
+telchar auth login claude-agent      # checks claude and saves its model list
+telchar -m claude-agent/sonnet
 ```
 
 See [Claude Agent](configuration.md#claude-agent-your-claude-code-login).
 
 Browser logins for Poe, DigitalOcean, GitLab and ChatGPT, and xAI's device
-login, run as an OAuth application you register yourself (CodeSmith ships
+login, run as an OAuth application you register yourself (Telchar ships
 none); each section of
 [the configuration guide](configuration.md#providers-and-models) says how
 (for ChatGPT you can instead opt in to OpenAI's agent registration with
-`codesmith auth login openai --oauth --register`, which OpenAI may reject):
+`telchar auth login openai --oauth --register`, which OpenAI may reject):
 [Cloudflare](configuration.md#cloudflare-ai-gateway-and-workers-ai),
 [Azure](configuration.md#azure-openai), [Poe](configuration.md#poe),
 [DigitalOcean](configuration.md#digitalocean),
@@ -162,17 +180,17 @@ none); each section of
 [Modal](configuration.md#live-model-lists-modal-github-copilot-azure).
 
 **A local server.** `ollama`, `lmstudio`, `vllm` and `llamacpp` are built in
-at their default ports, with no key, and `codesmith models` lists what each
+at their default ports, with no key, and `telchar models` lists what each
 running one has loaded (see
 [local model discovery](configuration.md#local-model-discovery-ollama-lm-studio-vllm-llamacpp)):
 
 ```sh
-codesmith -m ollama/qwen3-coder
+telchar -m ollama/qwen3-coder
 ```
 
 Any other OpenAI-compatible server (oMLX, a llama.cpp server on another
 port, and so on) takes a few lines of config. Put this in
-`~/.config/codesmith/codesmith.json`:
+`~/.config/telchar/telchar.json`:
 
 ```jsonc
 {
@@ -189,9 +207,9 @@ port, and so on) takes a few lines of config. Put this in
 }
 ```
 
-Setting `limit.context` lets CodeSmith compact long sessions before they
-overflow the window. `codesmith debug model` shows what the model resolves
-to, and `codesmith models local` asks the server which models it has.
+Setting `limit.context` lets Telchar compact long sessions before they
+overflow the window. `telchar debug model` shows what the model resolves
+to, and `telchar models local` asks the server which models it has.
 [Using a local server](configuration.md#using-a-local-server-omlx-lm-studio-llamacpp-ollama)
 has the recommended settings: thinking, context limits, session titles and
 keeping the prompt cached.
@@ -199,7 +217,7 @@ keeping the prompt cached.
 ## Signing in
 
 One place signs in to any provider: `/login` in the interactive UI, or
-`codesmith auth login` with no provider in a terminal. It lists the
+`telchar auth login` with no provider in a terminal. It lists the
 providers with where each one's login stands (signed in, a key from an
 environment variable or config, or not signed in), and picks the way in
 for the one you choose:
@@ -219,23 +237,23 @@ for the one you choose:
 - **Claude Pro/Max, through your Claude Code login**: listed under
   Anthropic and as *Claude Pro/Max (Claude Code)*. It checks that
   [Claude Code](https://code.claude.com/docs/en/setup) is installed and
-  signed in, and saves the models it lists; CodeSmith stores no key for
+  signed in, and saves the models it lists; Telchar stores no key for
   it and never signs in as Claude Code. When Claude Code is missing or
   signed out it says what to run (install it, then `claude auth login`).
 - An AWS profile (`amazon-bedrock`), a Google Cloud project
   (`google-vertex`) or the Azure CLI (`azure`).
 
 A browser or device login runs as an OAuth application of your own:
-CodeSmith ships no client id. When none is configured, the dialog says
+Telchar ships no client id. When none is configured, the dialog says
 where to register one and the redirect URL to give it, and asks for its
 client id. A provider with a saved login also offers **Sign out**. Keys and
 pasted URLs never reach the prompt, the model or the transcript, and are
-never drawn. Without a terminal, `codesmith auth login` prints the list and
-the command for each provider instead (see [`codesmith auth`](cli.md#codesmith-auth)).
+never drawn. Without a terminal, `telchar auth login` prints the list and
+the command for each provider instead (see [`telchar auth`](cli.md#telchar-auth)).
 
 The list ends with **For a bridge or another home…**: setting up a
-[tailbus bridge](tailbus.md) with `codesmith bridge init`, a login saved in
-another CodeSmith home (`--home DIR`), or a key or Claude Code token
+[tailbus bridge](tailbus.md) with `telchar bridge init`, a login saved in
+another Telchar home (`--home DIR`), or a key or Claude Code token
 written to a file of its own (`--to-file PATH`). From `/login` these run
 in the terminal, and the UI comes back when they're done.
 
@@ -244,7 +262,7 @@ in the terminal, and the UI comes back when they're done.
 In a project folder:
 
 ```sh
-codesmith
+telchar
 ```
 
 Type a request and press **Enter**. The agent reads, searches, edits and runs
@@ -275,12 +293,12 @@ See [the interactive UI](interactive-ui.md) for the rest.
 ## Scripts and one-shot use
 
 ```sh
-codesmith run "explain what src/main.rs does"
-git diff | codesmith run "write a commit message for this"
-codesmith run --format json "list the TODOs" > todos.jsonl
+telchar run "explain what src/main.rs does"
+git diff | telchar run "write a commit message for this"
+telchar run --format json "list the TODOs" > todos.jsonl
 ```
 
-See [`codesmith run`](cli.md#codesmith-run).
+See [`telchar run`](cli.md#telchar-run).
 
 ## Next steps
 

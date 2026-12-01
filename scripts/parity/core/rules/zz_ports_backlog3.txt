@@ -1,33 +1,33 @@
 # Ports from the third pass over PARITY.md's porting backlog, and the
 # backlog cases they showed to be by design or missing features.
 
-# --- Worktrees, VCS and projects (src/tui/diff_source_oc.rs in the codesmith
+# --- Worktrees, VCS and projects (src/tui/diff_source_oc.rs in the telchar
 # crate: the diff viewer's Git side is OpenCode's vcs.branches, vcs.base and
 # vcs.diff) ---
 @vcs.test.ts
-525 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_lists_local_branches_by_recent_activity :: adapted: the base picker searches and limits the list
-552 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_lists_remote_branches_without_remote_head_symrefs
-575 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_reports_modified_deleted_and_untracked_files :: adapted: a status is the working diff's files and counts
-811 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_diffs_the_working_copy_against_head_with_patches
-836 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_respects_the_repositorys_line_ending_conversion
-857 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_respects_the_repositorys_symlink_setting
-875 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_respects_the_context_option :: adapted: the context is fixed at OpenCode's default of twelve lines; there is no per-call option
-895 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_diffs_before_the_first_commit
-913 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_diffs_a_feature_branch_against_the_default_branch
-937 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_separates_committed_combined_and_working_changes
-966 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_keeps_a_locally_undone_commit_visible_only_in_committed_and_working
-985 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_shows_local_wip_on_the_default_branch
-1001 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_keeps_unpushed_default_branch_commits_in_the_resolved_review
-1024 :: fixed :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_scopes_committed_diffs_to_nested_paths_with_binary_rename_and_deletion :: the diff viewer compared the whole repository whatever folder the session worked in, so a session in `nested/` was shown changes outside it; the comparison is limited to the session's folder now, paths still relative to the repository's top (adapted: a binary file has no hunks rather than a "Binary files" patch)
-1065 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_uses_an_explicit_diff_base_without_treating_upstream_as_a_parent
-1091 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_reports_missing_bases_without_calling_them_clean
-1114 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_diffs_explicit_remote_only_bases_without_borrowing_another_forks
+525 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_lists_local_branches_by_recent_activity :: adapted: the base picker searches and limits the list
+552 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_lists_remote_branches_without_remote_head_symrefs
+575 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_reports_modified_deleted_and_untracked_files :: adapted: a status is the working diff's files and counts
+811 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_diffs_the_working_copy_against_head_with_patches
+836 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_respects_the_repositorys_line_ending_conversion
+857 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_respects_the_repositorys_symlink_setting
+875 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_respects_the_context_option :: adapted: the context is fixed at OpenCode's default of twelve lines; there is no per-call option
+895 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_diffs_before_the_first_commit
+913 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_diffs_a_feature_branch_against_the_default_branch
+937 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_separates_committed_combined_and_working_changes
+966 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_keeps_a_locally_undone_commit_visible_only_in_committed_and_working
+985 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_shows_local_wip_on_the_default_branch
+1001 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_keeps_unpushed_default_branch_commits_in_the_resolved_review
+1024 :: fixed :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_scopes_committed_diffs_to_nested_paths_with_binary_rename_and_deletion :: the diff viewer compared the whole repository whatever folder the session worked in, so a session in `nested/` was shown changes outside it; the comparison is limited to the session's folder now, paths still relative to the repository's top (adapted: a binary file has no hunks rather than a "Binary files" patch)
+1065 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_uses_an_explicit_diff_base_without_treating_upstream_as_a_parent
+1091 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_reports_missing_bases_without_calling_them_clean
+1114 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_diffs_explicit_remote_only_bases_without_borrowing_another_forks
 1165 :: design :: deliberate :: Git and Mercurial are built in; there are no VCS provider plugins whose base metadata could fail or be malformed
-1199 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_reviews_against_the_inferred_parent_not_the_unrelated_default
-1254 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_ignores_stale_deleted_renamed_and_self_mirroring_creation_hints
-1294 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_detached_worktrees_have_no_review_metadata_and_need_an_explicit_base :: adapted: the worktrees come from `worktree::create`
-1355 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_rejects_a_branch_creation_anchor_removed_by_rebase
-1376 :: ported :: ../codesmith/src/tui/diff_source_oc.rs::oc_vcs_does_not_infer_beyond_the_bounded_creation_reflog_window
+1199 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_reviews_against_the_inferred_parent_not_the_unrelated_default
+1254 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_ignores_stale_deleted_renamed_and_self_mirroring_creation_hints
+1294 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_detached_worktrees_have_no_review_metadata_and_need_an_explicit_base :: adapted: the worktrees come from `worktree::create`
+1355 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_rejects_a_branch_creation_anchor_removed_by_rebase
+1376 :: ported :: ../telchar/src/tui/diff_source_oc.rs::oc_vcs_does_not_infer_beyond_the_bounded_creation_reflog_window
 
 # --- Model requests and transport (tests/oc_native_backlog3.rs) ---
 @session-native.test.ts
@@ -35,14 +35,14 @@
 
 # --- Snapshots and undo ---
 @session-diff.test.ts
-46 :: feature :: Session Diff Ranges :: a diff between chosen messages of a session, by busy period (CodeSmith diffs the last turn only)
+46 :: feature :: Session Diff Ranges :: a diff between chosen messages of a session, by busy period (Telchar diffs the last turn only)
 
 # --- Tool registry, schemas, placement (tests/oc_tools_backlog3.rs) ---
 @tool-registry.test.ts
 993 :: ported :: tests/oc_tools_backlog3.rs::oc_tool_registry_exposes_code_mode_tools_directly_when_execute_is_denied
 1209:1 :: ported :: tests/oc_tools_backlog3.rs::oc_tool_registry_normalizes_output_after_the_final_tool_hook :: the string row; adapted: a hook replaces the result's text
 1209:3 :: design :: deliberate :: a tool result is text, so there is no structured output for missing or empty content to fall back to, and an empty result is sent as "(no tool output)", which every provider accepts; pinned by tests/oc_tools_backlog3.rs::oc_tool_registry_normalizes_output_after_the_final_tool_hook
-1234,1280 :: feature :: Plugin Tool Renaming :: a plugin's tool_before hook sending a call to another tool (CodeSmith's can rewrite the input or veto the call)
+1234,1280 :: feature :: Plugin Tool Renaming :: a plugin's tool_before hook sending a call to another tool (Telchar's can rewrite the input or veto the call)
 1311 :: ported :: tests/oc_tools_backlog3.rs::oc_tool_registry_hooks_see_one_id_per_call_inside_a_code_mode_program
 @tool-schema.test.ts
 559 :: ported :: tests/oc_tools_backlog3.rs::oc_tool_schema_missing_external_input_schemas_fall_back_to_an_empty_schema :: adapted: an MCP tool listed without a schema is offered with an empty object schema
@@ -60,18 +60,18 @@
 
 # --- Instructions and references (tests/oc_instructions_backlog3.rs) ---
 @instruction-discovery.test.ts
-743 :: fixed :: tests/oc_instructions_backlog3.rs::oc_instructions_canonicalize_boundaries_and_honor_project_opt_out :: with `$CODESMITH_DISABLE_PROJECT_CONFIG` set the project's AGENTS.md files were still read (only its config files were skipped), and a working folder outside the project had its AGENTS.md read; neither is read now, as in OpenCode (adapted: the files found, not the walks asked for)
+743 :: fixed :: tests/oc_instructions_backlog3.rs::oc_instructions_canonicalize_boundaries_and_honor_project_opt_out :: with `$TELCHAR_DISABLE_PROJECT_CONFIG` set the project's AGENTS.md files were still read (only its config files were skipped), and a working folder outside the project had its AGENTS.md read; neither is read now, as in OpenCode (adapted: the files found, not the walks asked for)
 
 # --- Code Mode (tests/oc_codemode_backlog3.rs) ---
 @codemode.test.ts
 55 :: design :: deliberate :: a stop drops the execute call and every nested call with it; no cancel signal is handed to a nested call, so none can fail into the execute call's result
 @tool-execute.test.ts
-61 :: ported :: tests/oc_codemode_backlog3.rs::oc_execute_describes_invariant_code_mode_behavior :: adapted: CodeSmith's wording of the same rules
+61 :: ported :: tests/oc_codemode_backlog3.rs::oc_execute_describes_invariant_code_mode_behavior :: adapted: Telchar's wording of the same rules
 83,121 :: design :: deliberate :: tool results are text (parsed as JSON in the program when they are JSON); there are no declared output schemas to encode, validate or bypass
 145 :: ported :: tests/oc_codemode_backlog3.rs::oc_execute_settles_tool_failures_as_errors_in_the_program :: adapted: any tool failure reaches the program as an Error with its message
 342 :: ported :: tests/oc_codemode_backlog3.rs::oc_execute_a_denied_permission_reaches_the_program_and_changes_nothing :: adapted: the built-ins called inside execute, not Bun's file APIs
 368 :: ported :: tests/oc_codemode_backlog3.rs::oc_execute_a_program_that_only_logs_shows_its_logs :: adapted: checked as the outcome's result and logs
-372 :: feature :: Code Mode Rejection Warnings :: a warning for a promise rejected and never awaited (CodeSmith drops it)
+372 :: feature :: Code Mode Rejection Warnings :: a warning for a promise rejected and never awaited (Telchar drops it)
 378 :: ported :: tests/oc_codemode_backlog3.rs::oc_execute_a_null_result_with_nothing_else_still_shows_null
 382 :: ported :: tests/oc_codemode_backlog3.rs::oc_execute_a_returned_value_keeps_its_line_before_the_logs
 424 :: ported :: tests/oc_codemode_backlog3.rs::oc_execute_interrupting_execute_aborts_a_pending_request :: adapted: the stop drops the turn
@@ -80,12 +80,12 @@
 
 # --- Providers, models and credentials (tests/oc_providers_backlog3.rs) ---
 @catalog.test.ts
-533,640 :: feature :: Default Model Fallback :: the newest available model when none is configured, skipping disabled providers (CodeSmith asks for a model)
+533,640 :: feature :: Default Model Fallback :: the newest available model when none is configured, skipping disabled providers (Telchar asks for a model)
 @config/provider-options.test.ts
 5,27,48,62 :: design :: deliberate :: config.rs: no v1 format migration; a provider's settings, headers, body and options are separate config fields, so there is no options object to split
 @config/provider.test.ts
 82 :: ported :: tests/oc_providers_backlog3.rs::oc_provider_keeps_compatibility_precedence_across_config_documents :: adapted: requireFinishReason and maxTokensField; there is no supportsPromptCacheKey
-136 :: design :: deliberate :: there is no supportsPromptCacheKey flag or built-in per-provider default for it: a stable prompt_cache_key goes to every OpenAI Chat and Responses request unless caching is off (see codesmith-ai's cache.rs)
+136 :: design :: deliberate :: there is no supportsPromptCacheKey flag or built-in per-provider default for it: a stable prompt_cache_key goes to every OpenAI Chat and Responses request unless caching is off (see telchar-ai's cache.rs)
 201 :: ported :: tests/oc_providers_backlog3.rs::oc_provider_applies_provider_compatibility_to_every_model_with_model_overrides :: adapted: without supportsPromptCacheKey
 244 :: ported :: tests/oc_providers_backlog3.rs::oc_provider_passes_configured_stream_usage_compatibility_to_the_model
 346 :: ported :: tests/oc_providers_backlog3.rs::oc_provider_takes_a_saved_key_for_a_custom_provider_without_env_credentials :: adapted: any provider takes a saved key; there is no list of login methods
@@ -109,9 +109,9 @@
 631 :: ported :: tests/oc_providers_backlog3.rs::oc_resolver_rejects_an_explicit_unavailable_variant
 648 :: ported :: tests/oc_providers_backlog3.rs::oc_resolver_overlays_selected_anthropic_variant_settings
 688 :: ported :: tests/oc_providers_backlog3.rs::oc_resolver_uses_resolved_credentials_for_bearer_auth
-711 :: design :: differs :: a key in the config wins over one saved with `codesmith auth` (then the key variables, then the saved key), where OpenCode prefers the stored credential
+711 :: design :: differs :: a key in the config wins over one saved with `telchar auth` (then the key variables, then the saved key), where OpenCode prefers the stored credential
 734 :: ported :: tests/oc_providers_backlog3.rs::oc_resolver_lets_azure_cli_requests_past_key_auth :: adapted: an Azure CLI login sends no key; its token is added per request (oc_azure.rs)
-1246,1277 :: design :: platform :: the AI SDK OpenRouter and Mistral packages' own settings (appName, appUrl, extraBody); CodeSmith takes headers and body as given
+1246,1277 :: design :: platform :: the AI SDK OpenRouter and Mistral packages' own settings (appName, appUrl, extraBody); Telchar takes headers and body as given
 
 # --- Automations (tests/oc_automation_backlog3.rs; tests/automation.rs pins
 # runs end to end) ---
@@ -147,7 +147,7 @@
 173 :: design :: deliberate :: the creating session is recorded with an automation, not the tool call that created it
 194 :: ported :: tests/oc_automation_backlog3.rs::oc_tool_automation_creates_lists_pauses_resumes_and_deletes
 264 :: ported :: tests/oc_automation_backlog3.rs::oc_tool_automation_rejects_a_malformed_trigger_or_target :: adapted: an empty name is taken from the prompt
-293 :: ported :: tests/oc_automation_backlog3.rs::oc_tool_automation_lists_id_trigger_status_next_run_and_action :: adapted: CodeSmith's listing
+293 :: ported :: tests/oc_automation_backlog3.rs::oc_tool_automation_lists_id_trigger_status_next_run_and_action :: adapted: Telchar's listing
 320 :: ported :: tests/oc_automation_backlog3.rs::oc_tool_automation_treats_another_projects_automation_as_missing
 
 # --- MCP (tests/oc_mcp_*_backlog3.rs) ---
@@ -155,8 +155,8 @@
 121,272,395,432 :: ported :: tests/oc_mcp_oauth_backlog3.rs::oc_mcp_oauth_completes_authorization_through_the_loopback_callback
 165 :: fixed :: tests/oc_mcp_oauth_backlog3.rs::oc_mcp_oauth_completes_authorization_through_the_loopback_callback :: a request to the loopback callback without the redirect's parameters (a prefetch, a probe) ended the login with a state mismatch; it is answered 400 and the login keeps waiting for the redirect
 201 :: feature :: MCP OAuth Login Options :: completing a login from a pasted redirect URL
-241 :: feature :: MCP OAuth Login Options :: the callback page reporting a token exchange the server rejected (CodeSmith's page reports the redirect, the terminal the exchange)
-276,284,446 :: feature :: MCP OAuth Login Options :: a configured redirect URL (CodeSmith configures only the loopback port)
+241 :: feature :: MCP OAuth Login Options :: the callback page reporting a token exchange the server rejected (Telchar's page reports the redirect, the terminal the exchange)
+276,284,446 :: feature :: MCP OAuth Login Options :: a configured redirect URL (Telchar configures only the loopback port)
 288 :: ported :: tests/oc_mcp_oauth_backlog3.rs::oc_mcp_oauth_rejects_an_authorization_endpoint_that_is_not_http_or_https
 296 :: ported :: tests/oc_mcp_oauth_backlog3.rs::oc_mcp_oauth_finds_resource_metadata_through_the_401_header
 324,842 :: feature :: MCP OAuth Login Options :: configured authorization server metadata
@@ -164,7 +164,7 @@
 350 :: feature :: MCP OAuth Login Options :: forwarding the redirect's iss (RFC 9207)
 371 :: feature :: MCP OAuth Login Options :: client ID metadata documents (CIMD) for public clients
 410 :: feature :: MCP OAuth Login Options :: registering and redeeming with the localhost spelling of the loopback redirect
-571 :: feature :: MCP OAuth Login Options :: refreshing a token the server refused and retrying (CodeSmith refreshes before expiry and reports the server as needing a login)
+571 :: feature :: MCP OAuth Login Options :: refreshing a token the server refused and retrying (Telchar refreshes before expiry and reports the server as needing a login)
 616 :: ported :: tests/oc_mcp_oauth_backlog3.rs::oc_mcp_oauth_refreshes_a_token_about_to_expire_with_the_saved_endpoint :: adapted: within a minute of expiry
 631 :: fixed :: tests/oc_mcp_oauth_backlog3.rs::oc_mcp_oauth_sends_the_current_token_and_keeps_the_login_when_the_refresh_fails :: a refresh that failed sent no token at all (and a login without a refresh token near expiry none either), so a server that would still take it was reported as needing a login; the saved token is sent
 645 :: ported :: tests/oc_mcp_oauth_backlog3.rs::oc_mcp_oauth_leaves_tokens_with_time_left_or_without_a_lifetime_alone :: adapted: a login is always saved with its token endpoint
@@ -188,7 +188,7 @@
 142 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_events_fail_a_stream_the_server_terminates_and_cancel_it
 166,185 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_events_route_concurrent_streams_and_cancel_when_dropped
 199 :: design :: deliberate :: a quiet stream is caught by the watch that follows it (a minute without a message ends the connection, automation.rs's EVENT_IDLE), not by the client's stream
-228 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_events_offers_none_when_the_server_does_not :: adapted: CodeSmith always declares the extension, so only the server's side is checked
+228 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_events_offers_none_when_the_server_does_not :: adapted: Telchar always declares the extension, so only the server's side is checked
 @mcp-instructions.test.ts
 46,93,118 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_instructions_follow_the_reachable_tools :: adapted: the instructions in a session's system prompt
 150 :: design :: deliberate :: the MCP server instructions are one instruction source, so a change is sent as that source's update rather than per server entry
@@ -198,7 +198,7 @@
 35 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_stdio_frames_crlf_blank_lines_several_messages_and_split_utf8
 65 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_stdio_closes_the_connection_on_a_line_over_16_mib
 @mcp.test.ts
-643 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_exposes_useful_messages :: adapted: CodeSmith's wording of the not-found error
+643 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_exposes_useful_messages :: adapted: Telchar's wording of the not-found error
 653 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_tool_names_match_v1_sanitization
 658 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_passes_session_ids_as_request_metadata :: adapted: no progress token
 695 :: design :: deliberate :: results are returned as the server sent them, not checked against the tool's output schema (pinned by tests/oc_mcp_backlog3.rs::oc_mcp_returns_results_that_miss_or_break_the_output_schema)
@@ -207,7 +207,7 @@
 818 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_lists_paginated_prompts_and_invokes_them
 897,920,980 :: design :: effect-internal :: the MCP SDK transport's start, close and spawn ordering
 941 :: fixed :: tests/oc_mcp_backlog3.rs::oc_mcp_terminates_descendants_of_a_stdio_server :: closing a local server's connection killed only its own process, so a wrapper's descendants (a shell or npx starting the real server) kept running; servers start in a process group of their own, and the group is killed
-1038 :: design :: deliberate :: CodeSmith speaks one protocol version (2025-06-18) and probes for no other
+1038 :: design :: deliberate :: Telchar speaks one protocol version (2025-06-18) and probes for no other
 1062,1084,1105,1126 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_applies_the_configured_timeouts
 1171:4 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_dials_a_remote_servers_url_as_given_for_its_code_mode_preference :: adapted: the configured URL is dialed as given
 1204:11 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_does_not_retry_a_refused_connection :: adapted: there is no query fallback; a 401 is a server needing a login
@@ -217,7 +217,7 @@
 1335 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_returns_results_that_miss_or_break_the_output_schema
 1383 :: design :: deliberate :: the 2026 protocol's x-mcp-header parameters are not spoken (see 1038)
 1423,1644 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_lists_and_reads_resources :: adapted: listed afresh on each call
-1472 :: design :: deliberate :: CodeSmith opens no standalone SSE stream to reconnect: a POST's event stream ends with its reply
+1472 :: design :: deliberate :: Telchar opens no standalone SSE stream to reconnect: a POST's event stream ends with its reply
 1508 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_skips_resource_requests_without_the_capability
 1695 :: design :: deliberate :: list_mcp_resources and read_mcp_resource are direct tools, not offered inside Code Mode (tests/mcp_session.rs::mcp_in_a_session)
 1841 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_adds_disconnects_and_reconnects_servers_at_runtime :: adapted: disconnecting is configuring the server disabled
@@ -229,7 +229,7 @@
 2897,2926 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_returns_content_and_parses_json_text_through_code_mode
 2959 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_advertises_tools_directly_when_code_mode_is_disabled
 2974,2993 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_fails_on_is_error_and_keeps_text_and_media
-3015 :: feature :: MCP Resource Blobs :: decoding text blobs and saving binary blobs to files (CodeSmith notes them)
+3015 :: feature :: MCP Resource Blobs :: decoding text blobs and saving binary blobs to files (Telchar notes them)
 3040,3085,3132 :: ported :: tests/oc_mcp_backlog3.rs::oc_mcp_asks_before_calling_and_calls_nothing_when_refused
 3994 :: feature :: MCP Events over HTTP :: naming the event in an Mcp-Name header on Streamable HTTP event streams
 4110 :: design :: storage-model :: subscriptions published on OpenCode's bus

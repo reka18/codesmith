@@ -1,13 +1,13 @@
 #!/bin/sh
-# Sign a CodeSmith draft release's SHA256SUMS with minisign and upload
+# Sign a Telchar draft release's SHA256SUMS with minisign and upload
 # SHA256SUMS.minisig. Run this on the minisign Mac, the Mac that holds the
 # minisign secret key (the key never leaves it), after scripts/sign-macos.sh
 # has run on the mini: that signs and notarizes the macOS binaries,
 # rewrites SHA256SUMS and uploads both, so the SHA256SUMS signed here is the
 # final one.
 #
-#   CODESMITH_BUILT_SUMS_SHA256=<hash release.sh printed> \
-#   CODESMITH_TEAM_ID=<Apple Team ID> scripts/sign-release.sh v0.2.0
+#   TELCHAR_BUILT_SUMS_SHA256=<hash release.sh printed> \
+#   TELCHAR_TEAM_ID=<Apple Team ID> scripts/sign-release.sh v0.2.0
 #       download the draft's SHA256SUMS, BUILT-SHA256SUMS and tarballs, check
 #       them (below), sign SHA256SUMS, verify the signature against the
 #       pinned keys, and upload SHA256SUMS.minisig
@@ -17,30 +17,30 @@
 #
 # The draft is not trusted. Before signing, this checks that:
 #   - BUILT-SHA256SUMS, the manifest release.sh uploaded, has the SHA-256
-#     release.sh printed (CODESMITH_BUILT_SUMS_SHA256, brought here by you);
+#     release.sh printed (TELCHAR_BUILT_SUMS_SHA256, brought here by you);
 #   - SHA256SUMS lists the four tarballs, each on the draft with that hash,
 #     and its Linux lines are the manifest's;
 #   - each macOS tarball holds only plain files and folders, exactly the
 #     members the manifest lists, each file but the binary as built;
 #   - each macOS binary is Developer ID-signed by the pinned team
-#     (TeamIdentifier = CODESMITH_TEAM_ID).
+#     (TeamIdentifier = TELCHAR_TEAM_ID).
 #
-# The signature's trusted comment is "codesmith <version> SHA256SUMS
-# timestamp:<UTC time>". minisign signs the comment too, and `codesmith
+# The signature's trusted comment is "telchar <version> SHA256SUMS
+# timestamp:<UTC time>". minisign signs the comment too, and `telchar
 # upgrade` and install.sh refuse a signature whose comment names another
 # version, so an older release's signed checksums can't be served as a newer
 # (or older) one.
 #
 # Environment:
-#   CODESMITH_BUILT_SUMS_SHA256  SHA-256 of BUILT-SHA256SUMS, as release.sh
+#   TELCHAR_BUILT_SUMS_SHA256  SHA-256 of BUILT-SHA256SUMS, as release.sh
 #                           printed it (required, except for --check)
-#   CODESMITH_TEAM_ID       the Apple Team ID the macOS binaries must be
+#   TELCHAR_TEAM_ID       the Apple Team ID the macOS binaries must be
 #                           signed by (required, except for --check)
-#   CODESMITH_MINISIGN_KEY  the secret key (default ~/.minisign/codesmith.key);
+#   TELCHAR_MINISIGN_KEY  the secret key (default ~/.minisign/telchar.key);
 #                           minisign asks for its password
-#   CODESMITH_REPO          GitHub repo (default reka18/codesmith)
-#   CODESMITH_DRY_RUN=1     download, check and sign, but upload nothing; the
-#                           files are left in ./codesmith-signed-<version>/
+#   TELCHAR_REPO          GitHub repo (default reka18/telchar-code)
+#   TELCHAR_DRY_RUN=1     download, check and sign, but upload nothing; the
+#                           files are left in ./telchar-signed-<version>/
 #
 # Key generation, backup and rotation are in RELEASING.md ("Signing the
 # checksums").
@@ -53,32 +53,32 @@ say() { printf 'sign-release: %s\n' "$*" >&2; }
 tag="$1"
 case "$tag" in v*|--check) ;; -*) die "usage: $0 TAG | --check" ;; *) tag="v$tag" ;; esac
 version="${tag#v}"
-repo="${CODESMITH_REPO:-reka18/codesmith}"
-key="${CODESMITH_MINISIGN_KEY:-${HOME}/.minisign/codesmith.key}"
-dry="${CODESMITH_DRY_RUN:-0}"
+repo="${TELCHAR_REPO:-reka18/telchar-code}"
+key="${TELCHAR_MINISIGN_KEY:-${HOME}/.minisign/telchar.key}"
+dry="${TELCHAR_DRY_RUN:-0}"
 root=$(cd "$(dirname "$0")/.." && pwd)
-pubfile="${root}/crates/codesmith/src/release_key.pub"
+pubfile="${root}/crates/telchar/src/release_key.pub"
 
 command -v minisign >/dev/null 2>&1 || die "need minisign: brew install minisign"
-[ -f "$key" ] || die "no minisign secret key at $key (set CODESMITH_MINISIGN_KEY; RELEASING.md says how to make one)"
+[ -f "$key" ] || die "no minisign secret key at $key (set TELCHAR_MINISIGN_KEY; RELEASING.md says how to make one)"
 # The secret key must never be committed: refuse one inside this checkout.
 case "$(cd "$(dirname "$key")" && pwd -P)/" in
     "$(cd "$root" && pwd -P)/"*) die "$key is inside the repository; keep the secret key outside it" ;;
 esac
 
-# The public keys codesmith upgrade trusts, as release_key.pub lists them.
+# The public keys telchar upgrade trusts, as release_key.pub lists them.
 keys=$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' -e '^PLACEHOLDER$' "$pubfile" || true)
 [ -n "$keys" ] || die "no release key in ${pubfile#"${root}/"}: generate one and add its public key first (RELEASING.md)"
 [ "$tag" != --check ] || { say "ok: minisign, $key and a pinned key are there"; exit 0; }
 
-pinned="${CODESMITH_BUILT_SUMS_SHA256:-}"
+pinned="${TELCHAR_BUILT_SUMS_SHA256:-}"
 case "$pinned" in
-    *[!0-9a-f]*|"") die "set CODESMITH_BUILT_SUMS_SHA256 to the BUILT-SHA256SUMS hash release.sh printed (64 lowercase hex digits)" ;;
+    *[!0-9a-f]*|"") die "set TELCHAR_BUILT_SUMS_SHA256 to the BUILT-SHA256SUMS hash release.sh printed (64 lowercase hex digits)" ;;
 esac
-[ "${#pinned}" = 64 ] || die "CODESMITH_BUILT_SUMS_SHA256 must be 64 lowercase hex digits"
-team="${CODESMITH_TEAM_ID:-}"
+[ "${#pinned}" = 64 ] || die "TELCHAR_BUILT_SUMS_SHA256 must be 64 lowercase hex digits"
+team="${TELCHAR_TEAM_ID:-}"
 case "$team" in
-    *[!0-9A-Z]*|"") die "set CODESMITH_TEAM_ID to the Apple Team ID that signs the macOS binaries (10 letters and digits)" ;;
+    *[!0-9A-Z]*|"") die "set TELCHAR_TEAM_ID to the Apple Team ID that signs the macOS binaries (10 letters and digits)" ;;
 esac
 
 for c in gh shasum tar codesign; do
@@ -91,12 +91,12 @@ draft=$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft) \
     || die "no release $tag on $repo"
 [ "$draft" = true ] || die "release $tag is already published; sign it while it is a draft (RELEASING.md)"
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/codesmith-sign-release.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/telchar-sign-release.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM
 say "downloading SHA256SUMS and the tarballs of $tag"
 gh release download "$tag" --repo "$repo" --dir "$work" \
-    --pattern SHA256SUMS --pattern BUILT-SHA256SUMS --pattern 'codesmith-*.tar.gz'
+    --pattern SHA256SUMS --pattern BUILT-SHA256SUMS --pattern 'telchar-*.tar.gz'
 sums="$work/SHA256SUMS"
 [ -f "$sums" ] || die "release $tag has no SHA256SUMS"
 built="$work/BUILT-SHA256SUMS"
@@ -110,7 +110,7 @@ built="$work/BUILT-SHA256SUMS"
 # uploading, or something else changed the draft.
 for target in aarch64-apple-darwin x86_64-apple-darwin \
     aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
-    name="codesmith-${version}-${target}.tar.gz"
+    name="telchar-${version}-${target}.tar.gz"
     [ "$(grep -c "^[0-9a-f]\{64\}  ${name}\$" "$sums" || true)" = 1 ] \
         || die "SHA256SUMS of $tag does not list $name exactly once"
     [ -f "$work/$name" ] || die "release $tag has no $name"
@@ -121,7 +121,7 @@ done
 
 # The Linux tarballs are the ones release.sh built.
 for target in aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
-    name="codesmith-${version}-${target}.tar.gz"
+    name="telchar-${version}-${target}.tar.gz"
     want=$(grep "^[0-9a-f]\{64\}  ${name}\$" "$built" || true)
     [ -n "$want" ] || die "BUILT-SHA256SUMS does not list $name"
     [ "$(grep "  ${name}\$" "$sums")" = "$want" ] \
@@ -157,7 +157,7 @@ check_members() {
 # signed here are the final ones, not the unsigned builds.
 dashes=$(printf '%064d' 0 | tr 0 -)
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
-    name="codesmith-${version}-${target}"
+    name="telchar-${version}-${target}"
     tarball="$work/${name}.tar.gz"
     check_members "$tarball" "$name"
     tree="$work/tree-$target"
@@ -166,22 +166,22 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
     tar -xzf "$tarball" -C "$tree" || die "cannot unpack ${name}.tar.gz"
     LC_ALL=C sort "$work/names" | while IFS= read -r m; do
         case "$m" in
-            "${name}/codesmith") h=binary ;;
+            "${name}/telchar") h=binary ;;
             */) h="$dashes" ;;
             *) h=$(shasum -a 256 "$tree/$m" | cut -c1-64) ;;
         esac
         printf '%s  %s.tar.gz//%s\n' "$h" "$name" "$m"
     done > "$work/members"
     grep "  ${name}\.tar\.gz//" "$built" | LC_ALL=C sort -k 2 \
-        | sed "s|^[0-9a-f]\{64\}  \(${name}\.tar\.gz//${name}/codesmith\)\$|binary  \1|" \
+        | sed "s|^[0-9a-f]\{64\}  \(${name}\.tar\.gz//${name}/telchar\)\$|binary  \1|" \
         > "$work/members.built"
-    grep -q "^binary  ${name}\.tar\.gz//${name}/codesmith\$" "$work/members.built" \
+    grep -q "^binary  ${name}\.tar\.gz//${name}/telchar\$" "$work/members.built" \
         || die "BUILT-SHA256SUMS lists no binary for ${name}.tar.gz"
     LC_ALL=C sort -k 2 "$work/members" | cmp -s - "$work/members.built" \
         || die "${name}.tar.gz on draft $tag holds other files than release.sh built (BUILT-SHA256SUMS)"
-    bin="$tree/${name}/codesmith"
+    bin="$tree/${name}/telchar"
     if [ ! -f "$bin" ] || [ -L "$bin" ]; then
-        die "${name}.tar.gz has no codesmith binary"
+        die "${name}.tar.gz has no telchar binary"
     fi
     codesign --verify --strict "$bin" 2>/dev/null \
         || die "the binary in ${name}.tar.gz is not code-signed; run scripts/sign-macos.sh $tag on the mini first"
@@ -196,14 +196,14 @@ say "SHA256SUMS matches the draft's tarballs, which are the ones built (but the 
 
 say "signing SHA256SUMS of $tag with $key"
 minisign -S -s "$key" -m "$sums" -x "${sums}.minisig" \
-    -c "CodeSmith ${version} release checksums" \
-    -t "codesmith ${version} SHA256SUMS timestamp:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    -c "Telchar ${version} release checksums" \
+    -t "telchar ${version} SHA256SUMS timestamp:$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-# What codesmith upgrade will check: a prehashed signature (its line encodes
+# What telchar upgrade will check: a prehashed signature (its line encodes
 # "ED", so starts with RU), by a pinned key, naming this version.
 case $(sed -n 2p "${sums}.minisig") in
     RU*) ;;
-    *) die "minisign made a legacy signature; codesmith upgrade accepts prehashed ones only (use minisign 0.11 or later, without -l)" ;;
+    *) die "minisign made a legacy signature; telchar upgrade accepts prehashed ones only (use minisign 0.11 or later, without -l)" ;;
 esac
 verified=""
 comment=""
@@ -215,13 +215,13 @@ for k in $keys; do
 done
 [ -n "$verified" ] || die "the signature does not verify with any key in ${pubfile#"${root}/"}: is $key the right secret key?"
 case "$comment" in
-    "codesmith ${version} SHA256SUMS "*) ;;
+    "telchar ${version} SHA256SUMS "*) ;;
     *) die "unexpected trusted comment: $comment" ;;
 esac
 say "verified with $verified: $comment"
 
 if [ "$dry" = 1 ]; then
-    out="./codesmith-signed-$version"
+    out="./telchar-signed-$version"
     mkdir -p "$out"
     cp "$sums" "${sums}.minisig" "$out/"
     say "dry run: SHA256SUMS and its signature left in $out, nothing uploaded"

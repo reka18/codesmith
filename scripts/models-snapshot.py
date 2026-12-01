@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild the models.dev catalog snapshot bundled with CodeSmith.
+"""Rebuild the models.dev catalog snapshot bundled with Telchar.
 
     scripts/models-snapshot.py catalog.json    # a saved catalog
     scripts/models-snapshot.py                 # fetch https://models.dev/api.json
@@ -7,10 +7,10 @@
 Reads a models.dev catalog: a saved v2 copy (the committed snapshot comes
 from OpenCode's `packages/core/src/models-dev/snapshot.txt`, which carries
 more than the public v1 API: per-API packages, MIME modalities, modes), or
-the v1 `/api.json` of models.dev or of CODESMITH_MODELS_URL. A v2 catalog is
-trimmed to the fields `crates/codesmith-core/src/catalog` reads; a v1 one is
+the v1 `/api.json` of models.dev or of TELCHAR_MODELS_URL. A v2 catalog is
+trimmed to the fields `crates/telchar-core/src/catalog` reads; a v1 one is
 kept whole. Writes it gzipped to
-`crates/codesmith-core/src/catalog/snapshot.json.gz`.
+`crates/telchar-core/src/catalog/snapshot.json.gz`.
 """
 
 import gzip
@@ -23,7 +23,7 @@ OUT = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "..",
     "crates",
-    "codesmith-core",
+    "telchar-core",
     "src",
     "catalog",
     "snapshot.json.gz",
@@ -91,8 +91,8 @@ def main():
         with open(sys.argv[1], encoding="utf-8") as f:
             text = f.read()
     else:
-        source = os.environ.get("CODESMITH_MODELS_URL") or "https://models.dev"
-        req = urllib.request.Request(source + "/api.json", headers={"User-Agent": "codesmith"})
+        source = os.environ.get("TELCHAR_MODELS_URL") or "https://models.dev"
+        req = urllib.request.Request(source + "/api.json", headers={"User-Agent": "telchar"})
         with urllib.request.urlopen(req, timeout=30) as r:
             text = r.read().decode("utf-8")
     catalog = json.loads(text)

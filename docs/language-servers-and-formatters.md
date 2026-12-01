@@ -1,10 +1,10 @@
 # Language servers and formatters
 
 Both are **off by default**. Turn them on globally, or for
-one repository in its [per-repo file](configuration.md#per-repo-config). Nothing is ever downloaded: CodeSmith uses only the tools you have
+one repository in its [per-repo file](configuration.md#per-repo-config). Nothing is ever downloaded: Telchar uses only the tools you have
 installed.
 
-Only your own config turns them on: a repository's `codesmith.json` is
+Only your own config turns them on: a repository's `telchar.json` is
 never read. They do run programs from the project (`node_modules/.bin`, for
 example), so turn them on only for repositories whose tools you'd run
 yourself.
@@ -15,7 +15,7 @@ With `"formatter": true`, files the agent writes or edits are formatted
 afterwards. When a formatter changes the file, the tool result tells the
 model to read it again.
 
-CodeSmith has 26 built-in formatters. Each turns on only when the
+Telchar has 26 built-in formatters. Each turns on only when the
 project uses it, and the first one that applies to a file wins:
 
 - when the program is installed: `gofmt`, `mix`, `zig`, `ktlint`,

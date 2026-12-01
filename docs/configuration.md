@@ -1,6 +1,6 @@
 # Configuration
 
-CodeSmith works with no config file at all for the hosted providers that read
+Telchar works with no config file at all for the hosted providers that read
 a key from the environment, but most setups want at least a default `model`.
 This page covers where config lives, how files combine, and every key.
 
@@ -23,34 +23,34 @@ This page covers where config lives, how files combine, and every key.
 
 ## Files and precedence
 
-CodeSmith reads `codesmith.json` or `codesmith.jsonc`. Both accept comments
+Telchar reads `telchar.json` or `telchar.jsonc`. Both accept comments
 and trailing commas. Files load in this order, and later files win:
 
-1. the global config, `~/.config/codesmith/codesmith.json[c]`
-   (`$CODESMITH_CONFIG_DIR`, else `$XDG_CONFIG_HOME/codesmith`)
+1. the global config, `~/.config/telchar/telchar.json[c]`
+   (`$TELCHAR_CONFIG_DIR`, else `$XDG_CONFIG_HOME/telchar`)
 2. the [per-repo files](#per-repo-config) in that folder's `projects/`
    whose `path` matches the project, least specific first
-3. the file named by `$CODESMITH_CONFIG`
-4. inline JSON in `$CODESMITH_CONFIG_CONTENT`
+3. the file named by `$TELCHAR_CONFIG`
+4. inline JSON in `$TELCHAR_CONFIG_CONTENT`
 
-CodeSmith never reads config from inside a repository. A repository is
-someone else's input, so its `codesmith.json[c]`,
-`.codesmith/codesmith.json[c]`, `.codesmith/agents/`, `.codesmith/modes/`
-and `.codesmith/themes/` are ignored, wherever they are between the project
+Telchar never reads config from inside a repository. A repository is
+someone else's input, so its `telchar.json[c]`,
+`.telchar/telchar.json[c]`, `.telchar/agents/`, `.telchar/modes/`
+and `.telchar/themes/` are ignored, wherever they are between the project
 root and the working directory. Put settings for one repository in a
 [per-repo file](#per-repo-config) instead.
 
-What CodeSmith still reads from a repository is text the model sees, not
+What Telchar still reads from a repository is text the model sees, not
 settings: its instructions files (`AGENTS.md`, `CLAUDE.md`, …), its skills
-(`.codesmith/skills/`, `.agents/skills/`, `.claude/skills/`), its commands
-(`.codesmith/commands/`, `.claude/commands/`) and CodeSmith's own state
-files there, such as the `/calibrate` result in `.codesmith/review.json`.
+(`.telchar/skills/`, `.agents/skills/`, `.claude/skills/`), its commands
+(`.telchar/commands/`, `.claude/commands/`) and Telchar's own state
+files there, such as the `/calibrate` result in `.telchar/review.json`.
 A repository's commands load between your global config and your per-repo
 files, so yours win a name they share.
 
-Set `$CODESMITH_DISABLE_PROJECT_CONFIG` to stop reading even those: the
+Set `$TELCHAR_DISABLE_PROJECT_CONFIG` to stop reading even those: the
 repository's instructions files, skills and commands. Per-repo files are
-your own config, so they still load. Set `$CODESMITH_DISABLE_GLOBAL_CONFIG`
+your own config, so they still load. Set `$TELCHAR_DISABLE_GLOBAL_CONFIG`
 to skip steps 1 and 2 together with every other global source: the global
 folder's agents, commands, skills and `AGENTS.md`, and the home folder's
 `.claude` and `.agents` folders (and `AGENTS.md`), even when the project
@@ -59,29 +59,29 @@ walk passes through the global or home folder. Steps 3 and 4 still load.
 Objects merge key by key. `permissions` and `instructions` are the exception:
 those lists are appended, so a later file's rules come after an earlier
 file's, and so override them (see [permissions](permissions.md)). Other lists
-are replaced. If a file does not parse, CodeSmith stops with an error that
+are replaced. If a file does not parse, Telchar stops with an error that
 names the file. It does not skip the file, because skipping it could silently
 drop a `deny` rule.
 
-`codesmith debug config` prints the merged config, the files it came from
+`telchar debug config` prints the merged config, the files it came from
 (per-repo files marked, with the `path` that matched), and any warnings.
 
-Some settings are read only from the global `codesmith.json[c]`: a
+Some settings are read only from the global `telchar.json[c]`: a
 provider's [`swap`](#swapping-the-servers-model-swap) commands,
 [`claude_agent`](#claude-code-processes-claude_agent), `shell.env.pass` and
-`update`. Per-repo files, `$CODESMITH_CONFIG` and `$CODESMITH_CONFIG_CONTENT`
-cannot set them. `codesmith debug config` warns about any a per-repo file
-sets, and `codesmith models swap` names any swap it ignored.
+`update`. Per-repo files, `$TELCHAR_CONFIG` and `$TELCHAR_CONFIG_CONTENT`
+cannot set them. `telchar debug config` warns about any a per-repo file
+sets, and `telchar models swap` names any swap it ignored.
 
 ## Per-repo config
 
-Settings for one repository go in CodeSmith's global folder, in
-`~/.config/codesmith/projects/*.json[c]` (under `$CODESMITH_CONFIG_DIR` or
-`$XDG_CONFIG_HOME/codesmith`, as the global config is). Each file has the
+Settings for one repository go in Telchar's global folder, in
+`~/.config/telchar/projects/*.json[c]` (under `$TELCHAR_CONFIG_DIR` or
+`$XDG_CONFIG_HOME/telchar`, as the global config is). Each file has the
 same keys as the global config, plus `path`, the repositories it applies to:
 
 ```jsonc
-// ~/.config/codesmith/projects/app.jsonc
+// ~/.config/telchar/projects/app.jsonc
 {
   "path": "~/src/app",              // or a list: ["~/src/app", "~/work/app-*"]
   "model": "anthropic/claude-sonnet-4-5",
@@ -106,9 +106,9 @@ same keys as the global config, plus `path`, the repositories it applies to:
   glob; between globs, the one with the longer literal start (the text
   before its first `*`, `?`, `[` or `{`) is more specific. When a file lists
   several paths, its most specific match counts. Two equally specific files
-  apply in file-name order, and `codesmith debug config` warns about them.
+  apply in file-name order, and `telchar debug config` warns about them.
 - **Agents, modes, commands and themes.** For one repository they go in
-  `~/.config/codesmith/projects/<name>/agents/`, `modes/`, `commands/` and
+  `~/.config/telchar/projects/<name>/agents/`, `modes/`, `commands/` and
   `themes/`, where `<name>` is the per-repo file's name without
   `.json[c]`. The folder applies wherever its file matches, in the file's
   place in the order.
@@ -118,7 +118,7 @@ same keys as the global config, plus `path`, the repositories it applies to:
   error naming it. A symlink must be yours, and so must what it leads to.
 - **Not settable here.** The global-only settings above (`swap`,
   `claude_agent`, `shell.env.pass`, `update`) are ignored in a per-repo
-  file, with a warning in `codesmith debug config`.
+  file, with a warning in `telchar debug config`.
 
 A per-repo file is yours, in your own folder, so nothing in it is asked
 about: its `{env:}` and `{file:}`, providers, MCP servers and programs apply
@@ -159,7 +159,7 @@ is parsed:
 | `instructions` | `[]` | Extra instruction files or globs. See [Instructions](#instructions). |
 | `references` | `{}` | Other folders or Git repositories the agent may consult, by name. See [References](#references). |
 | `skills` | `[]` | Extra folders of skills (relative to the project root). See [skills](skills-and-commands.md#skills). |
-| `builtin_skills` | `false` | Offer the skills shipped with CodeSmith (`codesmith`, `report`). See [built-in skills](skills-and-commands.md#built-in-skills). |
+| `builtin_skills` | `false` | Offer the skills shipped with Telchar (`telchar`, `report`). See [built-in skills](skills-and-commands.md#built-in-skills). |
 | `commands` | `{}` | Inline commands: `{"name": {"template": "...", "description", "agent", "model"}}`. See [commands](skills-and-commands.md#commands). |
 | `snapshots` | `true` | Snapshot files at each turn so turns can be undone. See [undo](sessions.md#undo-and-redo). |
 | `subagent_depth` | `1` | How deep subagents may nest. `1` lets the main session start subagents, but a subagent cannot start its own. |
@@ -189,7 +189,7 @@ is parsed:
 | `tui` | `{}` | The terminal UI: theme, key bindings, cursor, reasoning display, transcript verbosity and session tabs. See [The terminal UI](#the-terminal-ui-tui). |
 | `watcher` | `{}` | `{"ignore": [...]}`: paths or globs, relative to the project, that are not watched. See [File watching](#file-watching). |
 
-Unknown keys are ignored, so a config written for a newer CodeSmith still
+Unknown keys are ignored, so a config written for a newer Telchar still
 loads.
 
 ## Providers and models
@@ -197,7 +197,7 @@ loads.
 ### Built-in providers
 
 These work without a `providers` entry. Each reads its key from the
-environment variables listed, from a key saved with `codesmith auth login`, or
+environment variables listed, from a key saved with `telchar auth login`, or
 from `settings.apiKey` in config.
 
 | Id | Protocol | Key variables | Tested |
@@ -221,28 +221,28 @@ from `settings.apiKey` in config.
 | `amazon-bedrock` | Bedrock Converse (Mantle models: Responses, Chat or Messages) | `AWS_BEARER_TOKEN_BEDROCK`, else SigV4 with AWS credentials; see [Amazon Bedrock](#amazon-bedrock) | untested |
 | `google-vertex` | Gemini, Anthropic Messages for Claude, OpenAI Chat for partner models | Application Default Credentials, or `GOOGLE_VERTEX_API_KEY` (Express Mode); see [Google Vertex AI](#google-vertex-ai) | untested |
 | `google-vertex-anthropic` | Anthropic Messages | as `google-vertex` | untested |
-| `github-copilot` | per model: Anthropic Messages, OpenAI Responses or Chat | `codesmith auth login github-copilot`, or `COPILOT_GITHUB_TOKEN`; see [GitHub Copilot](#github-copilot) | untested |
+| `github-copilot` | per model: Anthropic Messages, OpenAI Responses or Chat | `telchar auth login github-copilot`, or `COPILOT_GITHUB_TOKEN`; see [GitHub Copilot](#github-copilot) | untested |
 | `databricks` | OpenAI Chat | `DATABRICKS_TOKEN` (and `DATABRICKS_HOST`, with or without `https://`) | untested |
 | `cloudflare-ai-gateway` | per model: OpenAI Responses, Anthropic Messages or OpenAI Chat | `CLOUDFLARE_API_TOKEN`, `CF_AIG_TOKEN` (and the account and gateway ids); see [Cloudflare](#cloudflare-ai-gateway-and-workers-ai) | untested |
 | `cloudflare-workers-ai` | OpenAI Chat | `CLOUDFLARE_API_KEY`, `CLOUDFLARE_WORKERS_AI_TOKEN`, `CLOUDFLARE_API_TOKEN` (and the account id) | untested |
-| `poe` | OpenAI Chat | `POE_API_KEY`, or `codesmith auth login poe --oauth`; see [Poe](#poe) | untested |
-| `digitalocean` | per model: OpenAI Chat, Responses or Anthropic Messages | `DIGITALOCEAN_ACCESS_TOKEN`, or `codesmith auth login digitalocean --oauth`; see [DigitalOcean](#digitalocean) | untested |
+| `poe` | OpenAI Chat | `POE_API_KEY`, or `telchar auth login poe --oauth`; see [Poe](#poe) | untested |
+| `digitalocean` | per model: OpenAI Chat, Responses or Anthropic Messages | `DIGITALOCEAN_ACCESS_TOKEN`, or `telchar auth login digitalocean --oauth`; see [DigitalOcean](#digitalocean) | untested |
 | `snowflake-cortex` | per model: OpenAI Chat or Anthropic Messages | `SNOWFLAKE_CORTEX_TOKEN`, `SNOWFLAKE_CORTEX_PAT` (and `SNOWFLAKE_ACCOUNT`), or a login; see [Snowflake Cortex](#snowflake-cortex) | untested |
 | `sap-ai-core` | OpenAI Chat | `AICORE_SERVICE_KEY` (the service key JSON) and the deployment; see [SAP AI Core](#sap-ai-core) | untested |
 | `claude-agent` | your installed Claude Code | a Claude Code token (recommended, works over SSH) or Claude Code's own login; see [Claude Agent](#claude-agent-your-claude-code-login) | yes |
 
 Only `anthropic`, `claude-agent` and `fireworks` have been tested with
-CodeSmith. The rest, and any provider you add or run locally, are marked
-`untested`: `/provider`, `/login` and `codesmith auth list` tag them, and
-CodeSmith warns the first time a run uses one. The warning doesn't stop
+Telchar. The rest, and any provider you add or run locally, are marked
+`untested`: `/provider`, `/login` and `telchar auth list` tag them, and
+Telchar warns the first time a run uses one. The warning doesn't stop
 anything. If an untested provider works for you, please
-[open an issue](https://github.com/reka18/codesmith/issues/new?template=provider-verified.md)
+[open an issue](https://github.com/reka18/telchar-code/issues/new?template=provider-verified.md)
 confirming it; if it doesn't, a pull request that fixes it is welcome (see
 [CONTRIBUTING.md](../CONTRIBUTING.md#providers)).
 
 A key is looked up in this order: `settings.apiKey`, then the `env`
 variables in order, then the saved key. So config and environment variables
-take precedence over `codesmith auth login`.
+take precedence over `telchar auth login`.
 
 Any model id the provider accepts works, for example
 `-m anthropic/claude-sonnet-4-5` or `-m ollama/qwen3-coder`. What a model can
@@ -254,7 +254,7 @@ everything after the first `/`, so ids that contain slashes work
 
 ### The model catalog (models.dev)
 
-CodeSmith knows the [models.dev](https://models.dev) catalog:
+Telchar knows the [models.dev](https://models.dev) catalog:
 every provider it lists, with each model's input and output modalities, tool
 support, reasoning controls, context and output limits, and prices. A copy is
 bundled with the binary, so this works offline and with no network request at
@@ -264,7 +264,7 @@ all. A model resolves from it like this:
   configured, so compaction knows the context window of any listed model. The
   output limit asked for is the catalog's, capped at 256k tokens.
 - **Costs**: the catalog's prices are used for the session cost and
-  `codesmith stats` unless the model has a `cost`. Each step
+  `telchar stats` unless the model has a `cost`. Each step
   pays the price of the largest context tier its prompt (input and cache)
   passes, such as the catalog's price over 200k tokens, else the default
   price. A configured `cost` has no tiers.
@@ -281,7 +281,7 @@ all. A model resolves from it like this:
   apply unless configured. Its *modes* are models of their own
   (`openai/gpt-5-fast`, for example), sent as the base model with the mode's
   body and headers.
-- **Providers**: a catalog provider whose API CodeSmith speaks (OpenAI Chat
+- **Providers**: a catalog provider whose API Telchar speaks (OpenAI Chat
   or Responses, Anthropic Messages, Gemini) works without a `providers` entry,
   on that API and with the key variables the catalog lists (`-m
   moonshotai/kimi-k3` with `MOONSHOT_API_KEY` set, for example). `${VAR}` in a
@@ -296,7 +296,7 @@ all. A model resolves from it like this:
   defines may not use a key variable a built-in provider reads
   (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `FIREWORKS_API_KEY`, ...) or one
   starting `AWS_`, `AZURE_`, `GOOGLE_`, `GEMINI_`, `ANTHROPIC_`, `OPENAI_`,
-  `GITHUB_`, `GH_` or `CODESMITH_`: a fetched catalog chooses where that
+  `GITHUB_`, `GH_` or `TELCHAR_`: a fetched catalog chooses where that
   provider's requests go. To use one anyway, name it in the provider's `env`
   in config (`"providers": {"fireworks-ai": {"env": ["FIREWORKS_API_KEY"]}}`),
   or use the built-in provider.
@@ -312,21 +312,21 @@ that don't take or make text, and models of other types (image, video,
 decision) are not offered for sessions.
 
 **Where it comes from.** Without fetching (the default), the catalog is the
-file named by `$CODESMITH_MODELS_PATH` (a models.dev v1 or v2 catalog) if
+file named by `$TELCHAR_MODELS_PATH` (a models.dev v1 or v2 catalog) if
 set, else the copy cached by an earlier fetch in
-`$XDG_CACHE_HOME/codesmith/models/` (else `~/.cache/codesmith/models/`),
+`$XDG_CACHE_HOME/telchar/models/` (else `~/.cache/telchar/models/`),
 else the bundled snapshot. Reading it never waits for the network.
 
-**Fetching (opt-in).** CodeSmith fetches the catalog only when asked to:
+**Fetching (opt-in).** Telchar fetches the catalog only when asked to:
 
-- `codesmith models --refresh` fetches it once into the cache, then lists
+- `telchar models --refresh` fetches it once into the cache, then lists
   the models;
 - the `catalog` config key, `{"fetch": true}` (optionally with `"url"`), or
-  `CODESMITH_MODELS_FETCH=1`, turns on the background refresh: the
-  interactive UI, `codesmith run`, `serve` and `acp` then refresh the cache
+  `TELCHAR_MODELS_FETCH=1`, turns on the background refresh: the
+  interactive UI, `telchar run`, `serve` and `acp` then refresh the cache
   when it is more than five minutes old, and every five minutes while they
   run. Naming a server (`catalog.url` or
-  `CODESMITH_MODELS_URL`) turns it on too, unless `fetch` is `false`.
+  `TELCHAR_MODELS_URL`) turns it on too, unless `fetch` is `false`.
 
 ```jsonc
 { "catalog": { "fetch": true } }   // from https://models.dev/api.json
@@ -340,17 +340,17 @@ the check, and a failed one keeps the cached copy. A fetched catalog is
 cached only when it is at most 32 MiB and reads in full; a cached copy that
 no longer reads is dropped for the bundled snapshot. A fetch (retries included)
 gives up after ten seconds. The request sends a generic `User-Agent`
-(`codesmith/<version>`) and nothing about you, your project or your config.
-`CODESMITH_DISABLE_MODELS_FETCH=1` forbids every fetch, `--refresh` included.
+(`telchar/<version>`) and nothing about you, your project or your config.
+`TELCHAR_DISABLE_MODELS_FETCH=1` forbids every fetch, `--refresh` included.
 
 | Setting | Effect |
 |---|---|
 | `catalog.fetch` | `true` turns the background refresh on; `false` keeps it off even with a URL. Default off. |
 | `catalog.url` | The catalog server (default `https://models.dev`); setting it turns fetching on unless `fetch` is `false`. |
-| `CODESMITH_MODELS_FETCH` | `1`/`true` or `0`/`false`, over `catalog.fetch`. |
-| `CODESMITH_MODELS_URL` | The catalog server, over `catalog.url`; turns fetching on like it. |
-| `CODESMITH_MODELS_PATH` | Read the catalog from this file instead of the cache (fetches still go to the cache). |
-| `CODESMITH_DISABLE_MODELS_FETCH` | `1` or `true`: never fetch, whatever else says. |
+| `TELCHAR_MODELS_FETCH` | `1`/`true` or `0`/`false`, over `catalog.fetch`. |
+| `TELCHAR_MODELS_URL` | The catalog server, over `catalog.url`; turns fetching on like it. |
+| `TELCHAR_MODELS_PATH` | Read the catalog from this file instead of the cache (fetches still go to the cache). |
+| `TELCHAR_DISABLE_MODELS_FETCH` | `1` or `true`: never fetch, whatever else says. |
 
 `scripts/models-snapshot.py` rebuilds the bundled snapshot.
 
@@ -367,7 +367,7 @@ moderation models are left out.
 - **When it is asked.** Only when the model or provider picker opens and the
   kept list is missing, more than a day old, or was fetched with another key,
   and only for providers you have a key for. Nothing is fetched while
-  CodeSmith is idle. `codesmith models PROVIDER` asks every time.
+  Telchar is idle. `telchar models PROVIDER` asks every time.
 - **What is kept.** The list, in `live-models.json` in the data folder (only
   you can read it), with a fingerprint of the key it was fetched with, never
   the key itself. A failed request keeps the list from before; with no list,
@@ -456,7 +456,7 @@ Model fields:
 | `body` | Extra request-body fields for this model, merged after the provider's `body`. |
 | `options` | [Provider options](#provider-options-and-variants) for this model, merged over the provider's. |
 | `variants` | Named sets of options, picked with `provider/model#name`. See [variants](#provider-options-and-variants). |
-| `cost` | Dollars per million tokens: `input`, `output`, `cache_read`, `cache_write`. Used for the session cost and `codesmith stats --cost` when the provider does not report what it billed (see [Billed cost](#billed-cost)). |
+| `cost` | Dollars per million tokens: `input`, `output`, `cache_read`, `cache_write`. Used for the session cost and `telchar stats --cost` when the provider does not report what it billed (see [Billed cost](#billed-cost)). |
 | `modalities` | `{"input": [...], "output": [...]}`, as in models.dev. See [images and PDFs](tools.md#images-and-pdfs). |
 | `attachment` | OpenCode's older flag: `false` means text input only. |
 | `cache` | [Prompt caching](#prompt-caching) for this model, over the provider's (`options.cache` also works). |
@@ -471,19 +471,19 @@ Model fields:
 Unset `limit`, `cost`, `modalities` and variants come from the
 [model catalog](#the-model-catalog-modelsdev) when it lists the model.
 
-`codesmith debug model provider/model[#variant]` shows what a model resolves
+`telchar debug model provider/model[#variant]` shows what a model resolves
 to: the URL, protocol, limits, extra body, the provider options sent with each
 request, the selected variant, and every variant the model has with its
-options. `codesmith models` lists the providers (built-in, configured, and
+options. `telchar models` lists the providers (built-in, configured, and
 catalog providers you have a key for) with their configured and catalog chat
-models, `codesmith models --refresh` fetches the model catalog first, and
-`codesmith models <provider>` asks that provider's API which models it has.
+models, `telchar models --refresh` fetches the model catalog first, and
+`telchar models <provider>` asks that provider's API which models it has.
 
 ### Using a local server (oMLX, LM Studio, llama.cpp, Ollama)
 
 A server on your own machine or network usually runs one model and works
 on one request at a time, and the slow part of a request is reading the
-prompt (prefill). CodeSmith is built to keep that cost down:
+prompt (prefill). Telchar is built to keep that cost down:
 
 - **Titles wait.** A session's title is normally written beside the first
   turn. When the title would go to a local server the turn also uses, it
@@ -518,7 +518,7 @@ prompt (prefill). CodeSmith is built to keep that cost down:
 Recommended settings:
 
 - Set `limit.context` to the context the server is started with, so
-  CodeSmith compacts before a request overflows it, and `limit.output` to
+  Telchar compacts before a request overflows it, and `limit.output` to
   what you need in one reply (a few thousand to 16k tokens): it is sent as
   `max_tokens` with each request.
 - Thinking: Qwen 3 and GLM templates think unless told otherwise. To choose
@@ -552,7 +552,7 @@ An OpenAI-compatible server on another machine:
       "settings": { "baseURL": "http://192.168.1.20:8000/v1" },
       "models": {
         "qwen3.5": {
-          "id": "the-id-the-server-lists",              // `codesmith models box` shows them
+          "id": "the-id-the-server-lists",              // `telchar models box` shows them
           "limit": { "context": 131072, "output": 16384 },
           "variants": {
             "none": { "body": { "chat_template_kwargs": { "enable_thinking": false } } }
@@ -564,32 +564,32 @@ An OpenAI-compatible server on another machine:
 }
 ```
 
-`codesmith debug model box/qwen3.5` prints `local: yes` for a provider
+`telchar debug model box/qwen3.5` prints `local: yes` for a provider
 treated as local. With `"discovery": "openai"` (and `"local": true` for a
-server on another machine), `codesmith models` and the model picker
+server on another machine), `telchar models` and the model picker
 (`/model`) list what the server serves; the picker shows the list kept
 from the last time at once and asks the server again in the background,
 for at most three seconds, each time it opens (see
 [Local model discovery](#local-model-discovery-ollama-lm-studio-vllm-llamacpp)).
 
-CodeSmith asks two different questions of a server's address:
+Telchar asks two different questions of a server's address:
 
 - **Is it a local, single-request server?** Then side requests (titles,
   background summaries) wait for the turn. Unset, a loopback or
   private-network address, a Tailscale address or `.ts.net` name, a
   `.local`, `.lan`, `.internal` or `.home.arpa` name, or a single-label
   host is.
-- **May it be asked for its models without being asked?** `codesmith
+- **May it be asked for its models without being asked?** `telchar
   models` and the model picker list what a local provider with
   `settings.discovery` serves right now. Unset, only a server on this
   machine (`localhost`, `127.0.0.0/8`, `::1`) is contacted this way, so
   nothing on your network is contacted unless you ask
-  (`codesmith models box` always asks).
+  (`telchar models box` always asks).
 
 `"local"` on a provider answers both. `"local": true` says the server is
 yours: titles and summaries wait for the turn, and a server on another
 machine (the box above, with `"discovery": "openai"`) is listed in
-`codesmith models` and the model picker. `"local": false` says it serves
+`telchar models` and the model picker. `"local": false` says it serves
 many requests at once (a vLLM cluster behind a gateway, a proxy to a
 hosted service on `localhost`): side requests run beside the turn and its
 models are listed only when asked.
@@ -597,9 +597,9 @@ models are listed only when asked.
 ### Swapping the server's model (`swap`)
 
 A server that holds one large model at a time, such as a two-Mac oMLX
-cluster, can be told to load another one from CodeSmith. Give the provider a
+cluster, can be told to load another one from Telchar. Give the provider a
 `swap` setting with two commands, in your **global** config
-(`~/.config/codesmith/codesmith.json`):
+(`~/.config/telchar/telchar.json`):
 
 ```jsonc
 "swap": {
@@ -613,12 +613,12 @@ cluster, can be told to load another one from CodeSmith. Give the provider a
 |---|---|
 | `list` | Prints the models the server can load. Optional: without it, the provider's configured `models` are the choices. |
 | `use` | Loads one. `{model}` must be a whole element of the array; it is replaced by the model's name as one argument. |
-| `timeout` | Seconds `use` may run before CodeSmith stops it (default 600). `list` gets at most 60. |
+| `timeout` | Seconds `use` may run before Telchar stops it (default 600). `list` gets at most 60. |
 
-How CodeSmith runs them:
+How Telchar runs them:
 
 - **No shell.** Each array is a program and its arguments, run as given,
-  with no input and with `$CODESMITH_SERVER_TOKEN` removed from its
+  with no input and with `$TELCHAR_SERVER_TOKEN` removed from its
   environment. Use `ssh -o BatchMode=yes` so a missing key fails instead of
   waiting for a password.
 - **Only names the server listed.** The name must be one that `list`
@@ -633,13 +633,13 @@ How CodeSmith runs them:
 - **Only from the global config file**, since it runs commands (see
   [Files and precedence](#files-and-precedence)).
 - **Only when you choose it.** A swap starts from the model picker
-  ([`/model`](interactive-ui.md#pickers)) or `codesmith models swap
-  PROVIDER MODEL` (see [the CLI](cli.md#codesmith-models)), nowhere else.
-  It is not a tool, so the model cannot call it; `codesmith run`,
-  automations, `codesmith serve` and ACP sessions never start one; and
-  `codesmith models swap` refuses to run without a terminal or inside a
-  CodeSmith session's shell (`$CODESMITH` or `$CODESMITH_SESSION_ID` set),
-  and every agent asks before its shell runs `codesmith models swap` (a
+  ([`/model`](interactive-ui.md#pickers)) or `telchar models swap
+  PROVIDER MODEL` (see [the CLI](cli.md#telchar-models)), nowhere else.
+  It is not a tool, so the model cannot call it; `telchar run`,
+  automations, `telchar serve` and ACP sessions never start one; and
+  `telchar models swap` refuses to run without a terminal or inside a
+  Telchar session's shell (`$TELCHAR` or `$TELCHAR_SESSION_ID` set),
+  and every agent asks before its shell runs `telchar models swap` (a
   built-in rule that a broad allow doesn't lift).
 
   **These are not a security boundary.** The model's shell tool can still
@@ -671,16 +671,16 @@ picker offers it as an ordinary choice.
 `use` succeeds when it exits 0 and its last JSON line, if any, does not
 say `"ok": false`. Its `model_id`, when given and either the name chosen
 or one `list` printed, is the model selected afterwards (as
-`provider/model_id`); otherwise the name chosen is, and CodeSmith warns
+`provider/model_id`); otherwise the name chosen is, and Telchar warns
 that the swap reported another model. On
-failure CodeSmith shows the JSON's `error`, its `shortfall_bytes` and
+failure Telchar shows the JSON's `error`, its `shortfall_bytes` and
 whether the server `rolled_back`, or the command's last line, and keeps
 the current model.
 
 While the server loads a model it serves nothing, so requests to it fail
-until the swap ends. If CodeSmith stops `use` at the timeout, or you quit,
+until the swap ends. If Telchar stops `use` at the timeout, or you quit,
 only the local command is stopped; a remote command such as `tblink use`
-carries on to the end or rolls back by itself, and `codesmith models
+carries on to the end or rolls back by itself, and `telchar models
 PROVIDER` shows what the server has afterwards.
 
 #### Example: a two-Mac oMLX cluster run by tblink
@@ -692,14 +692,14 @@ plans, and loads the new one, or puts the old one back if it does not fit.
 Here the coordinator Mac is reached as `cluster` over SSH:
 
 ```sshconfig
-# ~/.ssh/config on the Mac running CodeSmith
+# ~/.ssh/config on the Mac running Telchar
 Host cluster
   HostName 192.0.2.10
   User you
 ```
 
 ```jsonc
-// ~/.config/codesmith/codesmith.json
+// ~/.config/telchar/telchar.json
 {
   "model": "cluster/big-model-2bit",
   "providers": {
@@ -731,15 +731,15 @@ Host cluster
 - `timeout` is 1200 because `tblink use` may first wait for the
   coordinator's current check, then unload, measure, plan and load a 58 GB
   model and wait for its first answer.
-- `codesmith models cluster` lists both models and marks the live one;
+- `telchar models cluster` lists both models and marks the live one;
   `/model` shows the other with "loads it on the server, which takes
-  several minutes"; `codesmith models swap cluster
+  several minutes"; `telchar models swap cluster
   big-model-3bit` loads it from a terminal.
 - Give each model the `limit.context` you plan it with (`tblink use MODEL
   --context N` changes the plan; add `"--context", "65536"` to `use` to
   always ask for that).
 - The oMLX admin key stays in `~/.omlx/settings.json` on the coordinator
-  Mac, where tblink reads it; CodeSmith never needs it.
+  Mac, where tblink reads it; Telchar never needs it.
 
 ### Azure OpenAI
 
@@ -766,11 +766,11 @@ Completions.
 The resource name comes from the saved login, else `settings.resourceName`,
 else `AZURE_RESOURCE_NAME` (or the older
 `AZURE_COGNITIVE_SERVICES_RESOURCE_NAME`), and fills `${AZURE_RESOURCE_NAME}`
-in catalog and configured URLs. `codesmith auth login azure` asks for it
+in catalog and configured URLs. `telchar auth login azure` asks for it
 after the key unless config names it (`--field resourceName=…` answers
 without asking).
 
-**Azure CLI (Microsoft Entra ID).** `codesmith auth login azure --cli
+**Azure CLI (Microsoft Entra ID).** `telchar auth login azure --cli
 [--field resourceName=…]` saves no secret: each request is signed with a
 token from the Azure CLI's own sign-in (`az login`), for its audience
 (`https://ai.azure.com` for Foundry endpoints on `*.services.ai.azure.com`,
@@ -778,7 +778,7 @@ Cognitive Services otherwise), fetched with `az account get-access-token`
 and reused until five minutes before it expires. It needs `az` on `PATH`.
 Responses then go over HTTP rather than WebSockets.
 
-**Deployments.** `codesmith models azure` lists the resource's deployments
+**Deployments.** `telchar models azure` lists the resource's deployments
 and keeps them (see [Live model lists](#live-model-lists-modal-github-copilot-azure)):
 with an Azure CLI login through Azure Resource Manager (finding the resource
 across your subscriptions with Resource Graph, every page of the list, and
@@ -800,7 +800,7 @@ lists only on Bedrock Mantle on its Responses, Chat or Messages API
   else `us-east-1`. `settings.endpoint` (a private or VPC endpoint) becomes the
   base URL; `settings.baseURL` beats it.
 - **A Bedrock API key** (`AWS_BEARER_TOKEN_BEDROCK`, `settings.apiKey`, or
-  `codesmith auth login amazon-bedrock`) is sent as a bearer token and wins
+  `telchar auth login amazon-bedrock`) is sent as a bearer token and wins
   over AWS credentials.
 - **AWS credentials** otherwise sign each request with SigV4, from the
   standard chain, read afresh for every request: `AWS_ACCESS_KEY_ID` /
@@ -813,10 +813,10 @@ lists only on Bedrock Mantle on its Responses, Chat or Messages API
   (`aws configure export-credentials`), then `AWS_WEB_IDENTITY_TOKEN_FILE`
   with `AWS_ROLE_ARN`, then ECS/EKS container credentials. Credentials that
   say when they expire are reused until five minutes before then.
-  CodeSmith does not query the EC2 instance metadata service.
+  Telchar does not query the EC2 instance metadata service.
 - `settings.auth`: `"sigv4"` ignores an ambient `AWS_BEARER_TOKEN_BEDROCK`,
   `"bearer"` requires a key.
-- `codesmith auth login amazon-bedrock --profile work` saves a profile to
+- `telchar auth login amazon-bedrock --profile work` saves a profile to
   sign with (it also ignores an ambient bearer token).
 
 Model ids go to Bedrock as given, so cross-region inference profiles
@@ -848,32 +848,32 @@ older id for Claude on Vertex.
   `application_default_credentials.json` (under `CLOUDSDK_CONFIG` when set),
   else the metadata server on Google Cloud. Service-account keys and
   `gcloud auth application-default login` user credentials are exchanged
-  for an access token by CodeSmith (and the user credentials' quota project
+  for an access token by Telchar (and the user credentials' quota project
   is billed); other types (workload identity federation, impersonation) go
   through `gcloud auth application-default print-access-token`. Tokens are
   reused until a minute before they expire. `settings.accessToken` uses a
   token of your own instead.
 - **Express Mode**: `GOOGLE_VERTEX_API_KEY` (or `settings.apiKey`) serves
   Gemini without a project, unless a project or location is configured.
-- `codesmith auth login google-vertex --project my-project [--location eu]`
+- `telchar auth login google-vertex --project my-project [--location eu]`
   saves the project and location.
 
 ### GitHub Copilot
 
-`codesmith auth login github-copilot` signs in with GitHub's device flow
+`telchar auth login github-copilot` signs in with GitHub's device flow
 (`--enterprise company.ghe.com` for GitHub Enterprise), checks that the
 account has Copilot, and saves the login. The device flow runs as a GitHub
-OAuth app, and CodeSmith ships none of its own (nor borrows another
+OAuth app, and Telchar ships none of its own (nor borrows another
 project's): register one at
 [github.com/settings/applications/new](https://github.com/settings/applications/new)
 (any homepage and callback URL) with **Enable Device Flow** ticked, and give
 its client id with `--client-id`, `settings.clientId` on the
-`github-copilot` provider, or `CODESMITH_COPILOT_CLIENT_ID`, in that order.
+`github-copilot` provider, or `TELCHAR_COPILOT_CLIENT_ID`, in that order.
 Without one the login stops and says so.
 
 `COPILOT_GITHUB_TOKEN` works instead of a login (not `GITHUB_TOKEN`, which
 git and CI usually set without Copilot access). Requests identify
-themselves as `codesmith/<version>` in `User-Agent`; Copilot needs no
+themselves as `telchar/<version>` in `User-Agent`; Copilot needs no
 editor identification headers. Each model goes to the API Copilot serves it on: the catalog's
 (Anthropic Messages, OpenAI Responses or Chat Completions), else
 Responses for GPT-5 and later (but GPT-5 mini), Grok and MAI Code,
@@ -882,7 +882,7 @@ up once per run (the one saved at login until then), with Copilot's headers:
 who started the request (`x-initiator`), whether it carries images, and the
 kind of step (agent, subagent, title, compaction).
 
-`codesmith models github-copilot` fetches the account's model list and keeps
+`telchar models github-copilot` fetches the account's model list and keeps
 it (see [Live model lists](#live-model-lists-modal-github-copilot-azure)): models then resolve
 with the API, limits, prices and reasoning variants Copilot advertises, the
 catalog's Copilot models stay only while Copilot still lists them, and
@@ -902,12 +902,12 @@ compacted (the compaction itself still uses it), or the kept list is for
 another account. When the router fails, or picks a model the kept list
 doesn't have, the account's chat fallback serves for five minutes before
 the router is asked again. Titles never route. Auto needs the kept list
-(`codesmith models github-copilot`).
+(`telchar models github-copilot`).
 
 ### Cloudflare AI Gateway and Workers AI
 
 Both need your Cloudflare account id, and AI Gateway its gateway id (else
-the gateway named `default`). `codesmith auth login cloudflare-ai-gateway`
+the gateway named `default`). `telchar auth login cloudflare-ai-gateway`
 (or `cloudflare-workers-ai`) asks for the token and then for the ids the
 environment and config do not already give (`--field accountId=…
 --field gatewayId=…` answers without asking), and saves them with the token.
@@ -926,39 +926,39 @@ AI uses that endpoint with the token as a bearer token. A configured
 
 ### Poe
 
-`poe` takes an API key (`POE_API_KEY`, or `codesmith auth login poe`), or
-signs in in the browser with `codesmith auth login poe --oauth`, which has
-Poe issue an API key for CodeSmith (OAuth with PKCE, scope
+`poe` takes an API key (`POE_API_KEY`, or `telchar auth login poe`), or
+signs in in the browser with `telchar auth login poe --oauth`, which has
+Poe issue an API key for Telchar (OAuth with PKCE, scope
 `apikey:create`). The issued key is used until it expires; then the login
 says so and you log in again. If the browser runs on another machine, paste
 the URL it lands on into the terminal; a URL from another login is refused
 and the login keeps waiting.
 
 The browser login runs as an OAuth client registered with Poe, and
-CodeSmith ships none of its own (nor borrows another project's): register a
+Telchar ships none of its own (nor borrows another project's): register a
 public client (PKCE, scope `apikey:create`, redirect URI
 `http://127.0.0.1/callback` on any port) and give its client id with
 `--client-id`, `settings.clientId` on the `poe` provider, or
-`CODESMITH_POE_CLIENT_ID`, in that order.
+`TELCHAR_POE_CLIENT_ID`, in that order.
 
 ### DigitalOcean
 
 `digitalocean` uses the Gradient serverless inference API
 (`https://inference.do-ai.run/v1`) with a model access key
-(`DIGITALOCEAN_ACCESS_TOKEN`, or `codesmith auth login digitalocean`), or
-signs in in the browser with `codesmith auth login digitalocean --oauth`
+(`DIGITALOCEAN_ACCESS_TOKEN`, or `telchar auth login digitalocean`), or
+signs in in the browser with `telchar auth login digitalocean --oauth`
 (DigitalOcean OAuth, scopes `genai:read inference:query`). The browser
 login also lists the account's inference routers, which then resolve as
-`digitalocean/router:<name>`; `codesmith models digitalocean` lists them
+`digitalocean/router:<name>`; `telchar models digitalocean` lists them
 again. A login lasts as long as DigitalOcean's token (30 days unless it
 says otherwise); then log in again.
 
 The login runs as an OAuth application you register with DigitalOcean
 ([cloud.digitalocean.com/account/api/applications](https://cloud.digitalocean.com/account/api/applications))
-with the callback URL `http://localhost:1456/auth/callback`; CodeSmith
+with the callback URL `http://localhost:1456/auth/callback`; Telchar
 ships none of its own (nor borrows another project's). Give its client id
 with `--client-id`, `settings.clientId` on the `digitalocean` provider, or
-`CODESMITH_DIGITALOCEAN_CLIENT_ID`. The login listens on port 1456 on both
+`TELCHAR_DIGITALOCEAN_CLIENT_ID`. The login listens on port 1456 on both
 `127.0.0.1` and `[::1]` (a browser may take `localhost` to either) and
 says so if another program holds it on either. A token post whose state
 is not this login's is refused and the login keeps waiting.
@@ -971,9 +971,9 @@ gateway's URL and the key in the environment, or in the config.
 
 ```sh
 export BIFROST_BASE_URL=http://bifrost.internal:8080    # a trailing /v1 is fine too
-export BIFROST_API_KEY=sk-bf-...                         # or `codesmith auth login bifrost`
-codesmith models bifrost
-codesmith run -m bifrost/openai/gpt-4o "hello"
+export BIFROST_API_KEY=sk-bf-...                         # or `telchar auth login bifrost`
+telchar models bifrost
+telchar run -m bifrost/openai/gpt-4o "hello"
 ```
 
 ```jsonc
@@ -982,7 +982,7 @@ codesmith run -m bifrost/openai/gpt-4o "hello"
     "bifrost": {
       "settings": {
         "baseURL": "http://bifrost.internal:8080",
-        "apiKey": "{file:~/.config/codesmith/bifrost.key}"
+        "apiKey": "{file:~/.config/telchar/bifrost.key}"
       }
     }
   }
@@ -990,8 +990,8 @@ codesmith run -m bifrost/openai/gpt-4o "hello"
 ```
 
 For a headless run (a tailbus bridge, CI), put this in the global config
-(`~/.config/codesmith/codesmith.json`, or the bridge home's) or set the two
-variables; `codesmith bridge init` offers Bifrost and asks for the URL.
+(`~/.config/telchar/telchar.json`, or the bridge home's) or set the two
+variables; `telchar bridge init` offers Bifrost and asks for the URL.
 
 - **The key** goes in `x-bf-vk` on every request: inference, the model
   list and the quota read. `settings.apiKeyHeader` sends it in another
@@ -1033,7 +1033,7 @@ variables; `codesmith bridge init` offers Bifrost and asks for the URL.
 
   Both take the same request: Bifrost's OpenAI integration reads the same
   fields as its unified API, `reasoning` included, and passes ids
-  (`openai/<model>`) through the same way. The only difference CodeSmith
+  (`openai/<model>`) through the same way. The only difference Telchar
   sees is that the integration writes `usage.cost` as the bare total, as
   OpenAI's SDKs expect, and the unified API as an object; `usd` reads
   both. Anthropic models always use `<base>/anthropic/v1/messages`, and
@@ -1060,7 +1060,7 @@ variables; `codesmith bridge init` offers Bifrost and asks for the URL.
   `modelsURL` and `quotaURL` are full URLs. The model list stays on the
   unified `/v1/models` whatever `api` says: Bifrost's `/openai/v1/models`
   answers in OpenAI's shape, without the prices, reasoning levels and
-  output limits CodeSmith reads, and in one page. There is no detection
+  output limits Telchar reads, and in one page. There is no detection
   and no fallback: each surface goes to exactly one URL.
 
   For a gateway whose inference hostname serves only the integration
@@ -1073,7 +1073,7 @@ variables; `codesmith bridge init` offers Bifrost and asks for the URL.
       "bifrost": {
         "settings": {
           "baseURL": "https://bifrost.example",
-          "apiKey": "{file:~/.config/codesmith/bifrost.key}",
+          "apiKey": "{file:~/.config/telchar/bifrost.key}",
           "api": "openai"
         }
       }
@@ -1082,8 +1082,8 @@ variables; `codesmith bridge init` offers Bifrost and asks for the URL.
   ```
 
   or `export BIFROST_API=openai` beside the URL and key.
-  `codesmith debug model bifrost/<id>` prints the URL each surface
-  resolves to and the setting it came from, and `codesmith models
+  `telchar debug model bifrost/<id>` prints the URL each surface
+  resolves to and the setting it came from, and `telchar models
   bifrost` prints the same on stderr beside the list.
 
   A repository can't change any of these settings: its own config is
@@ -1121,10 +1121,10 @@ variables; `codesmith bridge init` offers Bifrost and asks for the URL.
   `modelsURL`) for your key,
   which Bifrost filters to the providers and models the key may use, read
   page by page (`page_size`, `page_token`). It is fetched afresh each time
-  a session starts (the terminal UI, `codesmith run`, `serve`, ACP),
-  beside the rest of the start; the picker, `-m` and `codesmith models
+  a session starts (the terminal UI, `telchar run`, `serve`, ACP),
+  beside the rest of the start; the picker, `-m` and `telchar models
   bifrost` use it. A model outside it is refused with an error naming
-  `codesmith models bifrost`, unless you configured it under
+  `telchar models bifrost`, unless you configured it under
   `providers.bifrost.models`. The list is kept in `live-models.json` under
   a hash of the model list's URL (`modelsURL` as resolved) and the key,
   never the key itself, so another key or another list URL never shows
@@ -1133,7 +1133,7 @@ variables; `codesmith bridge init` offers Bifrost and asks for the URL.
   `<base>/v1/models`, the URL 0.6.0 read it from; with another
   `modelsURL` it isn't. The kept list is used only when the fetch at the start
   fails, and the session says so. With no list saved for the key either,
-  a Bifrost model is refused (in `codesmith run -m`, a bridge's run, and
+  a Bifrost model is refused (in `telchar run -m`, a bridge's run, and
   choosing one in the terminal UI, `serve` or ACP), with an error saying
   the gateway at your URL couldn't be reached to list the models the key
   allows and that there's no saved list yet: check the URL, the key and
@@ -1162,7 +1162,7 @@ variables; `codesmith bridge init` offers Bifrost and asks for the URL.
 - **Cost.** `usd` on a step is only what the response's `usage.cost`
   says was billed (Bifrost passes an upstream's cost on, as
   `{"total_cost": …}` on its unified API), and only when it is more than
-  0. `usd_estimated` is CodeSmith's estimate: the step's input, output,
+  0. `usd_estimated` is Telchar's estimate: the step's input, output,
   cache-read and cache-write tokens at the model's base rates, taken from
   the model's `cost` in config, then the `pricing` in Bifrost's model list
   (per token: `prompt`, `completion`, `input_cache_read`,
@@ -1171,7 +1171,7 @@ variables; `codesmith bridge init` offers Bifrost and asks for the URL.
   asked for. A price of 0 counts as unpriced, and a step needing a rate
   nothing gives has no `usd_estimated`. It is an estimate: no operator
   overrides, long-context tiers or batch rates.
-- **Run total.** A `codesmith run --usage-log` on Bifrost reads the key's
+- **Run total.** A `telchar run --usage-log` on Bifrost reads the key's
   budget (`GET <base>/api/governance/virtual-keys/quota`, or `quotaURL`,
   with the key alone) as the run starts, beside the turn, and again at
   its end, each
@@ -1192,7 +1192,7 @@ variables; `codesmith bridge init` offers Bifrost and asks for the URL.
 
 ### GitLab sign-in
 
-`codesmith auth login gitlab --oauth [--field instanceUrl=https://gitlab.example.com]`
+`telchar auth login gitlab --oauth [--field instanceUrl=https://gitlab.example.com]`
 signs in to gitlab.com (or `GITLAB_INSTANCE_URL`, or the instance given,
 which may sit under a relative URL root) with OAuth and PKCE (scope `api`),
 and saves the login with its instance and application. The access token is
@@ -1202,33 +1202,33 @@ exchange). A revoked or expired refresh token asks you to sign in again.
 
 The login runs as an OAuth application you register on the instance (User
 settings → Applications) with redirect URI `http://127.0.0.1:8080/callback`,
-scope `api`, and **Confidential** unticked; CodeSmith ships none of its own
+scope `api`, and **Confidential** unticked; Telchar ships none of its own
 (nor borrows another project's). Give its application id with
 `--client-id`, `settings.clientId` on the `gitlab` provider, or
 `GITLAB_OAUTH_CLIENT_ID`. The login listens on port 8080 and says so if
 another program holds it.
 
 GitLab Duo's models run through GitLab's AI gateway (agentic chat and Duo
-workflows), which CodeSmith does not speak yet, so `gitlab/duo-*` models
+workflows), which Telchar does not speak yet, so `gitlab/duo-*` models
 cannot be used for sessions yet; the login is kept for when they can.
 
 ### Sign in with ChatGPT
 
-`codesmith auth login openai --oauth` signs in with ChatGPT, so a ChatGPT
+`telchar auth login openai --oauth` signs in with ChatGPT, so a ChatGPT
 subscription pays for OpenAI requests through OpenAI's token sharing
 instead of an API key. It's OAuth with PKCE in the browser (a redirect to
 `127.0.0.1`; paste the final URL if the browser runs elsewhere), asking for
 the `chatgpt.tokens.use.direct` scope for the OpenAI API.
 
-The sign-in runs as an OAuth client of your own: CodeSmith ships none, and
+The sign-in runs as an OAuth client of your own: Telchar ships none, and
 never uses another product's. Give its id
 with `--client-id`, `settings.clientId` on the `openai` provider, or
-`CODESMITH_CHATGPT_CLIENT_ID`; without one the sign-in stops and says so.
+`TELCHAR_CHATGPT_CLIENT_ID`; without one the sign-in stops and says so.
 
 Or opt in to OpenAI's agent registration:
 
 ```sh
-codesmith auth login openai --oauth --register
+telchar auth login openai --oauth --register
 ```
 
 or set it in config, used when no client id is given:
@@ -1238,13 +1238,13 @@ or set it in config, used when no client id is given:
 ```
 
 The sign-in then asks as `dynamic_agent_client` with the agent name
-CodeSmith, so OpenAI registers a client owned by you, named CodeSmith, and
+Telchar, so OpenAI registers a client owned by you, named Telchar, and
 returns its id on the callback. **OpenAI may reject it**: whether it
-accepts agent registration for CodeSmith is up to OpenAI. The sign-in says
+accepts agent registration for Telchar is up to OpenAI. The sign-in says
 so before it opens the browser, and a refused sign-in says to use a client
 id of your own or an API key instead. Nothing is registered without one of
 these two opt-ins (`dynamic_agent_client` given as a client id is refused
-and points to them), and CodeSmith never falls back to another product's
+and points to them), and Telchar never falls back to another product's
 client. `--register` with `--client-id` is refused: give one of them.
 
 The client, given or issued, is saved with the login, and refreshing the
@@ -1277,10 +1277,10 @@ only as Codex CLI's OAuth client.
 
 ### xAI SuperGrok login
 
-`codesmith auth login xai --oauth` signs in with a SuperGrok subscription
+`telchar auth login xai --oauth` signs in with a SuperGrok subscription
 through xAI's OAuth device flow (open the URL it shows on any device and
-enter the code); `codesmith auth login xai` saves an API key instead. The
-device flow runs as an OAuth client you register with xAI: CodeSmith ships
+enter the code); `telchar auth login xai` saves an API key instead. The
+device flow runs as an OAuth client you register with xAI: Telchar ships
 none and never borrows another product's. Give its id with `--client-id`,
 `settings.clientId` on the `xai` provider, or `XAI_OAUTH_CLIENT_ID`; without
 one the login stops and says so. The login asks for `openid profile email
@@ -1304,9 +1304,9 @@ URL). The token comes from `SNOWFLAKE_CORTEX_TOKEN` or `SNOWFLAKE_CORTEX_PAT`,
 else `settings.token`, else the saved key or login; an environment token wins
 even over an expired login.
 
-- `codesmith auth login snowflake-cortex` saves a programmatic access token
+- `telchar auth login snowflake-cortex` saves a programmatic access token
   (or other bearer token) and asks for the account.
-- `codesmith auth login snowflake-cortex --oauth [--field account=… --field role=…]`
+- `telchar auth login snowflake-cortex --oauth [--field account=… --field role=…]`
   signs in in the browser with Snowflake OAuth (PKCE, scope `refresh_token`,
   and `session:role:<role>` when a role is given). The access token is
   refreshed when it expires, or once when Cortex rejects it, and the
@@ -1324,7 +1324,7 @@ is how Cortex caches them.
 `sap-ai-core` sends requests to a deployment of SAP's generative AI hub with
 the service instance's key. The service key (the JSON SAP BTP shows for the
 AI Core instance) comes from `AICORE_SERVICE_KEY`, else
-`settings.serviceKey`. CodeSmith gets OAuth tokens with the key's client
+`settings.serviceKey`. Telchar gets OAuth tokens with the key's client
 credentials (`<url>/oauth/token`) and sends the resource group in
 `AI-Resource-Group` (`settings.resourceGroup`, `AICORE_RESOURCE_GROUP`, or
 `default`). Requests go to `settings.baseURL`, else `AICORE_DEPLOYMENT_URL`,
@@ -1338,7 +1338,7 @@ else `<AI_API_URL>/v2/inference/deployments/<id>` with the id from
 } }
 ```
 
-CodeSmith speaks Chat Completions to the
+Telchar speaks Chat Completions to the
 deployment itself, which suits deployments that serve that API (OpenAI
 models; set `"protocol"` for others). Without a service key the deployment
 settings are not used and `settings.baseURL` takes a plain key.
@@ -1346,7 +1346,7 @@ settings are not used and `settings.baseURL` takes a plain key.
 ### Claude Agent (your Claude Code login)
 
 `claude-agent` runs the `claude` you installed and signed in to (Claude
-Code, found on `PATH`, or set `CODESMITH_CLAUDE_PATH`). CodeSmith speaks to
+Code, found on `PATH`, or set `TELCHAR_CLAUDE_PATH`). Telchar speaks to
 it the stream-json protocol
 the Claude Agent SDK uses: one long-running process per session, which
 stops after five minutes idle and resumes its Claude session next time (at
@@ -1355,8 +1355,8 @@ most four processes at once by default; see
 Claude Code signs in one of two ways.
 
 **A Claude Code token (recommended).** `/login`, then Claude Pro/Max, then
-*Claude Code token*: CodeSmith runs `claude setup-token` on your terminal,
-you approve it in the browser, and CodeSmith saves the token it prints and
+*Claude Code token*: Telchar runs `claude setup-token` on your terminal,
+you approve it in the browser, and Telchar saves the token it prints and
 hands it to Claude Code as `CLAUDE_CODE_OAUTH_TOKEN` every time it starts
 `claude`. It works where Claude Code's own login can't be read, such as
 over SSH, where the macOS keychain is locked, and nothing asks for a
@@ -1364,41 +1364,41 @@ password.
 
 - The token is for your Claude subscription, lasts a year and can only
   send requests to Claude (Claude Code's own limit on such tokens).
-- It is kept in CodeSmith's `auth.json`, readable only by you, never
+- It is kept in Telchar's `auth.json`, readable only by you, never
   printed or logged; the agent's tools ask before reading that file (see
   [secret files](permissions.md#secret-files)).
 - While it is saved, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are not
   passed to Claude Code, since Claude Code would use them first.
-- CodeSmith warns two weeks before it expires. *Paste a Claude Code token*
+- Telchar warns two weeks before it expires. *Paste a Claude Code token*
   saves one made elsewhere, and Sign out in `/login` removes it.
 
 **Claude Code's own login.** Any login Claude Code has works (a
-subscription, an API key, a cloud account), and CodeSmith never reads,
+subscription, an API key, a cloud account), and Telchar never reads,
 stores or passes it. On macOS it is in the keychain, which an SSH session
 can't open: there, use a token.
 
 ```sh
-codesmith auth login claude-agent --token   # runs claude setup-token, saves the token
-echo "$TOKEN" | codesmith auth login claude-agent --token   # or saves one piped in
-codesmith auth logout claude-agent          # removes the saved token
+telchar auth login claude-agent --token   # runs claude setup-token, saves the token
+echo "$TOKEN" | telchar auth login claude-agent --token   # or saves one piped in
+telchar auth logout claude-agent          # removes the saved token
 claude auth login                           # or: Claude Code's own login, once
-codesmith auth login claude-agent           # checks Claude Code and saves its models
-codesmith models claude-agent               # the same check, then the model list
-codesmith -m claude-agent/sonnet#high       # efforts are the variants Claude Code lists
+telchar auth login claude-agent           # checks Claude Code and saves its models
+telchar models claude-agent               # the same check, then the model list
+telchar -m claude-agent/sonnet#high       # efforts are the variants Claude Code lists
 ```
 
 What Claude sees:
 
 - **Prompt.** Claude Code's own system prompt, with a note that it runs in
-  CodeSmith, the agent's own prompt as its role, and CodeSmith's
+  Telchar, the agent's own prompt as its role, and Telchar's
   instructions (AGENTS.md files, skills, MCP instructions, references),
   without the date and environment, which Claude Code writes itself.
   Titles use their own prompt.
-- **Tools.** Claude Code's built-in tools are off. CodeSmith's tools reach
-  Claude as the tools of an MCP server (`codesmith`) that lives in
-  CodeSmith; Claude Code may run only those (`--allowedTools
-  mcp__codesmith__*`, `--permission-mode dontAsk`: anything else is refused
-  without asking). When Claude calls one, CodeSmith holds the call, runs it
+- **Tools.** Claude Code's built-in tools are off. Telchar's tools reach
+  Claude as the tools of an MCP server (`telchar`) that lives in
+  Telchar; Claude Code may run only those (`--allowedTools
+  mcp__telchar__*`, `--permission-mode dontAsk`: anything else is refused
+  without asking). When Claude calls one, Telchar holds the call, runs it
   as it runs any model's tool calls, with its own permission rules and
   prompts, and hands the result back. There is one permission system, and
   if the tool server cannot connect the request fails rather than fall
@@ -1408,27 +1408,27 @@ What Claude sees:
   summaries, tool search, the advisor tool and the non-streaming and
   refusal fallbacks are off, and `CLAUDE_CODE_SIMPLE`,
   `CLAUDE_CODE_EFFORT_LEVEL`, `MCP_TOOL_TIMEOUT` and
-  `CODESMITH_SERVER_TOKEN` are cleared from its environment. Prompts are
-  sent verbatim (CodeSmith already expanded commands and file
+  `TELCHAR_SERVER_TOKEN` are cleared from its environment. Prompts are
+  sent verbatim (Telchar already expanded commands and file
   references), which needs Claude Code 2.1.248 or later.
-- **Identity.** Claude Code is told it is CodeSmith that drives it
-  (`CLAUDE_AGENT_SDK_CLIENT_APP=codesmith/<version>`); nothing claims to be
+- **Identity.** Claude Code is told it is Telchar that drives it
+  (`CLAUDE_AGENT_SDK_CLIENT_APP=telchar/<version>`); nothing claims to be
   another program.
 
-CodeSmith's history stays the source of truth: Claude's replies are saved
+Telchar's history stays the source of truth: Claude's replies are saved
 like any model's, so you can switch models mid-session. Turns Claude did
 not see (another model's) reach it once, inside a `<conversation-checkpoint>`
 user message; after an edit or undo the Claude session is branched at the
 last point both histories agree on (or rebuilt from the history). The
 provider keeps each session's Claude session and checkpoints, and the
 model list, under `<data>/claude-agent/`. Claude Code already retries API
-failures, so CodeSmith does not retry its turns. Cost follows the login
+failures, so Telchar does not retry its turns. Cost follows the login
 Claude Code reports: none for a subscription, a custom base URL or a
 gateway; the catalog's prices of the model it resolves otherwise.
 
 A provider's config reaches Claude Code as its environment:
 
-| CodeSmith | Claude Code |
+| Telchar | Claude Code |
 |---|---|
 | `settings.baseURL` | `ANTHROPIC_BASE_URL` |
 | `settings.headerTimeout` (ms) | `API_TIMEOUT_MS` |
@@ -1446,10 +1446,10 @@ the HTTP hooks of plugins never run, since Claude Code makes the API calls.
 
 #### Claude Code processes (`claude_agent`)
 
-How many `claude` processes CodeSmith runs, and which it starts before
-they are needed. Only the **global** `codesmith.json` sets this: in a
-per-repo file, an explicit `$CODESMITH_CONFIG` file or
-`$CODESMITH_CONFIG_CONTENT` it is ignored, so nothing else can raise (or
+How many `claude` processes Telchar runs, and which it starts before
+they are needed. Only the **global** `telchar.json` sets this: in a
+per-repo file, an explicit `$TELCHAR_CONFIG` file or
+`$TELCHAR_CONFIG_CONTENT` it is ignored, so nothing else can raise (or
 change) the cap.
 
 ```jsonc
@@ -1462,7 +1462,7 @@ change) the cap.
 }
 ```
 
-- **`max_processes`** (default 4) counts every `claude` CodeSmith runs:
+- **`max_processes`** (default 4) counts every `claude` Telchar runs:
   sessions' (subagents' included), spares, titles, summaries, compactions
   and login checks. A process counts until it has exited. When a new one
   is needed at the cap, a spare is stopped first, then the least recently
@@ -1473,7 +1473,7 @@ change) the cap.
   fails after two minutes with a message naming this setting.
 - **`prewarm`** (default off) starts a session's process as its turn
   begins, once the instructions are known, so Claude Code starts while
-  CodeSmith prepares the turn (snapshot, title, tool lists) rather than
+  Telchar prepares the turn (snapshot, title, tool lists) rather than
   after. It starts exactly the process the turn would: the session's own,
   resuming its Claude session or starting a new one; if the turn needs a
   different one (say the tools changed) the prewarmed one is stopped
@@ -1493,14 +1493,14 @@ change) the cap.
 What does not change: a process belongs to one session (a subagent's
 child session has its own) and is never handed to another once it carried
 a turn; each session keeps its own Claude session, checkpoints, branching,
-undo and compaction, with CodeSmith's history the source of truth; each
+undo and compaction, with Telchar's history the source of truth; each
 process carries its own session's model and effort.
 
 ### Live model lists (Modal, GitHub Copilot, Azure)
 
 Some providers serve a model list of their own for your account (Azure:
 the resource's deployments; DigitalOcean: its inference routers).
-`codesmith models <provider>` fetches it and keeps it in the data folder's
+`telchar models <provider>` fetches it and keeps it in the data folder's
 `live-models.json`, and from then on those models resolve with what the
 list says (limits, prices, modalities, reasoning variants) over the
 catalog's; nothing is fetched in the background. For `modal` the list is the
@@ -1523,11 +1523,11 @@ defaults for a custom model (200,000 tokens of context, no tools).
 
 Only the provider's own endpoint is asked: the configured `settings.baseURL`
 (with `settings.apiKey` or the saved key sent as a bearer token), else the
-default address in the table above. `codesmith models` (and the model
+default address in the table above. `telchar models` (and the model
 picker, each time it opens) asks every local provider whose endpoint is on
 this machine (`localhost`, `127.0.0.0/8`, `::1`) or whose `local` is
 `true`, but none with `local: false`, giving each half a second to
-connect, so a server that is not running is skipped; `codesmith models <provider>` asks that provider's
+connect, so a server that is not running is skipped; `telchar models <provider>` asks that provider's
 endpoint wherever it is. The list is kept in `live-models.json` for the
 endpoint it came from, through outages until the next success; an empty
 answer brings the catalog's models back.
@@ -1569,7 +1569,7 @@ The built-in `openai` provider, `xai` with
 `apiVersion` and no deployment URLs) default to `websocket`; every other
 provider defaults to `http` and can opt in with `"transport": "websocket"`.
 Only session steps use the socket; titles, compaction summaries and other
-side requests stay on HTTP. `codesmith debug model` shows `transport: websocket` when
+side requests stay on HTTP. `telchar debug model` shows `transport: websocket` when
 it applies.
 
 The handshake carries the same URL (as `wss://`), query parameters and
@@ -1589,7 +1589,7 @@ reused socket.
 
 ### Compatibility overrides
 
-CodeSmith detects what an OpenAI Chat or Anthropic-compatible server needs
+Telchar detects what an OpenAI Chat or Anthropic-compatible server needs
 from the provider id, its URL and the model id. `compatibility` on a provider
 or a model (the model's wins) overrides it, with OpenCode's names:
 
@@ -1609,13 +1609,13 @@ or a model (the model's wins) overrides it, with OpenCode's names:
 
 ### Billed cost
 
-When a provider reports what it charged for a response, CodeSmith uses that
+When a provider reports what it charged for a response, Telchar uses that
 instead of pricing the tokens with `cost`: `usage.cost`
 (OpenRouter, LiteLLM, OpenCode Zen and other gateways; Bifrost's
 `{"total_cost": …}` object when more than 0) and GitHub Copilot's
 `copilot_usage.total_nano_aiu` credits (converted at $0.01 a credit). Steps
 without a reported cost are priced from the model's `cost` as before, so the
-session cost in the status line and `codesmith stats --cost` can mix both.
+session cost in the status line and `telchar stats --cost` can mix both.
 
 ### Provider options and variants
 
@@ -1662,10 +1662,10 @@ reasoning, Gemini thought signatures), so thinking models keep their
 reasoning across tool calls. On Responses, replies also keep their message
 item ids and phases (`commentary`, `final_answer`) and tool calls their item
 ids, which go back with the history. Sessions that
-contain signed reasoning or these ids can't be opened by CodeSmith builds
+contain signed reasoning or these ids can't be opened by Telchar builds
 older than these features.
 
-CodeSmith's own instructions to the model in the middle of a conversation
+Telchar's own instructions to the model in the middle of a conversation
 (carry on after a compaction, answer in text on the last allowed step, and
 [instructions that changed](#when-instructions-change)) are
 system updates: native `system` messages on Claude
@@ -1694,7 +1694,7 @@ declaration (camelCase keys are converted):
 }
 ```
 
-The provider runs these tools; CodeSmith never does. A hosted call shows up
+The provider runs these tools; Telchar never does. A hosted call shows up
 as a tool row that settles when its result arrives (generated images are
 shown like tool images), it does not start another step, and it is not
 subject to permissions. Its call and result are stored with the session and
@@ -1711,7 +1711,7 @@ next request. Anthropic's beta headers for
 Responses hosted tool in a tool choice (`image_generation`) forces it. OpenAI
 Chat has no hosted tools; the option is ignored there. Invalid declarations
 (an unknown short name, bad image generation options) fail before the
-request is sent. Sessions with hosted calls can't be opened by CodeSmith
+request is sent. Sessions with hosted calls can't be opened by Telchar
 builds older than this feature.
 
 ### Prompt caching
@@ -1735,7 +1735,7 @@ cached-input price for the prefix it has already sent:
   prefix to fit OpenAI's 64 characters. Every model request also carries
   the session's correlation headers: `x-session-affinity` and
   `X-Session-Id` (the same id), `x-parent-session-id` for a subagent, and
-  `x-codesmith-session-id`, `x-codesmith-session` and `x-codesmith-client`.
+  `x-telchar-session-id`, `x-telchar-session` and `x-telchar-client`.
 - **OpenAI Chat**: the same `prompt_cache_key` where the server takes it
   (OpenAI, Azure, OpenRouter, Cerebras, DeepInfra, DigitalOcean, Fireworks,
   Moonshot, Venice). xAI gets it as the `x-grok-conv-id` header instead.
@@ -1771,17 +1771,17 @@ Anthropic, reads much less).
 
 ### Saved keys
 
-`codesmith auth login <provider>` reads a key from the terminal without
+`telchar auth login <provider>` reads a key from the terminal without
 echoing it, or from stdin, and saves it in the data folder's `auth.json`,
-which only you can read. `codesmith auth list` shows where each provider's key
-comes from, and `codesmith auth logout <provider>` removes a saved key.
-Some providers sign in differently: `codesmith auth login github-copilot`
-(GitHub's device flow), `codesmith auth login amazon-bedrock --profile <name>`
-and `codesmith auth login google-vertex --project <id>` save a login instead
+which only you can read. `telchar auth list` shows where each provider's key
+comes from, and `telchar auth logout <provider>` removes a saved key.
+Some providers sign in differently: `telchar auth login github-copilot`
+(GitHub's device flow), `telchar auth login amazon-bedrock --profile <name>`
+and `telchar auth login google-vertex --project <id>` save a login instead
 of a key; `auth logout` removes those too. Some key logins ask for more than the key (the
 account and gateway ids of [Cloudflare](#cloudflare-ai-gateway-and-workers-ai)):
 they are asked in the terminal after the key, or given with
-`--field KEY=VALUE`, and saved with it. `codesmith auth login azure --cli`
+`--field KEY=VALUE`, and saved with it. `telchar auth login azure --cli`
 saves an [Azure CLI](#azure-openai) login. `--oauth` logs in through a
 provider's browser OAuth instead of a key ([Poe](#poe),
 [DigitalOcean](#digitalocean), [GitLab](#gitlab-sign-in),
@@ -1794,7 +1794,7 @@ beside it under `$credentials`, each with an id, a label and the order they
 were saved in. A new login (such as an [xAI](#xai-supergrok-login) one)
 becomes active and keeps the one it replaced; removing the active one makes
 the newest remaining one active. Plugins and embedders manage them with
-`codesmith_core::providers::credentials` (`list_in`, `create_in`,
+`telchar_core::providers::credentials` (`list_in`, `create_in`,
 `activate_in`, `update_in`, `remove_in`). OAuth logins are refreshed when
 they are within five minutes of expiry, once for every request that needs
 it: a refresh another process already made, or a login replaced meanwhile,
@@ -1833,7 +1833,7 @@ names the session.
 Instruction files are added to the system prompt. They load in this order,
 each file once:
 
-1. the global `~/.config/codesmith/AGENTS.md`, else `~/.claude/CLAUDE.md`
+1. the global `~/.config/telchar/AGENTS.md`, else `~/.claude/CLAUDE.md`
 2. `AGENTS.md` in each folder from the working directory up, nearest first,
    with `CLAUDE.md` as the fallback in each folder. The walk stops at your
    home folder when the working directory is inside it, else at the project
@@ -1853,9 +1853,9 @@ directory are given to it after the read, nearest first.
 Each is given once while it is in the conversation: one dropped by
 compaction or undo comes again with the next read under it.
 
-Set `$CODESMITH_DISABLE_CLAUDE_CODE` to stop reading `CLAUDE.md` files and
+Set `$TELCHAR_DISABLE_CLAUDE_CODE` to stop reading `CLAUDE.md` files and
 `.claude/` folders for instructions, skills and commands.
-`codesmith debug prompt` prints the full system prompt the build agent (or
+`telchar debug prompt` prints the full system prompt the build agent (or
 the one named with `--agent`) would get in the current folder.
 
 ### When instructions change
@@ -1878,7 +1878,7 @@ cache keeps working.
 A change to instruction files or skills that shows up after the agent ran a
 tool that can write files (anything but read, glob, grep, web fetch and
 search, todos, skills and questions), or while its background jobs run, may
-be the agent's own doing, or text it was steered into writing. CodeSmith
+be the agent's own doing, or text it was steered into writing. Telchar
 does not give that change system authority: the model gets it as a
 user-role note marked as untrusted project content. Changes you make between
 turns arrive as system updates as before.
@@ -1891,7 +1891,7 @@ turns arrive as system updates as before.
 - [Undo](sessions.md#undo-and-redo) that removes an update starts a fresh
   baseline at the next request, from what the sources say then.
 - A forked session starts from its source's newest values.
-- Sessions recorded before CodeSmith tracked instructions start a baseline
+- Sessions recorded before Telchar tracked instructions start a baseline
   the next time they run.
 
 ## References
@@ -1922,9 +1922,9 @@ repository:
 - References **with a `description`** are listed to the model, with their
   folder and description, so it knows when to look there. The others are
   still configured but not mentioned. `hidden` is accepted for OpenCode
-  configs; CodeSmith does not use it.
+  configs; Telchar does not use it.
 
-CodeSmith keeps a checkout of each repository under the data folder, in
+Telchar keeps a checkout of each repository under the data folder, in
 `repos/<host>/<path>` (`repos/<host>/<path>@<branch>` for a branch), and the
 reference's folder is that checkout. When a session starts, a background
 `git clone` (shallow) fetches a checkout that is missing; one that exists is
@@ -1933,7 +1933,7 @@ a day, failed attempts included. Only `git` reaches the network, each command
 for at most two minutes and without prompting for credentials, so private
 repositories need credentials `git` finds on its own (an SSH agent or a
 credential helper). A checkout whose remote no longer matches is cloned
-again. `$CODESMITH_REPO_CLONE_GITHUB_BASE_URL` replaces `https://github.com/`
+again. `$TELCHAR_REPO_CLONE_GITHUB_BASE_URL` replaces `https://github.com/`
 for GitHub repositories (a mirror, say).
 
 Reading files in a reference outside the project asks for
@@ -1961,7 +1961,7 @@ the same bytes are stored once however often they recur (forks share them),
 and an item is deleted when the last session or turn naming it goes. One
 item is at most 20 MiB. `"media": {"blob": false}` keeps new media inline in
 the records instead. Sessions from before the blob store keep reading as
-they are; `codesmith session migrate-media` moves their media over.
+they are; `telchar session migrate-media` moves their media over.
 
 ## Compaction
 
@@ -2000,7 +2000,7 @@ provider) instead of summaries:
 "providers": { "openai": { "models": { "gpt-5.4": { "compaction": { "type": "native" } } } } }
 ```
 
-CodeSmith then sends the conversation, as a step would, with a compaction
+Telchar then sends the conversation, as a step would, with a compaction
 trigger, and keeps the newest of your own messages (within `keep.tokens`)
 followed by the provider's checkpoint. When the session's steps go over the
 [Responses WebSocket](#responses-over-websocket), so does the trigger: it
@@ -2017,7 +2017,7 @@ compact natively, compaction fails without calling the model. A session
 continued with another model replays from the latest summary before the
 checkpoint (or from the start), with the messages it stood for.
 
-Without `limit.context`, CodeSmith cannot tell when the window is nearly
+Without `limit.context`, Telchar cannot tell when the window is nearly
 full. Compaction then happens only when you run `/compact`, or when the
 provider rejects a prompt as too long (unless `auto` is `false`).
 
@@ -2112,7 +2112,7 @@ theme):
 | `hover` | `true` | With `mouse` on, also report every move of the pointer (`?1003`). `false` asks only for presses, drags and the wheel, which helps over slow SSH links. |
 | `prompt.paste` | `compact` | `full` pastes long text in whole rather than as a `[Pasted ~N lines]` chip. |
 | `session.tps` | `true` | Show a turn's throughput (output tokens a second) in its footer. |
-| `session.new_location` | `launch` | Where `/new` starts a session after the [open menu](interactive-ui.md#projects-worktrees-and-other-folders) moved the UI to another folder: `launch`, the folder CodeSmith was started in, or `inherit`, the folder it is in now. |
+| `session.new_location` | `launch` | Where `/new` starts a session after the [open menu](interactive-ui.md#projects-worktrees-and-other-folders) moved the UI to another folder: `launch`, the folder Telchar was started in, or `inherit`, the folder it is in now. |
 | `debug.turn_tokens` | `false` | `true` (or OpenCode's `"verbose"`) adds a token usage row after each turn, with likely cache busts flagged. |
 | `session.grouping` | `auto` | `none` draws reads and searches one by one rather than as one `Explored` row. |
 | `diffs.source` | `branch` | What the [diff viewer](interactive-ui.md#the-diff-viewer-and-review-panel) opens on: `branch` (the branch's commits and local changes against its base), `committed`, `working` (uncommitted changes) or `turn` (the session's last turn). |
@@ -2123,14 +2123,14 @@ theme):
 
 Copying on a mouse selection (`terminal.copy`) has no counterpart yet:
 selecting and copying with the mouse is the terminal's own, with
-Shift-drag while CodeSmith has the mouse (see
+Shift-drag while Telchar has the mouse (see
 [the mouse](interactive-ui.md#the-mouse)).
 
 ### Session tabs: `tui.tabs`
 
 The [session tabs](interactive-ui.md#session-tabs). The keys are those of
 OpenCode's `tabs` settings, so a `tabs` block written for OpenCode works as
-is in `codesmith.json`:
+is in `telchar.json`:
 
 ```jsonc
 { "tui": { "tabs": { "mode": "on", "scope": "global", "layout": "vertical", "indicators": "numbers" } } }
@@ -2143,7 +2143,7 @@ is in `codesmith.json`:
 | `layout` | `horizontal` | `horizontal`, a strip along the top, or `vertical`, a column on the left where the terminal is wide enough. |
 | `indicators` | `status` | `status` shows each tab's state before its title; `numbers` always shows its number. |
 
-The open tabs are kept in `~/.local/share/codesmith/tui-tabs.json`, in
+The open tabs are kept in `~/.local/share/telchar/tui-tabs.json`, in
 OpenCode's shape (each tab's `sessionID` and `title`, plus when it was last
 shown).
 
@@ -2162,7 +2162,7 @@ both are off by default:
 | `notifications` | `false` | Show a system notification (through the terminal) while it is out of focus. |
 | `sound` | `false` | Play a sound: the terminal's bell, or the file `sounds` names. |
 | `volume` | `0.4` | From 0 to 1, for sound files (`0` is silent). |
-| `sounds` | `{}` | Sound files by event: `default`, `question`, `permission`, `error`, `done`, `subagent_done`, played with `afplay` on macOS and `paplay` elsewhere (for at most ten seconds). CodeSmith ships no sounds of its own. |
+| `sounds` | `{}` | Sound files by event: `default`, `question`, `permission`, `error`, `done`, `subagent_done`, played with `afplay` on macOS and `paplay` elsewhere (for at most ten seconds). Telchar ships no sounds of its own. |
 
 `terminal.title` (default `true`) keeps the terminal window's title on the
 session's.
@@ -2170,26 +2170,26 @@ session's.
 OpenCode's first TUI format (its `tui.json`) works here too and is read as
 the current one: `"theme": "name"`, `leader_timeout`, and keybind names
 like `session_list`. A name set both ways takes the command id's value.
-Its settings for features CodeSmith doesn't have (`scroll`,
+Its settings for features Telchar doesn't have (`scroll`,
 `attention.sound_pack`, `mini`, …) are ignored. A value that does not fit,
 an unknown command or key, and two configured bindings that clash are
 reported when the UI opens; the default is used instead.
 
 The theme picked with `/themes` is remembered (in
-`~/.local/share/codesmith/tui-state.json`) and wins over `theme.name`
+`~/.local/share/telchar/tui-state.json`) and wins over `theme.name`
 until `theme.name` itself changes. So are the diff viewer's layout choices
 (`tui-diff.json` beside it), until `diffs` changes: the UI never writes the
 config.
 
 ## File watching
 
-CodeSmith watches files only where something uses the
+Telchar watches files only where something uses the
 changes:
 
 - **Language servers** (when [`lsp`](language-servers-and-formatters.md#language-servers)
   is on): once a server is running, the project is watched so that files
   changed outside the agent (by you, a `git checkout`, a build) reach it.
-- **The local server** (`codesmith serve`): the project's branch metadata
+- **The local server** (`telchar serve`): the project's branch metadata
   (`.git/HEAD`, or `.hg/branch`) and the files a client asked to watch, sent
   as `filesystem.changed` events. See [file watching](local-server.md#file-watching).
 
@@ -2208,7 +2208,7 @@ directories go unwatched). A watched project leaves out `node_modules`,
 
 An entry without wildcards is a path from the project root (`dist` is the
 top-level `dist`). Naming `.git` (or `.hg`) also stops the branch watch.
-`CODESMITH_DISABLE_FILEWATCHER=1` turns file watching off.
+`TELCHAR_DISABLE_FILEWATCHER=1` turns file watching off.
 
 Idle cost is negligible: on a 100,000-file tree, see
 [PERFORMANCE.md](../PERFORMANCE.md#file-watching).
@@ -2217,43 +2217,43 @@ Idle cost is negligible: on a 100,000-file tree, see
 
 | Variable | Effect |
 |---|---|
-| `CODESMITH_CONFIG` | An extra config file, loaded after the global one and the per-repo files. |
-| `CODESMITH_CONFIG_CONTENT` | Inline JSON config, loaded last. |
-| `CODESMITH_CONFIG_DIR` | The global config folder (default `$XDG_CONFIG_HOME/codesmith`, else `~/.config/codesmith`). |
-| `CODESMITH_DISABLE_PROJECT_CONFIG` | Don't read what still comes from the repository: its `AGENTS.md`/`CLAUDE.md` files (including the nested ones a read would bring in), its skills and its commands. [Per-repo files](#per-repo-config) in the global folder still load. (A repository's `codesmith.json[c]` and `.codesmith/` config are never read either way.) |
-| `CODESMITH_DISABLE_GLOBAL_CONFIG` | Ignore the global config folder (with its per-repo files) and the home folder's `.claude` and `.agents`, however they are reached ([files and precedence](#files-and-precedence)). |
-| `CODESMITH_DISABLE_CLAUDE_CODE` | Don't read `CLAUDE.md` or `.claude/` skills and commands. |
-| `CODESMITH_DISABLE_CLAUDE_CODE_SKILLS` | Don't read `.claude/skills` only. |
-| `CODESMITH_DB` | The session database (default `<data>/codesmith.db`). |
-| `CODESMITH_ANY_FOLDER` | `1` is `--any-folder`: start outside a repository, even in the home folder or `/`, without asking. |
-| `CODESMITH_BUS` | `0` keeps this process off the [local bus](bus.md). |
-| `CODESMITH_BUS_DIR` | The local bus's folder (an absolute path), instead of `codesmith-bus-<uid>` in the runtime folder. |
-| `CODESMITH_BUS_IDLE_MS` | How long an idle bus broker waits before it exits (default 60000). |
-| `CODESMITH_RELAY_HOME` | The home folder `codesmith bus relay` acts in, instead of the one in the user database. |
-| `CODESMITH_REPO_CLONE_GITHUB_BASE_URL` | Clone GitHub [references](#references) from this base URL instead of `https://github.com/`. |
-| `XDG_DATA_HOME` | The data folder is `$XDG_DATA_HOME/codesmith`, else `~/.local/share/codesmith`. |
-| `XDG_CACHE_HOME` | The cache folder (the models.dev catalog) is `$XDG_CACHE_HOME/codesmith`, else `~/.cache/codesmith`. |
-| `CODESMITH_MODELS_FETCH` | `1`: fetch the [model catalog](#the-model-catalog-modelsdev) in the background (off by default). |
-| `CODESMITH_MODELS_URL` | Where the model catalog is fetched from (default `https://models.dev`); turns fetching on. |
-| `CODESMITH_RELEASES_URL` | Where [`codesmith upgrade`](cli.md#codesmith-upgrade) and the update check look for releases (default `https://github.com/reka18/codesmith/releases`). |
-| `CODESMITH_DISABLE_AUTOUPDATE` | `1` or `true` turns the [update check](cli.md#update-checks) off whatever the config says. |
-| `CODESMITH_MODELS_PATH` | A catalog file read instead of the cached one. |
-| `CODESMITH_DISABLE_MODELS_FETCH` | `1` or `true`: never fetch the catalog, not even with `models --refresh`. |
-| `CODESMITH_SERVER_TOKEN` | The bearer token for [`codesmith serve`](local-server.md). |
-| `CODESMITH_CLAUDE_PATH` | The `claude` the [Claude Agent](#claude-agent-your-claude-code-login) provider runs, instead of `claude` on `PATH`. |
-| `CODESMITH_SHELL_DAEMON` | `0`: [`codesmith serve`](local-server.md#the-shell-daemon) runs commands and terminals itself instead of in its shell daemon. |
-| `CODESMITH_SHELLD_HANDOFF` | The shell daemon handoff a server inherits from the one before it ([restarting](local-server.md#restarting-without-stopping-commands)); taken out of the environment at startup. |
-| `CODESMITH_SHELLD_SOCKET_DIR` | Where the shell daemon's socket directory goes instead of your runtime directory (`$XDG_RUNTIME_DIR`, or the per-user temporary directory on macOS) or `/tmp` (absolute, no `..`). |
-| `XDG_STATE_HOME` | The shell daemon's runtime directories are under `$XDG_STATE_HOME/codesmith/shelld`, else `~/.local/state/codesmith/shelld`. |
-| `CODESMITH_DISABLE_FILEWATCHER` | `1` or `true`: watch no files ([file watching](#file-watching)). |
+| `TELCHAR_CONFIG` | An extra config file, loaded after the global one and the per-repo files. |
+| `TELCHAR_CONFIG_CONTENT` | Inline JSON config, loaded last. |
+| `TELCHAR_CONFIG_DIR` | The global config folder (default `$XDG_CONFIG_HOME/telchar`, else `~/.config/telchar`). |
+| `TELCHAR_DISABLE_PROJECT_CONFIG` | Don't read what still comes from the repository: its `AGENTS.md`/`CLAUDE.md` files (including the nested ones a read would bring in), its skills and its commands. [Per-repo files](#per-repo-config) in the global folder still load. (A repository's `telchar.json[c]` and `.telchar/` config are never read either way.) |
+| `TELCHAR_DISABLE_GLOBAL_CONFIG` | Ignore the global config folder (with its per-repo files) and the home folder's `.claude` and `.agents`, however they are reached ([files and precedence](#files-and-precedence)). |
+| `TELCHAR_DISABLE_CLAUDE_CODE` | Don't read `CLAUDE.md` or `.claude/` skills and commands. |
+| `TELCHAR_DISABLE_CLAUDE_CODE_SKILLS` | Don't read `.claude/skills` only. |
+| `TELCHAR_DB` | The session database (default `<data>/telchar.db`). |
+| `TELCHAR_ANY_FOLDER` | `1` is `--any-folder`: start outside a repository, even in the home folder or `/`, without asking. |
+| `TELCHAR_BUS` | `0` keeps this process off the [local bus](bus.md). |
+| `TELCHAR_BUS_DIR` | The local bus's folder (an absolute path), instead of `telchar-bus-<uid>` in the runtime folder. |
+| `TELCHAR_BUS_IDLE_MS` | How long an idle bus broker waits before it exits (default 60000). |
+| `TELCHAR_RELAY_HOME` | The home folder `telchar bus relay` acts in, instead of the one in the user database. |
+| `TELCHAR_REPO_CLONE_GITHUB_BASE_URL` | Clone GitHub [references](#references) from this base URL instead of `https://github.com/`. |
+| `XDG_DATA_HOME` | The data folder is `$XDG_DATA_HOME/telchar`, else `~/.local/share/telchar`. |
+| `XDG_CACHE_HOME` | The cache folder (the models.dev catalog) is `$XDG_CACHE_HOME/telchar`, else `~/.cache/telchar`. |
+| `TELCHAR_MODELS_FETCH` | `1`: fetch the [model catalog](#the-model-catalog-modelsdev) in the background (off by default). |
+| `TELCHAR_MODELS_URL` | Where the model catalog is fetched from (default `https://models.dev`); turns fetching on. |
+| `TELCHAR_RELEASES_URL` | Where [`telchar upgrade`](cli.md#telchar-upgrade) and the update check look for releases (default `https://github.com/reka18/telchar-code/releases`). |
+| `TELCHAR_DISABLE_AUTOUPDATE` | `1` or `true` turns the [update check](cli.md#update-checks) off whatever the config says. |
+| `TELCHAR_MODELS_PATH` | A catalog file read instead of the cached one. |
+| `TELCHAR_DISABLE_MODELS_FETCH` | `1` or `true`: never fetch the catalog, not even with `models --refresh`. |
+| `TELCHAR_SERVER_TOKEN` | The bearer token for [`telchar serve`](local-server.md). |
+| `TELCHAR_CLAUDE_PATH` | The `claude` the [Claude Agent](#claude-agent-your-claude-code-login) provider runs, instead of `claude` on `PATH`. |
+| `TELCHAR_SHELL_DAEMON` | `0`: [`telchar serve`](local-server.md#the-shell-daemon) runs commands and terminals itself instead of in its shell daemon. |
+| `TELCHAR_SHELLD_HANDOFF` | The shell daemon handoff a server inherits from the one before it ([restarting](local-server.md#restarting-without-stopping-commands)); taken out of the environment at startup. |
+| `TELCHAR_SHELLD_SOCKET_DIR` | Where the shell daemon's socket directory goes instead of your runtime directory (`$XDG_RUNTIME_DIR`, or the per-user temporary directory on macOS) or `/tmp` (absolute, no `..`). |
+| `XDG_STATE_HOME` | The shell daemon's runtime directories are under `$XDG_STATE_HOME/telchar/shelld`, else `~/.local/state/telchar/shelld`. |
+| `TELCHAR_DISABLE_FILEWATCHER` | `1` or `true`: watch no files ([file watching](#file-watching)). |
 
-CodeSmith sets `CODESMITH_SESSION_ID` for commands the `shell` tool runs, and
-`CODESMITH_WORKTREE_BASE` and `CODESMITH_WORKTREE_PATH` for a worktree's
+Telchar sets `TELCHAR_SESSION_ID` for commands the `shell` tool runs, and
+`TELCHAR_WORKTREE_BASE` and `TELCHAR_WORKTREE_PATH` for a worktree's
 `start` command.
 
 ### What commands see of your environment
 
-The programs CodeSmith starts for the model and the project — `shell` tool
+The programs Telchar starts for the model and the project — `shell` tool
 commands (local or in the shell daemon), background jobs, `!cmd` at the
 prompt, `` !`cmd` `` in command templates, MCP stdio servers, language
 servers, formatters and a worktree's `start` command — get your environment
@@ -2271,7 +2271,7 @@ servers, formatters and a worktree's `start` command — get your environment
   well-known ones such as `GITHUB_TOKEN`, `GH_TOKEN`, `NPM_TOKEN`,
   `HF_TOKEN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
   `AWS_SESSION_TOKEN`, `PGPASSWORD`, `MYSQL_PWD`;
-- CodeSmith's own secrets, such as `CODESMITH_SERVER_TOKEN` (never passed);
+- Telchar's own secrets, such as `TELCHAR_SERVER_TOKEN` (never passed);
 - anything `shell.env.remove` lists (any config file may add to it).
 
 Kept, whatever the patterns say: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`,
@@ -2284,8 +2284,8 @@ language server's own configured `environment` reaches it exactly as
 written. Terminals you open yourself keep your whole environment.
 
 To pass a variable through on purpose, list it in the **global** config
-file (a per-repo file, `$CODESMITH_CONFIG` or
-`$CODESMITH_CONFIG_CONTENT` cannot: their `shell.env.pass` is ignored):
+file (a per-repo file, `$TELCHAR_CONFIG` or
+`$TELCHAR_CONFIG_CONTENT` cannot: their `shell.env.pass` is ignored):
 
 ```json
 {
@@ -2298,11 +2298,11 @@ file (a per-repo file, `$CODESMITH_CONFIG` or
 
 `shell` can still be a plain path; `"path"` is the same setting.
 
-### CodeSmith's own git
+### Telchar's own git
 
-CodeSmith runs git itself for snapshots (undo), worktrees, `/review`, the
+Telchar runs git itself for snapshots (undo), worktrees, `/review`, the
 diff viewer, project ids and the reference cache. A repository's own config
-and hooks never run a program there. Hooks are off for CodeSmith's own git
+and hooks never run a program there. Hooks are off for Telchar's own git
 calls: hook scripts, and hooks defined in config (`hook.*`), including those
 in your own global config. `core.fsmonitor`, pagers, external diff and
 textconv are off too, and every setting in the repository's own config that
@@ -2311,25 +2311,25 @@ names a program (`filter.*`, `diff.*.textconv`, `merge.*.driver`,
 is replaced by your global, system or git installation's own value for it
 (such as the `osxkeychain` credential helper Apple's git sets), or turned
 off. Git runs every `gc.recentObjectsHook` it finds and nothing can turn one
-off, so in a repository whose own config sets it CodeSmith's own git
+off, so in a repository whose own config sets it Telchar's own git
 commands are refused (`/review`, the diff viewer, worktrees and the
-reference cache stop working there); git's error says `codesmith refused git
+reference cache stop working there); git's error says `telchar refused git
 here: the repository's own config sets gc.recentobjectshook, a program git
 would run`. Only the reference cache reaches a remote, and only over git's
 own `https`, `http`, `ssh` and `git` transports (and `file` for a local
 reference): never `ext::` or a remote helper. A reference checkout whose
 own config names an upload-pack, receive-pack or git proxy program, which
-git would run whatever CodeSmith overrides, is cloned again instead. A
-submodule's own config never runs either: CodeSmith's diffs and status
+git would run whatever Telchar overrides, is cloned again instead. A
+submodule's own config never runs either: Telchar's diffs and status
 don't look inside submodules for uncommitted changes, though a submodule
 whose commit moved still shows. Variables git exports to hooks (`GIT_DIR`,
 `GIT_INDEX_FILE`, `GIT_CONFIG_PARAMETERS`, ...) are cleared, so
-CodeSmith's git acts on the folder it was given even inside a git hook.
-CodeSmith needs git 2.31 or newer for all of this; with git 2.26 to 2.30
+Telchar's git acts on the folder it was given even inside a git hook.
+Telchar needs git 2.31 or newer for all of this; with git 2.26 to 2.30
 its git refuses to run in a repository whose own config names a program,
 and older gits aren't supported. Git the model or you run through the
 `shell` tool is yours and runs as usual. The details are in
 [the design notes](design/git-hardening.md).
 
-`codesmith debug paths` shows the config, data, tool-output, scratch and cache
+`telchar debug paths` shows the config, data, tool-output, scratch and cache
 folders in use.

@@ -15,15 +15,15 @@ version="${1#v}"
 sums="${2:-}"
 out="${3:-}"
 root=$(cd "$(dirname "$0")/.." && pwd)
-template="${root}/packaging/homebrew/codesmith.rb"
-repo="${CODESMITH_REPO:-reka18/codesmith}"
+template="${root}/packaging/homebrew/telchar.rb"
+repo="${TELCHAR_REPO:-reka18/telchar-code}"
 
 case "$version" in
     [0-9]*.[0-9]*.[0-9]*) ;;
     *) die "bad version: $version" ;;
 esac
 
-tmp=$(mktemp -d 2>/dev/null || mktemp -d -t codesmith)
+tmp=$(mktemp -d 2>/dev/null || mktemp -d -t telchar)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' INT TERM
 
@@ -35,7 +35,7 @@ fi
 [ -f "$sums" ] || die "no such file: $sums"
 
 sha_for() {
-    file="codesmith-${version}-$1.tar.gz"
+    file="telchar-${version}-$1.tar.gz"
     sha=$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1 }' "$sums")
     printf '%s\n' "$sha" | grep -Eq '^[0-9a-f]{64}$' || die "no sha256 for ${file} in ${sums}"
     printf '%s\n' "$sha"
@@ -51,16 +51,16 @@ sed -e "s/@VERSION@/${version}/" \
     -e "s/@SHA256_X86_64_APPLE_DARWIN@/${x64_mac}/" \
     -e "s/@SHA256_AARCH64_UNKNOWN_LINUX_MUSL@/${a64_linux}/" \
     -e "s/@SHA256_X86_64_UNKNOWN_LINUX_MUSL@/${x64_linux}/" \
-    -e '/^#$/,/^# Formula\/codesmith.rb/d' \
-    "$template" > "${tmp}/codesmith.rb"
+    -e '/^#$/,/^# Formula\/telchar.rb/d' \
+    "$template" > "${tmp}/telchar.rb"
 
-if grep -q '@[A-Z0-9_]*@' "${tmp}/codesmith.rb"; then
+if grep -q '@[A-Z0-9_]*@' "${tmp}/telchar.rb"; then
     die "unfilled placeholder left in formula"
 fi
 
 if [ -n "$out" ]; then
-    cp "${tmp}/codesmith.rb" "$out"
+    cp "${tmp}/telchar.rb" "$out"
     printf 'update-homebrew: wrote %s\n' "$out" >&2
 else
-    cat "${tmp}/codesmith.rb"
+    cat "${tmp}/telchar.rb"
 fi

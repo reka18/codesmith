@@ -15,13 +15,13 @@
 744 :: ported :: tests/oc_catalog.rs::oc_catalog_get_falls_back_to_the_bundled_snapshot_when_kv_is_empty_and_fetch_is_disabled
 761 :: ported :: tests/oc_catalog.rs::oc_catalog_get_recovers_from_a_corrupted_kv_entry_by_fetching_a_fresh_catalog
 778 :: ported :: tests/oc_catalog.rs::oc_catalog_get_still_populates_the_catalog_when_the_kv_cache_write_fails
-797 :: ported :: tests/oc_catalog.rs::oc_catalog_uses_the_default_models_url_when_the_configured_url_is_empty :: adapted: checks the source rather than sending the request; CodeSmith defaults to models.dev v1
+797 :: ported :: tests/oc_catalog.rs::oc_catalog_uses_the_default_models_url_when_the_configured_url_is_empty :: adapted: checks the source rather than sending the request; Telchar defaults to models.dev v1
 810 :: ported :: tests/oc_catalog.rs::oc_catalog_get_is_single_flight_under_concurrent_calls
 825 :: ported :: tests/oc_catalog.rs::oc_catalog_get_caches_across_calls_later_kv_writes_are_ignored_until_invalidate
-846 :: ported :: tests/oc_catalog.rs::oc_catalog_refresh_true_fetches_via_http_and_updates_the_cache :: adapted: a generic codesmith/<version> User-Agent; fetching is opt-in in CodeSmith
+846 :: ported :: tests/oc_catalog.rs::oc_catalog_refresh_true_fetches_via_http_and_updates_the_cache :: adapted: a generic telchar/<version> User-Agent; fetching is opt-in in Telchar
 875 :: ported :: tests/oc_catalog.rs::oc_catalog_refresh_false_skips_fetch_when_the_kv_entry_is_fresh
 890 :: ported :: tests/oc_catalog.rs::oc_catalog_refresh_false_fetches_when_the_kv_entry_is_stale :: adapted: the subscribe channel for the Refreshed event
-927 :: design :: client-server :: the Refreshed event across OpenCode Locations; CodeSmith has one catalog per process
+927 :: design :: client-server :: the Refreshed event across OpenCode Locations; Telchar has one catalog per process
 972 :: ported :: tests/oc_catalog.rs::oc_catalog_refresh_false_stays_quiet_when_the_fetched_body_matches_the_cached_digest
 1009 :: ported :: tests/oc_catalog.rs::oc_catalog_refresh_false_revalidates_with_the_stored_etag_and_treats_304_as_unchanged :: adapted: no tracing spans
 1081 :: ported :: tests/oc_catalog.rs::oc_catalog_refresh_false_republishes_once_for_legacy_cache_entries_without_a_digest
@@ -36,17 +36,17 @@
 627 :: ported :: tests/oc_catalog.rs::oc_catalog_omits_deprecated_and_non_text_model_definitions
 709 :: ported :: tests/oc_catalog.rs::oc_catalog_lists_non_chat_models_only_by_type_so_sessions_never_see_them
 770 :: ported :: tests/oc_catalog.rs::oc_catalog_registers_key_methods_for_providers_with_environment_variables :: adapted: the provider's key variables
-797 :: ported :: tests/oc_catalog.rs::oc_catalog_preserves_provider_and_model_url_templates_in_the_catalog :: CodeSmith fills them from the environment at resolution
+797 :: ported :: tests/oc_catalog.rs::oc_catalog_preserves_provider_and_model_url_templates_in_the_catalog :: Telchar fills them from the environment at resolution
 865 :: ported :: tests/oc_catalog.rs::oc_catalog_copies_model_request_bodies_without_reinterpreting_literal_proto_keys
 921 :: ported :: tests/oc_catalog.rs::oc_catalog_omits_legacy_provider_aliases
 977 :: ported :: tests/oc_catalog.rs::oc_catalog_registers_every_listed_environment_variable_for_provider_plugins_to_narrow
 1031 :: ported :: tests/oc_catalog.rs::oc_catalog_converts_reasoning_options_into_settings_variants
 @config/provider.test.ts
-38 :: design :: other :: provider-native compaction settings (CodeSmith always compacts by summary)
-176 :: design :: other :: CodeSmith detects the cache marker format from the endpoint; there is no cacheFormat setting
-269 :: design :: other :: model-level transport settings (CodeSmith's transport is a provider setting only)
+38 :: design :: other :: provider-native compaction settings (Telchar always compacts by summary)
+176 :: design :: other :: Telchar detects the cache marker format from the endpoint; there is no cacheFormat setting
+269 :: design :: other :: model-level transport settings (Telchar's transport is a provider setting only)
 306:2 :: ported :: tests/oc_catalog.rs::oc_catalog_configured_provider_transport_overrides_builtin_defaults :: the openai and azure rows
-306:2 :: design :: other :: xAI is OpenAI Chat in CodeSmith, and only the azure provider defaults to WebSocket
+306:2 :: design :: other :: xAI is OpenAI Chat in Telchar, and only the azure provider defaults to WebSocket
 425 :: ported :: tests/oc_catalog.rs::oc_catalog_lets_config_change_a_catalog_models_type_and_keeps_it_when_unset
 460 :: ported :: tests/oc_catalog.rs::oc_catalog_preserves_catalog_capabilities_unless_config_overrides_them
 509 :: ported :: tests/oc_catalog.rs::oc_catalog_merges_partial_config_capabilities_onto_the_base_models_existing_fields

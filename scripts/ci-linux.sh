@@ -8,7 +8,7 @@
 #
 # The repo is mounted read-only and copied into the container; the host tree
 # is never written. Cargo's registry and target dir live in named volumes
-# (codesmith-ci-*-<arch>) so reruns are incremental; `docker volume rm` them
+# (telchar-ci-*-<arch>) so reruns are incremental; `docker volume rm` them
 # to start cold. Dependencies are fetched with network, then every check runs
 # with --network none. The container runs as a non-root user under CPU,
 # memory and pids limits, tunable through:
@@ -41,9 +41,9 @@ done
 # Rust matches the workspace's rust-version (Cargo.toml); bump both together.
 rust_image="rust:1.91.1-trixie"
 platform="linux/$arch"
-image="codesmith-ci-linux:1.91.1-$arch"
-cargo_vol="codesmith-ci-cargo-$arch"
-target_vol="codesmith-ci-target-$arch"
+image="telchar-ci-linux:1.91.1-$arch"
+cargo_vol="telchar-ci-cargo-$arch"
+target_vol="telchar-ci-target-$arch"
 cpus="${CI_LINUX_CPUS:-8}"
 memory="${CI_LINUX_MEMORY:-6g}"
 pids="${CI_LINUX_PIDS:-4096}"

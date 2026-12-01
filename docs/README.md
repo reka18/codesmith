@@ -1,8 +1,8 @@
-# CodeSmith user guide
+# Telchar user guide
 
 New here? Start with [Getting started](getting-started.md).
 
-## Using CodeSmith
+## Using Telchar
 
 - [Getting started](getting-started.md): install, choose a model, first
   session.
@@ -35,9 +35,9 @@ New here? Start with [Getting started](getting-started.md).
 - [Automations](automations.md): scheduled and event-driven runs.
 - [The local bus](bus.md): sessions on one machine asking each other for
   help.
-- [tailbus](tailbus.md): reaching a CodeSmith session from other agents on
-  your tailnet, or running CodeSmith as a tailbus bridge's agent;
-  `codesmith bridge init` sets either one up.
+- [tailbus](tailbus.md): reaching a Telchar session from other agents on
+  your tailnet, or running Telchar as a tailbus bridge's agent;
+  `telchar bridge init` sets either one up.
 - [Remote access](remote.md): pairing a phone with a session (in
   development), and its [protocol](remote-protocol.md).
 - [Editors (ACP)](editors-acp.md): Zed and other ACP clients.
@@ -51,4 +51,4 @@ New here? Start with [Getting started](getting-started.md).
 ## For maintainers
 
 - [Releasing](../RELEASING.md).
-- [Provider protocol tests](../crates/codesmith-ai/PARITY.md).
+- [Provider protocol tests](../crates/telchar-ai/PARITY.md).

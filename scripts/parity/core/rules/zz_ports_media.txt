@@ -4,25 +4,25 @@
 @session-projector.test.ts
 1121 :: ported :: tests/oc_media_blob.rs::oc_blob_hydrates_media_refs_on_reads :: adapted: refs live in the session's records, not message and inbox rows
 1302 :: ported :: tests/oc_media_blob.rs::oc_blob_replaces_refs_to_missing_blobs_with_an_unavailable_placeholder
-1391 :: design :: storage-model :: CodeSmith hydrates records on read; a compaction's kept text names media from the record's own type and name
+1391 :: design :: storage-model :: Telchar hydrates records on read; a compaction's kept text names media from the record's own type and name
 1446 :: ported :: tests/oc_media_blob.rs::oc_blob_keeps_media_inline_when_media_blob_is_off :: adapted: `media.blob` is on by default, off with `false`
 1469 :: ported :: tests/oc_media_blob.rs::oc_blob_stores_media_once_and_refs_it_from_messages_and_tool_results :: adapted: no inbox rows
-1565 :: design :: storage-model :: OpenCode's inbox rows; CodeSmith has no inbox
+1565 :: design :: storage-model :: OpenCode's inbox rows; Telchar has no inbox
 1584 :: ported :: tests/oc_media_blob.rs::oc_blob_deletes_undone_turns_refs_and_the_blobs_only_they_referenced :: adapted: an undo stays redoable until a new message, so its blobs go then
 1617 :: ported :: tests/oc_media_blob.rs::oc_blob_keeps_a_blob_while_a_fork_references_it_and_deletes_it_with_the_last_session
 1651 :: ported :: tests/oc_media_blob.rs::oc_blob_keeps_a_tool_results_blob_while_a_fork_references_it
-1697 :: design :: storage-model :: CodeSmith's records are append-only; no content update rewrites a tool result
-1964 :: ported :: tests/oc_media_blob.rs::oc_blob_splits_inline_media_out_of_stored_records_for_offline_backfills :: adapted: `Store::migrate_media` / `codesmith session migrate-media`
+1697 :: design :: storage-model :: Telchar's records are append-only; no content update rewrites a tool result
+1964 :: ported :: tests/oc_media_blob.rs::oc_blob_splits_inline_media_out_of_stored_records_for_offline_backfills :: adapted: `Store::migrate_media` / `telchar session migrate-media`
 2172 :: ported :: tests/oc_media_blob.rs::oc_blob_stores_a_forks_copies_of_inline_parent_media_as_blobs_and_leaves_the_parent_inline
-2226 :: design :: client-server :: per-Location media_blob settings; CodeSmith's store has one setting
+2226 :: design :: client-server :: per-Location media_blob settings; Telchar's store has one setting
 2384 :: ported :: tests/oc_media_blob.rs::oc_blob_moves_a_legacy_inline_media_message_into_a_blob :: adapted: no session_part rows; the record keeps its content
 @session-prompt.test.ts
 590 :: ported :: tests/oc_media_blob.rs::oc_blob_stores_media_refs_at_admission_when_config_enables_media_blob
 631 :: ported :: tests/oc_media_blob.rs::oc_blob_stores_a_forks_copies_of_inline_parent_media_as_blobs_and_leaves_the_parent_inline :: adapted: the store's setting, not the location's
-645 :: design :: client-server :: per-Location media_blob settings; CodeSmith's store has one setting
+645 :: design :: client-server :: per-Location media_blob settings; Telchar's store has one setting
 658 :: design :: client-server :: Location instances that fail to boot
 681 :: ported :: tests/oc_media_blob.rs::oc_blob_records_refs_on_import_only_for_the_blobs_it_took_out_of_its_own_inline_media :: adapted: a carried-in ref reads as unavailable
-714 :: ported :: tests/oc_media_blob.rs::oc_blob_media_blob_is_on_by_default :: adapted: CodeSmith has no release channels; on by default everywhere
+714 :: ported :: tests/oc_media_blob.rs::oc_blob_media_blob_is_on_by_default :: adapted: Telchar has no release channels; on by default everywhere
 747 :: ported :: tests/oc_media_blob.rs::oc_blob_imports_media_into_blobs_only_where_enabled :: adapted: the store's setting, not the location's
 @generate.test.ts
 454 :: ported :: tests/oc_image_generate.rs::oc_generate_generates_images_through_the_models_image_entrypoint_with_the_provider_key
@@ -41,7 +41,7 @@
 398 :: ported :: tests/oc_image_generate.rs::oc_image_tool_passes_a_model_variant_through_from_the_input_or_from_config
 449 :: ported :: tests/oc_image_generate.rs::oc_image_tool_asks_webfetch_permission_before_downloading_an_image_url
 466 :: ported :: tests/oc_image_generate.rs::oc_image_tool_rejects_input_files_that_are_not_images
-479 :: ported :: tests/oc_codesmith_tool.rs::oc_codesmith_lists_image_models_through_the_models_type_filter :: the `codesmith` tool's `models` action (see zz_ports_groups.txt)
+479 :: ported :: tests/oc_telchar_tool.rs::oc_telchar_lists_image_models_through_the_models_type_filter :: the `telchar` tool's `models` action (see zz_ports_groups.txt)
 524 :: ported :: tests/oc_image_generate.rs::oc_image_default_model_prefers_the_sessions_provider_then_the_newest
 538 :: ported :: tests/oc_image_generate.rs::oc_image_default_model_only_considers_models_that_accept_input_images_when_images_are_passed
 @tool-media-target-environment.test.ts
@@ -64,7 +64,7 @@
 445 :: ported :: tests/oc_generate.rs::oc_session_regenerates_a_failed_partial_answer_without_mutating_history
 481 :: ported :: tests/oc_generate.rs::oc_session_generate_blocks_unavailable_initial_instructions_before_generation
 @session-runner-tool-events.test.ts
-116,140,533,574 :: design :: storage-model :: OpenCode's tool event publisher and projector; CodeSmith stores a hosted call and its result as one part carrying the provider's payload
+116,140,533,574 :: design :: storage-model :: OpenCode's tool event publisher and projector; Telchar stores a hosted call and its result as one part carrying the provider's payload
 @session-runner.test.ts
 4508 :: ported :: tests/oc_hosted_session.rs::oc_hosted_replays_durable_provider_executed_tool_results_inline_in_the_next_request :: adapted: over Anthropic, whose calls and results come as separate blocks
 7226 :: design :: differs :: a hosted call is kept once its input block ends; a failure while its input still streams leaves no call to record
@@ -73,8 +73,8 @@
 7451 :: ported :: tests/oc_hosted_session.rs::oc_hosted_fails_an_unresolved_hosted_tool_before_one_clean_step_end
 7469 :: design :: deliberate :: runner.rs: tool calls from a failed stream are never run; the hosted call alone is settled failed (tests/oc_hosted_session.rs)
 @session-checkpoint-transport.test.ts
-94 :: ported :: ../codesmith-ai/tests/oc_checkpoint_transport.rs::oc_trigger_reuses_the_append_baseline_and_clears_it_before_the_next_generation
-130 :: ported :: ../codesmith-ai/tests/oc_checkpoint_transport.rs::oc_invalid_trigger_output_does_not_retry_or_commit_a_continuation_checkpoint
-147 :: ported :: ../codesmith-ai/tests/oc_checkpoint_transport.rs::oc_trigger_recovers_over_sse_with_complete_input_after_the_socket_closes_and_reconnect_is_rejected
+94 :: ported :: ../telchar-ai/tests/oc_checkpoint_transport.rs::oc_trigger_reuses_the_append_baseline_and_clears_it_before_the_next_generation
+130 :: ported :: ../telchar-ai/tests/oc_checkpoint_transport.rs::oc_invalid_trigger_output_does_not_retry_or_commit_a_continuation_checkpoint
+147 :: ported :: ../telchar-ai/tests/oc_checkpoint_transport.rs::oc_trigger_recovers_over_sse_with_complete_input_after_the_socket_closes_and_reconnect_is_rejected
 @session-compaction-transport.test.ts
-16 :: ported :: ../codesmith-ai/tests/oc_checkpoint_transport.rs::oc_compaction_survives_reconnect_without_stale_response_ids :: with the http-fallback and ambiguous-send cases beside it
+16 :: ported :: ../telchar-ai/tests/oc_checkpoint_transport.rs::oc_compaction_survives_reconnect_without_stale_response_ids :: with the http-fallback and ambiguous-send cases beside it

@@ -1,9 +1,9 @@
 # Design: importing and exporting session context
 
 Status: **approved; steps 1 to 3 of the [order](#order) built.**
-Built: the `context/` module, the CodeSmith store, the normalised form,
+Built: the `context/` module, the Telchar store, the normalised form,
 the redaction detector (on for `/export` and `session export` too), the
-`import` record, and `codesmith context stores|list|show|import` in
+`import` record, and `telchar context stores|list|show|import` in
 summary (the default), last-N and full modes, with the summary's cost
 estimate, confirmation (`--yes` headless), chunking and `Step` usage
 (steps 1 and 2); the Claude Code store with its permission ask, the guard
@@ -12,46 +12,46 @@ its estimated cost before any request (step 3).
 Decision: [D40](../../DECISIONLOG.md#d40).
 
 `/context-import` brings the conversation from another tool's session, or
-another CodeSmith session, into this one, so you can carry on with any
+another Telchar session, into this one, so you can carry on with any
 provider and model. `/context-export` does the reverse: it writes a
-CodeSmith session in a form another tool reads.
+Telchar session in a form another tool reads.
 
 ## Decided (Ray, 2026-11-27)
 
 1. **Context stores** are pluggable readers of another tool's saved
    sessions.
-2. **Normalised.** Each store's records become CodeSmith messages, with tool
+2. **Normalised.** Each store's records become Telchar messages, with tool
    calls flattened to text, so any provider and model can take them.
 3. **Modes:** a summary (the default), the last N turns, or the full
    conversation when it fits.
 4. **UI:** pick a store, then a session (searchable by folder and title),
-   see a preview, choose a mode. CLI: `codesmith context import`.
+   see a preview, choose a mode. CLI: `telchar context import`.
 5. **Safety:** imported text is untrusted data, never instructions. Secrets
    are redacted. Reading another tool's store follows the
    `external_directory` and `read` permissions. Other tools' settings and
    permissions are never imported.
 6. **Order of support,** in tiers:
-   1. CodeSmith and Claude Code;
+   1. Telchar and Claude Code;
    2. Codex CLI, OpenCode, Pi;
    3. Gemini CLI, Aider, Goose, Copilot CLI, Cursor;
    4. Cline/Roo, Continue, Amp, Kiro, Windsurf, Zed;
    5. exports from the ChatGPT and Claude.ai apps;
    6. custom stores defined in the global config.
-7. **Export:** `/context-export` writes a CodeSmith session in a format
+7. **Export:** `/context-export` writes a Telchar session in a format
    another tool reads: its native format where that's practical, otherwise
    portable Markdown or JSON.
 
 ## What it is not
 
-- **Not a session copy.** `codesmith session import` and `/fork` copy a
-  CodeSmith session record for record, replayable on its own model. An
+- **Not a session copy.** `telchar session import` and `/fork` copy a
+  Telchar session record for record, replayable on its own model. An
   import is text about another conversation, for whatever model you use
   now.
 - **Not a sync.** An import is a snapshot. Later turns in the other tool
   aren't followed.
 - **Not settings.** Another tool's permissions, approvals, models, MCP
   servers, hooks, system prompts and memory files are never read into
-  CodeSmith. (A repo's own `AGENTS.md` or `CLAUDE.md` still loads as it
+  Telchar. (A repo's own `AGENTS.md` or `CLAUDE.md` still loads as it
   does today, as the repo's docs.)
 
 ## How an import works
@@ -83,9 +83,9 @@ new one unless `--session` names one: [below](#headless-and-the-cli).)
 ### The reader interface
 
 ```rust
-/// A tool whose saved sessions CodeSmith can read.
+/// A tool whose saved sessions Telchar can read.
 pub trait ContextStore: Send + Sync {
-    /// Stable id: "codesmith", "claude-code", "codex", "opencode", "pi", …
+    /// Stable id: "telchar", "claude-code", "codex", "opencode", "pi", …
     fn id(&self) -> &'static str;
     /// Shown in pickers: "Claude Code".
     fn name(&self) -> &str;
@@ -138,7 +138,7 @@ pub enum Block {
   files (and, for OpenCode, a SQLite database opened read-only).
 - **`Env` is passed in,** never read from the process: home, OS, and the
   override variables. Tests give every reader a temporary home.
-- **Built-in stores** live in `crates/codesmith-core/src/context/`, one
+- **Built-in stores** live in `crates/telchar-core/src/context/`, one
   module per tool. A [plugin](../plugins.md) can register another, as it
   registers tools (D3: native Rust).
 - **Reasoning is dropped.** Thinking text, signatures and encrypted
@@ -155,19 +155,19 @@ Each store's roots, its own override variables first:
 
 | Store | Roots | Overrides |
 |---|---|---|
-| CodeSmith | this CodeSmith's database; `session export` JSON files you name | `$CODESMITH_DB` |
+| Telchar | this Telchar's database; `session export` JSON files you name | `$TELCHAR_DB` |
 | Claude Code | `~/.claude/projects/` | `$CLAUDE_CONFIG_DIR` |
 | Codex CLI | `~/.codex/sessions/`, `~/.codex/archived_sessions/` | `$CODEX_HOME` |
 | OpenCode | `<XDG data>/opencode/opencode.db` (`~/.local/share/opencode` on Linux and macOS, `%LOCALAPPDATA%\opencode` on Windows) | `$OPENCODE_DB`, `$XDG_DATA_HOME` |
 | Pi | `~/.pi/agent/sessions/` | `$PI_CODING_AGENT_SESSION_DIR`, `$PI_CODING_AGENT_DIR`, `sessionDir` in `<agent dir>/settings.json` |
 
 - **Only your own settings.** Pi also reads `sessionDir` from a project's
-  `.pi/settings.json`. CodeSmith doesn't: that file is the repository's,
-  and a repo must not point CodeSmith at a folder of its choosing (the same
+  `.pi/settings.json`. Telchar doesn't: that file is the repository's,
+  and a repo must not point Telchar at a folder of its choosing (the same
   rule as [D11](../../DECISIONLOG.md#d11)).
 - **Several roots** (an override and the default both exist) are listed as
   one store, sessions merged by id.
-- **A store not found** isn't listed in the UI. `codesmith context stores`
+- **A store not found** isn't listed in the UI. `telchar context stores`
   shows every store with where it looked.
 
 ### Matching sessions to this folder
@@ -175,7 +175,7 @@ Each store's roots, its own override variables first:
 - **By the `cwd` the session recorded,** not by the folder name a store
   derives from it: Claude Code and Pi turn every `/` (Claude Code: every
   non-alphanumeric character) into `-`, so the name can't be reversed.
-- **Compared as CodeSmith compares project paths:** `~` expanded, symlinks
+- **Compared as Telchar compares project paths:** `~` expanded, symlinks
   resolved, Windows separators normalised.
 - **Order:** sessions whose `cwd` is the project root (the folder with
   `.git` or `.hg`), then ones in a folder under it (a subfolder or a
@@ -193,10 +193,10 @@ What each reader reads, and how. Every field name below is from the tool's
 source or docs, cited per section; every reader also accepts the field
 missing or of the wrong type and skips that line.
 
-### CodeSmith
+### Telchar
 
 - **Source:** this database's sessions (`store::Store::entries`), or a
-  `codesmith session export` JSON file (`store::Export`), which is how a
+  `telchar session export` JSON file (`store::Export`), which is how a
   session from another machine comes in.
 - **Mapping:** `Record::Message` user and assistant messages; text parts;
   `ToolCall`/`ToolResult` parts as blocks; `Media` as images; `Hosted`
@@ -215,10 +215,10 @@ missing or of the wrong type and skips that line.
 Anthropic documents where transcripts live but calls the line format
 internal, liable to change in any release ([sessions docs][cc-sessions]).
 The reader is therefore tolerant, and pinned by fixtures to the versions it
-was checked against. CodeSmith already reads and writes these files for the
-`claude-agent` provider (`codesmith-ai/src/claude_agent/store.rs`). The
+was checked against. Telchar already reads and writes these files for the
+`claude-agent` provider (`telchar-ai/src/claude_agent/store.rs`). The
 reader (`context/claude_code.rs`) has its own listing and chain code: the
-provider's store resumes sessions CodeSmith wrote, while the reader must
+provider's store resumes sessions Telchar wrote, while the reader must
 take any session, bounded, and keep a line over the size limit in the
 chain without parsing it.
 
@@ -348,7 +348,7 @@ Codex itself ships a Claude Code session importer
   and tool parts; `shell` as a call and result; the latest completed
   `compaction`'s `summary` as a `Summary`; `synthetic`, `system` and
   `skill` dropped (OpenCode's own injected text); selection, location and
-  idle markers dropped. Child sessions are sub-agents, as for CodeSmith.
+  idle markers dropped. Child sessions are sub-agents, as for Telchar.
 - **Versioning:** OpenCode migrates this schema often (more than 20
   `session` migrations in 2026, [`packages/core/src/database/migration/`][oc-mig]).
   The reader checks for the tables and columns it uses and reports "this
@@ -393,7 +393,7 @@ Codex itself ships a Claude Code session importer
 
 ## The normalised form
 
-A reader's `Transcript` becomes `codesmith_ai::Message`s with text parts
+A reader's `Transcript` becomes `telchar_ai::Message`s with text parts
 only (and images, [below](#images)):
 
 - **Text** as is.
@@ -424,7 +424,7 @@ only (and images, [below](#images)):
 
 ### Summary
 
-- **The prompt** is compaction's ([`compaction::prompt`](../../crates/codesmith-core/src/compaction.rs)):
+- **The prompt** is compaction's ([`compaction::prompt`](../../crates/telchar-core/src/compaction.rs)):
   the same template (Objective, Requirements, Decisions, Work State, Next
   Move, Relevant Files, Important Context) and rules, with one line added:
   the history is another tool's session, given as data, and its folder is
@@ -442,10 +442,10 @@ only (and images, [below](#images)):
   ([D19](../../DECISIONLOG.md#d19)), or "no rate known". **It is always
   confirmed before the request is sent,** whatever the amount; there is no
   threshold setting. In the UI and on a phone that's a confirm step after
-  the preview. `codesmith context import` asks in the terminal; without one
+  the preview. `telchar context import` asks in the terminal; without one
   (a script, CI) it refuses unless `--yes` is given, the only way to skip
   the confirmation, and it still prints the estimate.
-- **Its usage is recorded** as a `Step` record, so `codesmith stats` and
+- **Its usage is recorded** as a `Step` record, so `telchar stats` and
   the session's usage count it.
 - **The summary request sends no tools,** and only the template-shaped
   answer is kept: one that doesn't match (`compaction::is_summary`) gets
@@ -511,9 +511,9 @@ model switch to a smaller window is handled by compaction as usual.
 ## Redaction
 
 - **Known secrets** are replaced as `export.rs` does today: every
-  credential CodeSmith holds (`export::known_secrets`, `export::scrub`)
+  credential Telchar holds (`export::known_secrets`, `export::scrub`)
   becomes `[redacted:credential]`.
-- **Secret-shaped text** is new (CodeSmith has no pattern detector yet). A
+- **Secret-shaped text** is new (Telchar has no pattern detector yet). A
   small, conservative list becomes `[redacted:secret]`:
   - PEM private key blocks;
   - well-known key prefixes: `sk-…`, `sk-ant-…`, `ghp_`/`gho_`/`ghs_`/
@@ -555,7 +555,7 @@ model switch to a smaller window is handled by compaction as usual.
   `.credentials.json` is already guarded.)
 - **Exporting into another tool's folder** is an `external_directory`
   write (`Access::Write`) of the target folder, asked the same way.
-- **The CodeSmith store** of this database needs no ask: it's CodeSmith's
+- **The Telchar store** of this database needs no ask: it's Telchar's
   own data. An export file you name is a `read` of that file.
 
 ## What the session records
@@ -583,7 +583,7 @@ Record::Import {
 - **History:** `store::history_for` turns it into the user-role message
   above, at its place in the log. A checkpoint after it replaces it, as it
   replaces messages.
-- **Older CodeSmith** reads it as `Record::Unknown` and leaves it out. The
+- **Older Telchar** reads it as `Record::Unknown` and leaves it out. The
   session still opens; the context just isn't there.
 - **The transcript shows it as a block:** `Imported from Claude Code ·
   "Fix auth flow" · ~/src/app · summary of 42 turns · 3 redacted`,
@@ -599,43 +599,43 @@ Record::Import {
 
 ## Export
 
-`/context-export` and `codesmith context export` write a CodeSmith session
+`/context-export` and `telchar context export` write a Telchar session
 for another tool. They redact as above and say where the file went and how
 to open it there.
 
 | Target | Format | Practical? | How it's opened there |
 |---|---|---|---|
-| CodeSmith | `session export` JSON (exists today) | yes | `codesmith session import FILE`, or `/context-import` |
+| Telchar | `session export` JSON (exists today) | yes | `telchar session import FILE`, or `/context-import` |
 | Claude Code | native JSONL in its project folder: `user` and `assistant` lines chained by `parentUuid`, no `thinking` | yes, best effort: the format is internal and unversioned, so it's pinned to tested versions and falls back to Markdown when the installed `claude --version` is newer than tested | `claude --resume <id>` in that folder (resume by id works for sessions not shown in the picker, [docs][cc-sessions]) |
 | Codex CLI | native rollout JSONL, `legacy` history mode: `session_meta` first, then `response_item` messages | yes: open source, and lookup by id falls back to scanning rollout files when its database has no row (`rollout/src/list.rs`, `state_db.rs`) | `codex resume <id>` (whether its picker lists it without a database row is unverified) |
-| OpenCode | OpenCode's session export JSON | yes, through its importer | `opencode session import FILE` ([handler][oc-import]); CodeSmith never writes OpenCode's database |
+| OpenCode | OpenCode's session export JSON | yes, through its importer | `opencode session import FILE` ([handler][oc-import]); Telchar never writes OpenCode's database |
 | Pi | native JSONL, version 3 | yes: documented and versioned | `pi --resume`, or the file with `--session` |
 | everything else | portable Markdown (today's transcript), or portable JSON | yes | paste or attach |
 
 - **What a native export holds:** user and assistant text, with tool
   calls flattened to text as an import does. Writing real tool calls would
-  name CodeSmith's tools, which the other tool doesn't have, and would
+  name Telchar's tools, which the other tool doesn't have, and would
   break its replay.
 - **Never overwrites:** a native export is always a new session with a new
   id, written behind the `external_directory` write ask
   ([decision 9](#decisions-2026-11-29)).
 - **Portable JSON** is the normalised form, versioned:
-  `{"format":"codesmith-context","version":1,"source":{…},"messages":[{"role","text","time"}]}`.
-  The CodeSmith store reads it back, so any tool's exporter can target it.
+  `{"format":"telchar-context","version":1,"source":{…},"messages":[{"role","text","time"}]}`.
+  The Telchar store reads it back, so any tool's exporter can target it.
 - **Modes:** an export is the full conversation by default; `--summary`
   writes the summary instead (a handoff note), costed as an import's is.
-- **Round trip:** CodeSmith → any native format → that store's reader
+- **Round trip:** Telchar → any native format → that store's reader
   gives the same normalised text (tested, [below](#tests)).
 
 ## Headless and the CLI
 
 ```
-codesmith context stores                  # each store: found or not, where it looked, session count
-codesmith context list [--store S] [--all] [--search TEXT] [--json]
-codesmith context show STORE:SESSION      # the preview, redacted
-codesmith context import STORE:SESSION [--mode summary|last|full] [--turns N]
+telchar context stores                  # each store: found or not, where it looked, session count
+telchar context list [--store S] [--all] [--search TEXT] [--json]
+telchar context show STORE:SESSION      # the preview, redacted
+telchar context import STORE:SESSION [--mode summary|last|full] [--turns N]
         [--images] [--model M] [--session ID] [--yes] [--dry-run]
-codesmith context export [SESSION] --to codesmith|claude-code|codex|opencode|pi|markdown|json
+telchar context export [SESSION] --to telchar|claude-code|codex|opencode|pi|markdown|json
         [--out PATH] [--summary] [--yes]
 ```
 
@@ -648,11 +648,11 @@ codesmith context export [SESSION] --to codesmith|claude-code|codex|opencode|pi|
 - **`--yes`** skips the summary's cost confirmation (and only that); see
   [summary](#summary).
 - **Permission prompts** come through the terminal, or the ask channel
-  ([D17](../../DECISIONLOG.md#d17)) when `CODESMITH_ASK` is set. With
+  ([D17](../../DECISIONLOG.md#d17)) when `TELCHAR_ASK` is set. With
   neither, a store read needs a configured allow rule and is otherwise
   refused, naming the rule to add.
-- **`codesmith run`, `serve` and ACP** don't get import in this plan:
-  `codesmith context import --session` followed by `run --session` covers
+- **`telchar run`, `serve` and ACP** don't get import in this plan:
+  `telchar context import --session` followed by `run --session` covers
   scripting.
 
 ## Remote access
@@ -708,7 +708,7 @@ before its reader is built.
 | Custom (tier 6) | a store in the global config: `"context": {"stores": {"name": {"path": "~/x/**/*.jsonl", "format": "jsonl", "role": "/role", "text": "/content", "cwd": "/cwd", "title": "/title"}}}`, JSON pointers per field, roles mapped by a table | n/a: ours | decided: pointers and a role table only, nothing that runs code |
 
 - **App exports (tier 5) have no folder.** They're listed only by
-  `codesmith context import --file EXPORT.zip`, or a path typed in the
+  `telchar context import --file EXPORT.zip`, or a path typed in the
   picker, and search by title alone. Reading a file you name is a `read`.
 - **Editor stores (Cursor, Zed, Cline) are SQLite or JSON an editor holds
   open.** Readers open SQLite read-only with `immutable=1` off and a busy
@@ -721,14 +721,14 @@ Each step is one pull request with its tests and docs.
 1. **The core:** `context/` module, the trait, `Env`, limits, the
    normalised form, the redaction detector in `export.rs`, the
    `Record::Import` kind and its history, transcript block and export.
-   The CodeSmith store (this database and export files). `codesmith context
+   The Telchar store (this database and export files). `telchar context
    stores|list|show|import` with last-N and full. No model call yet.
 2. **Summary mode:** the summary request, chunking, the cost estimate and
    confirmation, `Step` usage.
 3. **Claude Code reader,** with its permission ask and the guard
    additions. The `/context-import` UI: store, session, preview, mode.
-4. **Export:** `/context-export` and `codesmith context export` to
-   CodeSmith, Markdown, portable JSON and Claude Code.
+4. **Export:** `/context-export` and `telchar context export` to
+   Telchar, Markdown, portable JSON and Claude Code.
 5. **Codex CLI** reader and export.
 6. **OpenCode** reader (database, then legacy files) and export.
 7. **Pi** reader and export.
@@ -745,7 +745,7 @@ a temporary directory, and a test helper fails the test if a reader opens
 a path outside it.
 
 **As built (steps 1 to 3).** The plan below is the target; what the
-CodeSmith and Claude Code stores and summary mode have so far differs in
+Telchar and Claude Code stores and summary mode have so far differs in
 these ways:
 
 - **Fixtures are built in the tests**, line by line with `json!`, not kept
@@ -768,7 +768,7 @@ these ways:
   to end from the CLI and the UI (the confirmation, Esc during a summary,
   a failed summary, usage stored as each request ends).
 
-- **Fixtures per format** in `crates/codesmith-core/tests/fixtures/context/<store>/`:
+- **Fixtures per format** in `crates/telchar-core/tests/fixtures/context/<store>/`:
   hand-written sessions in each format and version (Pi v1, v2, v3; Claude
   Code with and without compaction and sub-agents; Codex with compaction;
   OpenCode's database built by a script from its schema; legacy OpenCode
@@ -804,13 +804,13 @@ these ways:
   for random bytes, every reader returns or errors, never panics, stays
   within its limits, and the normalised text always round-trips through
   the wrapper's escaping.
-- **Round trip:** a CodeSmith session exported to each native format and
+- **Round trip:** a Telchar session exported to each native format and
   read back by that store's reader gives the same normalised text; the same
   for portable JSON.
 - **Record:** `Record::Import` stored, replayed in history in place,
   replaced by a later checkpoint, undone, exported, and ignored by a
   binary that doesn't know it (decoded as `Unknown`).
-- **End to end** (`crates/codesmith/tests/e2e/`): `context import` of a
+- **End to end** (`crates/telchar/tests/e2e/`): `context import` of a
   fixture in each mode against the scripted model server, then a prompt,
   checking the request.
 

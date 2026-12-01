@@ -1,12 +1,12 @@
 # Sandbox
 
 Every shell command the agent runs goes through two checks. The first is
-CodeSmith's own analysis of the command line (see
+Telchar's own analysis of the command line (see
 [Permissions](permissions.md#shell-commands)): it decides what to ask you
 about and explains why. The second is an operating-system sandbox under the
 command: the kernel refuses a write outside the folders the command may
 write, whatever the command line looks like. A script that computes a path,
-a program CodeSmith doesn't know, or `git -C` with a folder only known at run
+a program Telchar doesn't know, or `git -C` with a folder only known at run
 time can't write outside the project, even when every permission rule
 allows it.
 
@@ -17,7 +17,7 @@ repository can't.
 
 - Every command the agent runs with the `shell` tool, in the foreground or
   the background, and every process it starts.
-- Commands run in the shell daemon of `codesmith serve` the same way.
+- Commands run in the shell daemon of `telchar serve` the same way.
 - A command template's `` !`cmd` `` (see
   [Skills and commands](skills-and-commands.md)): it runs with the policy a
   `shell` command in that session would get. See
@@ -35,7 +35,7 @@ Not sandboxed:
   TUI, `serve` and a paired phone;
 - language servers, formatters and MCP servers, which you configure
   yourself;
-- CodeSmith itself.
+- Telchar itself.
 
 ## What a command may do
 
@@ -48,9 +48,9 @@ Only to:
 - for a linked git worktree, its git folders in the main checkout, so
   `git commit` works there;
 - the session's own temp folder, which `TMPDIR` points to
-  (`codesmith-sandbox-<uid>/<session>` in the system temp folder; see
+  (`telchar-sandbox-<uid>/<session>` in the system temp folder; see
   [The session's temp folder](#the-sessions-temp-folder));
-- CodeSmith's scratch folder and the session's tool-output folder;
+- Telchar's scratch folder and the session's tool-output folder;
 - the package caches outside the project: Cargo's registry and git
   checkouts (and its lock files), npm's cache, pip's, Go's module and build
   caches, each where its usual variable (`CARGO_HOME`, `npm_config_cache`,
@@ -100,11 +100,11 @@ protected list, which is never read or written:
   a socket isn't reading a file, so `tailbus` commands reach the daemon.
   Those that open the store's files themselves fail (see
   [tailbus](tailbus.md#a-headless-agent));
-- CodeSmith's own keys and runtime files: `auth.json`, `mcp-auth.json`, the
+- Telchar's own keys and runtime files: `auth.json`, `mcp-auth.json`, the
   global config files and per-repo files (which can hold provider keys), the
   remote-access key and database, and the shell daemon's and the local bus's
   runtime folders (which hold their tokens); on macOS, also the session temp
-  folders' lock files (`codesmith-sandbox-<uid>/.locks`);
+  folders' lock files (`telchar-sandbox-<uid>/.locks`);
 - anything a `read` deny rule names by an absolute path.
 
 The list comes from the secret-file guards (see
@@ -172,18 +172,18 @@ that way after the command, for your own `gpg` too. So the agent must
 already be running. When it isn't, the command fails with a note saying so;
 start it in your own terminal with `GNUPGHOME=<home> gpg-connect-agent /bye`
 (a key with a passphrase also needs it unlocked, as with `ssh-add`) and run
-the command again. CodeSmith never offers a GPG folder for writing,
+the command again. Telchar never offers a GPG folder for writing,
 whether or not someone could be asked; a command that writes anything else
 there (`gpg-agent.conf`, `gpg.conf`, a keyring) gets a note that the
 folder isn't writable from the sandbox.
 
-The same goes for a home CodeSmith can't see on the command line, such as
+The same goes for a home Telchar can't see on the command line, such as
 a `GNUPGHOME` set inside a script the command runs. Its keys aren't
 protected, so an agent started there in the sandbox could read them. When
 GPG is refused one of its lock files (`.#lk0x…`, `pubring.kbx.lock`,
 `trustdb.gpg.lock`) or sockets (`S.gpg-agent`) there, the note names the
 folder that file is in as the GPG home and says to start its agent outside
-CodeSmith; the folder isn't offered. Any other refused write in the same
+Telchar; the folder isn't offered. Any other refused write in the same
 command is handled as usual, with the GPG note after it.
 
 A GPG home's private keys are protected only when it's the environment's or
@@ -197,13 +197,13 @@ command, add a `read` deny rule for it (`{"action": "read", "resource":
 |---|---|
 | `"all"` (the default) | Anything. |
 | `"none"` | Local Unix sockets only (agents, the shell daemon, a test's own sockets). TCP and UDP are refused. |
-| `"allowlist"` | Not available yet: it needs a proxy CodeSmith doesn't have yet. Commands are refused with a message saying so. |
+| `"allowlist"` | Not available yet: it needs a proxy Telchar doesn't have yet. Commands are refused with a message saying so. |
 
 ### Privileges
 
 A command can't gain privileges: on Linux `no_new_privs` is set, and on
 macOS the sandbox refuses to run a setuid program. So `sudo` can't work
-inside the sandbox. CodeSmith refuses a command that runs `sudo` (or `doas`)
+inside the sandbox. Telchar refuses a command that runs `sudo` (or `doas`)
 before it starts, and adds the same note when one fails because a script
 inside it ran `sudo`. A way to enter your password for one command, which
 then runs that command outside the sandbox, is planned
@@ -215,7 +215,7 @@ list processes; it only prints.)
 
 A command that fails because the sandbox refused a write outside the folders
 it may write fails with the operating system's error (`Operation not
-permitted` on macOS, `Permission denied` on Linux). CodeSmith reads that
+permitted` on macOS, `Permission denied` on Linux). Telchar reads that
 error and offers to allow writing to that folder:
 
 ```
@@ -232,9 +232,9 @@ $ make install (the sandbox refused a write to /opt/tool/bin/tool; allow writing
 
 This is asked even where a rule allows the folder, so a rule allowing
 everything can't turn a refused write into a silent second run. A deny rule
-still refuses. CodeSmith offers one folder per command, and never `/`, your
+still refuses. Telchar offers one folder per command, and never `/`, your
 home folder or above it: add a narrower folder to `sandbox.write` instead.
-A run with nobody to ask (`codesmith run` without a terminal, as a bridge
+A run with nobody to ask (`telchar run` without a terminal, as a bridge
 runs it, or an automation) doesn't run the command again: the command's
 output, which the model sees, says what the sandbox refused and which folder
 to add to `sandbox.write` so commands may write there from the start. So
@@ -244,14 +244,14 @@ does a second folder refused in the same command. What it names:
   that `rustup` step yourself, or add rustup's folder itself;
 - `/`, your home folder or above it: none, add a narrower folder;
 - on Linux, a folder that holds a path the sandbox protects (`~/.config`
-  holds CodeSmith's config, for one), which can only be granted as what it
+  holds Telchar's config, for one), which can only be granted as what it
   holds now (see [Limits](#limits)): the new folder the command was making,
   to create yourself and add;
 - a folder a deny rule or a policy refuses: nothing. The output says the
   rule refuses it, since `sandbox.write` would get around the rule for
   commands whose paths the checks can't see.
 
-`codesmith run --auto` allows the folder for that run, without saving it. A
+`telchar run --auto` allows the folder for that run, without saving it. A
 background command isn't run again: its notification shows the error.
 
 A command that reads a protected path fails the same way, and the output
@@ -290,7 +290,7 @@ session would get:
 - it reads everywhere but the protected paths, and the network follows
   `sandbox.network`.
 
-It can't write the main checkout (`$CODESMITH_WORKTREE_BASE`), only read
+It can't write the main checkout (`$TELCHAR_WORKTREE_BASE`), only read
 it. `npm install`, `cargo fetch` and `pip install -e .` into a `.venv` in
 the worktree work as they are.
 
@@ -332,29 +332,29 @@ there, since its programs' commands still go through `shell`, which is.
 ## The session's temp folder
 
 Each session's commands get their own temp folder, which `TMPDIR` points
-to: `codesmith-sandbox-<uid>/<session>` in the system temp folder.
-`codesmith debug sandbox` shows it. Commands can't write the folder above
+to: `telchar-sandbox-<uid>/<session>` in the system temp folder.
+`telchar debug sandbox` shows it. Commands can't write the folder above
 it, so they can't reach another session's.
 
-CodeSmith removes the folder once nothing can use it any more: when the
+Telchar removes the folder once nothing can use it any more: when the
 session has ended and the last of its commands, background jobs included,
 has exited. A background job that outlives the turn keeps the folder until
 it ends, and ending a session stops its jobs. A session open in more than
-one place at once (the TUI, `codesmith serve`, an editor over ACP, a resumed
+one place at once (the TUI, `telchar serve`, an editor over ACP, a resumed
 session) keeps its folder until the last of them closes it, and a command
 the shell daemon runs keeps it until it exits. A program a command
 detached from its process group on purpose isn't tracked: its temp folder
 can go when the session's other commands are done.
 
 A folder left behind by a crash is removed at the first command of the
-next CodeSmith process. Nothing outside `codesmith-sandbox-<uid>` is ever
+next Telchar process. Nothing outside `telchar-sandbox-<uid>` is ever
 removed, and symlinks are never followed.
 
 ## Settings
 
-In your global config (`~/.config/codesmith/codesmith.json`), or a per-repo
+In your global config (`~/.config/telchar/telchar.json`), or a per-repo
 file in the global folder's `projects/` (see
-[Configuration](configuration.md)). Never in a repository: CodeSmith reads no
+[Configuration](configuration.md)). Never in a repository: Telchar reads no
 config file from a repository, so a repository can't turn the sandbox off or
 widen it.
 
@@ -379,7 +379,7 @@ built.
   command that needs one then fails, and you're offered its folder.
 - `"write": [...]` adds folders without turning anything off.
 
-CodeSmith says once per session, as a notice in the transcript (on stderr,
+Telchar says once per session, as a notice in the transcript (on stderr,
 or as a `notice` event with `--format json`, in a headless run), when
 commands run without the sandbox, so it's never off unnoticed.
 
@@ -388,19 +388,19 @@ commands run without the sandbox, so it's never off unnoticed.
 macOS needs `/usr/bin/sandbox-exec` (every release ships it; it fails inside
 another sandbox). Linux needs Landlock (kernel 5.13 or later with Landlock
 enabled) and seccomp. Without them, for example on an old kernel, under WSL1,
-or in a container whose seccomp profile hides Landlock, CodeSmith refuses to
+or in a container whose seccomp profile hides Landlock, Telchar refuses to
 run the agent's commands, in the terminal and headless alike:
 
 ```
 Not run: this machine can't sandbox shell commands (the kernel has no Landlock …),
-and CodeSmith doesn't run the agent's commands without one. To run them anyway,
+and Telchar doesn't run the agent's commands without one. To run them anyway,
 add "sandbox": {"unsupported": "run"} to your config.
 ```
 
 With `"unsupported": "run"`, commands run without the sandbox, with the
 once-per-session notice.
 
-## `codesmith debug sandbox`
+## `telchar debug sandbox`
 
 Prints whether this machine can sandbox commands (and why not), what happens
 to commands with the config here, and the policy a command in this folder
@@ -421,7 +421,7 @@ parameters too. Folders an approval adds for one command aren't shown.
   cache of tool paths in the per-user temp folder; the sandbox refuses it,
   and they run anyway. The cache stays unwritable on purpose: an entry
   planted there could point a later `xcrun`, outside the sandbox, at
-  another program. CodeSmith doesn't offer that folder for it.
+  another program. Telchar doesn't offer that folder for it.
 - **Something writes to `/tmp`.** Programs that follow `TMPDIR` use the
   session's temp folder; one that writes to `/tmp` by name is refused, and
   you're offered `/tmp` for that run.
@@ -429,7 +429,7 @@ parameters too. Folders an approval adds for one command aren't shown.
   The key must be in the agent (`ssh-add`, or a GPG agent already running
   with the key unlocked). The sandbox protects the key files themselves.
   `gpg: can't connect to the gpg-agent` or `No agent running` means no agent
-  is running for that GPG home: start one outside CodeSmith (see
+  is running for that GPG home: start one outside Telchar (see
   [Agents](#agents)), and don't switch to another key or signing method.
 - **`gpg: can't allocate lock for '…/pubring.kbx'`** (GnuPG 2.4 on Linux,
   for one). That GnuPG makes lock files next to its keyring even to sign,
@@ -445,11 +445,11 @@ parameters too. Folders an approval adds for one command aren't shown.
   [Permissions](permissions.md#secret-files)).
 - **Python's multiprocessing or something else needs `/dev/shm` on
   Linux.** It isn't writable by default; add `"/dev/shm"` to `sandbox.write`.
-- **Commands are refused on Linux.** `codesmith debug sandbox` says why;
+- **Commands are refused on Linux.** `telchar debug sandbox` says why;
   in a container, Docker's default seccomp profile allows Landlock on recent
   versions, but some runtimes hide it.
 - **The sandbox is in the way of something legitimate you can't fix with a
-  folder.** `"sandbox": {"enabled": false}` turns it off; CodeSmith tells you
+  folder.** `"sandbox": {"enabled": false}` turns it off; Telchar tells you
   once per session that it's off.
 
 ## Limits

@@ -37,7 +37,7 @@
 1562 :: design :: storage-model :: V1-migrated tool rows
 
 @session-runner-recorded.test.ts
-* :: design :: other :: OpenCode's recorded-HTTP transport harness (CodeSmith replays recordings in codesmith-ai/src/replay_tests.rs)
+* :: design :: other :: OpenCode's recorded-HTTP transport harness (Telchar replays recordings in telchar-ai/src/replay_tests.rs)
 
 @session-runner-retry.test.ts
 123 :: portable :: retry::message :: the error names the network when the host is unreachable (S)

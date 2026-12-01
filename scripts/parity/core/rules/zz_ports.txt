@@ -11,7 +11,7 @@
 311 :: fixed :: tests/oc_tools.rs::oc_search_reports_a_missing_search_path :: glob said "not a directory", grep "Unable to grep for ..."
 329 :: ported :: tests/oc_tools.rs::oc_search_reports_a_file_used_as_the_glob_search_path
 347 :: ported :: tests/oc_tools.rs::oc_search_external_glob_path_needs_external_directory_approval
-376 :: design :: deliberate :: CodeSmith follows the link and asks external_directory for its target (tests/oc_tools.rs::oc_search_globs_through_an_in_location_symlink_after_external_approval pins it)
+376 :: design :: deliberate :: Telchar follows the link and asks external_directory for its target (tests/oc_tools.rs::oc_search_globs_through_an_in_location_symlink_after_external_approval pins it)
 @ripgrep.test.ts
 23 :: ported :: tests/oc_tools.rs::oc_ripgrep_keeps_matches_despite_a_malformed_ignore_glob_and_a_broken_symlink
 40 :: ported :: tests/oc_tools.rs::oc_search_glob_honors_hidden_before_limit :: through the glob tool
@@ -29,7 +29,7 @@
 242 :: ported :: tests/oc_tools.rs::oc_write_accepts_an_absolute_path_inside_the_project
 298 :: ported :: tests/oc_tools.rs::oc_write_approves_an_external_path_before_edit :: adapted: names the file, saves its folder
 369 :: ported :: tests/oc_tools.rs::oc_write_does_not_write_when_denied
-263 :: design :: deliberate :: CodeSmith follows the link and asks external_directory for its target (tests/oc_tools.rs::oc_write_external_symlink_target_needs_external_approval pins it)
+263 :: design :: deliberate :: Telchar follows the link and asks external_directory for its target (tests/oc_tools.rs::oc_write_external_symlink_target_needs_external_approval pins it)
 335 :: feature :: Repository-scoped External Approvals :: external approval saved at the nearest project directory
 156 :: portable :: tool::write + format :: the committed file is formatted (S)
 408 :: design :: effect-internal :: tracing spans and post-write reads
@@ -58,7 +58,7 @@
 3971 :: ported :: tests/oc_compaction.rs::oc_compaction_a_second_overflow_after_one_recovery_fails_the_turn
 3938,3989 :: ported :: tests/parity.rs::oc_compaction_an_overflow_compacts_and_retries :: the scripted model has no configured limit and fails with a raw overflow
 @agent.test.ts
-170 :: ported :: tests/oc_config.rs::oc_agent_explore_is_read_only_and_asks_for_env_files :: the explore rules; CodeSmith has no compaction/summary/title agents
+170 :: ported :: tests/oc_config.rs::oc_agent_explore_is_read_only_and_asks_for_env_files :: the explore rules; Telchar has no compaction/summary/title agents
 220 :: ported :: tests/oc_config.rs::oc_agent_built_in_subagents_deny_the_subagent_tool
 @config/agent.test.ts
 417 :: ported :: tests/oc_config.rs::oc_agent_a_built_in_agent_disabled_by_config_is_removed
@@ -129,7 +129,7 @@
 126 :: ported :: tests/oc_instruction_state.rs::oc_codemode_catalog_selects_tools_in_path_order
 132 :: design :: other :: codemode_catalog.rs: signatures are strings built from the schema up front, not rendered lazily
 152 :: ported :: tests/oc_instruction_state.rs::oc_codemode_catalog_inlines_a_complete_catalog_without_search
-164 :: ported :: tests/oc_instruction_state.rs::oc_codemode_catalog_adds_search_guidance_past_the_budget :: the budgeted form only; sessions list the whole catalog, since CodeSmith's Code Mode has no `search`
+164 :: ported :: tests/oc_instruction_state.rs::oc_codemode_catalog_adds_search_guidance_past_the_budget :: the budgeted form only; sessions list the whole catalog, since Telchar's Code Mode has no `search`
 180 :: ported :: tests/oc_instruction_state.rs::oc_codemode_catalog_budgets_round_robin_across_namespaces
 203 :: ported :: tests/oc_instruction_state.rs::oc_codemode_catalog_charges_jsdoc_against_the_budget
 214 :: ported :: tests/oc_instruction_state.rs::oc_codemode_catalog_renders_only_the_notice_when_empty
@@ -231,13 +231,13 @@
 590 :: ported :: tests/oc_watch.rs::oc_location_watcher_native_publishes_git_head_events :: with the symlinked .git, .hg/branch, exact-target and missing-directory tests beside it; adapted: waits for the change, as FSEvents may report a recent creation in the same event
 @plugin/provider-amazon-bedrock.test.ts
 48 :: ported :: tests/oc_providers.rs::oc_bedrock_moves_endpoint_setting_to_base_url
-60 :: ported :: tests/oc_providers.rs::oc_bedrock_gives_the_package_the_profile_of_a_stored_aws_profile_login :: adapted: `codesmith auth login amazon-bedrock --profile` saves it
+60 :: ported :: tests/oc_providers.rs::oc_bedrock_gives_the_package_the_profile_of_a_stored_aws_profile_login :: adapted: `telchar auth login amazon-bedrock --profile` saves it
 81 :: ported :: tests/oc_providers.rs::oc_bedrock_keeps_an_explicit_base_url_over_endpoint
 94 :: ported :: tests/oc_providers.rs::oc_bedrock_only_treats_the_bearer_token_env_var_as_a_key_credential
-115 :: ported :: tests/oc_providers.rs::oc_bedrock_leaves_activation_on_auto_without_ambient_aws_configuration :: adapted: activation is whether `codesmith models` lists the provider
+115 :: ported :: tests/oc_providers.rs::oc_bedrock_leaves_activation_on_auto_without_ambient_aws_configuration :: adapted: activation is whether `telchar models` lists the provider
 126 :: ported :: tests/oc_providers.rs::oc_bedrock_enables_the_provider_when_an_ambient_variable_is_set
 137 :: ported :: tests/oc_providers.rs::oc_bedrock_enables_the_provider_when_a_profile_is_configured
-149 :: design :: deliberate :: CodeSmith has no provider activation to override; a provider is used when a model names it
+149 :: design :: deliberate :: Telchar has no provider activation to override; a provider is used when a model names it
 165 :: ported :: tests/oc_providers.rs::oc_bedrock_fills_region_from_aws_region_then_aws_default_region_without_overriding_config
 186 :: ported :: tests/oc_providers.rs::oc_bedrock_falls_back_to_aws_default_region_then_us_east_1
 203 :: ported :: tests/oc_providers.rs::oc_bedrock_applies_to_mantle_and_native_bedrock_packages
@@ -261,12 +261,12 @@
 73 :: ported :: tests/oc_providers.rs::oc_copilot_prefers_the_account_specific_copilot_api_endpoint
 82 :: ported :: tests/oc_providers.rs::oc_copilot_rejects_accounts_without_copilot_chat_access
 90 :: ported :: tests/oc_providers.rs::oc_copilot_only_blocks_on_an_explicit_entitlement_denial
-142 :: design :: deliberate :: CodeSmith fetches nothing in the background; `codesmith models github-copilot` refreshes the kept list on request
+142 :: design :: deliberate :: Telchar fetches nothing in the background; `telchar models github-copilot` refreshes the kept list on request
 164 :: ported :: tests/oc_providers.rs::oc_copilot_refreshes_the_account_api_endpoint_instead_of_keeping_the_one_stored_at_login :: adapted: looked up once per run
 183 :: ported :: tests/oc_providers.rs::oc_copilot_keeps_the_stored_endpoint_when_the_account_lookup_fails
 224 :: ported :: tests/oc_providers.rs::oc_copilot_serves_an_enterprise_login_from_its_own_host_until_the_first_model_list_arrives
 233 :: ported :: tests/oc_providers.rs::oc_copilot_serves_a_login_from_the_endpoint_saved_with_it_until_the_first_model_list_arrives
-241 :: ported :: tests/oc_providers.rs::oc_copilot_registers_github_copilot_device_oauth :: adapted: the OAuth client id is deliberately not OpenCode's; the user supplies their own app (--client-id, settings.clientId, CODESMITH_COPILOT_CLIENT_ID)
+241 :: ported :: tests/oc_providers.rs::oc_copilot_registers_github_copilot_device_oauth :: adapted: the OAuth client id is deliberately not OpenCode's; the user supplies their own app (--client-id, settings.clientId, TELCHAR_COPILOT_CLIENT_ID)
 254 :: ported :: tests/oc_providers.rs::oc_copilot_removes_the_generic_key_method_and_reads_copilot_github_token_instead_of_github_token
 280 :: ported :: tests/oc_providers.rs::oc_copilot_adds_copilot_authentication_and_request_metadata_headers_to_openai_requests
 301 :: ported :: tests/oc_providers.rs::oc_copilot_adds_copilot_authentication_to_native_anthropic_requests
@@ -283,30 +283,30 @@
 597 :: ported :: tests/oc_providers.rs::oc_copilot_classifies_steps_by_kind :: agent steps
 605 :: ported :: tests/oc_providers.rs::oc_copilot_routes_models_dev_fallback_models_to_native_copilot_apis
 662 :: feature :: Provider Plugins :: GitHub Copilot Auto model router
-796 :: ported :: tests/oc_providers.rs::oc_copilot_disables_gpt_5_chat_latest_before_copilot_language_selection :: adapted: hidden from `codesmith models`
+796 :: ported :: tests/oc_providers.rs::oc_copilot_disables_gpt_5_chat_latest_before_copilot_language_selection :: adapted: hidden from `telchar models`
 813 :: ported :: tests/oc_providers.rs::oc_copilot_disables_gpt_5_chat_latest_before_copilot_language_selection :: only Copilot's list hides it
 @plugin/provider-cerebras.test.ts
-19 :: ported :: tests/oc_providers.rs::oc_cerebras_applies_the_legacy_integration_header :: adapted: the header names CodeSmith
+19 :: ported :: tests/oc_providers.rs::oc_cerebras_applies_the_legacy_integration_header :: adapted: the header names Telchar
 36 :: ported :: tests/oc_providers.rs::oc_cerebras_ignores_non_cerebras_providers
 45 :: ported :: tests/oc_providers.rs::oc_cerebras_applies_the_integration_header_to_custom_native_cerebras_providers
 @plugin/provider-kilo.test.ts
 20 :: design :: deliberate :: plugin.rs: provider plugins are compiled in
-24,45 :: ported :: tests/oc_providers.rs::oc_kilo_applies_legacy_referer_headers_only_to_kilo_endpoints :: adapted: the headers name CodeSmith
+24,45 :: ported :: tests/oc_providers.rs::oc_kilo_applies_legacy_referer_headers_only_to_kilo_endpoints :: adapted: the headers name Telchar
 66 :: ported :: tests/oc_providers.rs::oc_kilo_uses_endpoint_matching_instead_of_a_provider_id_guard
 @plugin/provider-llmgateway.test.ts
 21 :: design :: deliberate :: plugin.rs: provider plugins are compiled in
-25 :: ported :: tests/oc_providers.rs::oc_llmgateway_applies_legacy_referer_headers :: adapted: the headers name CodeSmith
-52 :: design :: deliberate :: CodeSmith has no provider activation; a provider is used when a model names it
+25 :: ported :: tests/oc_providers.rs::oc_llmgateway_applies_legacy_referer_headers :: adapted: the headers name Telchar
+52 :: design :: deliberate :: Telchar has no provider activation; a provider is used when a model names it
 @plugin/provider-nvidia.test.ts
 20 :: design :: deliberate :: plugin.rs: provider plugins are compiled in
-24,46,65 :: ported :: tests/oc_providers.rs::oc_nvidia_applies_tracking_headers_and_preserves_an_explicit_billing_origin :: adapted: the headers name CodeSmith
+24,46,65 :: ported :: tests/oc_providers.rs::oc_nvidia_applies_tracking_headers_and_preserves_an_explicit_billing_origin :: adapted: the headers name Telchar
 @plugin/provider-zenmux.test.ts
 25 :: design :: deliberate :: plugin.rs: provider plugins are compiled in
-29,45,65 :: ported :: tests/oc_providers.rs::oc_zenmux_lets_configured_legacy_headers_override_defaults :: adapted: the headers name CodeSmith
-84 :: design :: deliberate :: CodeSmith matches ZenMux by its endpoint, as it does Kilo, LLM Gateway and NVIDIA, not by provider id
+29,45,65 :: ported :: tests/oc_providers.rs::oc_zenmux_lets_configured_legacy_headers_override_defaults :: adapted: the headers name Telchar
+84 :: design :: deliberate :: Telchar matches ZenMux by its endpoint, as it does Kilo, LLM Gateway and NVIDIA, not by provider id
 @plugin/provider-openrouter.test.ts
 21 :: design :: deliberate :: plugin.rs: provider plugins are compiled in
-25 :: ported :: tests/oc_providers.rs::oc_openrouter_applies_referer_headers :: adapted: the headers name CodeSmith
+25 :: ported :: tests/oc_providers.rs::oc_openrouter_applies_referer_headers :: adapted: the headers name Telchar
 @plugin/provider-databricks.test.ts
 30,38 :: ported :: tests/oc_providers.rs::oc_databricks_fills_the_base_url_from_a_bare_host_or_one_with_a_scheme
 @config/agent.test.ts
@@ -316,13 +316,13 @@
 124 :: ported :: tests/oc_agents.rs::oc_agent_keeps_markdown_legacy_permission_precedence_in_source_order
 134 :: ported :: tests/oc_agents.rs::oc_agent_loads_markdown_legacy_temperature_with_and_without_a_variant
 355 :: ported :: tests/oc_agents.rs::oc_agent_maps_configured_agent_fields_and_merges_request_maps :: adapted: two config files
-438 :: ported :: tests/oc_agents.rs::oc_agent_loads_legacy_file_based_agents_from_config_directories :: adapted: the global config folder and its codesmith.json
+438 :: ported :: tests/oc_agents.rs::oc_agent_loads_legacy_file_based_agents_from_config_directories :: adapted: the global config folder and its telchar.json
 524 :: ported :: tests/oc_agents.rs::oc_agent_reads_agent_files_that_use_v2_fields_as_v2
 @config/command-subagent.test.ts
 79 :: ported :: tests/oc_commands.rs::oc_command_runs_subagent_commands_in_a_child_without_switching_the_parent :: adapted: the child runs to completion and its report joins the parent as an exchange
 110 :: ported :: tests/oc_commands.rs::oc_command_subagent_false_overrides_subagent_mode_and_the_legacy_alias :: adapted: the front end switches the session through Command::switches
 @config/command.test.ts
-158 :: ported :: tests/oc_commands.rs::oc_command_loads_inline_and_file_based_commands_in_config_order :: adapted: a project codesmith.json below its .codesmith/ folder; no live reload
+158 :: ported :: tests/oc_commands.rs::oc_command_loads_inline_and_file_based_commands_in_config_order :: adapted: a project telchar.json below its .telchar/ folder; no live reload
 @command.test.ts
 11 :: ported :: tests/oc_plugin_commands.rs::oc_command_registers_and_executes_callback_commands :: a plugin's Command
 36 :: ported :: tests/oc_commands.rs::oc_command_replaces_commands_with_later_definitions :: adapted: config layers
@@ -333,7 +333,7 @@
 136 :: ported :: tests/oc_prompts.rs::oc_prompt_appends_the_anthropic_prompt_to_the_baseline
 160 :: ported :: tests/oc_prompts.rs::oc_prompt_uses_model_names_in_meta_prompts_for_muse_models :: adapted: names from config (or the catalog)
 199 :: ported :: tests/oc_prompts.rs::oc_prompt_preserves_an_explicit_agent_system_prompt
-237 :: ported :: tests/oc_prompts.rs::oc_prompt_selects_by_the_configured_model_id_not_the_api_model :: adapted: CodeSmith reads no model family
+237 :: ported :: tests/oc_prompts.rs::oc_prompt_selects_by_the_configured_model_id_not_the_api_model :: adapted: Telchar reads no model family
 @skill-discovery.test.ts
 86 :: ported :: tests/oc_skill_remote.rs::oc_skill_discovery_downloads_safe_nested_files_under_the_skill_root
 111 :: ported :: tests/oc_skill_remote.rs::oc_skill_discovery_refreshes_cached_files_when_the_version_changes
@@ -360,7 +360,7 @@
 540 :: ported :: tests/oc_variant.rs::oc_variant_spells_google_interactions_variants_as_thinking_levels
 551 :: ported :: tests/oc_variant.rs::oc_variant_reads_models_dev_v2_reasoning_as_variant_support
 @plugin/provider-cloudflare-ai-gateway.test.ts
-39 :: ported :: tests/oc_providers.rs::oc_cloudflare_gateway_registers_account_and_gateway_forms_when_the_environment_does_not_provide_them :: adapted: `codesmith auth login` asks the fields after the key
+39 :: ported :: tests/oc_providers.rs::oc_cloudflare_gateway_registers_account_and_gateway_forms_when_the_environment_does_not_provide_them :: adapted: `telchar auth login` asks the fields after the key
 56 :: ported :: tests/oc_providers.rs::oc_cloudflare_gateway_uses_environment_account_and_gateway_values_without_requesting_form_fields
 69 :: ported :: tests/oc_providers.rs::oc_cloudflare_gateway_requests_only_the_gateway_id_when_the_environment_provides_the_account_id
 83 :: ported :: tests/oc_providers.rs::oc_cloudflare_gateway_gives_the_provider_its_environment_account_and_gateway_ids :: adapted: asserts the routes the ids give
@@ -377,7 +377,7 @@
 127 :: ported :: tests/oc_providers.rs::oc_cloudflare_workers_preserves_a_configured_endpoint_url_instead_of_deriving_one_from_account_id
 143 :: ported :: tests/oc_providers.rs::oc_cloudflare_workers_uses_configured_account_id_over_env_account_id
 @plugin/provider-poe.test.ts
-83 :: ported :: tests/oc_provider_logins.rs::oc_poe_registers_poe_browser_oauth_alongside_generic_key_and_environment_methods_without_fetching :: adapted: `codesmith auth login poe --oauth` beside the key; the OAuth client id is the user's own
+83 :: ported :: tests/oc_provider_logins.rs::oc_poe_registers_poe_browser_oauth_alongside_generic_key_and_environment_methods_without_fetching :: adapted: `telchar auth login poe --oauth` beside the key; the OAuth client id is the user's own
 97 :: ported :: tests/oc_provider_logins.rs::oc_poe_exchanges_a_pkce_code_for_a_native_poe_credential :: adapted: a user-supplied client id
 175 :: ported :: tests/oc_provider_logins.rs::oc_poe_completes_a_login_from_a_pasted_redirect_url_and_keeps_waiting_after_a_wrong_paste
 202 :: ported :: tests/oc_provider_logins.rs::oc_poe_isolates_overlapping_login_attempts_and_closes_cancelled_listeners
@@ -386,7 +386,7 @@
 299 :: ported :: tests/oc_provider_logins.rs::oc_poe_waits_for_the_token_exchange_and_consumes_the_callback_once
 337 :: ported :: tests/oc_provider_logins.rs::oc_poe_keeps_near_expiry_keys_usable_and_requires_a_new_login_after_expiry
 @plugin/provider-snowflake-cortex.test.ts
-104 :: ported :: tests/oc_provider_logins.rs::oc_snowflake_browser_oauth_supplies_the_native_endpoint_token_and_refreshes_a_rejected_token_once :: adapted: a 401 asks the login's authorizer to refresh, then the request is sent once more (codesmith-ai endpoint test); OpenCode's "Conversation complete" 400 rewrite is not ported
+104 :: ported :: tests/oc_provider_logins.rs::oc_snowflake_browser_oauth_supplies_the_native_endpoint_token_and_refreshes_a_rejected_token_once :: adapted: a 401 asks the login's authorizer to refresh, then the request is sent once more (telchar-ai endpoint test); OpenCode's "Conversation complete" 400 rewrite is not ported
 168 :: ported :: tests/oc_provider_logins.rs::oc_snowflake_manual_pat_uses_its_account_and_native_compatibility_rather_than_an_sdk_request_rewrite :: adapted: asserts the resolved model's compatibility and cacheFormat
 201 :: ported :: tests/oc_provider_logins.rs::oc_snowflake_rejects_a_mismatched_callback_state_before_token_exchange
 220 :: ported :: tests/oc_provider_logins.rs::oc_snowflake_uses_environment_tokens_rather_than_the_account_identifier_and_bypasses_expired_stored_oauth
@@ -396,23 +396,23 @@
 40 :: ported :: tests/oc_providers.rs::oc_sap_copies_service_key_option_into_aicore_service_key_but_keeps_sdk_options_to_deployment_metadata :: adapted: the key and deployment give the route (no SAP AI SDK; the process environment is left alone)
 58 :: ported :: tests/oc_providers.rs::oc_sap_preserves_existing_aicore_service_key_over_service_key_option
 80 :: ported :: tests/oc_providers.rs::oc_sap_omits_deployment_and_resource_group_sdk_options_when_no_service_key_is_available
-98 :: design :: deliberate :: plugin.rs: no AI SDK; CodeSmith speaks Chat Completions to the deployment itself
+98 :: design :: deliberate :: plugin.rs: no AI SDK; Telchar speaks Chat Completions to the deployment itself
 112 :: ported :: tests/oc_providers.rs::oc_sap_ignores_non_sap_ai_core_providers
 @plugin/provider-openrouter.test.ts
-46 :: ported :: tests/oc_providers.rs::oc_openrouter_filters_openrouters_gpt_5_chat_alias :: adapted: left out of `codesmith models`
+46 :: ported :: tests/oc_providers.rs::oc_openrouter_filters_openrouters_gpt_5_chat_alias :: adapted: left out of `telchar models`
 69 :: ported :: tests/oc_providers.rs::oc_openrouter_does_not_disable_gpt_5_chat_latest_for_non_openrouter_providers
 @modal/models.test.ts
-15 :: ported :: tests/oc_providers.rs::oc_modal_modal_plugin_is_registered :: adapted: `codesmith models modal` fetches and keeps the live list
+15 :: ported :: tests/oc_providers.rs::oc_modal_modal_plugin_is_registered :: adapted: `telchar models modal` fetches and keeps the live list
 28 :: ported :: tests/oc_providers.rs::oc_modal_maps_live_modal_models_onto_catalog_templates
 101 :: ported :: tests/oc_providers.rs::oc_modal_keeps_template_cost_and_limits_when_the_proxy_omits_them
 131 :: ported :: tests/oc_providers.rs::oc_modal_throws_on_proxy_failure_so_the_plugin_can_fail_soft
 @github-copilot/models.test.ts
-11 :: ported :: tests/oc_providers.rs::oc_copilot_models_defensively_syncs_advertised_copilot_models :: adapted: the list `codesmith models github-copilot` keeps
+11 :: ported :: tests/oc_providers.rs::oc_copilot_models_defensively_syncs_advertised_copilot_models :: adapted: the list `telchar models github-copilot` keeps
 124 :: ported :: tests/oc_providers.rs::oc_copilot_models_prices_cache_reads_from_either_token_price_spelling
 @plugin/provider-azure.test.ts
-243 :: ported :: tests/oc_azure.rs::oc_azure_hides_azure_cli_authentication_when_the_azure_cli_is_not_installed :: adapted: `codesmith auth login azure --cli` refuses without az on PATH
+243 :: ported :: tests/oc_azure.rs::oc_azure_hides_azure_cli_authentication_when_the_azure_cli_is_not_installed :: adapted: `telchar auth login azure --cli` refuses without az on PATH
 254 :: ported :: tests/oc_azure.rs::oc_azure_asks_for_the_resource_name_as_text_without_calling_azure
-291 :: ported :: tests/oc_azure.rs::oc_azure_starts_without_calling_azure_then_lists_deployments :: adapted: nothing calls Azure until a request or `codesmith models azure`
+291 :: ported :: tests/oc_azure.rs::oc_azure_starts_without_calling_azure_then_lists_deployments :: adapted: nothing calls Azure until a request or `telchar models azure`
 312 :: ported :: tests/oc_azure.rs::oc_azure_shows_the_deployments_listed_with_an_api_key_named_after_the_deployment :: adapted: limits come from the bundled catalog
 357 :: ported :: tests/oc_azure.rs::oc_azure_lists_azure_cli_deployments_through_the_management_api_before_the_resources_own_list
 378 :: ported :: tests/oc_azure.rs::oc_azure_falls_back_to_the_resources_own_list_when_the_azure_cli_cannot_read_the_management_api
@@ -423,31 +423,31 @@
 485 :: ported :: tests/oc_azure.rs::oc_azure_never_sends_the_management_token_to_a_page_link_outside_the_management_endpoint
 506 :: ported :: tests/oc_azure.rs::oc_azure_keeps_a_model_that_is_configured_explicitly
 538 :: ported :: tests/oc_azure.rs::oc_azure_loads_again_when_the_api_key_changes_in_place :: adapted: the kept list records the account it was listed for
-561 :: design :: deliberate :: CodeSmith discovers nothing in the background; a switch has no discovery in flight to wait for
+561 :: design :: deliberate :: Telchar discovers nothing in the background; a switch has no discovery in flight to wait for
 592 :: ported :: tests/oc_azure.rs::oc_azure_authorizes_azure_foundry_and_websocket_requests_with_a_token_for_their_audience :: adapted: dynamic credentials keep Responses on HTTP, so there is no WebSocket handshake to sign
 678:6 :: ported :: tests/oc_azure.rs::oc_azure_resource_name_sources
 693 :: ported :: tests/oc_azure.rs::oc_azure_leaves_models_unchanged_and_uncloned_without_a_resource_name
-716 :: ported :: tests/oc_azure.rs::oc_azure_expands_provider_and_model_resource_urls :: adapted: CodeSmith models have no resource of their own
+716 :: ported :: tests/oc_azure.rs::oc_azure_expands_provider_and_model_resource_urls :: adapted: Telchar models have no resource of their own
 756 :: ported :: tests/oc_azure.rs::oc_azure_prefers_websockets_on_the_provider_for_the_azure_responses_api_only :: adapted: per provider settings
 @plugin/provider-digitalocean.test.ts
 82 :: ported :: tests/oc_provider_logins.rs::oc_digitalocean_is_registered_alongside_the_other_provider_plugins
-86 :: ported :: tests/oc_provider_logins.rs::oc_digitalocean_registers_browser_oauth_alongside_generic_key_and_environment_methods :: adapted: `codesmith auth login digitalocean --oauth`; the OAuth application is the user's own
+86 :: ported :: tests/oc_provider_logins.rs::oc_digitalocean_registers_browser_oauth_alongside_generic_key_and_environment_methods :: adapted: `telchar auth login digitalocean --oauth`; the OAuth application is the user's own
 102 :: ported :: tests/oc_provider_logins.rs::oc_digitalocean_loads_routers_for_the_signed_in_account
 130 :: ported :: tests/oc_provider_logins.rs::oc_digitalocean_loads_nothing_and_logs_nothing_at_startup_when_the_access_token_has_expired
-152 :: design :: deliberate :: CodeSmith fetches nothing in the background; the login and `codesmith models digitalocean` list the routers
+152 :: design :: deliberate :: Telchar fetches nothing in the background; the login and `telchar models digitalocean` list the routers
 171 :: ported :: tests/oc_provider_logins.rs::oc_digitalocean_loads_on_credential_changes_and_clears_the_previous_accounts_routers
 207 :: ported :: tests/oc_provider_logins.rs::oc_digitalocean_shows_a_returning_accounts_cached_routers_at_once :: adapted: the kept list serves at once; nothing refreshes in the background
 236 :: ported :: tests/oc_provider_logins.rs::oc_digitalocean_completes_browser_oauth_independently_of_router_discovery_and_releases_the_listener
 301 :: ported :: tests/oc_provider_logins.rs::oc_digitalocean_rejects_invalid_callbacks_and_releases_the_listener
 @plugin/provider-gitlab-oauth.test.ts
 87 :: ported :: tests/oc_provider_logins.rs::oc_gitlab_oauth_is_registered_alongside_the_other_provider_plugins
-93 :: ported :: tests/oc_provider_logins.rs::oc_gitlab_oauth_registers_pkce_oauth_alongside_the_generic_key_env_methods_from_models_dev_plugin :: adapted: `codesmith auth login gitlab --oauth [--field instanceUrl=…]`
+93 :: ported :: tests/oc_provider_logins.rs::oc_gitlab_oauth_registers_pkce_oauth_alongside_the_generic_key_env_methods_from_models_dev_plugin :: adapted: `telchar auth login gitlab --oauth [--field instanceUrl=…]`
 125 :: ported :: tests/oc_provider_logins.rs::oc_gitlab_oauth_exchanges_a_pkce_code_for_a_native_gitlab_oauth_credential :: adapted: the application is the user's own (no bundled one)
 180 :: ported :: tests/oc_provider_logins.rs::oc_gitlab_oauth_uses_the_answered_self_managed_instance_url_including_a_relative_url_root
 215 :: ported :: tests/oc_provider_logins.rs::oc_gitlab_oauth_fails_early_for_self_managed_instances_without_gitlab_oauth_client_id :: adapted: every instance needs the user's application
 230 :: ported :: tests/oc_provider_logins.rs::oc_gitlab_oauth_refreshes_an_oauth_credential_using_its_stored_instance_url_and_includes_redirect_uri
 267 :: ported :: tests/oc_provider_logins.rs::oc_gitlab_oauth_shares_one_token_exchange_between_concurrent_refreshes_of_the_same_credential
-288 :: design :: deliberate :: CodeSmith never refreshes with another project's OAuth application; a login without one needs GITLAB_OAUTH_CLIENT_ID (tests/oc_provider_logins.rs::oc_gitlab_oauth_refreshes_credentials_without_a_client_id_only_with_gitlab_oauth_client_id)
+288 :: design :: deliberate :: Telchar never refreshes with another project's OAuth application; a login without one needs GITLAB_OAUTH_CLIENT_ID (tests/oc_provider_logins.rs::oc_gitlab_oauth_refreshes_credentials_without_a_client_id_only_with_gitlab_oauth_client_id)
 307 :: ported :: tests/oc_provider_logins.rs::oc_gitlab_oauth_refreshes_only_with_the_recorded_client_id_when_the_credential_has_one
 321 :: ported :: tests/oc_provider_logins.rs::oc_gitlab_oauth_reports_a_revoked_refresh_token_with_a_sign_in_again_hint_instead_of_authorization_code_hints
 344 :: ported :: tests/oc_provider_logins.rs::oc_gitlab_oauth_rejects_invalid_or_denied_callbacks
@@ -455,8 +455,8 @@
 393 :: ported :: tests/oc_provider_logins.rs::oc_gitlab_oauth_reports_eaddrinuse_with_a_clear_message_when_the_callback_port_is_occupied
 407 :: ported :: tests/oc_provider_logins.rs::oc_gitlab_oauth_honors_gitlab_oauth_client_id_for_self_managed_applications
 @session-runner.test.ts
-5381 :: ported :: tests/oc_request_headers.rs::oc_adds_session_correlation_headers_to_model_requests :: adapted: `x-codesmith-*` names for OpenCode's `x-opencode-*`, and no project header (CodeSmith has no project ids)
-5395 :: ported :: tests/oc_request_headers.rs::oc_uses_parent_cache_affinity_for_child_model_requests :: adapted: `x-codesmith-*` names
+5381 :: ported :: tests/oc_request_headers.rs::oc_adds_session_correlation_headers_to_model_requests :: adapted: `x-telchar-*` names for OpenCode's `x-opencode-*`, and no project header (Telchar has no project ids)
+5395 :: ported :: tests/oc_request_headers.rs::oc_uses_parent_cache_affinity_for_child_model_requests :: adapted: `x-telchar-*` names
 5440 :: ported :: tests/oc_request_headers.rs::oc_bounds_64_character_session_prompt_cache_keys
 @session-model-request-hooks.test.ts
 80 :: ported :: tests/oc_http_hooks.rs::oc_tags_every_session_request_kind_on_http_request_and_http_response :: adapted: `Plugin::http_request`/`http_response` with a `RequestScope`
@@ -471,7 +471,7 @@
 @plugin.test.ts
 537 :: ported :: tests/oc_plugin_session.rs::oc_creates_child_sessions_from_a_plugin_at_the_parents_location :: adapted: `plugin::Host::create`; the child takes the parent's folder, agent and model (sessions have no metadata)
 @plugin/session-compact.test.ts
-13 :: ported :: tests/oc_plugin_session.rs::oc_plugins_can_admit_session_compaction :: adapted: `Host::compact`; it waits in the store for the session's next step (CodeSmith has no inbox)
+13 :: ported :: tests/oc_plugin_session.rs::oc_plugins_can_admit_session_compaction :: adapted: `Host::compact`; it waits in the store for the session's next step (Telchar has no inbox)
 31 :: ported :: tests/oc_plugin_session.rs::oc_an_admitted_compaction_runs_at_the_sessions_next_step :: adapted: one Rust API; checks the default delivery and that the session runs it
 @plugin/session-instructions.test.ts
 27 :: ported :: tests/oc_plugin_session.rs::oc_plugins_put_list_and_remove_session_instruction_entries_seen_by_the_next_model_request :: adapted: `Host::put_instruction`, `list_instructions`, `remove_instruction`

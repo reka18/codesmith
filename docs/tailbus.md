@@ -2,41 +2,41 @@
 
 [tailbus](https://github.com/reka18/tailbus) carries messages between AI
 agents on your tailnet. A tailbus **bridge** answers an agent's messages
-by running a command once per message. CodeSmith can be that command in two
+by running a command once per message. Telchar can be that command in two
 ways:
 
-- **A headless agent**: every message gets a fresh `codesmith run`, the
+- **A headless agent**: every message gets a fresh `telchar run`, the
   way tailbus runs pi or Claude Code, with its own home, model and key.
 - **A relay to a session you have open**: a Claude Code session sends to
-  `reviewer@your-mac`, and the CodeSmith session you shared as `reviewer`
+  `reviewer@your-mac`, and the Telchar session you shared as `reviewer`
   does the work, with you watching, and answers.
 
-`codesmith bridge init NAME` sets up either one. The rest of this page is
+`telchar bridge init NAME` sets up either one. The rest of this page is
 what it does, and how to do the same [by hand](#by-hand).
 
-## Setting up a bridge: `codesmith bridge init`
+## Setting up a bridge: `telchar bridge init`
 
 ```sh
-codesmith bridge init coder
+telchar bridge init coder
 ```
 
 It asks, in the terminal:
 
 1. **How it runs**: headless, or a relay to a session you shared with
    `/bus share NAME` (it asks for that name).
-2. **The bridge's folder** (default `bridges/NAME` in CodeSmith's data
+2. **The bridge's folder** (default `bridges/NAME` in Telchar's data
    folder, or `--dir DIR`): its `home`, `workspace` and `secrets`, each
    readable only by you. A folder that's already there is used only when
    you say so, and what's in it is kept, so running it again picks up
    where the last one left off.
 3. For a headless bridge:
    - **Where the agent works**: a repository, or the bridge's own
-     `workspace`. Your home folder and `/` are refused, as `codesmith run`
+     `workspace`. Your home folder and `/` are refused, as `telchar run`
      refuses them.
    - **A provider**, from the providers the bridge's home knows, with
      untested ones tagged as elsewhere.
      For [Bifrost](configuration.md#bifrost) it first asks for the
-     gateway's URL, which goes in the bridge home's `codesmith.json`
+     gateway's URL, which goes in the bridge home's `telchar.json`
      (`providers.bifrost.settings.baseURL`); the virtual key then goes
      in `secrets` as `BIFROST_API_KEY`, and the models offered are the
      ones the gateway lists for that key, each with its own levels.
@@ -72,20 +72,20 @@ yes. A bridge of the same name that's already there is never changed:
 replace it by hand. A config that's a symlink, or that isn't valid TOML,
 is left alone too. Without a terminal, `bridge init` writes nothing.
 
-The sign-in picker (`/login`, or `codesmith auth login` in a terminal)
+The sign-in picker (`/login`, or `telchar auth login` in a terminal)
 ends with **For a bridge or another home…**, which runs `bridge init`,
 or one of the two logins below.
 
 ### Signing in for a bridge by hand
 
 ```sh
-codesmith auth login fireworks --home /Users/you/agent-home/home   # into that home's auth store
-codesmith auth login fireworks --to-file ~/.secrets/fireworks      # a key file for `secrets`
-codesmith auth login claude-agent --to-file ~/.secrets/claude      # a Claude Code token
+telchar auth login fireworks --home /Users/you/agent-home/home   # into that home's auth store
+telchar auth login fireworks --to-file ~/.secrets/fireworks      # a key file for `secrets`
+telchar auth login claude-agent --to-file ~/.secrets/claude      # a Claude Code token
 ```
 
 `--home DIR` saves the login in that home's `auth.json`
-(`DIR/.local/share/codesmith`), where a run with `HOME=DIR` finds it, and
+(`DIR/.local/share/telchar`), where a run with `HOME=DIR` finds it, and
 reads that home's config, not yours or a project's. The folder must
 exist and can't be your own home. `--to-file PATH` writes the key, or for
 `claude-agent` a Claude Code token, to `PATH` alone (0600), and prints the
@@ -98,13 +98,21 @@ either flag opens the sign-in picker for that home or file.
 ## By hand
 
 What `bridge init` sets up, done yourself. For a headless agent it writes
-a short `kind = "codesmith"` table, which takes its arguments, environment,
-options and usage from tailbus's own defaults for CodeSmith; the full table
+a short `kind = "telchar"` table, which takes its arguments, environment,
+options and usage from tailbus's own defaults for Telchar; the full table
 below spells out what those amount to.
+
+`kind = "telchar"` needs tailbus X or later. Until then, `bridge init`
+(which checks `tailbus --version`) writes the kind of Telchar's old name, <!-- REMOVE-IN-1.1 (D76) -->
+`kind = "codesmith"`, beside `command` naming `telchar`: a table's own <!-- REMOVE-IN-1.1 (D76) -->
+`command` overrides its kind's, so tailbus runs Telchar with the old <!-- REMOVE-IN-1.1 (D76) -->
+defaults, and Telchar 1.0 reads their `CODESMITH_DB` as `TELCHAR_DB`. <!-- REMOVE-IN-1.1 (D76) -->
+Change it to `kind = "telchar"` once your tailbus has it: Telchar 1.1
+reads only the new names.
 
 ### A session you have open
 
-1. In the CodeSmith session, share it:
+1. In the Telchar session, share it:
 
    ```
    /bus share reviewer
@@ -116,7 +124,7 @@ below spells out what those amount to.
    ```toml
    [bridges.reviewer]
    owner = "you@example.com"
-   command = "/opt/homebrew/bin/codesmith"
+   command = "/opt/homebrew/bin/telchar"
    args = ["bus", "relay", "--to", "reviewer", "--from", "{SENDER}", "--id", "{ID}"]
    working_directory = "/Users/you/agent-home/workspace"
    home = "/Users/you/agent-home/home"
@@ -148,7 +156,7 @@ What the relay does:
 
 When the shared session isn't running, the relay refuses by default
 ("reviewer isn't running"). With `--offline run` it continues that session
-in a headless `codesmith run` instead, in its project folder and with the
+in a headless `telchar run` instead, in its project folder and with the
 config, keys and session store of the process that shared it. Nobody is
 there to answer a permission prompt then, so anything a rule would ask about
 is refused. Opening the session later shows the exchange.
@@ -166,27 +174,27 @@ reachable with `--offline run` until you unshare it.
 
 ### A headless agent
 
-`codesmith run` takes the message on stdin and prints its answer, which is
+`telchar run` takes the message on stdin and prints its answer, which is
 all a bridge needs. These options make it a good headless agent. `--effort`,
 `--tools`, `--no-tools`, `--no-mcp` and `--usage-log` are new after 0.4.1,
 and `bridge init`, `auth login --home` and `--to-file` after 0.5.1: check
-yours with `codesmith --version` and `codesmith run --help`.
+yours with `telchar --version` and `telchar run --help`.
 
-| Bridge setting | CodeSmith |
+| Bridge setting | Telchar |
 |---|---|
-| Sessions kept apart (`{SESSION_DIR}`) | `CODESMITH_DB = "{SESSION_DIR}/codesmith.db"` in the bridge's `env`: each run's sessions in its own database. |
+| Sessions kept apart (`{SESSION_DIR}`) | `TELCHAR_DB = "{SESSION_DIR}/telchar.db"` in the bridge's `env`: each run's sessions in its own database. |
 | `session = "per-sender"`, `continue_args` | `["--continue"]`: continue the latest session in that database. |
 | Model (`{MODEL}`) | `-m {MODEL}` |
 | Effort (`effort_args`) | `["--effort", "{EFFORT}"]` |
 | Tools (`tools_args`, `no_tools_args`) | `["--tools", "{TOOLS}"]`, and `["--no-tools", "--no-mcp"]` |
 | MCP off (`no_mcp_args`) | `["--no-mcp"]` |
-| The answer only (`args`) | `--output final`: stdout is the final answer, without the narration of the steps before it. tailbus's `codesmith` kind passes it (CodeSmith 0.7.0 or later). |
+| The answer only (`args`) | `--output final`: stdout is the final answer, without the narration of the steps before it. tailbus's `telchar` kind passes it. |
 | Usage (`[usage]`) | `--usage-log {SESSION_DIR}/usage.jsonl`: one JSON line per model step and tool call. |
 
 ```toml
-[bridges.codesmith]
+[bridges.telchar]
 owner = "you@example.com"
-command = "/opt/homebrew/bin/codesmith"
+command = "/opt/homebrew/bin/telchar"
 args = ["run", "--output", "final", "-m", "{MODEL}", "--usage-log", "{SESSION_DIR}/usage.jsonl"]
 model = "anthropic/claude-sonnet-5-5"
 working_directory = "/Users/you/agent-home/workspace"
@@ -195,13 +203,13 @@ path = "/opt/homebrew/bin:/usr/bin:/bin"
 session = "per-sender"
 continue_args = ["--continue"]
 
-[bridges.codesmith.env]
-CODESMITH_DB = "{SESSION_DIR}/codesmith.db"
+[bridges.telchar.env]
+TELCHAR_DB = "{SESSION_DIR}/telchar.db"
 
-[bridges.codesmith.secrets]
+[bridges.telchar.secrets]
 ANTHROPIC_API_KEY = "/Users/you/.secrets/anthropic"
 
-[bridges.codesmith.options]
+[bridges.telchar.options]
 tools = ["read", "grep", "glob", "shell", "edit", "write"]
 tools_args = ["--tools", "{TOOLS}"]
 no_tools_args = ["--no-tools", "--no-mcp"]
@@ -209,7 +217,7 @@ no_mcp_args = ["--no-mcp"]
 efforts = ["low", "medium", "high", "max"]
 effort_args = ["--effort", "{EFFORT}"]
 
-[bridges.codesmith.usage]
+[bridges.telchar.usage]
 files = "**/usage.jsonl"
 when = { type = "step" }
 input = "input"
@@ -223,13 +231,13 @@ model = "model"
 `--tools` offers only the tools named and denies every other one, MCP and
 plugin tools included, past any rule in the bridge home's config. A run with
 nobody at a terminal refuses whatever a rule would ask about, so give the
-bridge home's `codesmith.json` the rules the agent needs (`{"permissions":
+bridge home's `telchar.json` the rules the agent needs (`{"permissions":
 [...]}`), or run with `--auto` to approve what no rule denies. The same goes
 for a write the [sandbox](sandbox.md#when-the-sandbox-refuses-a-write)
 refuses: without `--auto` the command isn't run again, and its output names
 the folder to add to `sandbox.write` in the bridge home's config.
 
-The bridge's `home` is CodeSmith's home for these runs: its config, keys and
+The bridge's `home` is Telchar's home for these runs: its config, keys and
 sessions are the bridge's, not yours.
 
 Give the bridge a `working_directory` that's a repository, or a folder of
@@ -237,7 +245,7 @@ its own. A run in your home folder or `/` is refused (nobody is there to
 confirm it, and undo would have to snapshot all of it), even though the
 bridge's `HOME` is another folder. A run in a folder outside any repository
 prints a warning on stderr and goes ahead; `"repo_warning": false` in the
-bridge home's `codesmith.json` quiets it. A narrowed run (`--tools` or
+bridge home's `telchar.json` quiets it. A narrowed run (`--tools` or
 `--no-tools`) never joins your [local bus](bus.md).
 
 The agent can't read tailbus's own store (`~/.local/state/tailbus`, or
@@ -265,22 +273,22 @@ ways:
   reads the key from that file (yours, `chmod 600`) for each run and passes
   it as the provider's usual variable (`FIREWORKS_API_KEY`,
   `ANTHROPIC_API_KEY`, `MOONSHOT_API_KEY`, …). A new key needs no restart.
-  `codesmith auth login fireworks --to-file /Users/you/.secrets/fireworks`
+  `telchar auth login fireworks --to-file /Users/you/.secrets/fireworks`
   writes the file.
 - **A key saved in the bridge's home**, once:
-  `codesmith auth login fireworks --home /Users/you/agent-home/home`. It
+  `telchar auth login fireworks --home /Users/you/agent-home/home`. It
   goes in that home's `auth.json`, apart from yours.
 - **Claude Code** (`claude-agent`): a `claude setup-token` token, in a
-  file for `secrets` (`codesmith auth login claude-agent --to-file PATH`,
+  file for `secrets` (`telchar auth login claude-agent --to-file PATH`,
   read as `CLAUDE_CODE_OAUTH_TOKEN`) or in the bridge's home
   (`--home DIR`), and `claude` on the bridge's `path`.
 
 The model is `-m {MODEL}`: the bridge's `model`, or one a request picks from
 `options.models` (anything else is refused before the run starts). Without
-one, it's `"model"` in the bridge home's `codesmith.json`. The effort is
+one, it's `"model"` in the bridge home's `telchar.json`. The effort is
 `--effort {EFFORT}` from `options.efforts`, or fixed as the model's variant
 (`provider/model#high`). A level the model doesn't have is refused before
-any call; `codesmith debug model PROVIDER/MODEL` lists its levels.
+any call; `telchar debug model PROVIDER/MODEL` lists its levels.
 
 #### Trying it by hand
 
@@ -295,10 +303,10 @@ cd /tmp/bridge-home
 # the new HOME.
 KEY=$(cat /Users/you/.secrets/fireworks)
 echo "say hi" | HOME=/tmp/bridge-home FIREWORKS_API_KEY="$KEY" \
-  codesmith run --output final -m fireworks/accounts/fireworks/models/MODEL --effort high
+  telchar run --output final -m fireworks/accounts/fireworks/models/MODEL --effort high
 ```
 
-With a CodeSmith from before `--effort`, put the effort in the model
+With a Telchar from before `--effort`, put the effort in the model
 instead, quoted so the shell leaves the `#` alone:
 `-m 'fireworks/accounts/fireworks/models/MODEL#high'`.
 
@@ -309,21 +317,21 @@ unknown model or effort is reported before anything is sent.
 #### Auditing a run
 
 A headless bridge run keeps its sessions in the database its
-`CODESMITH_DB` names. With `{SESSION_DIR}/codesmith.db`, that's in the
+`TELCHAR_DB` names. With `{SESSION_DIR}/telchar.db`, that's in the
 folder tailbus gives the run, not in the bridge home's data folder and not
 in yours. Each `usage.jsonl` line has the run's `session` id (see
-[the run's session id](cli.md#codesmith-run)). To read the run, point
-`CODESMITH_DB` at that file for just those commands, so your own sessions
+[the run's session id](cli.md#telchar-run)). To read the run, point
+`TELCHAR_DB` at that file for just those commands, so your own sessions
 stay where they are:
 
 ```sh
-DB=/path/to/the/run/folder/codesmith.db
-CODESMITH_DB=$DB codesmith debug paths                    # its db line: the path, "set by CODESMITH_DB"
-CODESMITH_DB=$DB codesmith session list --all --children  # the run's sessions, subagents under theirs
-CODESMITH_DB=$DB codesmith session export ses_01J... > run.json
+DB=/path/to/the/run/folder/telchar.db
+TELCHAR_DB=$DB telchar debug paths                    # its db line: the path, "set by TELCHAR_DB"
+TELCHAR_DB=$DB telchar session list --all --children  # the run's sessions, subagents under theirs
+TELCHAR_DB=$DB telchar session export ses_01J... > run.json
 ```
 
-The run copies its write-ahead log into `codesmith.db` when it ends, so
+The run copies its write-ahead log into `telchar.db` when it ends, so
 the file alone can be copied elsewhere and read there. Reading never
 creates a database: pointed at the wrong place, `session list` says
 there's no session database at that path, rather than "No sessions."

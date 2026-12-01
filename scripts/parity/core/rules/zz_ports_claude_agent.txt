@@ -62,14 +62,14 @@
 37 :: ported :: tests/oc_claude_agent.rs::oc_a_rejected_weekly_window_gives_its_reset_date_while_allowed_windows_do_not_fail
 69 :: ported :: tests/oc_claude_agent.rs::oc_empty_successes_after_api_retries_report_the_terminal_http_status
 @plugin/provider/claude-agent/plugin.test.ts
-120 :: design :: platform :: CodeSmith always runs locally, where it can start `claude`
+120 :: design :: platform :: Telchar always runs locally, where it can start `claude`
 141 :: ported :: tests/oc_claude_agent.rs::oc_starts_without_models_or_a_claude_run_and_connecting_fills_and_saves_the_list
 167 :: ported :: tests/oc_claude_agent.rs::oc_starts_with_the_saved_list_and_its_prices_without_running_claude :: adapted: the saved list and its pricing, without the provider registry
 187 :: ported :: tests/oc_claude_agent.rs::oc_shows_no_cost_for_a_subscription
 194 :: ported :: tests/oc_claude_agent.rs::oc_shows_anthropics_prices_for_an_api_key_login
 201 :: ported :: tests/oc_claude_agent.rs::oc_shows_no_cost_through_a_custom_base_url_which_bills_in_its_own_way
 208 :: ported :: tests/oc_claude_agent.rs::oc_shows_a_cloud_account_its_clouds_prices
-215 :: ported :: tests/oc_claude_agent.rs::oc_ignores_a_malformed_saved_list_and_checks_claude_when_already_connected :: adapted: CodeSmith fetches nothing in the background, so only the malformed list is pinned
+215 :: ported :: tests/oc_claude_agent.rs::oc_ignores_a_malformed_saved_list_and_checks_claude_when_already_connected :: adapted: Telchar fetches nothing in the background, so only the malformed list is pinned
 229 :: ported :: tests/oc_claude_agent.rs::oc_binds_chats_to_plugin_storage_and_checks_context_sizes_for_models_a_chat_reports_without_one
 270 :: ported :: tests/oc_claude_agent.rs::oc_connecting_without_claude_installed_asks_the_user_to_install_it
 282 :: ported :: tests/oc_claude_agent.rs::oc_connecting_while_logged_out_of_claude_asks_the_user_to_sign_in
@@ -79,7 +79,7 @@
 395 :: ported :: tests/oc_claude_agent_session.rs::oc_passes_the_agents_role_and_instructions_but_not_the_date_or_environment :: adapted: a chat's request through a session; the same options go on generate and compaction requests
 410 :: ported :: tests/oc_claude_agent_session.rs::oc_passes_the_agents_role_and_instructions_but_not_the_date_or_environment :: adapted: a chat's request through a session
 438 :: ported :: tests/oc_claude_agent.rs::oc_never_retries_a_turn_since_claude_code_already_retries_api_failures
-457 :: ported :: tests/oc_claude_agent.rs::oc_passes_the_configured_connection_to_claude_code_for_the_login_check_and_for_chats :: adapted: `settings.apiKey` and `settings.authToken` are not passed (CodeSmith handles no Anthropic credential for Claude Code); model-level settings do not exist
+457 :: ported :: tests/oc_claude_agent.rs::oc_passes_the_configured_connection_to_claude_code_for_the_login_check_and_for_chats :: adapted: `settings.apiKey` and `settings.authToken` are not passed (Telchar handles no Anthropic credential for Claude Code); model-level settings do not exist
 519 :: ported :: tests/oc_claude_agent.rs::oc_leaves_the_users_environment_alone_when_nothing_is_configured
 @plugin/provider/claude-agent/sync/sync.test.ts
 16 :: ported :: tests/oc_claude_agent.rs::oc_an_interrupted_reply_continues_after_the_submitted_input_without_hiding_earlier_edits_or_missed_turns
@@ -90,7 +90,7 @@
 159 :: ported :: tests/oc_claude_agent.rs::oc_catch_up_includes_only_missed_turns_and_leaves_the_current_request_outside_the_checkpoint
 175 :: ported :: tests/oc_claude_agent.rs::oc_catch_up_preserves_tool_calls_results_images_and_pdfs_excluding_reasoning
 @plugin/provider/claude-agent/tools/tools.test.ts
-7 :: ported :: tests/oc_claude_agent.rs::oc_names_round_trip_within_claudes_limit_including_names_that_need_sanitizing :: adapted: CodeSmith's server is `codesmith`, so its prefix is `mcp__codesmith__`
-23 :: ported :: tests/oc_claude_agent.rs::oc_long_subagent_descriptions_retain_the_actual_opencode_agent_list :: adapted: CodeSmith's list starts `Available agents:`
+7 :: ported :: tests/oc_claude_agent.rs::oc_names_round_trip_within_claudes_limit_including_names_that_need_sanitizing :: adapted: Telchar's server is `telchar`, so its prefix is `mcp__telchar__`
+23 :: ported :: tests/oc_claude_agent.rs::oc_long_subagent_descriptions_retain_the_actual_opencode_agent_list :: adapted: Telchar's list starts `Available agents:`
 37 :: ported :: tests/oc_claude_agent.rs::oc_execution_failures_and_denied_permissions_stay_errors_and_json_stays_intact
-51 :: ported :: tests/oc_claude_agent.rs::oc_tool_media_remains_content_blocks_and_does_not_consume_a_newly_queued_user_message :: adapted: CodeSmith keeps tool media with its result rather than in a following user message
+51 :: ported :: tests/oc_claude_agent.rs::oc_tool_media_remains_content_blocks_and_does_not_consume_a_newly_queued_user_message :: adapted: Telchar keeps tool media with its result rather than in a following user message

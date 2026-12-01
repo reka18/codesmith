@@ -1,17 +1,70 @@
 # Changelog
 
-All notable changes to CodeSmith are listed here. Versions follow
-[Semantic Versioning](https://semver.org/). An entry's link such as
-`([D15](DECISIONLOG.md#d15))` goes to the decision behind it, in
+All notable changes to Telchar (named CodeSmith until 1.0.0) are listed
+here. Versions follow [Semantic Versioning](https://semver.org/). An
+entry's link such as `([D15](DECISIONLOG.md#d15))` goes to the decision
+behind it, in
 [`DECISIONLOG.md`](DECISIONLOG.md).
 
 ## Unreleased
 
-- **Security: CodeSmith's own git never runs a program that a
+- **Breaking: CodeSmith is now Telchar.** The command is `telchar`, and no
+  `codesmith` command is left. The repository is
+  [reka18/telchar-code](https://github.com/reka18/telchar-code); the
+  Homebrew formula is `reka18/tap/telchar` and the apt package `telchar`.
+  Upgrading from 0.8 takes one reinstall (`codesmith upgrade` can't cross
+  the rename). **First,** while the `codesmith` command is still there
+  (the reinstall removes it): stop its remote access if it's on
+  (`codesmith remote stop`), and quit every CodeSmith session. **Then**
+  reinstall:
+  - Homebrew: `brew update && brew upgrade` (the tap renames the formula,
+    so this installs `telchar` and removes `codesmith`); or
+    `brew uninstall codesmith && brew install reka18/tap/telchar`.
+  - apt: `sudo apt update && sudo apt install telchar` (it replaces the
+    `codesmith` package).
+  - install.sh: run it again from its new address
+    (`curl -fsSL https://raw.githubusercontent.com/reka18/telchar-code/main/install.sh | sh`);
+    it removes the `codesmith` binary it had installed (it reads
+    `CODESMITH_INSTALL_DIR` too, in 1.0).
+  - cargo: `cargo uninstall codesmith && cargo install --locked --git https://github.com/reka18/telchar-code telchar`.
+
+  On the first run, Telchar moves `~/.config/codesmith` to
+  `~/.config/telchar` and the data folder (`~/.local/share/codesmith`) to
+  `…/telchar`, renaming `codesmith.json[c]` to `telchar.json[c]` and
+  `codesmith.db` to `telchar.db`, so your config, logins, sessions and
+  paired phones carry over; it prints what moved. If a Telchar folder is
+  already there it's used, and the old one is named so you can remove it.
+  A folder that can't be moved, or a config folder that's a symlink, is
+  used where it is, with a notice every run until it's sorted out. For this
+  release only (until 1.1), Telchar also reads:
+  - `CODESMITH_*` variables, as `TELCHAR_*` when those are unset, with a
+    warning naming them (`CODESMITH_DB` naming the old data folder follows
+    the move);
+  - a repository's `.codesmith/` folder when it has no `.telchar/`, with a
+    notice once per project;
+  - rules and settings that name CodeSmith's tool (`"plugins":
+    {"codesmith": false}`, an action `codesmith`, a shell rule like
+    `codesmith *`): they apply to `telchar` too, so a deny keeps denying,
+    with a warning naming the file and line.
+
+  Change by hand: shell profiles and scripts that set `CODESMITH_*`
+  (rename them `TELCHAR_*`); scripts, aliases and editor settings that run
+  `codesmith`; config rules and settings that name `codesmith`; scripts that
+  check the shell marker `$CODESMITH` (commands Telchar runs get
+  `TELCHAR=1`); MCP servers that read `_meta["codesmith/sessionId"]` (now
+  `telchar/sessionId`); a repository's `.codesmith/` (`git mv .codesmith
+  .telchar`). tailbus bridges: `kind = "telchar"` needs tailbus X or later;
+  until then keep `kind = "codesmith"` with `command` naming `telchar`
+  (a table's `command` overrides its kind's, and `telchar bridge init`
+  writes that for an older tailbus). `~/.local/state/codesmith` and
+  `~/.cache/codesmith` hold nothing you need and can be deleted. Pairing
+  links now start `telchar://` (the Telchar app reads both); Telchar 1.0
+  still reads `codesmith://` links. ([D76](DECISIONLOG.md#d76))
+- **Security: Telchar's own git never runs a program that a
   repository's own config names.** See
-  [CodeSmith's own git](docs/configuration.md#codesmiths-own-git).
+  [Telchar's own git](docs/configuration.md#telchars-own-git).
   ([D74](DECISIONLOG.md#d74))
-- **CodeSmith's own fetches keep the credential helper Apple's git sets**
+- **Telchar's own fetches keep the credential helper Apple's git sets**
   (`osxkeychain`), so the reference cache can fetch a private repository
   with your keychain login. ([D74](DECISIONLOG.md#d74))
 - **The sandbox honours a `GNUPGHOME` set on the command line.**
@@ -26,7 +79,7 @@ All notable changes to CodeSmith are listed here. Versions follow
   let a command write more (`/`, the home folder, a shared temp folder,
   a protected path, a link to one, a folder that isn't a GPG home)
   refuses the command and says why. When GPG can't start its agent in
-  the sandbox, the output says to start it outside CodeSmith
+  the sandbox, the output says to start it outside Telchar
   (`gpg-connect-agent /bye`) instead of offering the GPG folder for
   writing, also for a home set inside a script, which the note names
   from the refused lock file's path; when it can't lock its keyring
@@ -58,8 +111,8 @@ All notable changes to CodeSmith are listed here. Versions follow
   `session export` and the other `session` commands that need a session,
   `stats`, `bus inbox`, `generate --session`, `remote pair --session`,
   and every command that only loads config (`debug config`, `models`, …)
-  no longer create `codesmith.db` where it isn't. They say there's no
-  session database at its full path and whether `CODESMITH_DB` set it:
+  no longer create `telchar.db` where it isn't. They say there's no
+  session database at its full path and whether `TELCHAR_DB` set it:
   `session list` exits 0 (`[]` with `--json`), and a command that needs a
   session exits 1. A database that's there but has nothing to list is
   named too: `No sessions for this folder in PATH (--all lists every
@@ -69,7 +122,7 @@ All notable changes to CodeSmith are listed here. Versions follow
   Reading also works on a read-only copy of a database, and no longer
   waits for, or fails on, a run holding its write lock (the reads used to
   create tables). ([D73](DECISIONLOG.md#d73))
-- **`codesmith run` leaves `codesmith.db` whole.** When a run ends (an
+- **`telchar run` leaves `telchar.db` whole.** When a run ends (an
   answer, an error, Ctrl-C or SIGTERM), its write-ahead log is copied into
   the database file, so the file alone, copied anywhere, holds the run.
   It's best effort and bounded: another process holding the database never
@@ -79,19 +132,19 @@ All notable changes to CodeSmith are listed here. Versions follow
   `--archived` as well; with `--json` each has its `parent_id`. Titles,
   folders and paths in `session list` are printed with control characters
   escaped.
-- **`codesmith debug paths` shows the session database**: its full path,
-  whether `CODESMITH_DB` set it, and whether it's been created yet. An
-  empty `CODESMITH_DB` now means the data folder's database, as an empty
+- **`telchar debug paths` shows the session database**: its full path,
+  whether `TELCHAR_DB` set it, and whether it's been created yet. An
+  empty `TELCHAR_DB` now means the data folder's database, as an empty
   `XDG_*` variable means its default (it used to open a temporary database
   that vanished with the process). ([D73](DECISIONLOG.md#d73))
 - **Docs:** the `session` field of every `--usage-log` line and of
   `--format json`'s `done` event is the supported way for a caller such as
-  a bridge to learn a run's session id ([`codesmith run`](docs/cli.md#codesmith-run)),
+  a bridge to learn a run's session id ([`telchar run`](docs/cli.md#telchar-run)),
   and [Auditing a run](docs/tailbus.md#auditing-a-run) shows how to read
   a bridge run's database.
 - **A refused write says what would allow it.** When the sandbox refuses a
   write and the command isn't run again (nobody to ask, as in
-  `codesmith run` without a terminal, a bridge or an automation; the answer
+  `telchar run` without a terminal, a bridge or an automation; the answer
   was no; or a second folder in one command), the output the model sees
   names the folder to add to `sandbox.write`. A write under rustup's folder
   says to run that `rustup` step yourself or add rustup's folder itself,
@@ -103,11 +156,11 @@ All notable changes to CodeSmith are listed here. Versions follow
   ([D15](DECISIONLOG.md#d15))
 - **Import a Claude Code session.** `/context-import` brings another
   session's conversation into the current one: pick Claude Code or
-  CodeSmith, then a session (this folder's first; type to search titles
+  Telchar, then a session (this folder's first; type to search titles
   and folders), see a preview, and choose a summary (its estimated cost
   confirmed first), the last N turns or, when it fits, the full
   conversation. `/context-import claude-code:latest [--mode
-  summary|last|full] [--turns N]` does it in one go, and `codesmith
+  summary|last|full] [--turns N]` does it in one go, and `telchar
   context list|show|import` read `claude-code:` sessions too. Reading
   `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR`) asks first, as any read
   outside the project does; headless, it needs a configured rule and says
@@ -121,7 +174,7 @@ All notable changes to CodeSmith are listed here. Versions follow
   OpenCode's and Pi's `auth.json` are now secret-guarded reads. See
   [importing context](docs/sessions.md#importing-context).
   ([D40](DECISIONLOG.md#d40))
-- **`codesmith context import` summarises by default.** `--mode summary`,
+- **`telchar context import` summarises by default.** `--mode summary`,
   now the default, has the model write a summary of the conversation
   (compaction's template) with the session's model, or `--model` for one
   import. The estimated cost (requests, tokens, and the price from the
@@ -132,18 +185,18 @@ All notable changes to CodeSmith are listed here. Versions follow
   `<imported-context>` block; the summary goes into the same block. Long
   conversations are summarised in several requests, cut at turn starts.
   Each request's tokens are stored as a step, so the session's usage and
-  `codesmith stats` count them. `--turns N` alone still means the last N
+  `telchar stats` count them. `--turns N` alone still means the last N
   turns; `--dry-run` prints the request and sends nothing. See
   [summary mode](docs/sessions.md#summary-mode). ([D40](DECISIONLOG.md#d40))
 - **Remote access: no watch-only grant.** A paired phone controls the
   sessions it's granted. The pairing prompt is `[y] yes  [a] all sessions
-  on this machine  [n] no`, and `w` refuses. `codesmith remote pair
+  on this machine  [n] no`, and `w` refuses. `telchar remote pair
   --watch` and `/mobile watch` say they're gone, and no route answers 403
   `forbidden_scope`. A `watch` grant a development build left in remote.db
   is deleted when it opens, with a `grant_removed` audit entry, never turned
   into control. `scope` stays in the protocol, always `control`.
   ([D62](DECISIONLOG.md#d62))
-- **The mouse wheel scrolls the UI.** CodeSmith now turns on mouse
+- **The mouse wheel scrolls the UI.** Telchar now turns on mouse
   reporting (SGR, `?1000`/`?1002`/`?1006`, plus `?1003` for hover), and a
   wheel notch scrolls three rows of whatever is under the pointer: the
   transcript, a long prompt, a permission request, the help, a background
@@ -220,9 +273,9 @@ All notable changes to CodeSmith are listed here. Versions follow
   hour at most); the model gets them as it gets a pasted image. See
   [docs/remote.md](docs/remote.md#what-a-phone-can-and-cant-do-yet) and
   [the protocol](docs/remote-protocol.md#sending-photos). ([D51](DECISIONLOG.md#d51))
-- **`codesmith context`: import another session's conversation.**
+- **`telchar context`: import another session's conversation.**
   `context stores`, `context list`, `context show STORE:SESSION` (a
-  redacted preview) and `context import STORE:SESSION` bring a CodeSmith
+  redacted preview) and `context import STORE:SESSION` bring a Telchar
   session, from this database or a `session export` file (`--file`), into
   a new session in this folder, or into `--session ID`: the last 10 turns
   (`--turns N`) or, when it fits in half the model's context window,
@@ -234,16 +287,16 @@ All notable changes to CodeSmith are listed here. Versions follow
   tools' sessions come later. See
   [docs/sessions.md](docs/sessions.md#importing-context). ([D40](DECISIONLOG.md#d40))
 - **Exports redact secret-shaped text.** `/export` (Markdown and raw JSON)
-  and `codesmith session export` now also replace private key blocks,
+  and `telchar session export` now also replace private key blocks,
   well-known key prefixes (`sk-`, `ghp_`, `glpat-`, `AKIA` and others),
   `Authorization` header values, JSON web tokens and `password=`-style
-  values with `[redacted:secret]`, besides the credentials CodeSmith holds.
+  values with `[redacted:secret]`, besides the credentials Telchar holds.
   Nothing else in an export changes. Patterns miss secrets that look like
   ordinary text. ([D40](DECISIONLOG.md#d40))
-- **Install with apt on Debian and Ubuntu.** CodeSmith is in reka18's
-  signed apt repository as a `codesmith` package for amd64 and arm64,
+- **Install with apt on Debian and Ubuntu.** Telchar is in reka18's
+  signed apt repository as a `telchar` package for amd64 and arm64,
   holding the same static binary as the release tarball. See the README's
-  Install section for the one-time setup, then `sudo apt install codesmith`
+  Install section for the one-time setup, then `sudo apt install telchar`
   and `sudo apt upgrade`. ([D49](DECISIONLOG.md#d49))
 - **Command templates' `` !`cmd` `` run in the sandbox.** A slash command's
   shell commands now run with the policy a `shell` command in that session
@@ -253,9 +306,9 @@ All notable changes to CodeSmith are listed here. Versions follow
   output says what the sandbox refused. See
   [docs/sandbox.md](docs/sandbox.md#command-templates). ([D47](DECISIONLOG.md#d47))
 - **Session temp folders are removed.** A session's `TMPDIR`
-  (`codesmith-sandbox-<uid>/<session>` in the system temp folder) goes once
+  (`telchar-sandbox-<uid>/<session>` in the system temp folder) goes once
   the session has ended and its last command, background jobs included,
-  has exited, unless another CodeSmith process still has the session open.
+  has exited, unless another Telchar process still has the session open.
   Folders a crash left behind are removed at the next process's first
   command. ([D48](DECISIONLOG.md#d48))
 - **Shell commands run in an operating-system sandbox.** Every command the
@@ -264,10 +317,10 @@ All notable changes to CodeSmith are listed here. Versions follow
   made for each command) and under Landlock, a seccomp filter and
   `no_new_privs` on Linux. It may write only to the project (nested
   worktrees included), the session's own temp folder (`TMPDIR`),
-  CodeSmith's scratch and tool-output folders, the package caches (Cargo,
+  Telchar's scratch and tool-output folders, the package caches (Cargo,
   npm, pip, Go), `sandbox.write` and folders you approved; it reads
   everywhere except the protected secret files (`~/.ssh` keys, `~/.aws`,
-  GPG's private keys, the keychains, CodeSmith's own keys and more). A
+  GPG's private keys, the keychains, Telchar's own keys and more). A
   script that computes a path, an unknown program, `git -C` with a folder
   known only at run time, a planted symlink or hard link, or moving the
   project folder can't write outside it, whatever the permission rules say.
@@ -275,7 +328,7 @@ All notable changes to CodeSmith are listed here. Versions follow
   agents. The command analysis stays: it still decides what to ask about.
   See [docs/sandbox.md](docs/sandbox.md). ([D15](DECISIONLOG.md#d15))
 - **A refused write offers its folder.** When the sandbox refuses a write
-  outside the allowed folders, CodeSmith reads the error, asks to allow
+  outside the allowed folders, Telchar reads the error, asks to allow
   writing to that folder, and on approval runs the command again with that
   one folder added. "Always" saves it as any `external_directory` approval
   is saved. A headless run with nobody to ask reports the error. ([D15](DECISIONLOG.md#d15))
@@ -283,34 +336,34 @@ All notable changes to CodeSmith are listed here. Versions follow
   default; `false` turns it off), `network` (`all`, the default, or `none`
   for Unix sockets only; `allowlist` is refused until its proxy is built),
   `write` (extra folders), `caches` (`false` drops the package caches) and
-  `unsupported`. A repository can't set them. CodeSmith says once per
+  `unsupported`. A repository can't set them. Telchar says once per
   session when commands run without the sandbox. ([D15](DECISIONLOG.md#d15))
 - **A machine that can't sandbox refuses the agent's commands**, in the
   terminal and headless alike, and says why, unless
   `"sandbox": {"unsupported": "run"}` is set. Linux needs Landlock (5.13 or
   later) and seccomp. ([D15](DECISIONLOG.md#d15))
-- **`codesmith debug sandbox`** prints whether this machine can sandbox
+- **`telchar debug sandbox`** prints whether this machine can sandbox
   commands and the policy a command in this folder would get; `--profile`
   adds the macOS profile. ([D15](DECISIONLOG.md#d15))
 - **`sudo` is refused with a pointer to the planned password prompt**
   (`docs/design/askpass.md`): it can't gain privileges inside the sandbox. ([D16](DECISIONLOG.md#d16))
-- The shell daemon of `codesmith serve` applies the sandbox to the commands
+- The shell daemon of `telchar serve` applies the sandbox to the commands
   it runs; on Linux, a daemon from before this version is passed over and
   the command runs in the server instead.
 - **Remote access from a phone, part one: pairing** (in development, not
   for release until Skeptic Dog's relays are ready). `/mobile`, or
-  `codesmith remote pair`, shows a QR code for CodeSmith Mobile to scan,
+  `telchar remote pair`, shows a QR code for Telchar Mobile to scan,
   then asks you at the terminal, showing a 12-digit check code to compare
   with the phone's. Only `y` allows, giving control of the session, and `a`
   every session after you type `all`; there's no watch-only pairing
   ([D62](DECISIONLOG.md#d62)). The answer is read from the terminal
-  itself, never from piped input. `codesmith remote devices`, `revoke`,
+  itself, never from piped input. `telchar remote devices`, `revoke`,
   `start`, `stop`, `id` and `status` manage devices and the gateway
-  (`codesmith __remoted`), which connects over iroh through Skeptic Dog's
+  (`telchar __remoted`), which connects over iroh through Skeptic Dog's
   relays (or one of your own, or none) and opens no listening port.
   Nothing touches the network until you opt in. Settings are read only
   from your global config. The agent's reads and writes of the remote
-  files, and its `codesmith remote` commands, always ask. A paired phone
+  files, and its `telchar remote` commands, always ask. A paired phone
   the machine can't check, because it couldn't read its pairings, is told
   to try again, never that it isn't paired. Following and
   driving sessions from the phone come next. See
@@ -319,7 +372,7 @@ All notable changes to CodeSmith are listed here. Versions follow
   A paired phone sees the sessions it has a grant for and follows them
   live: prompts as typed in the terminal, the model's answer as it streams,
   tool calls and their output, permission requests and questions with
-  their answers, and each turn's end. The TUI, `codesmith serve` and ACP
+  their answers, and each turn's end. The TUI, `telchar serve` and ACP
   register the sessions they hold with the gateway over its private
   socket; a session held nowhere shows as closed, from the store. A phone
   that reconnects mid-turn resumes with nothing missing or twice: each
@@ -337,7 +390,7 @@ All notable changes to CodeSmith are listed here. Versions follow
   the turn's id at once, 409 while a turn runs), stop the turn, answer
   permission requests and questions, and switch the agent, model and
   effort, which applies when the running turn ends. The turn runs in the
-  TUI, `codesmith serve` or the editor holding the session, under the same
+  TUI, `telchar serve` or the editor holding the session, under the same
   rules and sandbox, and the terminal shows it as `📱 From <phone>`. A
   prompt shows on the terminal and every phone at once and the first
   answer wins; the terminal's dialog closes when the phone answers, and
@@ -364,7 +417,7 @@ All notable changes to CodeSmith are listed here. Versions follow
   stopped turn out of `messages` until another turn ended, though the
   store had it, so a phone opening the session then lost it (since part
   two). The snapshot now covers it as soon as the session is rebuilt, in
-  the TUI, `codesmith serve` and ACP. And an editor's or phone's cancel
+  the TUI, `telchar serve` and ACP. And an editor's or phone's cancel
   of an ACP turn that a declined prompt ended first now says `done`
   `cancelled` (or `aborted`) instead of a clean end.
 - The `remote` cargo feature (on by default) builds it in;

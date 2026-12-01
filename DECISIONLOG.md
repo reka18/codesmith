@@ -1,6 +1,9 @@
 # Decision log
 
-Why CodeSmith is the way it is. Each entry records a decision the
+The project was named CodeSmith until 1.0.0; older entries use that name
+([D76](#d76)).
+
+Why Telchar is the way it is. Each entry records a decision the
 maintainer made, when, the reason, and where the details live. The
 changelog's entries link here, so you can go from "what changed" to "why".
 
@@ -59,6 +62,85 @@ The README and docs describe CodeSmith as its own project, not as a port of
 or match for OpenCode. The legal notices stay in `LICENSE`.
 
 - **Why:** it has moved well beyond what it first learned from OpenCode.
+
+<a id="d76"></a>
+### D76. The project is Telchar (2026-12-01)
+
+CodeSmith is renamed Telchar from 1.0.0, its first release under the new
+name. The command is `telchar`; the crates are `telchar`, `telchar-core`
+and `telchar-ai`; the Homebrew formula is `reka18/tap/telchar` and the apt
+package `telchar`; the repository is `reka18/telchar-code` (the only name
+with "code" in it). Folders, files and variables follow: `~/.config/telchar`,
+the data folder `…/telchar` with `telchar.db`, `telchar.json[c]`, a
+repository's `.telchar/`, `TELCHAR_*`. The phone app is Telchar too
+(formerly CodeSmith Mobile; its repository is
+`SkepticDogSoftware/telchar-mobile`).
+
+- **The old names work for one release.** On the first run of 1.0, the
+  config and data folders move to their new names, with `codesmith.json[c]`
+  and `codesmith.db` (and its `-wal`, `-shm`) inside them renamed, so
+  logins, sessions and phone pairings carry over. The move takes a lock, is
+  safe to interrupt and run again, never overwrites a Telchar folder that's
+  already there (Telchar's is used and the old one named in a warning),
+  never moves through a symlink, and never touches `~/.telchar`, which
+  TxPipe's unrelated `telchar` tool uses. It prints one summary of what
+  moved and what to change by hand. CodeSmith never stored anything in the
+  system keychain (its keys are in the data folder), so nothing there
+  needs carrying over. A repository's `.codesmith/` is not moved (it's
+  yours, in version control): 1.0 reads it when there's no `.telchar/`,
+  with a notice once per project to `git mv .codesmith .telchar`.
+  `CODESMITH_*` variables are read as `TELCHAR_*` when those are unset, with
+  a warning naming them, and taken out of the environment so no program
+  Telchar starts sees them. From 1.1 the old names are ignored.
+- **No `codesmith` command is left.** No shim, alias or transitional
+  package. The `telchar` .deb conflicts with, replaces and provides
+  `codesmith`, so installing it removes the old package; the tap renames
+  the formula; install.sh removes the `codesmith` binary it had put beside
+  `telchar` (only once that says it is CodeSmith).
+- **0.8 users reinstall once** (`brew upgrade`, `apt install telchar` or
+  install.sh); `codesmith upgrade` doesn't cross the rename. Its updater
+  replaces the `codesmith` file in place with a binary that must call itself
+  `codesmith`, and checks a signature for `codesmith <version> SHA256SUMS`:
+  the only bridge would be a `codesmith` binary in the 1.0 release, which is
+  the command left behind that this decision rules out. So the 1.0 release
+  carries Telchar's names alone, signed `telchar <version> SHA256SUMS`, and
+  an old updater refuses it before downloading the binary, changing nothing.
+- **Pairing links are `telchar://` from 1.0.0.** The phone app reads both
+  schemes from its dual-scheme release (telchar-mobile #110), so the
+  machine writes `telchar://` and, for 1.0, still reads `codesmith://`
+  (marked for removal in 1.1). The remote protocol's other wire names stay
+  as they are for now: the ALPNs `codesmith/pair/1` and
+  `codesmith/remote/1`, the media type `application/x-codesmith-events-1`
+  and the check code's `codesmith-pair-check/1`. Renaming them would break
+  every paired phone; whether and how is a separate change, pending the
+  maintainer's confirmation.
+- **Where the old name stays** (the maintainer, 2026-12-01: "Git and other
+  historical documents should keep those references. Everything else
+  goes."): history (git, released changelog sections, the entries above
+  this one in this log); what 1.0.0's upgrade needs and 1.1.0 deletes, each
+  line tagged `REMOVE-IN-1.1 (D76)` (or a whole file, on its first line), so
+  the removal is a grep; names others own: the remote protocol's wire names
+  above (the app team decides any change), the app team's fixtures copied
+  byte for byte, and the default relay's host name. A test fails on the old
+  name anywhere else.
+- **The order:** 1.0.0 migrates and keeps the marked compatibility; it
+  waits for the tailbus release with the `telchar` kind (until then `bridge
+  init` writes the old kind with `command` naming `telchar`). 1.1.0 removes
+  every `REMOVE-IN-1.1 (D76)` line and file, the tap's old formula file if
+  it's still there (the tap's `formula_renames.json` stays for good:
+  Homebrew migrates only while it exists), and the old package's versions
+  in the apt repository; the test's exceptions shrink to history and
+  others' names. The app and tailbus drop their old-name aliases on their
+  own schedules.
+- **Review fixes (2026-12-01):** a folder that can't be moved, or a config
+  folder that's a symlink, is used where it is (never a fresh folder beside
+  it), with a notice every run; rules and settings naming the old tool
+  apply to the new one too, so a deny keeps denying; an old daemon's
+  runtime folders are guarded and protected; a `CODESMITH_DB` naming the
+  old data folder follows the move.
+- **Why:** the name "Codesmith" is taken by a coding-education company and
+  an App Store app. The phone app was renamed Telchar, and the project
+  follows it.
 
 ## Working on CodeSmith
 
@@ -997,7 +1079,7 @@ client skipped it. A phone that resumed from a partial snapshot, which has
 no prompt cards, never showed the request the turn was waiting on.
 
 The machine is right and the rule was wrong. As the app team implemented
-it, and as [`remote_events.json`](crates/codesmith-core/src/remote/testdata/README.md)
+it, and as [`remote_events.json`](crates/telchar-core/src/remote/testdata/README.md)
 pins it from their commit `3fbf13c`:
 
 - **A `question` or `permission` without a usable id** (none, or one that

@@ -756,125 +756,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "codesmith"
-version = "0.8.0"
-dependencies = [
- "anyhow",
- "async-stream",
- "axum",
- "base64 0.22.1",
- "blake2",
- "chrono",
- "clap",
- "codesmith-ai",
- "codesmith-core",
- "flate2",
- "futures-util",
- "hyper",
- "hyper-util",
- "ignore",
- "libc",
- "minisign-verify",
- "nucleo-matcher",
- "pulldown-cmark",
- "qrcode",
- "ratatui",
- "regex",
- "reqwest 0.12.28",
- "ring",
- "rusqlite",
- "serde_json",
- "sha2 0.10.9",
- "similar",
- "syntect",
- "tempfile",
- "textwrap",
- "tokio",
- "tokio-tungstenite",
- "toml_edit",
- "unicode-segmentation",
- "unicode-width 0.2.3",
- "vt100",
-]
-
-[[package]]
-name = "codesmith-ai"
-version = "0.8.0"
-dependencies = [
- "async-stream",
- "base64 0.22.1",
- "chrono",
- "crc32fast",
- "dirs",
- "flate2",
- "futures-util",
- "http",
- "libc",
- "reqwest 0.12.28",
- "ring",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 1.0.69",
- "tokio",
- "tokio-tungstenite",
- "webpki-roots",
- "zstd",
-]
-
-[[package]]
-name = "codesmith-core"
-version = "0.8.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "boa_engine",
- "chrono",
- "chrono-tz",
- "codesmith-ai",
- "croner",
- "dirs",
- "flate2",
- "futures-util",
- "globset",
- "grep-matcher",
- "grep-regex",
- "grep-searcher",
- "httparse",
- "ignore",
- "image",
- "iroh",
- "landlock",
- "libc",
- "notify",
- "rand 0.8.8",
- "regex",
- "reqwest 0.12.28",
- "ring",
- "rusqlite",
- "seccompiler",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "similar",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "url",
- "zstd",
-]
-
-[[package]]
-name = "codesmith-plugin-example"
-version = "0.8.0"
-dependencies = [
- "codesmith",
- "serde_json",
-]
-
-[[package]]
 name = "color_quant"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5299,6 +5180,125 @@ name = "tap"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
+
+[[package]]
+name = "telchar"
+version = "0.8.0"
+dependencies = [
+ "anyhow",
+ "async-stream",
+ "axum",
+ "base64 0.22.1",
+ "blake2",
+ "chrono",
+ "clap",
+ "flate2",
+ "futures-util",
+ "hyper",
+ "hyper-util",
+ "ignore",
+ "libc",
+ "minisign-verify",
+ "nucleo-matcher",
+ "pulldown-cmark",
+ "qrcode",
+ "ratatui",
+ "regex",
+ "reqwest 0.12.28",
+ "ring",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "similar",
+ "syntect",
+ "telchar-ai",
+ "telchar-core",
+ "tempfile",
+ "textwrap",
+ "tokio",
+ "tokio-tungstenite",
+ "toml_edit",
+ "unicode-segmentation",
+ "unicode-width 0.2.3",
+ "vt100",
+]
+
+[[package]]
+name = "telchar-ai"
+version = "0.8.0"
+dependencies = [
+ "async-stream",
+ "base64 0.22.1",
+ "chrono",
+ "crc32fast",
+ "dirs",
+ "flate2",
+ "futures-util",
+ "http",
+ "libc",
+ "reqwest 0.12.28",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-tungstenite",
+ "webpki-roots",
+ "zstd",
+]
+
+[[package]]
+name = "telchar-core"
+version = "0.8.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "boa_engine",
+ "chrono",
+ "chrono-tz",
+ "croner",
+ "dirs",
+ "flate2",
+ "futures-util",
+ "globset",
+ "grep-matcher",
+ "grep-regex",
+ "grep-searcher",
+ "httparse",
+ "ignore",
+ "image",
+ "iroh",
+ "landlock",
+ "libc",
+ "notify",
+ "rand 0.8.8",
+ "regex",
+ "reqwest 0.12.28",
+ "ring",
+ "rusqlite",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "similar",
+ "telchar-ai",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "zstd",
+]
+
+[[package]]
+name = "telchar-plugin-example"
+version = "0.8.0"
+dependencies = [
+ "serde_json",
+ "telchar",
+]
 
 [[package]]
 name = "tempfile"

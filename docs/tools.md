@@ -2,7 +2,7 @@
 
 These are the tools the model can call. Each is checked against
 [permissions](permissions.md) before it runs. An agent sees only the tools
-its rules don't deny outright (`codesmith debug agents` lists them).
+its rules don't deny outright (`telchar debug agents` lists them).
 
 | Tool | What it does | Offered when |
 |---|---|---|
@@ -25,7 +25,7 @@ its rules don't deny outright (`codesmith debug agents` lists them).
 | `<server>_<tool>` | An MCP tool, as a direct call. | `codemode` is off for that server |
 | `list_mcp_resources`, `read_mcp_resource` | Browse and read MCP resources. | a connected server has resources ([MCP](mcp.md#resources)) |
 | `list_mcp_events` | List the events an MCP server pushes, to use as an automation's trigger. | a connected server offers events and `watch_mcp_event` is not denied everywhere ([MCP](mcp.md#instructions-notifications-and-events)) |
-| `codesmith` | Manage CodeSmith itself: search the available chat, image and video models (`models`), and list, create or remove the project's git worktrees. See [below](#codesmith). | the `codesmith` plugin is on (the default) |
+| `telchar` | Manage Telchar itself: search the available chat, image and video models (`models`), and list, create or remove the project's git worktrees. See [below](#telchar). | the `telchar` plugin is on (the default) |
 | `experimental_image_generate` | Make or edit an image with an image model, in the background. See [below](#generating-images-and-videos). | an image model is reachable and `experimental.image_generate` is not `false` |
 | `experimental_video_generate` | Make a video with a video model, in the background. See [below](#generating-images-and-videos). | a video model is reachable, the session is stored, and `experimental.video_generate` is `true` or `{"model": …}` (off by default) |
 
@@ -99,7 +99,7 @@ last step, the model has to answer in text.
 - Commands run with `<shell> -c`, where the shell is `shell` from config,
   else `$SHELL`, else the platform default (`/bin/zsh` on macOS, Bash
   elsewhere). Fish and Nushell, and a shell that cannot be found, fall back
-  to that default. `$CODESMITH_SESSION_ID` is set.
+  to that default. `$TELCHAR_SESSION_ID` is set.
 - Commands run without a terminal: each starts a session of its own, with no
   controlling terminal and stdin closed, so a
   prompt that opens `/dev/tty` (git or ssh asking for a password, `sudo`,
@@ -107,9 +107,9 @@ last step, the model has to answer in text.
   command or drawing over the UI. `!command` at the prompt runs the same
   way: its output goes to the session, not the terminal. Run a program
   that needs a terminal in your own terminal, or in a terminal of
-  [`codesmith serve`](local-server.md), which has one of its own.
+  [`telchar serve`](local-server.md), which has one of its own.
 - Unless the command's environment already sets them (even to an empty
-  value), CodeSmith also sets `GIT_TERMINAL_PROMPT=0`,
+  value), Telchar also sets `GIT_TERMINAL_PROMPT=0`,
   `SSH_ASKPASS_REQUIRE=never`, `GCM_INTERACTIVE=never` and
   `DEBIAN_FRONTEND=noninteractive`, so git, ssh, Git Credential Manager and
   Debian's package tools give up instead of asking. Set one in your shell
@@ -136,13 +136,13 @@ last step, the model has to answer in text.
   command's moves it to the background instead.
 - A session can have its own environment for its commands
   ([server](local-server.md#session-environment)); otherwise they inherit
-  CodeSmith's.
+  Telchar's.
 
 ## Files and paths
 
 Relative paths resolve against the working directory. Paths outside the
 project need `external_directory` approval first
-([details](permissions.md#paths-outside-the-project)). CodeSmith's own
+([details](permissions.md#paths-outside-the-project)). Telchar's own
 scratch folder (`<data>/tmp`) is always allowed, and the model is told about
 it for temporary files.
 
@@ -214,12 +214,12 @@ ask; see [fetch](mcp.md#fetch).)
 ## Images and PDFs
 
 PNG, JPEG, GIF, WebP and PDF files, and MP4, QuickTime (`.mov`) and WebM
-video, are sent to the model natively. CodeSmith recognizes them by their
+video, are sent to the model natively. Telchar recognizes them by their
 bytes, not their names. They arrive through:
 
 - `read` on the file,
 - `@path` mentions and pasted paths in the [UI](interactive-ui.md#attaching-images-and-pdfs),
-- `codesmith run -f FILE`,
+- `telchar run -f FILE`,
 - `attachments` on the [local server](local-server.md#attachments), ACP
   prompts, and images, PDFs and videos that MCP tools return.
 
@@ -244,7 +244,7 @@ Limits:
 
 A model's input modalities come from its config, else from the
 [model catalog](configuration.md#the-model-catalog-modelsdev). For a model
-neither knows, CodeSmith assumes it accepts images and PDFs (DeepSeek models
+neither knows, Telchar assumes it accepts images and PDFs (DeepSeek models
 other than `-vl` ones are taken as text-only). To mark a model text-only, set
 its input modalities:
 
@@ -268,7 +268,7 @@ a note in place of the video saying it can't be read.
 `experimental_image_generate` makes an image, or edits the images it is
 given, with an image model from the
 [model catalog](configuration.md#the-model-catalog-modelsdev) (`type:
-image`) of a provider CodeSmith has a key for. OpenAI and OpenAI-compatible
+image`) of a provider Telchar has a key for. OpenAI and OpenAI-compatible
 image APIs, OpenRouter, xAI and Google's Gemini image models are supported.
 The model is, in order: the one the call names
 (`provider/model#variant`), `experimental.image_generate.model` in config,
@@ -291,7 +291,7 @@ input URLs, then starts a background job and returns. Input images are PNG,
 JPEG, WebP or GIF, at most 20 MiB each. When the image is ready it is saved
 with the extension of its real format (to `path`, or the session's temp
 folder) and the session is told, like a [background
-command](sessions.md#background-commands); `codesmith run` waits for it.
+command](sessions.md#background-commands); `telchar run` waits for it.
 Generated images are at most 20 MiB and are kept in the session's [blob
 store](configuration.md#media-limits) too. Cancelling the job (as a
 background command is cancelled) stops it.
@@ -306,17 +306,17 @@ supported; the model is the call's, else `experimental.video_generate.model`,
 else the session provider's newest, else the newest. URLs go to the provider
 as they are (after a `webfetch` check); local files are read (at most 20
 MiB) and sent inline. The job is submitted at once, so a rejected request
-fails the call; then CodeSmith checks it every 5 seconds, for up to two
+fails the call; then Telchar checks it every 5 seconds, for up to two
 hours, and keeps each finished video (at most 20 MiB) in the [blob
 store](configuration.md#media-limits). The job is kept in the session
 database, so it survives a restart; it is forgotten, with its stored videos,
 a day after it finishes. Each video is copied to `path` (the first) and next
 to it with `-1`, `-2`, … (the others), and the session is told.
 
-## `codesmith`
+## `telchar`
 
-The `codesmith` tool lets the model look
-CodeSmith up and manage worktrees. `action` picks what it does:
+The `telchar` tool lets the model look
+Telchar up and manage worktrees. `action` picks what it does:
 
 - `models` searches the models the session can use: chat models by default,
   or `type: "image"` or `"video"`. They're grouped by provider, the
@@ -339,5 +339,5 @@ CodeSmith up and manage worktrees. `action` picks what it does:
 Listing never asks. Creating or removing a worktree needs the approval
 editing files there needs: an `edit` request on the worktree's directory
 ("always" saves `*`), so the `plan` agent can't. The tool never changes
-configuration. Its rules action is `codesmith`, and `"plugins":
-{"codesmith": false}` turns it off.
+configuration. Its rules action is `telchar`, and `"plugins":
+{"telchar": false}` turns it off.

@@ -1,13 +1,13 @@
-# Design: CodeSmith's own git
+# Design: Telchar's own git
 
 Status: **built** (D74, with follow-ups for issues #92 and #93). The
-user-facing summary is in [configuration.md](../configuration.md#codesmiths-own-git); the code is
-`crates/codesmith-core/src/git.rs`, and its tests are in
+user-facing summary is in [configuration.md](../configuration.md#telchars-own-git); the code is
+`crates/telchar-core/src/git.rs`, and its tests are in
 `git_hardening_tests.rs` next to it.
 
 ## What this covers
 
-CodeSmith runs `git` on the host for itself: snapshots (undo), worktrees,
+Telchar runs `git` on the host for itself: snapshots (undo), worktrees,
 `/review`, the diff viewer, project ids and the reference cache. Every such
 command comes from one builder: `git::command`, `git::command_in` (the
 snapshot repository), `git::command_also_in` (a command that makes git run
@@ -18,7 +18,7 @@ reference cache, the only one that may reach a remote). A guard test fails on a 
 A repository's own config (`.git/config`, `config.worktree`, the files they
 include, and each submodule's own config) and its hooks may have been
 written by the model's tools or come with a downloaded project. None of it
-may make CodeSmith's git run a program. The agent's own git commands go
+may make Telchar's git run a program. The agent's own git commands go
 through the shell tool and the sandbox, and this builder doesn't touch
 them.
 
@@ -84,7 +84,7 @@ URL into, can't start.
 
 A refused command is still a `git` command. It fails at once, before git
 reads any config, because its first argument is `-C` with a folder under
-the null device. Stderr says `fatal: cannot change to '/dev/null/codesmith
+the null device. Stderr says `fatal: cannot change to '/dev/null/telchar
 refused git here: <why>'`. The reason names the setting, cut to printable
 characters, since a repository chooses its subsection names. For the
 reference cache, a refused check makes the checkout count as foreign, so
@@ -92,13 +92,13 @@ the cache deletes it and clones it again.
 
 ## Settings
 
-"Reached by" lists the operations CodeSmith runs that could start the
+"Reached by" lists the operations Telchar runs that could start the
 program; "—" means none of them can.
 
 | Setting | Runs | Reached by | Git reads | Neutralised by | Test |
 |---|---|---|---|---|---|
 | `remote.<name>.uploadpack` | the fetch server program | fetch, ls-remote, a partial clone's lazy fetch | first value | local: no transport; remote: refused | `a_hardened_fetch_never_runs_the_repositorys_uploadpack`, `an_uploadpack_under_any_remote_name_is_refused`, `an_uploadpack_under_a_remote_named_by_its_url_is_refused`, `a_remote_with_an_empty_name_never_runs_its_uploadpack`, `settings_under_names_that_are_not_utf8_never_run`, `a_local_command_never_fetches_a_missing_object` |
-| `remote.<name>.receivepack` | the push server program | push (CodeSmith doesn't push) | first value | local: no transport; remote: refused | `a_hardened_push_never_runs_the_repositorys_receivepack` |
+| `remote.<name>.receivepack` | the push server program | push (Telchar doesn't push) | first value | local: no transport; remote: refused | `a_hardened_push_never_runs_the_repositorys_receivepack` |
 | `core.gitProxy` | a proxy for `git://` | fetch over `git://` | first match | local: no transport; remote: refused | `a_hardened_fetch_never_runs_the_repositorys_git_proxy` |
 | `core.sshCommand` | ssh | fetch over ssh | last value | override | `a_hardened_fetch_runs_the_users_ssh_not_the_repositorys` |
 | `remote.<name>.vcs`, `<name>::` URLs | `git-remote-<name>` on `PATH` | fetch | last value | not an allowed transport | `no_remote_helper_runs` |
@@ -119,25 +119,25 @@ program; "—" means none of them can.
 | `diff.<driver>.textconv` | a text converter | diff, show, log -p | last value | override `cat`; `--no-textconv` | `local_settings_naming_programs_never_run` |
 | `core.pager`, `pager.<cmd>` | a pager | any command (with a terminal) | last value | `--no-pager`; fixed `core.pager=cat`; overrides | `the_pager_is_off_on_every_command` |
 | `interactive.diffFilter` | a filter for `add -p` | — | last value | override | `every_setting_in_the_design_table_is_recognised` |
-| `core.editor`, `sequence.editor` | an editor | commit without `-m`, rebase -i (CodeSmith runs neither) | last value | override; editor variables removed | `editors_never_run` |
+| `core.editor`, `sequence.editor` | an editor | commit without `-m`, rebase -i (Telchar runs neither) | last value | override; editor variables removed | `editors_never_run` |
 | `gpg.program`, `gpg.<format>.program` | the signature verifier | log `%G?`, show, verify-commit | last value | override | `signature_programs_never_run` |
 | `log.showSignature` | the verifier, on every log | log, show | last value | fixed `false` | same |
-| `gpg.ssh.defaultKeyCommand` | finds a signing key | signing (CodeSmith doesn't sign) | last value | override | `every_setting_in_the_design_table_is_recognised` |
-| `merge.<driver>.driver` | a merge driver | merges (CodeSmith doesn't merge) | last value | override | `every_setting_in_the_design_table_is_recognised` |
+| `gpg.ssh.defaultKeyCommand` | finds a signing key | signing (Telchar doesn't sign) | last value | override | `every_setting_in_the_design_table_is_recognised` |
+| `merge.<driver>.driver` | a merge driver | merges (Telchar doesn't merge) | last value | override | `every_setting_in_the_design_table_is_recognised` |
 | `difftool.*`, `mergetool.*` `cmd`/`path` | diff and merge tools | — | last value | override | `every_setting_in_the_design_table_is_recognised` |
 | `trailer.<key>.command`/`cmd` | a trailer command | — | last value | override | `every_setting_in_the_design_table_is_recognised` |
 | `gc.recentObjectsHook` | a program listing objects to keep | an automatic `gc` after a commit or fetch | every value runs | any command refused | `a_repositorys_recent_objects_hook_refuses_every_command` |
-| `alias.<cmd>` | anything | — (git never lets an alias replace a built-in command, and CodeSmith runs only built-ins) | — | git itself | `aliases_never_replace_the_commands_codesmith_runs` |
+| `alias.<cmd>` | anything | — (git never lets an alias replace a built-in command, and Telchar runs only built-ins) | — | git itself | `aliases_never_replace_the_commands_telchar_runs` |
 | `include.path`, `includeIf.*.path` | pulls in more config | everything | accumulates | listed in the including file's scope, then as above | `settings_from_included_files_never_run` |
 | a submodule's own config (filters, fsmonitor, ...) | its programs, in a `git status` git runs inside the submodule | status, diff of the work tree | — | `--ignore-submodules=dirty` (in `DIFF_SAFETY` and on status calls), which stops git looking inside submodules; fixed `diff.ignoreSubmodules=dirty` as the default | `a_submodules_own_config_never_runs_a_program`, `production_status_calls_never_run_a_submodules_programs`, `the_viewer_never_runs_a_submodules_programs` |
 | `diff.submodule` (`diff`, `log`), `status.submoduleSummary` | git inside each submodule whose commit moved, under the submodule's own config (its diff drivers) | diff, show, log -p, status | last value | `--submodule=short` (in `DIFF_SAFETY`); fixed `diff.submodule=short` and `status.submoduleSummary=false` | `a_submodule_diff_format_never_runs_the_submodules_driver` |
 | another worktree's `config.worktree` | its programs, in the `git status` that `worktree remove` runs there | worktree remove | — | `command_also_in` lists and overrides it too | `removing_a_worktree_runs_nothing_its_own_config_names`, `settings_from_another_worktree_are_overridden_too` |
 | `submodule.<name>.ignore` (`.gitmodules` or config) | beats `diff.ignoreSubmodules` | status, diff | per submodule | the command-line option beats it | `a_submodules_own_config_never_runs_a_program` |
 | `submodule.recurse`, `fetch.recurseSubmodules`, `submodule.<name>.fetchRecurseSubmodules` | git in each submodule | checkout, reset, fetch | last value | fixed `false`; the cache fetches with `--no-recurse-submodules` | `a_submodules_own_config_never_runs_a_program` |
-| `submodule.<name>.update` (`!command`) | a command | `submodule update` (CodeSmith doesn't run it) | — | — | — |
-| `sendemail.*`, `web.browser`, `browser.*`, `man.*` | mail and browser programs | — (CodeSmith never runs `send-email`, `help` or `web--browse`) | — | — | — |
+| `submodule.<name>.update` (`!command`) | a command | `submodule update` (Telchar doesn't run it) | — | — | — |
+| `sendemail.*`, `web.browser`, `browser.*`, `man.*` | mail and browser programs | — (Telchar never runs `send-email`, `help` or `web--browse`) | — | — | — |
 | `http.*` (proxy, cookie file, client certificates, extra headers) | no program | fetch over http(s) | — | not neutralised: none runs a program, and the reference cache's URL comes from the repository's config anyway | — |
-| `init.templateDir` | copies files (hooks, config) into a new repository | clone, init (in folders CodeSmith picks, outside any repository) | — | only the user's own config applies there | — |
+| `init.templateDir` | copies files (hooks, config) into a new repository | clone, init (in folders Telchar picks, outside any repository) | — | only the user's own config applies there | — |
 
 ## Environment variables
 

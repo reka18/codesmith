@@ -14,22 +14,22 @@
 
 # --- Code Mode Rejection Warnings (tests/oc_codemode_warnings.rs) ---
 @tool-execute.test.ts
-372 :: ported :: tests/oc_codemode_warnings.rs::oc_execute_a_program_that_only_warns_shows_its_warnings :: adapted: CodeSmith's result also shows its value (null), and the warning has no diagnostic kind
+372 :: ported :: tests/oc_codemode_warnings.rs::oc_execute_a_program_that_only_warns_shows_its_warnings :: adapted: Telchar's result also shows its value (null), and the warning has no diagnostic kind
 
 # --- Session Diff Ranges (tests/oc_session_diff.rs) ---
 @session-diff.test.ts
 46 :: ported :: tests/oc_session_diff.rs::oc_diffs_the_turn_containing_a_prompt_and_ranges_across_later_turns :: adapted: no steers, so every prompt is its own busy period; prompts are named by record number; no fork or location-switch half
 
-# --- OpenAI Verbosity Defaults (codesmith-ai's parity_options.rs and
+# --- OpenAI Verbosity Defaults (telchar-ai's parity_options.rs and
 # tests/oc_verbosity.rs) ---
 @plugin/verbosity.test.ts
-32 :: ported :: ../codesmith-ai/src/parity_options.rs::oc_sets_known_openai_responses_verbosity_defaults_without_overriding_configured_or_unknown_models :: adapted: a Responses route default by URL and the model id sent; configured layering in tests/oc_verbosity.rs; no Vercel gateway
+32 :: ported :: ../telchar-ai/src/parity_options.rs::oc_sets_known_openai_responses_verbosity_defaults_without_overriding_configured_or_unknown_models :: adapted: a Responses route default by URL and the model id sent; configured layering in tests/oc_verbosity.rs; no Vercel gateway
 
 # --- ChatGPT Subscription Login (tests/oc_output_limit.rs, tests/oc_chatgpt.rs
-# and codesmith-ai's parity_options.rs) ---
+# and telchar-ai's parity_options.rs) ---
 @plugin/provider-chatgpt.test.ts
 985 :: ported :: tests/oc_output_limit.rs::oc_omits_the_default_output_limit_from_openai_steps_and_compaction :: adapted: OpenAI Chat to a local fake under a key; the provider id decides, as OpenCode's hook does
-1101 :: ported :: tests/oc_chatgpt.rs::oc_chatgpt_sends_effort_switches_in_a_form_its_backend_accepts :: adapted: the sign-in resolves with effortUpdates off; the bodies are pinned by ../codesmith-ai/src/parity_options.rs::oc_chatgpt_and_key_send_effort_switches_in_a_form_their_backend_accepts
+1101 :: ported :: tests/oc_chatgpt.rs::oc_chatgpt_sends_effort_switches_in_a_form_its_backend_accepts :: adapted: the sign-in resolves with effortUpdates off; the bodies are pinned by ../telchar-ai/src/parity_options.rs::oc_chatgpt_and_key_send_effort_switches_in_a_form_their_backend_accepts
 1179 :: ported :: tests/oc_chatgpt.rs::oc_chatgpt_selects_websocket_only_from_explicit_policy :: adapted: the policy is a provider's transport setting
 @plugin/provider-openai.test.ts
 292 :: ported :: tests/oc_output_limit.rs::oc_omits_the_default_output_limit_from_openai_steps_and_compaction

@@ -17,7 +17,7 @@
 @filesystem/search.test.ts
 147 :: portable :: tool::glob :: wildcard directory rules from .gitignore are honoured (S)
 238 :: portable :: tool::glob :: a scan from home is bounded (S)
-* :: design :: other :: OpenCode's fff/ripgrep index layers; CodeSmith walks the tree per call
+* :: design :: other :: OpenCode's fff/ripgrep index layers; Telchar walks the tree per call
 
 @formatter.test.ts
 181 :: portable :: format::builtins :: formatter extension matching table (S)
@@ -25,7 +25,7 @@
 224,305,335 :: design :: deliberate :: config.rs: no live reload (formatter state is per session)
 
 @image-photon.test.ts
-* :: design :: platform :: Photon WASM worker pool (CodeSmith resizes in-process with the image crate)
+* :: design :: platform :: Photon WASM worker pool (Telchar resizes in-process with the image crate)
 
 @mime.test.ts
 * :: portable :: media::detect :: byte sniffing: text fallback, BM text, BMP prefixes, ISO-BMFF brands (S)
@@ -47,7 +47,7 @@
 * :: design :: deliberate :: tool/websearch.rs: no provider consent forms, provider choice or failover
 
 @ripgrep.test.ts
-258,262 :: design :: platform :: downloading a pinned ripgrep binary (CodeSmith links ripgrep's crates)
+258,262 :: design :: platform :: downloading a pinned ripgrep binary (Telchar links ripgrep's crates)
 * :: portable :: tool::glob / tool::grep :: broken symlinks and bad ignore globs, hidden before limit, include filters, non-UTF-8 lines, ignored files, no .git, bounded long-line previews (S)
 
 @tool-edit.test.ts
@@ -55,7 +55,7 @@
 677 :: ported :: src/tool/edit.rs::oc_edit_mixed_endings_keep_each_regions_endings
 
 @tool-execute.test.ts
-75,176,180,188,195,217,227,252,286,311,403,442,473 :: design :: platform :: Bun/Node globals and fetch body internals (CodeSmith's Code Mode runs in Boa without them)
+75,176,180,188,195,217,227,252,286,311,403,442,473 :: design :: platform :: Bun/Node globals and fetch body internals (Telchar's Code Mode runs in Boa without them)
 35 :: feature :: Freeform Tool Formats :: execute taking raw code as freeform text
 676 :: design :: effect-internal :: shared prepared runtime
 759,788 :: feature :: Code Mode Progress :: execute progress rows
@@ -81,7 +81,7 @@
 
 @tool-output.test.ts
 51 :: ported :: src/tool/mod.rs::oc_tool_output_keeps_the_preview_when_saving_fails
-146,223,248,267,279 :: design :: other :: multi-part tool results (CodeSmith tool output is one string)
+146,223,248,267,279 :: design :: other :: multi-part tool results (Telchar tool output is one string)
 318 :: ported :: src/tool/mod.rs::oc_tool_output_cleans_up_by_modification_time
 
 @tool-question.test.ts
@@ -130,7 +130,7 @@
 * :: design :: client-server :: target environments
 
 @tool-todo.test.ts
-38 :: design :: deliberate :: todowrite is always on in CodeSmith
+38 :: design :: deliberate :: todowrite is always on in Telchar
 45 :: portable :: tool::todo :: todowrite summarizes the update (S)
 
 @tool-write.test.ts

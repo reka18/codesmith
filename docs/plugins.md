@@ -1,17 +1,17 @@
 # Plugins
 
-Plugins are native Rust, compiled into your own build of CodeSmith. There is
+Plugins are native Rust, compiled into your own build of Telchar. There is
 no scripting runtime and nothing is downloaded. A plugin implements
-`codesmith::plugin::Plugin`, overriding only the hooks it needs, and a
-three-line `main` builds a CodeSmith that includes it:
+`telchar::plugin::Plugin`, overriding only the hooks it needs, and a
+three-line `main` builds a Telchar that includes it:
 
 ```rust
 fn main() {
-    codesmith::main(vec![std::sync::Arc::new(MyPlugin)]);
+    telchar::main(vec![std::sync::Arc::new(MyPlugin)]);
 }
 ```
 
-The resulting binary is a complete CodeSmith, with every command and flag of
+The resulting binary is a complete Telchar, with every command and flag of
 the stock one.
 
 ## Hooks
@@ -37,7 +37,7 @@ A plugin can implement these hooks:
 | `ws_handshake`, `ws_send`, `ws_receive` | The same for a Responses WebSocket: its URL and headers (a change opens a new socket), and each frame out and in. |
 | `session_idle` | Async: the session finished its work and would go idle, perhaps with background shells running (`idle.background`). Continue it with a message, ask for a compaction and run again, or let it go idle. `idle.generate(prompt)` is a side request with the session's context (its history, then the prompt, tools off), for a reviewer. Runs after `idle` declined; at most 100 continuations per turn. |
 | `interrupted` | The turn was stopped before it finished (the user interrupted it). |
-| `wants` | Whether a hook has anything to do for a session. CodeSmith builds a hook's input (a copy of the history for `context`, the HTTP bridge, the idle hook's state) only when some plugin wants it, so a build whose plugins use none of these pays nothing for them. The default is yes. |
+| `wants` | Whether a hook has anything to do for a session. Telchar builds a hook's input (a copy of the history for `context`, the HTTP bridge, the idle hook's state) only when some plugin wants it, so a build whose plugins use none of these pays nothing for them. The default is yes. |
 
 A call `tool_before` renames runs as the new tool, with the input checked
 against that tool's schema and through that tool's own permission checks;
@@ -63,7 +63,7 @@ refuses that call, and the program's promise rejects with its message.
 ### Trust
 
 Plugins are trusted: they are Rust compiled into your build, with the same
-access as CodeSmith itself. What a hook is handed is not always trusted,
+access as Telchar itself. What a hook is handed is not always trusted,
 though. Message text in `context` and `idle.messages`, tool input and
 output, `idle.generate` replies, HTTP responses and inbound WebSocket frames
 come from the model, the tools or the network. Treat them as untrusted
@@ -74,7 +74,7 @@ must parse as one of five JSON shapes or it counts as no verdict.
 
 ## The plugin host
 
-`codesmith::plugin::host()` is the process's host (sessions, permissions and
+`telchar::plugin::host()` is the process's host (sessions, permissions and
 storage), over the session store. Its
 calls fail with a `HostError` (`NotFound` for an unknown session):
 
@@ -102,14 +102,14 @@ session's checks, `assert_permission` included, see the rules only while
 the attachment lasts, and never over a deny or a secret guard (see
 [permissions](permissions.md#browser-attachments)). `Browsers::open` and
 `open_file` run those checks before handing a URL to a `Driver`. No driver
-is built in: CodeSmith is a terminal agent with no browser pane, so the
+is built in: Telchar is a terminal agent with no browser pane, so the
 default refuses to open anything, and a custom build supplies its own
 through `browser::Options`.
 
 ## The goal plugin
 
-Every build has three built-in plugins: `goal`, `plan` and `codesmith`
-(the [`codesmith` tool](tools.md#codesmith) is described with the tools). `/goal
+Every build has three built-in plugins: `goal`, `plan` and `telchar`
+(the [`telchar` tool](tools.md#telchar) is described with the tools). `/goal
 <objective>` keeps the session working until the objective is met: when the
 session would go idle, a reviewer (a side request with the session's
 context) answers with a verdict, and the session continues with the
@@ -117,7 +117,7 @@ reviewer's reason and next step until it says done. The goal pauses when
 the reviewer says the user is needed, after 50 rounds, after three rounds in
 a row without progress, when the reviewer gives no usable answer twice, when
 the session fails or is stopped, when nothing ran for 30 minutes while it
-waited on a background shell, and when CodeSmith restarted while it was
+waited on a background shell, and when Telchar restarted while it was
 active. `/goal pause`, `/goal resume` and `/goal clear` control it, and
 `/goal` alone shows it. Turn it off with `"plugins": {"goal": false}`.
 
@@ -134,7 +134,7 @@ A reminder quoted inside a larger message (a compaction summary, say)
 doesn't count.
 
 The `plan` agent may write plan files only in the Plan directory,
-`~/.local/share/codesmith/plan` (`$XDG_DATA_HOME/codesmith/plan`). Nothing
+`~/.local/share/telchar/plan` (`$XDG_DATA_HOME/telchar/plan`). Nothing
 creates it until a plan file is written. A write anywhere else fails with
 "Cannot use write to modify files outside the Plan directory: ...".
 Reading outside the project needs no prompt for the `plan` agent (see
@@ -155,8 +155,8 @@ options:
 { "plugins": { "example": false } }                        // off
 ```
 
-`codesmith debug plugins` lists the plugins compiled in (the built-in `goal`,
-`plan` and `codesmith` among them), and whether config turns them off.
+`telchar debug plugins` lists the plugins compiled in (the built-in `goal`,
+`plan` and `telchar` among them), and whether config turns them off.
 
 ## Example
 
@@ -176,8 +176,8 @@ complete plugin. It adds:
 The heart of it:
 
 ```rust
-use codesmith::core::config::Config;
-use codesmith::plugin::{BoxFuture, Plugin, Tool, ToolCall, ToolContext};
+use telchar::core::config::Config;
+use telchar::plugin::{BoxFuture, Plugin, Tool, ToolCall, ToolContext};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -212,26 +212,26 @@ impl Plugin for Example {
     }
 }
 
-// `TodoScan` implements `codesmith::plugin::Tool`: name, description,
+// `TodoScan` implements `telchar::plugin::Tool`: name, description,
 // JSON-schema parameters, and an async `execute`. See the full file.
 
 fn main() {
-    codesmith::main(vec![Arc::new(Example)]);
+    telchar::main(vec![Arc::new(Example)]);
 }
 ```
 
 Try it from a checkout:
 
 ```sh
-cargo run -p codesmith-plugin-example -- debug plugins
-cargo run -p codesmith-plugin-example -- run /standup
+cargo run -p telchar-plugin-example -- debug plugins
+cargo run -p telchar-plugin-example -- run /standup
 ```
 
-A plugin's own `Cargo.toml` needs only `codesmith` (by path or git) and
+A plugin's own `Cargo.toml` needs only `telchar` (by path or git) and
 whatever the plugin uses:
 
 ```toml
 [dependencies]
-codesmith = { git = "https://github.com/reka18/codesmith" }
+telchar = { git = "https://github.com/reka18/telchar-code" }
 serde_json = "1"
 ```

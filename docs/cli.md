@@ -1,29 +1,29 @@
 # Command line
 
-Every command accepts `-h`/`--help`. `codesmith --version` prints the version.
+Every command accepts `-h`/`--help`. `telchar --version` prints the version.
 
 | Command | Purpose |
 |---|---|
-| [`codesmith`](#codesmith) | The interactive UI. |
-| [`run`](#codesmith-run) | Run one prompt and print the result. |
-| [`generate`](#codesmith-generate) | One model call outside any session's history: text or an image. |
-| [`session`](#codesmith-session) | List, archive, export, import, delete, fork, undo, redo, diff sessions; migrate their media. |
-| [`permissions`](#codesmith-permissions) | List, edit or remove saved approvals. |
-| [`models`](#codesmith-models) | List providers and models. |
-| [`auth`](#codesmith-auth) | Sign in to providers (keys, browser and device logins), list or remove logins; sign in for another home or into a key file. |
-| [`commands`](#codesmith-commands) | List commands. |
-| [`review`, `calibrate`](#codesmith-review-and-calibrate) | Code review. |
-| [`stats`](#codesmith-stats) | Usage statistics. |
-| [`worktree`](#codesmith-worktree) | Manage git worktrees. |
-| [`mcp`](#codesmith-mcp) | MCP server status and OAuth. |
-| [`automation`](#codesmith-automation) | Scheduled and event-driven runs. |
-| [`acp`](#codesmith-acp) | Agent Client Protocol for editors. |
-| [`serve`](#codesmith-serve) | Local HTTP API. |
-| [`bridge`](#codesmith-bridge) | Set up a tailbus bridge that runs CodeSmith. |
-| [`debug`](#codesmith-debug) | Inspect config and internals. |
-| [`upgrade`](#codesmith-upgrade) | Upgrade to the latest or a given release. |
+| [`telchar`](#telchar) | The interactive UI. |
+| [`run`](#telchar-run) | Run one prompt and print the result. |
+| [`generate`](#telchar-generate) | One model call outside any session's history: text or an image. |
+| [`session`](#telchar-session) | List, archive, export, import, delete, fork, undo, redo, diff sessions; migrate their media. |
+| [`permissions`](#telchar-permissions) | List, edit or remove saved approvals. |
+| [`models`](#telchar-models) | List providers and models. |
+| [`auth`](#telchar-auth) | Sign in to providers (keys, browser and device logins), list or remove logins; sign in for another home or into a key file. |
+| [`commands`](#telchar-commands) | List commands. |
+| [`review`, `calibrate`](#telchar-review-and-calibrate) | Code review. |
+| [`stats`](#telchar-stats) | Usage statistics. |
+| [`worktree`](#telchar-worktree) | Manage git worktrees. |
+| [`mcp`](#telchar-mcp) | MCP server status and OAuth. |
+| [`automation`](#telchar-automation) | Scheduled and event-driven runs. |
+| [`acp`](#telchar-acp) | Agent Client Protocol for editors. |
+| [`serve`](#telchar-serve) | Local HTTP API. |
+| [`bridge`](#telchar-bridge) | Set up a tailbus bridge that runs Telchar. |
+| [`debug`](#telchar-debug) | Inspect config and internals. |
+| [`upgrade`](#telchar-upgrade) | Upgrade to the latest or a given release. |
 
-## `codesmith`
+## `telchar`
 
 Opens the [interactive UI](interactive-ui.md).
 
@@ -44,7 +44,7 @@ Opens the [interactive UI](interactive-ui.md).
 A session's project is the repository above the folder it starts in, so
 starting in a subfolder of a repository is fine. Outside any repository
 the folder itself is the project: the model sees everything under it, and
-undo snapshots all of it. So the UI and `codesmith run` warn first:
+undo snapshots all of it. So the UI and `telchar run` warn first:
 
 | Where | At a terminal | With no terminal (a bridge, a script) |
 |---|---|---|
@@ -52,30 +52,30 @@ undo snapshots all of it. So the UI and `codesmith run` warn first:
 | Any other folder | Asks `Start here anyway? [y/N]`. A yes is remembered for that folder. | A warning on stderr, then it runs. |
 | Your home folder, or `/` | Asks every time, and never snapshots it. | Refused, before anything is sent. |
 
-`codesmith run` asks on the terminal even when its message is piped in.
+`telchar run` asks on the terminal even when its message is piped in.
 "Your home folder" is both `$HOME` and your account's home, so a tailbus
 bridge that sets its own `HOME` and starts in yours is still refused.
 
-`--any-folder` (or `CODESMITH_ANY_FOLDER=1`) skips the question and the
+`--any-folder` (or `TELCHAR_ANY_FOLDER=1`) skips the question and the
 refusal. `"repo_warning": false` in your own config turns off the warning
 for other folders; config is never read from the folder itself, so a folder
 can't. Your answers are
 in `folders.json` in the state folder.
 
-## `codesmith run`
+## `telchar run`
 
 Runs one prompt without the UI and prints the answer. Piped stdin is appended
 to the message.
 
 ```sh
-codesmith run "explain what src/main.rs does"
-codesmith run -m anthropic/claude-sonnet-4-5 "add a --verbose flag"
-git diff | codesmith run "review this change"
-codesmith run --agent plan "how should I restructure the config module?"
-codesmith run -f screenshot.png "what's wrong with this layout?"
-codesmith run -c "now add tests for it"
-codesmith run /standup                  # a custom command, with optional arguments
-codesmith run --format json "list the TODOs" | jq .
+telchar run "explain what src/main.rs does"
+telchar run -m anthropic/claude-sonnet-4-5 "add a --verbose flag"
+git diff | telchar run "review this change"
+telchar run --agent plan "how should I restructure the config module?"
+telchar run -f screenshot.png "what's wrong with this layout?"
+telchar run -c "now add tests for it"
+telchar run /standup                  # a custom command, with optional arguments
+telchar run --format json "list the TODOs" | jq .
 ```
 
 | Flag | Meaning |
@@ -96,11 +96,11 @@ codesmith run --format json "list the TODOs" | jq .
 | `--tools LIST` | Offer only these built-in tools (`read,grep`; `bash` and `task` are accepted for `shell` and `subagent`). Every other tool is denied, MCP tools, plugin tools and automations included, and no configured rule can allow it again. |
 | `--no-tools` | Offer no tools at all. |
 | `--no-mcp` | Connect no MCP servers. |
-| `--usage-log PATH` | Append a JSON line to `PATH` for each model step (`type: "step"`, with `model`, `input`, `output`, `cache_read`, `cache_write` and `reasoning`; `usd` only when the provider reports a billed cost above 0; `usd_estimated`, CodeSmith's estimate from the token counts and the model's rates, when every count the step has is priced; and on [Bifrost](configuration.md#bifrost) `request_id`, the gateway's id for the request, and `served_model`, the model that ran) and each tool call (`type: "tool"`, its `name`, and `path` for file tools), as the run goes. A run on Bifrost also ends with one `type: "run"` line, `usd_quota`, what the virtual key's budget moved by over the run (see [Bifrost](configuration.md#bifrost) for its caveats). `usd` and `usd_estimated` are never mixed: a computed figure is never written as `usd`. The file is created readable only by you, and a symlink is refused. |
+| `--usage-log PATH` | Append a JSON line to `PATH` for each model step (`type: "step"`, with `model`, `input`, `output`, `cache_read`, `cache_write` and `reasoning`; `usd` only when the provider reports a billed cost above 0; `usd_estimated`, Telchar's estimate from the token counts and the model's rates, when every count the step has is priced; and on [Bifrost](configuration.md#bifrost) `request_id`, the gateway's id for the request, and `served_model`, the model that ran) and each tool call (`type: "tool"`, its `name`, and `path` for file tools), as the run goes. A run on Bifrost also ends with one `type: "run"` line, `usd_quota`, what the virtual key's budget moved by over the run (see [Bifrost](configuration.md#bifrost) for its caveats). `usd` and `usd_estimated` are never mixed: a computed figure is never written as `usd`. The file is created readable only by you, and a symlink is refused. |
 
-The message can come on stdin alone (`echo "review this" | codesmith
-run`). `CODESMITH_DB` points a run at another session database, so a
-program running CodeSmith for others, such as a [tailbus bridge](tailbus.md),
+The message can come on stdin alone (`echo "review this" | telchar
+run`). `TELCHAR_DB` points a run at another session database, so a
+program running Telchar for others, such as a [tailbus bridge](tailbus.md),
 keeps those sessions apart from yours, and `-c` continues the latest one
 there.
 
@@ -108,7 +108,7 @@ there.
 `run`) has a `session` field, and so does the `done` event that ends
 `--format json`, also when the model fails or the run is interrupted
 (the first Ctrl-C or SIGTERM).
-That's the supported way for a program running CodeSmith, such as a
+That's the supported way for a program running Telchar, such as a
 bridge, to learn which session a run used, to continue it with `-s` or
 audit it with `session export`. The `>` line on stderr names it too, but
 it's meant for people. A run that fails before it sends anything (an
@@ -119,7 +119,7 @@ once; its session id is in the usage log's lines, if it got that far.
 
 When a run ends, however it ends (an answer, an error, Ctrl-C or
 SIGTERM), it copies the session database's write-ahead log into the
-database file, so `codesmith.db` alone holds the run and can be copied
+database file, so `telchar.db` alone holds the run and can be copied
 without its `-wal` file. It's best effort: another process using the
 database at that moment may keep part of the log, which stays valid, and
 the run doesn't wait on it for more than a moment.
@@ -128,13 +128,13 @@ Without `--auto`, requests that a rule marks `ask` are asked on the
 terminal. See [answering a request](permissions.md#answering-a-request). The
 `question` tool is not offered without a terminal or with `--auto`.
 
-## `codesmith generate`
+## `telchar generate`
 
 ```sh
-codesmith generate [-m provider/model] PROMPT          # text from a chat model; nothing is stored
-codesmith generate --session ID PROMPT                 # from that session's context; only its usage is added
-codesmith generate -m provider/model --image out.png PROMPT   # an image, saved with its real extension
-codesmith generate -m provider/model --questions q.json PROMPT # a decision model's answers, as JSON
+telchar generate [-m provider/model] PROMPT          # text from a chat model; nothing is stored
+telchar generate --session ID PROMPT                 # from that session's context; only its usage is added
+telchar generate -m provider/model --image out.png PROMPT   # an image, saved with its real extension
+telchar generate -m provider/model --questions q.json PROMPT # a decision model's answers, as JSON
 ```
 
 A decision (classifier) model, models.dev `type: decision`, answers named
@@ -159,21 +159,21 @@ with any instruction change since then as an update) followed by the
 prompt; the history is not changed, and a failure is retried from the
 start like a step.
 
-## `codesmith session`
+## `telchar session`
 
 ```sh
-codesmith session list [--all] [--archived] [--children] [--search TEXT] [--json]   # this folder's sessions (--all: every folder; --archived: the archived ones; --children: subagent sessions too; --search: titles containing TEXT)
-codesmith session archive ID              # keep it, out of lists
-codesmith session unarchive ID
-codesmith session export ID [--sanitize] > session.json
-codesmith session import session.json     # or - for stdin
-codesmith session delete ID               # also deletes its subagent sessions
-codesmith session messages [ID]           # its messages, numbered
-codesmith session fork  [ID] [--before N] # a copy through the latest message, or up to message N
-codesmith session diff  [ID] [--from N [--to M]]  # file changes since the latest turn began, or by the turns of prompts N through M
-codesmith session undo  [ID]              # restore the files and hide the latest turn
-codesmith session redo  [ID]              # bring it back
-codesmith session migrate-media [ID]      # move inline media into the blob store (default: every session)
+telchar session list [--all] [--archived] [--children] [--search TEXT] [--json]   # this folder's sessions (--all: every folder; --archived: the archived ones; --children: subagent sessions too; --search: titles containing TEXT)
+telchar session archive ID              # keep it, out of lists
+telchar session unarchive ID
+telchar session export ID [--sanitize] > session.json
+telchar session import session.json     # or - for stdin
+telchar session delete ID               # also deletes its subagent sessions
+telchar session messages [ID]           # its messages, numbered
+telchar session fork  [ID] [--before N] # a copy through the latest message, or up to message N
+telchar session diff  [ID] [--from N [--to M]]  # file changes since the latest turn began, or by the turns of prompts N through M
+telchar session undo  [ID]              # restore the files and hide the latest turn
+telchar session redo  [ID]              # bring it back
+telchar session migrate-media [ID]      # move inline media into the blob store (default: every session)
 ```
 
 `messages`, `fork`, `diff`, `undo` and `redo` default to the latest session in this folder. See
@@ -185,31 +185,31 @@ started it (nested ones further in), and with `--json` each has its
 their subagent sessions come with them. A subagent session whose parent
 isn't listed (it's in another folder) names it.
 
-The database these commands read is `$CODESMITH_DB`, else `codesmith.db`
-in the data folder; `codesmith debug paths` shows which. Only `session
+The database these commands read is `$TELCHAR_DB`, else `telchar.db`
+in the data folder; `telchar debug paths` shows which. Only `session
 import` (and `run`, the UI and the other commands that start sessions)
 creates it. When it isn't there, the rest say so with its full path:
 `session list` prints `No sessions: there's no session database at PATH`
 and exits 0 (with `--json`, `[]` on stdout and that on stderr), and a
 command that needs a session fails with exit 1. When it's there and
 nothing matches, `session list` names it too: `No sessions for this
-folder in PATH (--all lists every folder's).` `codesmith stats` doesn't
+folder in PATH (--all lists every folder's).` `telchar stats` doesn't
 create it either.
 
-## `codesmith context`
+## `telchar context`
 
 ```sh
-codesmith context stores [--json]                       # each context store: found or not, where it looked, session count
-codesmith context list [--store S] [--all] [--search TEXT] [--json]   # this folder's sessions first (--all: every folder's)
-codesmith context show STORE:SESSION [--turns N] [--json]             # the preview, redacted; or --file FILE
-codesmith context import STORE:SESSION [--mode summary|last|full] [--turns N] [--model M]
+telchar context stores [--json]                       # each context store: found or not, where it looked, session count
+telchar context list [--store S] [--all] [--search TEXT] [--json]   # this folder's sessions first (--all: every folder's)
+telchar context show STORE:SESSION [--turns N] [--json]             # the preview, redacted; or --file FILE
+telchar context import STORE:SESSION [--mode summary|last|full] [--turns N] [--model M]
         [--session ID] [--yes] [--dry-run]
 ```
 
 `SESSION` is an id, a unique id prefix, or `latest` (the newest for this
-folder); `--file FILE` names a `codesmith session export` file instead.
+folder); `--file FILE` names a `telchar session export` file instead.
 `import` makes a new session unless `--session` names one. The stores so
-far are `codesmith` (this database, or `--file`) and `claude-code` (Claude
+far are `telchar` (this database, or `--file`) and `claude-code` (Claude
 Code's transcripts in `~/.claude/projects`, or under `$CLAUDE_CONFIG_DIR`).
 Reading Claude Code's folder asks first, on the terminal; with no
 terminal, an approval saved with **always** in the UI or an
@@ -224,65 +224,65 @@ sent; without a terminal the import is refused unless `--yes` is given,
 the only way to skip the question. `--dry-run` prints what would be sent
 and sends nothing. See [importing context](sessions.md#importing-context).
 
-## `codesmith permissions`
+## `telchar permissions`
 
 ```sh
-codesmith permissions [list] [--all] [--json]   # this project's saved approvals (--all: every project's)
-codesmith permissions edit ID --resource 'git diff *' [--action shell]
-codesmith permissions remove ID [ID...]
+telchar permissions [list] [--all] [--json]   # this project's saved approvals (--all: every project's)
+telchar permissions edit ID --resource 'git diff *' [--action shell]
+telchar permissions remove ID [ID...]
 ```
 
 What "always" answers saved for the project (see
 [saved approvals](permissions.md#saved-approvals)). An edit or removal
 applies to running sessions at their next request.
 
-## `codesmith models`
+## `telchar models`
 
-`codesmith models` lists the built-in and configured providers with their
-configured models. `codesmith models PROVIDER` asks that provider's API which
+`telchar models` lists the built-in and configured providers with their
+configured models. `telchar models PROVIDER` asks that provider's API which
 models it offers, and keeps the answer for the
 [pickers](interactive-ui.md#pickers) and model resolution. `--refresh` first fetches the
 [model catalog](configuration.md#the-model-catalog-modelsdev) into the cache,
 even when background fetching is off.
 
 For a provider with a [`swap`](configuration.md#swapping-the-servers-model-swap)
-setting, `codesmith models PROVIDER` also runs its `list` and prints the
+setting, `telchar models PROVIDER` also runs its `list` and prints the
 models the server can load, marking the live and configured ones (a server
 that is down or busy loading still gets this part):
 
 ```text
-$ codesmith models cluster
+$ telchar models cluster
 cluster/big-model-2bit
 
-cluster can load (`codesmith models swap cluster MODEL`; loading takes a while):
+cluster can load (`telchar models swap cluster MODEL`; loading takes a while):
 cluster/big-model-2bit  (live, configured, 42.4 GB)
 cluster/big-model-3bit  (58.1 GB)
 ```
 
-`codesmith models swap PROVIDER MODEL` loads `MODEL` on that server with the
+`telchar models swap PROVIDER MODEL` loads `MODEL` on that server with the
 `use` command, showing its output as it goes, and prints `provider/model`
 when it is loaded; it exits 1 with the reason (and, from tblink, how many
 bytes short the memory is) when it is not. It runs only from a terminal,
-never inside a CodeSmith session's shell, and only with a `swap` from the
+never inside a Telchar session's shell, and only with a `swap` from the
 global config. It does not change your default model: use `--model` or
 `/model`.
 
-## `codesmith auth`
+## `telchar auth`
 
 ```sh
-codesmith auth login             # pick a provider from a list (in a terminal)
-codesmith auth login PROVIDER    # prompts without echo, or reads stdin
-codesmith auth login PROVIDER --home DIR     # into another home's auth store (a bridge's)
-codesmith auth login PROVIDER --to-file PATH # the key or token alone, in a 0600 file
-codesmith auth list              # where each provider's key comes from
-codesmith auth logout PROVIDER
+telchar auth login             # pick a provider from a list (in a terminal)
+telchar auth login PROVIDER    # prompts without echo, or reads stdin
+telchar auth login PROVIDER --home DIR     # into another home's auth store (a bridge's)
+telchar auth login PROVIDER --to-file PATH # the key or token alone, in a 0600 file
+telchar auth list              # where each provider's key comes from
+telchar auth logout PROVIDER
 ```
 
 Without a provider, `auth login` is the [sign-in picker](getting-started.md#signing-in)
 in the terminal: a numbered list of providers with their state, then the
 provider's ways in (a browser or device login, a key read without echo,
 Claude Code's login, …) and **Sign out** for a saved login. Its last row,
-**For a bridge or another home…**, runs [`bridge init`](#codesmith-bridge)
+**For a bridge or another home…**, runs [`bridge init`](#telchar-bridge)
 or the picker again with `--home` or `--to-file`. Without an interactive
 terminal it asks nothing: it prints each provider with its state and the
 command that signs in to it, and exits with an error. Flags other than
@@ -292,37 +292,37 @@ command that signs in to it, and exits with an error. Flags other than
 |---|---|
 | `--oauth` | Sign in through the provider's OAuth instead of pasting a key: `openai` ([Sign in with ChatGPT](configuration.md#sign-in-with-chatgpt)), `xai` ([SuperGrok](configuration.md#xai-supergrok-login)), [`poe`](configuration.md#poe), [`gitlab`](configuration.md#gitlab-sign-in), [`digitalocean`](configuration.md#digitalocean), [`snowflake-cortex`](configuration.md#snowflake-cortex). |
 | `--client-id ID` | Your OAuth app's client id, for `github-copilot` (device flow) or with `--oauth`. |
-| `--register` | `openai --oauth`: opt in to OpenAI's agent registration, which registers a client of your own named CodeSmith ([may be rejected](configuration.md#sign-in-with-chatgpt)). |
+| `--register` | `openai --oauth`: opt in to OpenAI's agent registration, which registers a client of your own named Telchar ([may be rejected](configuration.md#sign-in-with-chatgpt)). |
 | `--enterprise HOST` | `github-copilot`: a GitHub Enterprise host (`company.ghe.com`). |
 | `--profile NAME` | `amazon-bedrock`: sign with this AWS profile instead of saving a key. |
 | `--cli` | `azure`: use Azure CLI (`az login`) tokens instead of a key. |
 | `--project ID`, `--location L` | `google-vertex`: Application Default Credentials in this project (location default `global`). |
 | `--field KEY=VALUE` | Another answer the login asks for, such as `accountId=…` for Cloudflare (asked in the terminal otherwise). |
-| `--home DIR` | Save the login in another CodeSmith home's auth store (`DIR/.local/share/codesmith/auth.json`), such as a [tailbus bridge's](tailbus.md#signing-in-for-a-bridge-by-hand) `home`, reading that home's config rather than yours or a project's. `DIR` must exist and can't be your own home. No default model is chosen for you, and `claude-agent` takes a token (as with `--token`). At a terminal, a key can be taken from an environment variable you name. |
+| `--home DIR` | Save the login in another Telchar home's auth store (`DIR/.local/share/telchar/auth.json`), such as a [tailbus bridge's](tailbus.md#signing-in-for-a-bridge-by-hand) `home`, reading that home's config rather than yours or a project's. `DIR` must exist and can't be your own home. No default model is chosen for you, and `claude-agent` takes a token (as with `--token`). At a terminal, a key can be taken from an environment variable you name. |
 | `--to-file PATH` | Write the key (or for `claude-agent` a Claude Code token) to `PATH` alone, created 0600 in an owner-only folder and never through a symlink, and print the `secrets` line a tailbus bridge reads it with (`FIREWORKS_API_KEY = "PATH"`, `CLAUDE_CODE_OAUTH_TOKEN = …`). Only a key or a token: an OAuth login, or a key that needs other answers, needs `--home`. An existing file is replaced only after a yes at a terminal. |
 
 Keys are saved in the data folder's `auth.json`, readable only by you.
 Config and environment variables take precedence over saved keys. See
 [providers](configuration.md#saved-keys).
 
-## `codesmith commands`
+## `telchar commands`
 
-Lists the commands available as `codesmith run /name ...` and in the UI:
+Lists the commands available as `telchar run /name ...` and in the UI:
 built-in, custom, and MCP prompts (with their argument names), each with its
 description. See [skills and commands](skills-and-commands.md).
 
-## `codesmith review` and `calibrate`
+## `telchar review` and `calibrate`
 
 ```sh
-codesmith calibrate [-m provider/model]
-codesmith review [TARGET] [--comment] [-m provider/model]
+telchar calibrate [-m provider/model]
+telchar review [TARGET] [--comment] [-m provider/model]
 ```
 
 `TARGET` is a commit, a range (`a..b`), a branch, or a pull request (`#12`,
 which needs `gh`). The default is uncommitted changes. `--comment` posts the
 review to the pull request. See [code review](code-review.md).
 
-## `codesmith stats`
+## `telchar stats`
 
 Summarizes usage from the local session store: an activity calendar,
 sessions, prompts, steps, tokens, tool success, active days and your best
@@ -347,67 +347,67 @@ row on two lines (the name, then its numbers), so nothing is cut off.
 Cost needs prices: the [model catalog](configuration.md#the-model-catalog-modelsdev)'s,
 or a model's own [`cost`](configuration.md#adding-or-overriding-a-provider).
 
-## `codesmith worktree`
+## `telchar worktree`
 
 ```sh
-codesmith worktree list
-codesmith worktree create [NAME] [--from REF] [-b BRANCH]   # prints the path
-codesmith worktree remove NAME_OR_PATH [--force]
+telchar worktree list
+telchar worktree create [NAME] [--from REF] [-b BRANCH]   # prints the path
+telchar worktree remove NAME_OR_PATH [--force]
 ```
 
 See [worktrees](sessions.md#worktrees).
 
-## `codesmith mcp`
+## `telchar mcp`
 
 ```sh
-codesmith mcp list           # connect to each server and list its status and tools
-codesmith mcp auth [NAME]    # OAuth login for a remote server (opens the browser; without NAME, pick one in a terminal)
-codesmith mcp logout NAME    # forget its tokens
+telchar mcp list           # connect to each server and list its status and tools
+telchar mcp auth [NAME]    # OAuth login for a remote server (opens the browser; without NAME, pick one in a terminal)
+telchar mcp logout NAME    # forget its tokens
 ```
 
 See [MCP](mcp.md).
 
-## `codesmith automation`
+## `telchar automation`
 
 ```sh
-codesmith automation add --name NAME (--at T | --every I | --cron C | --event SERVER:EVENT) \
+telchar automation add --name NAME (--at T | --every I | --cron C | --event SERVER:EVENT) \
   (--prompt TEXT | --code-file FILE) [options]
-codesmith automation list [--all]
-codesmith automation pause ID
-codesmith automation resume ID
-codesmith automation remove ID
-codesmith automation log ID
-codesmith automation serve       # run automations in the foreground (launchd, systemd)
-codesmith automation run-due     # fire whatever is due once and exit
+telchar automation list [--all]
+telchar automation pause ID
+telchar automation resume ID
+telchar automation remove ID
+telchar automation log ID
+telchar automation serve       # run automations in the foreground (launchd, systemd)
+telchar automation run-due     # fire whatever is due once and exit
 ```
 
 See [automations](automations.md) for the options.
 
-## `codesmith acp`
+## `telchar acp`
 
 Speaks the Agent Client Protocol on stdin and stdout, for editors such as Zed.
 See [editors](editors-acp.md).
 
-## `codesmith serve`
+## `telchar serve`
 
 ```sh
-codesmith serve [--host 127.0.0.1] [--port 4096] [--token TOKEN] [--auto]
+telchar serve [--host 127.0.0.1] [--port 4096] [--token TOKEN] [--auto]
 ```
 
 A local HTTP API that always requires a bearer token. Without `--token` (or
-`$CODESMITH_SERVER_TOKEN`), the token in the data folder's `serve-token` is
+`$TELCHAR_SERVER_TOKEN`), the token in the data folder's `serve-token` is
 used, and it is generated on first use. Any host other than loopback requires
 an explicit `--token`. See [local server](local-server.md).
 
-## `codesmith bridge`
+## `telchar bridge`
 
 ```sh
-codesmith bridge init NAME [--dir DIR]
+telchar bridge init NAME [--dir DIR]
 ```
 
-Sets up a [tailbus bridge](tailbus.md#setting-up-a-bridge-codesmith-bridge-init)
+Sets up a [tailbus bridge](tailbus.md#setting-up-a-bridge-telchar-bridge-init)
 named `NAME` (lowercase letters, digits and hyphens, as tailbus takes),
-asking in the terminal: headless (`codesmith run` for each message) or a
+asking in the terminal: headless (`telchar run` for each message) or a
 relay to a shared session; for a headless one, where it works, a provider,
 a sign-in made for the bridge (a key or Claude Code token in a 0600 file
 under the bridge's `secrets`, or an OAuth login in its home), a model and
@@ -419,52 +419,52 @@ an effort from the model's own levels. It writes the bridge's folder
 changes a bridge already in that file, never prints a key, and without a
 terminal writes nothing.
 
-## `codesmith bus`
+## `telchar bus`
 
 The [local bus](bus.md) between sessions on this machine.
 
 | Command | |
 |---|---|
-| `codesmith bus peers [--json]` | The sessions on the bus: name, project, agent, model, busy, paused, shared. |
-| `codesmith bus inbox [SESSION] [--json]` | The messages waiting for a session (default: the newest one in this folder). |
-| `codesmith bus relay --to NAME` | Carry the message on stdin to the session shared as `NAME` and print its answer: what a [tailbus bridge](tailbus.md) runs. `--from` names the sender, `--id` makes a repeat get the first answer, `--offline run` continues a closed session headless (default `refuse`), `--timeout` (seconds, default 3600). |
+| `telchar bus peers [--json]` | The sessions on the bus: name, project, agent, model, busy, paused, shared. |
+| `telchar bus inbox [SESSION] [--json]` | The messages waiting for a session (default: the newest one in this folder). |
+| `telchar bus relay --to NAME` | Carry the message on stdin to the session shared as `NAME` and print its answer: what a [tailbus bridge](tailbus.md) runs. `--from` names the sender, `--id` makes a repeat get the first answer, `--offline run` continues a closed session headless (default `refuse`), `--timeout` (seconds, default 3600). |
 
-## `codesmith remote`
+## `telchar remote`
 
 [Remote access from a phone](remote.md), in development. Only `pair` and
 `start` start the gateway or touch the network.
 
 | Command | |
 |---|---|
-| `codesmith remote pair [--session ID] [--all]` | Show a QR code for a phone to scan, then ask here before pairing it: control of the session, `--all` for every session, or with neither `--session` nor `--all` no session yet. Needs a terminal; turns `remote.enabled` on. |
-| `codesmith remote devices [--all] [--json]` | The paired devices and their grants (`--all`: revoked ones too). |
-| `codesmith remote revoke DEVICE` | Unpair a device (its id, a prefix of it, or its name) and close its connections. |
-| `codesmith remote start` | Start the gateway, turning `remote.enabled` on. |
-| `codesmith remote stop` | Stop the gateway. |
-| `codesmith remote id` | This machine's node id. |
-| `codesmith remote status [--json]` | Whether the gateway runs, its relay and addresses, connections and paired devices. |
+| `telchar remote pair [--session ID] [--all]` | Show a QR code for a phone to scan, then ask here before pairing it: control of the session, `--all` for every session, or with neither `--session` nor `--all` no session yet. Needs a terminal; turns `remote.enabled` on. |
+| `telchar remote devices [--all] [--json]` | The paired devices and their grants (`--all`: revoked ones too). |
+| `telchar remote revoke DEVICE` | Unpair a device (its id, a prefix of it, or its name) and close its connections. |
+| `telchar remote start` | Start the gateway, turning `remote.enabled` on. |
+| `telchar remote stop` | Stop the gateway. |
+| `telchar remote id` | This machine's node id. |
+| `telchar remote status [--json]` | Whether the gateway runs, its relay and addresses, connections and paired devices. |
 
-## `codesmith debug`
+## `telchar debug`
 
 | Command | Shows |
 |---|---|
-| `debug paths` | The config, data, tool-output, scratch and cache folders, and the session database (`db`): its full path, whether `CODESMITH_DB` set it, and whether it's been created yet. |
+| `debug paths` | The config, data, tool-output, scratch and cache folders, and the session database (`db`): its full path, whether `TELCHAR_DB` set it, and whether it's been created yet. |
 | `debug config` | The merged config, the files it came from (per-repo files marked with the `path` that matched), and warnings such as equally specific per-repo files. |
-| `debug sandbox` | Whether this machine can sandbox shell commands (and why not), what happens to commands with the config here, and the policy a command in this folder would get; `--profile` adds the macOS Seatbelt profile. See [Sandbox](sandbox.md#codesmith-debug-sandbox). |
+| `debug sandbox` | Whether this machine can sandbox shell commands (and why not), what happens to commands with the config here, and the policy a command in this folder would get; `--profile` adds the macOS Seatbelt profile. See [Sandbox](sandbox.md#telchar-debug-sandbox). |
 | `debug agents` | Every agent, its tools and its final permission rules. |
 | `debug plugins` | The plugins compiled into this binary, and whether config turns them off. |
 | `debug model [provider/model[#variant]]` | What a model resolves to: provider, URL, protocol, limits, extra body, provider options (JSON), the selected variant, and every variant with its options. |
 | `debug prompt [-m MODEL] [--agent ID]` | The system prompt an agent would get here. |
-| `debug links [--check]` | Every outside page CodeSmith shows or opens (API key pages, setup and help pages). `--check` requests each one: a page that is gone fails the command, and one that moved, blocks scripts or had a server error is a warning. `scripts/release.sh` runs it before each release. |
+| `debug links [--check]` | Every outside page Telchar shows or opens (API key pages, setup and help pages). `--check` requests each one: a page that is gone fails the command, and one that moved, blocks scripts or had a server error is a warning. `scripts/release.sh` runs it before each release. |
 
-## `codesmith upgrade`
+## `telchar upgrade`
 
 ```sh
-codesmith upgrade [VERSION] [-m, --method binary|brew|cargo] [--check]
+telchar upgrade [VERSION] [-m, --method binary|brew|cargo] [--check]
 ```
 
-Also `codesmith update`. Without `VERSION` it upgrades to the latest
-published release of [reka18/codesmith](https://github.com/reka18/codesmith/releases)
+Also `telchar update`. Without `VERSION` it upgrades to the latest
+published release of [reka18/telchar-code](https://github.com/reka18/telchar-code/releases)
 (drafts and prereleases are never "latest"), but never to one older than
 the running copy: then it refuses (and `--check` says this copy is newer).
 `VERSION` may have a leading `v`, and may be older than the running one: a
@@ -473,10 +473,10 @@ out.
 
 How it upgrades depends on where this copy lives:
 
-| Installed with | `codesmith upgrade` |
+| Installed with | `telchar upgrade` |
 |---|---|
-| `install.sh` or a release tarball | Downloads `SHA256SUMS` and its signature `SHA256SUMS.minisig` and checks the signature (see below), then downloads `codesmith-<version>-<target>.tar.gz`, checks it against `SHA256SUMS`, checks that the binary in it runs and reports `<version>`, then renames it over the running binary (so a failure at any step leaves the old one untouched). |
-| Homebrew (a `Cellar/codesmith` path) | Changes nothing; tells you to run `brew upgrade reka18/tap/codesmith`. |
+| `install.sh` or a release tarball | Downloads `SHA256SUMS` and its signature `SHA256SUMS.minisig` and checks the signature (see below), then downloads `telchar-<version>-<target>.tar.gz`, checks it against `SHA256SUMS`, checks that the binary in it runs and reports `<version>`, then renames it over the running binary (so a failure at any step leaves the old one untouched). |
+| Homebrew (a `Cellar/telchar` path) | Changes nothing; tells you to run `brew upgrade reka18/tap/telchar`. |
 | `cargo install` (`~/.cargo/bin`) | Changes nothing; prints the `cargo install` command. |
 | A source checkout (`target/...`) | Changes nothing. |
 | A system folder (`/usr/bin`, `/usr/lib`, the Nix or Guix store, Snap, Flatpak, MacPorts' `/opt/local`) | Changes nothing; update it with the package manager that owns it (`sudo apt upgrade` for the apt package). |
@@ -489,20 +489,20 @@ temporary folder beside it, so the final rename is atomic on one filesystem,
 and that folder is removed however the upgrade ends.
 
 **Signed releases.** Each release's `SHA256SUMS` is signed with
-[minisign](https://jedisct1.github.io/minisign/), and `codesmith` carries
+[minisign](https://jedisct1.github.io/minisign/), and `telchar` carries
 the release public keys in the binary. Before it uses any checksum, and so
-before it writes or runs anything, `codesmith upgrade` checks that
+before it writes or runs anything, `telchar upgrade` checks that
 `SHA256SUMS.minisig` is a valid signature of `SHA256SUMS` by one of those
 keys, and that its trusted comment (which the signature also covers) is
-`codesmith <version> SHA256SUMS` for the version asked for, so an older
+`telchar <version> SHA256SUMS` for the version asked for, so an older
 release's signed checksums can't stand in for another version's. A missing
 or bad signature refuses the upgrade: `the signed SHA256SUMS is for ..., not
-codesmith <version>`, `SHA256SUMS is not signed by a CodeSmith release key`
+telchar <version>`, `SHA256SUMS is not signed by a Telchar release key`
 or `could not get the release signature`, each ending `nothing was changed`.
 There is no flag to skip the check. A rollback to a release from before
 signing began is refused for the same reason; install that one with
 `install.sh` or by hand. Builds made before the first release key existed
-check `SHA256SUMS` only and print `warning: CodeSmith releases aren't signed
+check `SHA256SUMS` only and print `warning: Telchar releases aren't signed
 yet; checking SHA256SUMS only`.
 
 `install.sh` checks the same signature when `minisign` is installed (`brew
@@ -514,16 +514,16 @@ minisign -V -P <key> -m SHA256SUMS   # the key from release_key.pub
 shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
-The upgrade makes plain GET requests with a `codesmith/<version>` user agent,
-to `https://github.com/reka18/codesmith/releases/...` only (and the download
-host GitHub redirects to), over HTTPS. `$CODESMITH_RELEASES_URL` points it at
+The upgrade makes plain GET requests with a `telchar/<version>` user agent,
+to `https://github.com/reka18/telchar-code/releases/...` only (and the download
+host GitHub redirects to), over HTTPS. `$TELCHAR_RELEASES_URL` points it at
 a mirror with the same layout (`<url>/latest` redirecting to
 `<url>/tag/v<version>`, and `<url>/download/v<version>/<file>`).
 
 ### Update checks
 
-Off by default. CodeSmith checks for updates only if the **global** config
-(`codesmith.json[c]` in the config folder, never a project's) opts in:
+Off by default. Telchar checks for updates only if the **global** config
+(`telchar.json[c]` in the config folder, never a project's) opts in:
 
 ```jsonc
 { "update": "notify" }   // or "disable" (the default); OpenCode's "autoupdate" is read too
@@ -532,9 +532,9 @@ Off by default. CodeSmith checks for updates only if the **global** config
 With `notify`, the interactive UI checks at most once a day in
 the background, keeps the answer in the cache folder (`update-check.json`),
 and after the UI exits prints a line such as
-`CodeSmith 0.3.0 is available (this is 0.2.0). Run: codesmith upgrade` (or
+`Telchar 0.3.0 is available (this is 0.2.0). Run: telchar upgrade` (or
 the `brew`/`cargo` command for those installs), and nothing when the latest
 release is older than this copy. It never waits for the
-network. `"auto"` is accepted, but CodeSmith never replaces itself unattended:
-it behaves as `notify`. `$CODESMITH_DISABLE_AUTOUPDATE=1` turns checks off
+network. `"auto"` is accepted, but Telchar never replaces itself unattended:
+it behaves as `notify`. `$TELCHAR_DISABLE_AUTOUPDATE=1` turns checks off
 whatever the config says.

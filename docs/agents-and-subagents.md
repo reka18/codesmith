@@ -10,7 +10,7 @@ to. **Subagents** are the ones the model delegates to, through the
 | Agent | Mode | What it is |
 |---|---|---|
 | `build` | primary | The default. Uses every tool your rules allow. |
-| `plan` | primary | Read-only planning: investigates and proposes changes without editing the project. It may write plan files only in the Plan directory (`~/.local/share/codesmith/plan`); `edit`, `write` and `patch` are denied everywhere else, and so are shell redirects that write files. It reaches folders outside the project without an `external_directory` prompt, to read code it plans around; a configured `external_directory` deny or ask still applies. See [the plan plugin](plugins.md#the-plan-plugin). |
+| `plan` | primary | Read-only planning: investigates and proposes changes without editing the project. It may write plan files only in the Plan directory (`~/.local/share/telchar/plan`); `edit`, `write` and `patch` are denied everywhere else, and so are shell redirects that write files. It reaches folders outside the project without an `external_directory` prompt, to read code it plans around; a configured `external_directory` deny or ask still applies. See [the plan plugin](plugins.md#the-plan-plugin). |
 | `general` | subagent | General-purpose work in parallel. Can't ask questions or start subagents. |
 | `explore` | subagent | Fast, read-only codebase search: `read`, `grep`, `glob`, web tools and read-only shell commands. |
 | `review` | subagent | The read-only reviewer used by [`/review` and `/calibrate`](code-review.md). |
@@ -72,16 +72,16 @@ When more than one config file defines the same agent, later files win
 field by field: `permissions` add up, and `request` maps merge key by key.
 
 `default_agent` must name a primary agent that is not hidden; otherwise
-CodeSmith starts with `build`, or the first such agent if `build` is
+Telchar starts with `build`, or the first such agent if `build` is
 disabled.
 
 ## Agent files
 
 An agent can also be a Markdown file: the body is its system prompt and
-the header holds the same fields as config. CodeSmith reads them from the
-global config folder (`~/.config/codesmith/`) and, for one repository, from
+the header holds the same fields as config. Telchar reads them from the
+global config folder (`~/.config/telchar/`) and, for one repository, from
 the folder of each [per-repo file](configuration.md#per-repo-config) that
-matches it (`~/.config/codesmith/projects/<name>/`):
+matches it (`~/.config/telchar/projects/<name>/`):
 
 - `agents/**/*.md` (or `agent/`): the agent's id is its path below the
   folder without `.md`, so `agents/team/helper.md` is `team/helper`.
@@ -103,12 +103,12 @@ permissions:
 You review code. Report problems with file and line; never edit.
 ```
 
-A repository's own `.codesmith/agents/` and `.codesmith/modes/` are never
+A repository's own `.telchar/agents/` and `.telchar/modes/` are never
 read: an agent carries permissions and a model, so it is config, and a
 repository is someone else's input.
 
 Each folder is a config layer: it sits right after the config file next
-to it (the global `codesmith.json`, or its per-repo file), so a later
+to it (the global `telchar.json`, or its per-repo file), so a later
 layer still overrides it field by field. Empty files, and files whose header does not parse or has a field of
 the wrong type, are skipped.
 
@@ -135,7 +135,7 @@ config or the catalog): GPT models get a GPT prompt (`astra`
 models their own), Kimi, Arcee Trinity and Meta Muse models get theirs
 (Muse's names the model by its configured or catalog `name`), Claude models
 get the default prompt with a short appendix, and the rest get the default.
-`codesmith debug prompt -m provider/model` prints it.
+`telchar debug prompt -m provider/model` prints it.
 
 ## Subagents
 
@@ -144,7 +144,7 @@ lists every agent with mode `subagent` or `all` that is not `hidden`, with
 its description (a hidden one can still be named). Each
 call runs a task in a child session with that agent and returns its final
 answer. The child session is stored like any other, and
-`codesmith session delete` removes it along with its parent.
+`telchar session delete` removes it along with its parent.
 
 Calls are checked with the `subagent` action and the subagent's id, so
 `{"action": "subagent", "resource": "general", "effect": "deny"}` keeps an

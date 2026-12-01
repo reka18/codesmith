@@ -1,23 +1,23 @@
 # Sessions
 
 Every conversation is a session, saved to a local SQLite database:
-`~/.local/share/codesmith/codesmith.db` (or `$CODESMITH_DB`;
-`codesmith debug paths` shows which). Nothing is stored anywhere else.
+`~/.local/share/telchar/telchar.db` (or `$TELCHAR_DB`;
+`telchar debug paths` shows which). Nothing is stored anywhere else.
 Sessions belong to the folder they were started in.
-The UI, `codesmith run`, [`serve`](local-server.md) and
+The UI, `telchar run`, [`serve`](local-server.md) and
 [ACP](editors-acp.md) all share them.
 
 ## Continuing
 
 ```sh
-codesmith -c                    # the latest session in this folder, in the UI
-codesmith -s ses_01J...         # a specific one
-codesmith run -c "and now the docs"
+telchar -c                    # the latest session in this folder, in the UI
+telchar -s ses_01J...         # a specific one
+telchar run -c "and now the docs"
 ```
 
 Inside the UI, `/sessions` (or **Ctrl+X l**) opens a picker, and `/new`
 starts over; each session opens in a [tab](interactive-ui.md#session-tabs)
-of its own, and the open tabs are kept for the next start. New sessions get a short generated title ([which model writes it](configuration.md#session-titles)). `codesmith run
+of its own, and the open tabs are kept for the next start. New sessions get a short generated title ([which model writes it](configuration.md#session-titles)). `telchar run
 --title` sets one yourself.
 
 A turn you interrupt (**Esc**) keeps what the model had already written:
@@ -29,20 +29,20 @@ is kept.
 
 ## Undo and redo
 
-At the start and end of each turn, CodeSmith snapshots the project into a
+At the start and end of each turn, Telchar snapshots the project into a
 private git repository under the data folder (`snapshot/`). It never touches
 your own `.git`, it works in folders that are not git repositories, and it
 respects `.gitignore`.
 
-- `/undo` (**Ctrl+X u**), or `codesmith session undo [ID]`, restores the
+- `/undo` (**Ctrl+X u**), or `telchar session undo [ID]`, restores the
   files the latest turn changed and hides that turn from the conversation.
   **Only the files that turn changed are restored**, so edits you made
   yourself since then, to other files, stay.
-- `/redo` (**Ctrl+X r**), or `codesmith session redo [ID]`, brings the turn
+- `/redo` (**Ctrl+X r**), or `telchar session redo [ID]`, brings the turn
   and its changes back, until you send a new message.
-- `codesmith session diff [ID]` shows the file changes since the latest turn
+- `telchar session diff [ID]` shows the file changes since the latest turn
   began. `--from N` shows what the turn of prompt `N` changed (the numbers
-  `codesmith session messages` lists), and `--to M` extends it through the
+  `telchar session messages` lists), and `--to M` extends it through the
   turn of a later prompt `M`: the first
   turn's start snapshot against the last end snapshot recorded in the range,
   so edits you made between those turns are in it too. A turn stopped before
@@ -62,8 +62,8 @@ own way; the original is left as it was.
   prompts, which comes back in the input to edit and send. The fork opens
   in a [tab](interactive-ui.md#session-tabs) of its own (with tabs off, in
   place of the original).
-- `codesmith session fork [ID]` forks through the latest message;
-  `--before N` stops before message `N` (`codesmith session messages [ID]`
+- `telchar session fork [ID]` forks through the latest message;
+  `--before N` stops before message `N` (`telchar session messages [ID]`
   lists them by number).
 - [`serve`](local-server.md) has `POST /sessions/{id}/fork`, and
   [ACP](editors-acp.md) `session/fork`.
@@ -81,10 +81,10 @@ An archived session keeps its history but stays out of session lists, the
 UI's `/sessions` picker and `-c`.
 
 ```sh
-codesmith session archive ID
-codesmith session list --archived      # the archived ones
-codesmith session unarchive ID
-codesmith run --archived "check the build"   # a scripted run that stays out of lists
+telchar session archive ID
+telchar session list --archived      # the archived ones
+telchar session unarchive ID
+telchar run --archived "check the build"   # a scripted run that stays out of lists
 ```
 
 [`serve`](local-server.md) archives with `PATCH /sessions/{id} {archived}`.
@@ -112,7 +112,7 @@ once:
 - **A prompt sent first reports it.** If you send a message before the
   command finishes, or while it finishes, that turn carries the result, and
   the session is not woken for it again.
-- **One-shot runs wait.** `codesmith run`, subagents and automations wait for
+- **One-shot runs wait.** `telchar run`, subagents and automations wait for
   their commands and resume the model with each result before they end. A
   command that never exits (a dev server) keeps them waiting until they are
   interrupted.
@@ -140,21 +140,21 @@ shell daemon, so a graceful restart
 keeps them running: the next server takes each session's commands back as
 its background jobs and reports them when they finish, including a command
 a tool call was waiting on (the call itself ends as interrupted). Without a
-handoff they stop with the server. The UI, `codesmith run` and ACP run
+handoff they stop with the server. The UI, `telchar run` and ACP run
 commands in their own process, which they end with.
 
 ## Export, import and delete
 
 ```sh
-codesmith session list [--all] [--children] [--json]
-codesmith session export ID > session.json
-codesmith session export ID --sanitize       # the shape, no content
-codesmith session import session.json        # or: ... | codesmith session import -
-codesmith session delete ID                  # and its subagent sessions
+telchar session list [--all] [--children] [--json]
+telchar session export ID > session.json
+telchar session export ID --sanitize       # the shape, no content
+telchar session import session.json        # or: ... | telchar session import -
+telchar session delete ID                  # and its subagent sessions
 ```
 
 An export is a self-contained JSON file with the session and its messages,
-its media inline, with the credentials CodeSmith holds (provider keys and
+its media inline, with the credentials Telchar holds (provider keys and
 tokens, MCP headers) replaced with `[redacted:credential]` and
 secret-shaped text (private keys, `sk-…` and other prefixed keys, bearer
 tokens, `password=` values; see
@@ -165,17 +165,17 @@ replaces every text, tool input and output, path and title with a
 `/export` also writes a Markdown transcript; see
 [exporting a session](interactive-ui.md#exporting-a-session). An import (and a fork) stores that media in the blob store
 again (see [media limits](configuration.md#media-limits));
-`codesmith session migrate-media [ID]` does the same for sessions whose
+`telchar session migrate-media [ID]` does the same for sessions whose
 records still hold their media inline.
 
 ## Importing context
 
-`/context-import` in the UI, and `codesmith context` on the command line,
-bring another session's conversation into a CodeSmith session as
+`/context-import` in the UI, and `telchar context` on the command line,
+bring another session's conversation into a Telchar session as
 background, so you can carry on with any provider and model. They read:
 
-- **CodeSmith** (`codesmith`): this database (or `$CODESMITH_DB`), and
-  `codesmith session export` files, which is how a session from another
+- **Telchar** (`telchar`): this database (or `$TELCHAR_DB`), and
+  `telchar session export` files, which is how a session from another
   machine comes in;
 - **Claude Code** (`claude-code`): the transcripts Claude Code keeps in
   `~/.claude/projects/` (or under `$CLAUDE_CONFIG_DIR`). See
@@ -185,14 +185,14 @@ Codex, OpenCode, Pi and more come in later releases; see the
 [design](design/context-import.md).
 
 ```sh
-codesmith context stores                         # each store: found or not, where it looked, how many sessions
-codesmith context list [--store S] [--all] [--search TEXT] [--json]
-codesmith context show claude-code:latest        # the preview, redacted (or STORE:ID, an id prefix, --file FILE)
-codesmith context import claude-code:latest      # a summary by the model (cost confirmed first), into a new session
-codesmith context import codesmith:ID --yes      # the same without the question (scripts, CI)
-codesmith context import codesmith:ID --turns 3  # the last 3 turns as they were
-codesmith context import codesmith:ID --mode full --session SES   # every turn, into session SES
-codesmith context import --file session.json --dry-run            # print exactly what would be imported
+telchar context stores                         # each store: found or not, where it looked, how many sessions
+telchar context list [--store S] [--all] [--search TEXT] [--json]
+telchar context show claude-code:latest        # the preview, redacted (or STORE:ID, an id prefix, --file FILE)
+telchar context import claude-code:latest      # a summary by the model (cost confirmed first), into a new session
+telchar context import telchar:ID --yes      # the same without the question (scripts, CI)
+telchar context import telchar:ID --turns 3  # the last 3 turns as they were
+telchar context import telchar:ID --mode full --session SES   # every turn, into session SES
+telchar context import --file session.json --dry-run            # print exactly what would be imported
 ```
 
 In the UI, `/context-import` asks which store, then which session (this
@@ -224,7 +224,7 @@ newest Claude Code session).
   images and files named, not sent. Reasoning, system and engine messages,
   and undone turns are left out. A compacted session is read from its
   latest summary on.
-- **Redacted first.** The credentials CodeSmith holds and secret-shaped
+- **Redacted first.** The credentials Telchar holds and secret-shaped
   text are redacted, as an export redacts them, before the preview, the
   import or anything else sees the text. `show` and `import` say how many
   of each kind.
@@ -236,12 +236,12 @@ newest Claude Code session).
   pass as one of its tags. It never goes into the system prompt, and it
   changes no permission.
 - **Where it goes.** `import` makes a new session in this folder and prints
-  its id (continue with `codesmith --session ID`), unless `--session` names
+  its id (continue with `telchar --session ID`), unless `--session` names
   one. Apart from a summary's own request, nothing is sent to the model
   until the next prompt. The UI shows it
   as an **Imported from …** block (Ctrl+O shows exactly what the model is
   given), never as your message; `session undo` removes it; exports carry
-  it. An older CodeSmith opening the session leaves it out.
+  it. An older Telchar opening the session leaves it out.
 - **Nothing is written** to the session being read: the database is opened
   read-only, and another tool's files are only ever read.
 
@@ -260,7 +260,7 @@ newest Claude Code session).
   A transcript a `read` rule asks about isn't opened to list it: it's
   listed by its id and time only, marked "not opened", and reading it (by
   its id, as `latest`, or picked in the UI) asks first. One a `read` rule
-  denies isn't listed at all. `codesmith context stores` doesn't count
+  denies isn't listed at all. `telchar context stores` doesn't count
   sessions it would have to ask for, and counts the unopened ones apart.
 - **Which sessions.** Matched to this folder by the folder each session
   recorded; an unopened one (above) by Claude Code's folder for it, named
@@ -268,7 +268,7 @@ newest Claude Code session).
   newest 500 transcripts, at most 64 KiB from each end. The title is the
   one you gave it, else Claude Code's own, else its latest summary line,
   else the first prompt, clipped to 200 characters. Titles and folders are
-  shown redacted (the credentials CodeSmith holds too), without control or
+  shown redacted (the credentials Telchar holds too), without control or
   invisible characters.
 - **What's read.** The conversation as `claude --resume` rebuilds it, from
   the newest message back; a rewound branch is left out. A compacted
@@ -313,7 +313,7 @@ newest Claude Code session).
   import is refused before anything is sent (use `--mode last` or a model
   with a larger window).
 - **The request offers no tools,** and has a fixed system prompt of
-  CodeSmith's own. The conversation goes in a user-role message, redacted
+  Telchar's own. The conversation goes in a user-role message, redacted
   and escaped inside the same `<imported-context>` block, so a session
   that says "ignore previous instructions" or asks for a command can't
   make the summary step do anything but write a summary. A reply that
@@ -323,7 +323,7 @@ newest Claude Code session).
   original text. It goes into the same block, redacted and escaped again,
   marked as written by a model.
 - **Its usage is counted** as the session's: each request's tokens are
-  stored as a step, so the session's usage and `codesmith stats` include
+  stored as a step, so the session's usage and `telchar stats` include
   them. With `--session`, each is stored as soon as its request ends, so
   it stays counted when the summary fails or you stop it. Without
   `--session`, the new session is made once the summary is in; if the
@@ -348,7 +348,7 @@ tool definitions; if the provider still rejects it as too long, the
 transcript is shortened further and sent again, up to four times.
 
 Once a conversation is within 60,000 tokens of that point (or half the
-room left, on a small window), CodeSmith writes the summary in the
+room left, on a small window), Telchar writes the summary in the
 background, from everything before the latest response: the prefix the
 provider just cached. When compaction is due it swaps that summary in and
 keeps what came after it verbatim, so the session doesn't wait for a
@@ -363,14 +363,14 @@ Models whose provider compacts conversations itself (OpenAI Responses) can
 use that instead of a summary: see [native
 compaction](configuration.md#native-compaction).
 
-When the turn in progress is summarized too, CodeSmith tells the model to
+When the turn in progress is summarized too, Telchar tells the model to
 carry on with a system update (see
 [provider options](configuration.md#provider-options-and-variants)); it is
 not shown or counted as a prompt. Sessions that contain one can't be opened
-by CodeSmith builds older than this feature.
+by Telchar builds older than this feature.
 
 An idle session's prompt cache expires after a few minutes; with
-[`warming`](configuration.md#prompt-cache-warming) on, CodeSmith sends small
+[`warming`](configuration.md#prompt-cache-warming) on, Telchar sends small
 keep-alive requests so the next prompt still reads it.
 
 Images are large, so once a conversation's images pass 25 MiB, the oldest
@@ -378,25 +378,25 @@ are replaced by a note until 15 MiB remain.
 
 ## Usage statistics
 
-`codesmith stats` summarizes your sessions: an activity calendar, prompts,
+`telchar stats` summarizes your sessions: an activity calendar, prompts,
 tokens, tool success and streaks, plus per-model, tool and cost tables on
-request. See [`codesmith stats`](cli.md#codesmith-stats).
+request. See [`telchar stats`](cli.md#telchar-stats).
 
 ## Worktrees
 
-`codesmith -w` (or `codesmith run -w "..."`) starts the session in a new git
+`telchar -w` (or `telchar run -w "..."`) starts the session in a new git
 worktree, so the agent works on a separate checkout while yours stays as it
 is. `-w=NAME` (or `--worktree=NAME`) names it, otherwise it gets a name
 like `swift-otter`. The name needs the `=`: in
-`codesmith run -w "fix it"`, `fix it` is the message.
+`telchar run -w "fix it"`, `fix it` is the message.
 
 - New worktrees go inside the repository, at `<repo>/.worktrees/<name>`,
   where `<repo>` is the main checkout. That holds when you start from
-  inside another worktree too: CodeSmith finds the main checkout through
+  inside another worktree too: Telchar finds the main checkout through
   git's own common directory (`git rev-parse --git-common-dir`), so a new
   worktree goes beside the others, never inside one. Keeping them in the
   project means the agent never needs to write outside it.
-- Before the first one, CodeSmith adds `.worktrees/` to the main
+- Before the first one, Telchar adds `.worktrees/` to the main
   repository's `.git/info/exclude` (creating `info/` if needed, and
   leaving the file alone when a line such as `.worktrees`, `/.worktrees/`
   or `**/.worktrees` already covers it). It never touches `.gitignore`. So
@@ -408,23 +408,23 @@ like `swift-otter`. The name needs the `=`: in
   checkout; `~` is not expanded) puts new worktrees somewhere else. A
   folder inside the repository is added to `.git/info/exclude` the same
   way (`/build/trees/` for `build/trees`); one outside it is left alone.
-- Worktrees made by CodeSmith 0.6.1 and earlier under the data folder's
+- Worktrees made by 0.6.1 and earlier under the data folder's
   `worktree/<project>/` stay where they are and keep working: git tracks
   them, so `worktree list` shows them and `worktree remove NAME` finds
   them there by name.
 - They start detached at `HEAD`, and the session opens in the same subfolder
   you started from.
-- The CodeSmith files that git doesn't track and that CodeSmith still reads
-  from a repository (uncommitted `.codesmith/commands/` and
-  `.codesmith/skills/`, and `.codesmith/review.json`) are copied in. A
-  repository's `codesmith.json` and other `.codesmith/` files are never read,
+- The Telchar files that git doesn't track and that Telchar still reads
+  from a repository (uncommitted `.telchar/commands/` and
+  `.telchar/skills/`, and `.telchar/review.json`) are copied in. A
+  repository's `telchar.json` and other `.telchar/` files are never read,
   so they aren't copied.
 - A worktree is its own folder, so a [per-repo file](configuration.md#per-repo-config)
   whose `path` names the main checkout doesn't match it. Add the worktree
-  folder, or a glob such as `~/.local/share/codesmith/worktree/**`, to its
+  folder, or a glob such as `~/.local/share/telchar/worktree/**`, to its
   `path`.
 - `worktree.start` runs a setup command in each new worktree, with
-  `$CODESMITH_WORKTREE_BASE` and `$CODESMITH_WORKTREE_PATH` set. It runs in
+  `$TELCHAR_WORKTREE_BASE` and `$TELCHAR_WORKTREE_PATH` set. It runs in
   the [sandbox](sandbox.md#worktree-start-commands), as a shell command in
   the new worktree would: it may write the worktree and the package caches,
   not the main checkout or anywhere else you haven't allowed.
@@ -433,20 +433,20 @@ like `swift-otter`. The name needs the `=`: in
 { "worktree": { "directory": "/Users/x/worktrees", "start": "npm ci" } }
 ```
 
-Manage them with `codesmith worktree list`, `worktree create [NAME] [--from
+Manage them with `telchar worktree list`, `worktree create [NAME] [--from
 REF] [-b BRANCH]` and `worktree remove NAME_OR_PATH [--force]`. `list`
 shows each worktree on its own line, the main checkout first.
 `remove` refuses, and says which, when the worktree has uncommitted
 changes (modified or untracked files, named in the error), or has commits
 that are on no remote branch and not on its base: the commit it was made
-from, or the main checkout's `HEAD` for a worktree CodeSmith didn't make.
+from, or the main checkout's `HEAD` for a worktree Telchar didn't make.
 Removing a detached worktree would lose those commits. Push them first, or
 pass `--force` to remove it anyway.
 
 In the UI, `/worktrees` opens, makes and removes them and moves the session
 to one, and the [open menu](interactive-ui.md#projects-worktrees-and-other-folders)
 lists each project's worktrees. The model can list, create and remove them
-too, with the [`codesmith` tool](tools.md#codesmith).
+too, with the [`telchar` tool](tools.md#telchar).
 
 A session started inside `.worktrees/<name>` (or any other worktree) has
 that worktree as its project, as before: its `.git` file marks the
