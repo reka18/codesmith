@@ -1425,33 +1425,38 @@ Design: [`docs/design/context-import.md`](docs/design/context-import.md).
 <a id="d87"></a>
 ### D87. Closing tool gaps with no setup: unreadable pages, images, code lookup, language servers (2026-12-02)
 
-**Proposed, awaiting the maintainer. Nothing here is decided or built.**
 A plan for four gaps a new user hits, in the pattern of the zero-setup
 web search change (a mode, a slash command, a cooldown, no Telchar
-server):
-- **Pages `webfetch` can't read:** detect challenge, JavaScript-only and
-  blocked pages locally; recover embedded page data; then fall back to
-  keyless page readers (Jina Reader, Exa, Parallel) for public URLs only,
-  never local addresses or URLs carrying secrets; `/web-fetch` picks the
-  mode. When nothing works, the result tells the model it hasn't seen the
-  page and must not guess.
-- **Images for text-only models:** tell the user when an image isn't
-  sent, and offer to switch to a vision model, describe it with a vision
-  model they already use, or install a local image describer (built in,
-  off until installed; a small Apache-2.0 vision model run by a pinned
-  llama.cpp helper, downloaded on request and checked against hashes
-  compiled into Telchar). The model gets a marked machine description,
-  never presented as the image.
-- **Code and docs lookup:** a `codesearch` tool that searches the
-  project's dependency sources on this machine first, then Context7.
-  OpenCode's Exa code search was removed upstream and isn't copied.
-- **Language servers:** offer to turn `lsp` on for detected languages,
-  once per project, and offer to install rust-analyzer, gopls,
-  typescript-language-server and basedpyright through each language's own
-  toolchain, with consent and pinned versions. When no server applies,
-  the tool says which one is missing and not to guess.
+server). Nothing is built yet.
 
-Each area ends with open questions for the maintainer.
+Answered by the maintainer on 2026-12-02:
+- **Pages `webfetch` can't read:** Telchar detects challenge,
+  JavaScript-only and blocked pages locally and recovers embedded page
+  data. Then it falls back automatically to page readers, in the order
+  Jina Reader, Exa, Parallel, for public URLs with no secrets in them,
+  never local addresses. `/web-fetch` turns the fallback off or pins one
+  reader. Anthropic's hosted `web_fetch` isn't used. When nothing works,
+  the result tells the model it hasn't seen the page and must not guess.
+- **Images, framing:** a built-in image describer, off until installed.
+  Only the model files and a small helper program are downloaded, with
+  the user's agreement. [D3](#d3) stays as it is. The model gets a marked
+  machine description, never presented as the image.
+- **Images, extras:** Telchar offers describing with a vision model the
+  user already has at another provider; an `images` field is proposed to
+  the app team; the helper (llama.cpp's server) is built and signed in
+  Telchar's own releases.
+- **Code search:** a `codesearch` tool, the project's dependency sources
+  on this machine first, then Context7. grep.app isn't included for now.
+  OpenCode's Exa code search was removed upstream and isn't copied.
+- **Language servers:** Telchar offers once per project to turn `lsp`
+  on, and remembers the answer. It keeps an exhaustive catalogue of
+  servers it can offer to install when it detects a need, each installed
+  by its package manager or as a pinned download checked against a hash
+  compiled into Telchar, always with consent.
+
+**Still open:** the image describer's default model, awaiting the
+maintainer's review of published metrics (the design's comparison
+table, built only from published numbers).
 
 Design: [`docs/design/tool-gaps.md`](docs/design/tool-gaps.md).
 
