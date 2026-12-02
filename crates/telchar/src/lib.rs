@@ -37,6 +37,7 @@ mod remotectl;
 mod render;
 mod serve;
 mod sessionctl;
+mod split;
 mod tui;
 mod upgrade;
 

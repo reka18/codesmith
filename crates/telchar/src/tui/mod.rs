@@ -2863,6 +2863,17 @@ async fn run_in(
         if !SCHEDULED.swap(true, Ordering::SeqCst) {
             telchar_core::automation::spawn_scheduler(&loaded);
         }
+        // Once per process, off the UI's thread: another Telchar on PATH
+        // that differs from this one (D85).
+        static SPLIT: AtomicBool = AtomicBool::new(false);
+        if !cfg!(test) && !SPLIT.swap(true, Ordering::SeqCst) {
+            let notes = tx.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Some(n) = crate::split::check_here() {
+                    let _ = notes.send(Ev::Notice(n));
+                }
+            });
+        }
     }
     let mcp = crate::connect_mcp(&loaded, false).await;
     let mcp_failures: Vec<String> = mcp
@@ -2892,6 +2903,11 @@ async fn run_in(
         } else {
             let h = Hub::start(remote::kind::TUI);
             h.set_controller(std::sync::Arc::new(remote_host::Remote(tx.clone())));
+            // The gateway stopped and couldn't come back, say (D85).
+            let notes = tx.clone();
+            h.on_notice(std::sync::Arc::new(move |m: String| {
+                let _ = notes.send(Ev::Notice(m));
+            }));
             h
         },
         remote_turn: false,

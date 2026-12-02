@@ -94,6 +94,20 @@ behind it, in
   `relay` too. `/mobile` waits up to three seconds (was five) for the relay
   before showing the QR code, and not at all with `remote.relay` set to
   `"none"`. ([D85](DECISIONLOG.md#d85))
+- **The gateway comes back on its own.** With remote access on and a phone
+  paired, your open sessions start the gateway again when it stops, dies
+  or the Mac wakes from sleep (backing off when a start fails); `telchar
+  remote stop` still keeps it stopped until `/mobile` or `telchar remote
+  start`. Every `/mobile` starts it, and one that can't start says why.
+  `telchar remote status` and the TUI say when the phones can't reach the
+  machine. The audit log records the home relay (`gateway_started`,
+  `relay_changed`) and why the gateway stopped (`gateway_stopped`).
+  ([D85](DECISIONLOG.md#d85))
+- **Two Telchars installed are named.** The TUI, once as it starts, and
+  `telchar --version`, on stderr, name another `telchar` on your PATH that
+  differs, and which one PATH runs. `--version` shows the build
+  (`telchar 0.8.0 (1a2b3c4d5e6f)`). `telchar upgrade` says when PATH runs a
+  copy it didn't replace. ([D85](DECISIONLOG.md#d85))
 - **The rename's summary reads in sections.** The one summary of what the
   first run of 1.0 moved is now a heading and short sections (*Moved*,
   *Not moved*, *Change by hand*, *Safe to delete*), only those that apply,
