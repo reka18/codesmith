@@ -148,6 +148,10 @@ impl Env {
             ("TELCHAR_BUS_IDLE_MS".into(), "1500".into()),
             // And its own remote-access gateway folder, never the user's.
             ("TELCHAR_REMOTE_DIR".into(), p(&self.root.join("rm"))),
+            // No notice about another Telchar on the machine's PATH (D85);
+            // the split-install tests turn it back on with a PATH of
+            // their own.
+            ("TELCHAR_NO_SPLIT_CHECK".into(), "1".into()),
             // Tests answer a prompt as soon as it's drawn; the 300 ms key
             // guard has tests of its own.
             ("TELCHAR_PROMPT_GUARD_MS".into(), "0".into()),

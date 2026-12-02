@@ -778,7 +778,14 @@ impl Updater for Github {
             &exe,
             version,
         )
-        .await
+        .await?;
+        // The running copy was replaced; say if PATH runs another (D85).
+        if let Some(n) =
+            std::env::var_os("PATH").and_then(|p| crate::split::path_runs_other(&exe, &p))
+        {
+            eprintln!("{n}");
+        }
+        Ok(())
     }
 }
 

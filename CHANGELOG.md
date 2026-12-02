@@ -86,6 +86,28 @@ behind it, in
   handle the new `session_granted` event sees a shared session at its next
   refresh.
   ([D81](DECISIONLOG.md#d81))
+- **A paired phone finds the machine again after it restarts.** The
+  gateway's ports change on every start, so `GET /v1/machine` now gives
+  the machine's home relay (`relay`, null until it has one) and its full
+  list of direct addresses (`addrs`, as the claim's `machine.addrs`), for
+  the phone to refresh what it kept from pairing. The claim's answer gains
+  `relay` too. `/mobile` waits up to three seconds (was five) for the relay
+  before showing the QR code, and not at all with `remote.relay` set to
+  `"none"`. ([D85](DECISIONLOG.md#d85))
+- **The gateway comes back on its own.** With remote access on and a phone
+  paired, your open sessions start the gateway again when it stops, dies
+  or the Mac wakes from sleep (backing off when a start fails); `telchar
+  remote stop` still keeps it stopped until `/mobile` or `telchar remote
+  start`. Every `/mobile` starts it, and one that can't start says why.
+  `telchar remote status` and the TUI say when the phones can't reach the
+  machine. The audit log records the home relay (`gateway_started`,
+  `relay_changed`) and why the gateway stopped (`gateway_stopped`).
+  ([D85](DECISIONLOG.md#d85))
+- **Two Telchars installed are named.** The TUI, once as it starts, and
+  `telchar --version`, on stderr, name another `telchar` on your PATH that
+  differs, and which one PATH runs. `--version` shows the build
+  (`telchar 0.8.0 (1a2b3c4d5e6f)`). `telchar upgrade` says when PATH runs a
+  copy it didn't replace. ([D85](DECISIONLOG.md#d85))
 - **The pairing screen says where to get the app.** Under the QR code,
   `/mobile` (when pairing) gives the App Store and Google Play links for
   the Telchar app; on a narrow terminal each link gets a line of its own,

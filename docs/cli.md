@@ -1,6 +1,12 @@
 # Command line
 
-Every command accepts `-h`/`--help`. `telchar --version` prints the version.
+Every command accepts `-h`/`--help`. `telchar --version` prints the version,
+with the build it came from in brackets when there is one
+(`telchar 0.8.0 (1a2b3c4d5e6f)`), so two builds of one version can be told
+apart. When another `telchar` on your `PATH` is a different file with a
+different version or build, it also says so on stderr, naming both and which
+one `PATH` runs; the TUI says the same once as it starts
+([D85](../DECISIONLOG.md#d85)).
 
 | Command | Purpose |
 |---|---|
@@ -488,6 +494,10 @@ all, pass `--method binary` for a copy you installed from a tarball. The
 folder holding the binary must be writable: the new binary is written to a
 temporary folder beside it, so the final rename is atomic on one filesystem,
 and that folder is removed however the upgrade ends.
+
+It replaces the copy that's running (symlinks followed), never another one.
+When `telchar` on your `PATH` is a different file, it says so after the
+upgrade, since that copy wasn't changed.
 
 **Signed releases.** Each release's `SHA256SUMS` is signed with
 [minisign](https://jedisct1.github.io/minisign/), and `telchar` carries

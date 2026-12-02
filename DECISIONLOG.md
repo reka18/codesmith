@@ -1423,6 +1423,76 @@ the Telchar app in the stores:
   yet, and the QR code is useless without it. The screen they're looking
   at is the right place to say where to get it.
 
+<a id="d85"></a>
+### D85. The machine says where it is now: its home relay and direct addresses (2026-12-02)
+
+The maintainer's decision, 2026-12-02, with the field names agreed with
+the app team (telchar-mobile #123). It extends [D80](#d80).
+
+- **`GET /v1/machine` gains `relay` and `addrs`.** `relay` is the
+  gateway's home relay URL as a full URL string (the relay it's connected
+  to, else the one it chose), or `null` until it has one; never an empty
+  string. `addrs` is the same list, in the same order, as the claim
+  answer's `machine.addrs` ([D80](#d80)), from the same code. Both are
+  read on every request, so a phone connected before the gateway reached
+  its relay sees it on its next request.
+- **The claim answer's `machine` gains `relay`,** with the same rules,
+  beside `addrs`.
+- **The QR code waits for the home relay,** so the link carries `r=` with
+  it: at most three seconds (it was five), then the code shows as before.
+  The wait is in the gateway, before the dialog's first code, so nothing
+  shows meanwhile. Past the limit the link's `r=` is the first relay
+  `remote.relay` names, unreached, as before; with relays off
+  (`remote.relay` `"none"`) there's no wait and no `r=`.
+- **The gateway's random port on every start stays.**
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#the-machine).
+
+- **Why:** a paired phone kept the relay and direct addresses it had when
+  it paired. The ports change whenever the gateway starts, and a link
+  printed before the gateway had a home relay could lack `r=`, so a phone
+  on cellular could be left with no way to reach the machine. Telling the
+  phone where the machine is now, every time it connects, fixes that
+  without fixing the port.
+
+**Keeping the gateway up** (the maintainer's decision, 2026-12-02, the
+same day): a gateway stopped overnight and the phone found nothing until
+one was started by hand.
+
+- **Every `/mobile` starts the gateway,** on every path (showing a session,
+  `/mobile pair`, a first pairing), past a dead gateway's leftover
+  registration and socket, and replacing an older version's. One that
+  can't start is said at the terminal with why and what to do.
+- **The sessions bring it back.** While `remote.enabled` is on and a
+  device is paired, every process holding sessions (the TUI, `telchar
+  serve`, ACP: any session, not only ones a phone has, since a phone
+  shows closed sessions too) checks the gateway: at once when its owner
+  connection ends or a dead gateway's files stop answering, every 30
+  seconds otherwise, and at once after a sleep (the wall clock ran 60
+  seconds or more ahead of the monotonic one). A gateway that's gone is
+  started with the existing start lock, so one process starts it and the
+  others find it running. A failed start backs off from 15 seconds,
+  doubling, to 10 minutes, and the TUI says once that it failed. Only the
+  `telchar` program starts one, never a test binary or an embedder.
+- **`telchar remote stop` is respected:** it leaves a `stopped` file in the
+  gateway's folder, and the sessions leave it stopped (the TUI says so
+  once) until `/mobile` or `telchar remote start` removes it.
+- **"Not running" is obvious:** `telchar remote status` says the phones
+  can't reach the machine and how to fix it, when remote access is on and
+  a device is paired; otherwise it stays quiet.
+- **The audit log records the relay and why it stopped:**
+  `gateway_started`'s `detail` is the home relay, or `none` until known; a
+  `relay_changed` entry records each later change (not a reconnect to the
+  same relay); `gateway_stopped`'s `detail` says why it stopped.
+
+**Split installs:** another `telchar` on `PATH` that's a different file
+with a different version or build is named, with the one `PATH` runs, once
+as the TUI starts and on stderr by `telchar --version`. `--version` now
+carries a build id (the commit, or `TELCHAR_BUILD_ID` when a release sets
+it) so builds of one version differ. `telchar upgrade` already replaced
+the running copy (its real path), never just `~/.cargo/bin`; it now also
+says when `PATH` runs another copy it didn't change.
+
 ## Planned
 
 <a id="d40"></a>

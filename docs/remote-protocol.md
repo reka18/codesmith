@@ -41,10 +41,13 @@ TLS 1.3, authenticated by both keys, direct or through an encrypted relay.
 The machine opens no listening TCP port.
 
 The machine doesn't publish its addresses anywhere (no DNS or pkarr
-lookup): a client keeps the relay URL from the pairing link and the direct
-addresses from the claim's answer (`machine.addrs`, or the link's `a` when
-the answer has none), and dials the node id it pinned from the link, never
-another.
+lookup): a client keeps the relay URL and the direct addresses from the
+claim's answer (`machine.relay` and `machine.addrs`, or the link's `r` and
+`a` when the answer has none), and dials the node id it pinned from the
+link, never another. The gateway's ports change every time it starts, so
+each time it connects, a client replaces what it kept with `relay` and
+`addrs` from [`GET /v1/machine`](#the-machine)
+([D85](../DECISIONLOG.md#d85)).
 
 | ALPN | For |
 |---|---|
@@ -147,7 +150,7 @@ machines read both too.
 |---|---|---|
 | `v` | required | `1`. |
 | `n` | required | The machine's node id. |
-| `r` | optional | Its home relay URL. |
+| `r` | optional | Its home relay URL. Telchar waits up to three seconds for the home relay before showing a code, so the link names it ([D85](../DECISIONLOG.md#d85)); past that it names the first relay `remote.relay` names, and with relays off there's no `r`. |
 | `a` | optional | Direct addresses, comma separated (`ip:port`, IPv6 in brackets): at most three (see below). |
 | `m` | required | The machine's name. |
 | `s` | optional | The session the pairing offers: the one `/mobile` was typed in. Telchar always writes it since 1.0.0 ([D81](../DECISIONLOG.md#d81)); it's optional for links from before. |
@@ -232,6 +235,7 @@ A 200's body:
 
 ```json
 {"machine": {"id": "<node id>", "name": "my-mac",
+             "relay": "https://relay.example.com/",
              "addrs": ["192.168.1.20:61823", "100.64.0.7:61823", "10.0.0.5:61823",
                        "203.0.113.9:61823", "[2001:db8::20]:61823", "[fd7a:115c:a1e0::7]:61823"]},
  "device": {"id": "<the device's node id>", "name": "My iPhone", "platform": "ios"},
@@ -247,6 +251,12 @@ container, VM bridge and tunnel addresses (as for the link), except
 Tailscale's. It's always an array, and may be empty. A client keeps it in
 place of the link's `a`; a machine from before 1.0.0 doesn't send it, and
 then the client keeps the link's.
+
+`machine.relay` ([D85](../DECISIONLOG.md#d85)) is the machine's home relay
+URL as a full URL, or `null` until the gateway has a home relay (it's
+connected to one, or has chosen one); never an empty string. A client keeps
+it in place of the link's `r`, which a link may not have; when it's `null`
+or missing (a machine from before 1.0.0), the client keeps the link's.
 
 `grants` lists every grant the device now has. A grant's `session` is a
 session id: the one the pairing offered, and any it had before. A grant is
@@ -317,8 +327,26 @@ a grant on the session may use all of them: every grant is control.
 ```json
 {"id": "<node id>", "name": "my-mac", "version": "0.8.0", "protocol": 1,
  "features": ["watch", "control", "session_reply", "attachments", "undo", "diff", "jobs", "read_state",
-              "media_meta", "detail_low", "tool_output", "snapshot_limit", "compression"]}
+              "media_meta", "detail_low", "tool_output", "snapshot_limit", "compression"],
+ "relay": "https://relay.example.com/",
+ "addrs": ["192.168.1.20:61823", "100.64.0.7:61823"]}
 ```
+
+**Where the machine is now** ([D85](../DECISIONLOG.md#d85)). The gateway
+picks a new port every time it starts, and a link can lack `r`, so what a
+client kept from pairing goes stale. `relay` and `addrs` say where the
+machine can be reached at the moment of the request, by the same rules as
+the [claim's answer](#the-claim):
+
+- `relay` is the home relay URL as a full URL string, or `null` until the
+  gateway has one; never an empty string.
+- `addrs` is the same list, in the same order, as the claim answer's
+  `machine.addrs`: every direct address a phone could dial, uncapped. It's
+  always an array, and may be empty.
+
+A client replaces the relay and addresses it kept with these each time it
+connects (a `null` relay leaves the one it has). A machine from before
+1.0.0 sends neither.
 
 `features` lists what this machine supports; a client hides what isn't
 listed:

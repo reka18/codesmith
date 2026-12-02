@@ -104,6 +104,7 @@ mod run_cli;
 mod sandbox;
 mod serve;
 mod session_audit;
+mod split;
 mod swap;
 mod tailbus_store;
 mod tui;
