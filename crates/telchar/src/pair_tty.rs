@@ -6,12 +6,15 @@
 //! run with no terminal (the agent's own commands have none) refuses
 //! before anything starts (P10, X3). The mouse is never captured.
 
+use crate::pair_image;
+pub use crate::pair_image::{Graphics, Size};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::time::{Duration, Instant};
 use telchar_core::remote::control::{self, Answer, Asking, Frame, GrantAnswer};
 use telchar_core::remote::key;
 use tokio::sync::mpsc;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// A key the dialog understands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -343,16 +346,22 @@ pub fn qr_lines(text: &str, quiet: usize) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// The terminal's width, when it says.
-fn width(fd: RawFd) -> usize {
+/// The terminal's size, when it says; 80 columns and nothing else when it
+/// doesn't.
+fn size(fd: RawFd) -> Size {
     // SAFETY: TIOCGWINSZ fills a winsize.
     unsafe {
         let mut ws: libc::winsize = std::mem::zeroed();
         if libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 0 {
-            return ws.ws_col as usize;
+            return Size {
+                cols: ws.ws_col as usize,
+                rows: ws.ws_row as usize,
+                xpixel: ws.ws_xpixel as usize,
+                ypixel: ws.ws_ypixel as usize,
+            };
         }
     }
-    80
+    Size::cols(80)
 }
 
 /// How the dialog ended.
@@ -426,8 +435,16 @@ fn mmss(d: Duration) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// Draw the code screen; the row the countdown is on.
-fn draw_code(out: &mut dyn Write, offer: &Offer, stage: &Stage, cols: usize) -> io::Result<()> {
+/// Draw the code screen: the QR code as an image where `graphics` can show
+/// one and it fits in `size`, as half blocks otherwise, then the lines
+/// under it. The countdown goes on the line after.
+fn draw_code(
+    out: &mut dyn Write,
+    offer: &Offer,
+    stage: &Stage,
+    size: Size,
+    graphics: Graphics,
+) -> io::Result<()> {
     let Stage::Waiting {
         link,
         machine,
@@ -438,18 +455,34 @@ fn draw_code(out: &mut dyn Write, offer: &Offer, stage: &Stage, cols: usize) -> 
     else {
         return Ok(());
     };
-    write!(out, "\x1b[2J\x1b[H")?;
-    let quiet = if cols >= 90 { 4 } else { 2 };
-    match qr_lines(link, quiet) {
-        Some(lines) => {
-            for l in lines {
-                writeln!(out, "{l}")?;
-            }
-        }
-        None => writeln!(
+    // The last code's image first: clearing the screen leaves kitty's.
+    write!(out, "{}\x1b[2J\x1b[H", graphics.delete())?;
+    let png = graphics
+        .image_fits(size.cols)
+        .then(|| pair_image::qr_png(link))
+        .flatten();
+    if let Some(png) = png {
+        // The image starts at the top left of the cleared screen; the text
+        // goes on the row under it, wherever the terminal left the cursor.
+        write!(
             out,
-            "(The link is too long for a QR code; copy it instead.)"
-        )?,
+            "{}\x1b[{};1H",
+            graphics.show(&png),
+            graphics.rows(size) + 1
+        )?;
+    } else {
+        let quiet = if size.cols >= 90 { 4 } else { 2 };
+        match qr_lines(link, quiet) {
+            Some(lines) => {
+                for l in lines {
+                    writeln!(out, "{l}")?;
+                }
+            }
+            None => writeln!(
+                out,
+                "(The link is too long for a QR code; copy it instead.)"
+            )?,
+        }
     }
     writeln!(out)?;
     writeln!(
@@ -481,45 +514,101 @@ fn draw_code(out: &mut dyn Write, offer: &Offer, stage: &Stage, cols: usize) -> 
     Ok(())
 }
 
-fn draw_countdown(out: &mut dyn Write, stage: &Stage) -> io::Result<()> {
-    let now = Instant::now();
+/// The countdown line for `stage`, no wider than `cols - 1` columns: it's
+/// redrawn in place with `\r`, which only goes back to the start of the
+/// screen row the cursor is on, so a line that wraps would leave a copy
+/// behind on every tick.
+fn countdown_line(stage: &Stage, now: Instant, cols: usize) -> String {
+    let width = cols.saturating_sub(1).max(1);
     match stage {
-        Stage::Waiting { expires, .. } => write!(
-            out,
-            "\r\x1b[2KCode expires in {}, then a new one shows.  [c] copy link   [q] close",
-            mmss(expires.saturating_duration_since(now))
-        )?,
+        Stage::Waiting { expires, .. } => {
+            let left = mmss(expires.saturating_duration_since(now));
+            let choices = [
+                format!("Code expires in {left}, then a new one shows.  [c] copy link   [q] close"),
+                format!("Code expires in {left}.  [c] copy link  [q] close"),
+                format!("Expires in {left}  [c] copy  [q] close"),
+                format!("{left}  [c] [q]"),
+            ];
+            let last = choices.len() - 1;
+            choices
+                .into_iter()
+                .enumerate()
+                .find(|(i, c)| *i == last || UnicodeWidthStr::width(c.as_str()) <= width)
+                .map(|(_, c)| clip_end(&c, width))
+                .unwrap_or_default()
+        }
         Stage::Asking {
             deadline,
             edit,
             since,
             ..
         } => {
+            let left = mmss(deadline.saturating_duration_since(now));
             if now < *since + SETTLE {
                 // Keys answer nothing yet; say so by not asking.
-                write!(
-                    out,
-                    "\r\x1b[2K({} left)",
-                    mmss(deadline.saturating_duration_since(now))
-                )?;
-                return out.flush();
+                return clip_end(&format!("({left} left)"), width);
             }
-            write!(
-                out,
-                "\r\x1b[2K({} left) Answer: {}",
-                mmss(deadline.saturating_duration_since(now)),
-                edit.text
-            )?
+            let prefix = format!("({left} left) Answer: ");
+            let room = width.saturating_sub(UnicodeWidthStr::width(prefix.as_str()));
+            if room == 0 {
+                return clip_end(&prefix, width);
+            }
+            // What's typed keeps its end, where the cursor is.
+            format!("{prefix}{}", clip_start(&edit.text, room))
         }
     }
+}
+
+/// `s` cut to `width` columns at its end.
+fn clip_end(s: &str, width: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in s.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w > width {
+            break;
+        }
+        used += w;
+        out.push(ch);
+    }
+    out
+}
+
+/// `s` cut to `width` columns at its start, with `…` showing the cut.
+fn clip_start(s: &str, width: usize) -> String {
+    if UnicodeWidthStr::width(s) <= width {
+        return s.to_string();
+    }
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 1; // the ellipsis
+    for ch in s.chars().rev() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w > width {
+            break;
+        }
+        used += w;
+        kept.push(ch);
+    }
+    kept.reverse();
+    let mut out = String::from("…");
+    out.extend(kept);
+    out
+}
+
+fn draw_countdown(out: &mut dyn Write, stage: &Stage, cols: usize) -> io::Result<()> {
+    write!(
+        out,
+        "\r\x1b[2K{}",
+        countdown_line(stage, Instant::now(), cols)
+    )?;
     out.flush()
 }
 
-fn draw_asking(out: &mut dyn Write, stage: &Stage) -> io::Result<()> {
+fn draw_asking(out: &mut dyn Write, stage: &Stage, graphics: Graphics) -> io::Result<()> {
     let Stage::Asking { lines, .. } = stage else {
         return Ok(());
     };
-    write!(out, "\x1b[2J\x1b[H")?;
+    write!(out, "{}\x1b[2J\x1b[H", graphics.delete())?;
     for l in lines {
         writeln!(out, "{l}")?;
     }
@@ -536,13 +625,46 @@ fn copy(out: &mut dyn Write, text: &str) -> io::Result<()> {
 }
 
 /// Run the dialog on `conn` (a `pair` connection), reading `keys` and
-/// drawing on `out`, until a phone is paired or the dialog closes.
+/// drawing on `out` (a terminal of `size` that can show `graphics`),
+/// until a phone is paired or the dialog closes. However it ends (an
+/// error, a panic, or the future dropped), the QR code's image is taken
+/// off the screen.
 pub async fn run(
     conn: &mut control::Conn,
     offer: &Offer,
     keys: &mut mpsc::UnboundedReceiver<Pressed>,
     out: &mut (dyn Write + Send),
-    cols: usize,
+    size: Size,
+    graphics: Graphics,
+) -> anyhow::Result<Outcome> {
+    let guard = Unshow { out, graphics };
+    dialog(conn, offer, keys, &mut *guard.out, size, graphics).await
+}
+
+/// Takes the QR code's image off the screen when dropped, so it goes on
+/// every way out of the dialog, a panic included.
+struct Unshow<'a> {
+    out: &'a mut (dyn Write + Send),
+    graphics: Graphics,
+}
+
+impl Drop for Unshow<'_> {
+    fn drop(&mut self) {
+        let gone = self.graphics.delete();
+        if !gone.is_empty() {
+            let _ = write!(self.out, "{gone}");
+            let _ = self.out.flush();
+        }
+    }
+}
+
+async fn dialog(
+    conn: &mut control::Conn,
+    offer: &Offer,
+    keys: &mut mpsc::UnboundedReceiver<Pressed>,
+    out: &mut (dyn Write + Send),
+    size: Size,
+    graphics: Graphics,
 ) -> anyhow::Result<Outcome> {
     let mut stage: Option<Stage> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -572,11 +694,11 @@ pub async fn run(
                             relay,
                             relay_connected,
                         };
-                        draw_code(out, offer, &s, cols)?;
+                        draw_code(out, offer, &s, size, graphics)?;
                         if let Some(n) = note.take() {
                             writeln!(out, "{n}")?;
                         }
-                        draw_countdown(out, &s)?;
+                        draw_countdown(out, &s, size.cols)?;
                         stage = Some(s);
                     }
                     Frame::Confirm { id, device, check, expires_in_ms } => {
@@ -589,8 +711,8 @@ pub async fn run(
                             edit: LineEdit::default(),
                         };
                         write!(out, "\x07")?;
-                        draw_asking(out, &s)?;
-                        draw_countdown(out, &s)?;
+                        draw_asking(out, &s, graphics)?;
+                        draw_countdown(out, &s, size.cols)?;
                         stage = Some(s);
                     }
                     Frame::Paired { device, grant } => {
@@ -659,7 +781,7 @@ pub async fn run(
                             }
                             None => {
                                 if let Some(s) = &stage {
-                                    draw_countdown(out, s)?;
+                                    draw_countdown(out, s, size.cols)?;
                                 }
                             }
                         }
@@ -669,12 +791,12 @@ pub async fn run(
             _ = tokio::time::sleep_until(settle.unwrap_or(far).into()) => {
                 // Settled: now it asks.
                 if let Some(s) = &stage {
-                    draw_countdown(out, s)?;
+                    draw_countdown(out, s, size.cols)?;
                 }
             }
             _ = tick.tick() => {
                 if let Some(s) = &stage {
-                    draw_countdown(out, s)?;
+                    draw_countdown(out, s, size.cols)?;
                 }
             }
             _ = tokio::time::sleep_until(deadline.unwrap_or(far).into()) => {
@@ -692,14 +814,15 @@ pub async fn run(
     }
 }
 
-/// The terminal's width.
-pub fn tty_width(t: &std::fs::File) -> usize {
-    width(t.as_raw_fd())
+/// The terminal's size.
+pub fn tty_size(t: &std::fs::File) -> Size {
+    size(t.as_raw_fd())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pair_image::BOX_ROWS;
 
     fn keys(bytes: &[u8]) -> Vec<Key> {
         let mut b = bytes.to_vec();
@@ -883,6 +1006,366 @@ mod tests {
         assert_eq!(code.error_correction_level(), qrcode::EcLevel::L);
         assert_eq!(w, code.width() + 8);
     }
+
+    const LINK: &str = "telchar://pair?v=1&n=aa980150be84faa3788d7d170f02984f084bcaeb6871fe1fe7805ff2505a375c&m=mini&c=pn00cOpwBxfLmPR62H1EaQ";
+
+    fn waiting(link: &str) -> Stage {
+        Stage::Waiting {
+            link: link.into(),
+            machine: "mini".into(),
+            expires: Instant::now() + Duration::from_secs(180),
+            relay: None,
+            relay_connected: false,
+        }
+    }
+
+    fn drawn(link: &str, cols: usize, g: Graphics) -> String {
+        let offer = Offer {
+            session: "ses_1".into(),
+            title: Some("fix it".into()),
+        };
+        let mut out = Vec::new();
+        draw_code(&mut out, &offer, &waiting(link), Size::cols(cols), g).unwrap();
+        draw_countdown(&mut out, &waiting(link), cols).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    /// The screen a terminal shows for `s` (the terminal turns `\n` into
+    /// `\r\n`; images are invisible to vt100).
+    fn screen(s: &str, cols: u16) -> vt100::Parser {
+        let mut p = vt100::Parser::new(60, cols, 0);
+        p.process(s.replace('\n', "\r\n").as_bytes());
+        p
+    }
+
+    fn row(p: &vt100::Parser, r: u16) -> String {
+        let cols = p.screen().size().1;
+        p.screen().contents_between(r, 0, r, cols)
+    }
+
+    #[test]
+    fn an_image_terminal_gets_the_image_and_the_text_under_its_box() {
+        for g in [Graphics::Kitty, Graphics::Iterm] {
+            let s = drawn(LINK, 100, g);
+            // Cleared (kitty's last image deleted first), then the image at
+            // the top left, then the cursor under the box.
+            let start = format!("{}\x1b[2J\x1b[H", g.delete());
+            assert!(s.starts_with(&start), "{g:?}");
+            let png = pair_image::qr_png(LINK).unwrap();
+            let show = g.show(&png);
+            assert_eq!(s[start.len()..].find(&show), Some(0), "{g:?}");
+            assert!(s[start.len() + show.len()..].starts_with("\x1b[13;1H"));
+            // No half blocks, and one image.
+            assert!(!s.contains('▀'));
+            let marker = match g {
+                Graphics::Kitty => "a=T,",
+                _ => "]1337;File=",
+            };
+            assert_eq!(s.matches(marker).count(), 1);
+            // On screen: the box's rows are empty, the text below.
+            let p = screen(&s, 100);
+            for r in 0..BOX_ROWS as u16 {
+                assert_eq!(row(&p, r).trim(), "", "{g:?} row {r}");
+            }
+            assert_eq!(row(&p, BOX_ROWS as u16).trim(), "");
+            assert!(row(&p, BOX_ROWS as u16 + 1)
+                .starts_with("Scan this with Telchar to pair it with mini."));
+            assert_eq!(row(&p, BOX_ROWS as u16 + 2), "Session: fix it (ses_1)");
+            assert_eq!(
+                row(&p, BOX_ROWS as u16 + 3),
+                "The phone gets this session only; /mobile in another session adds that one."
+            );
+            assert!(row(&p, BOX_ROWS as u16 + 4).starts_with("Relay: none"));
+            assert_eq!(
+                row(&p, BOX_ROWS as u16 + 5),
+                format!("Link: {LINK}")
+                    .chars()
+                    .take(100)
+                    .collect::<String>()
+            );
+            let all = p.screen().contents();
+            assert!(
+                all.contains("Code expires in 2:5") || all.contains("Code expires in 3:00"),
+                "{all}"
+            );
+            // The mouse is never captured.
+            assert!(
+                !s.contains("\x1b[?1000") && !s.contains("\x1b[?1002") && !s.contains("\x1b[?1006")
+            );
+        }
+    }
+
+    #[test]
+    fn a_text_terminal_keeps_the_half_blocks() {
+        let s = drawn(LINK, 100, Graphics::Text);
+        assert!(s.starts_with("\x1b[2J\x1b[H"));
+        assert!(s.contains('▀'));
+        assert!(!s.contains("\x1b_G") && !s.contains("1337;File"));
+        let rows = qr_lines(LINK, 4).unwrap().len() as u16;
+        let p = screen(&s, 100);
+        assert!(row(&p, rows + 1).starts_with("Scan this with Telchar"));
+    }
+
+    #[test]
+    fn a_terminal_narrower_than_the_box_gets_text() {
+        for g in [Graphics::Kitty, Graphics::Iterm] {
+            let s = drawn(LINK, pair_image::BOX_COLS - 1, g);
+            assert!(s.contains('▀'), "{g:?}");
+            assert!(!s.contains("a=T,") && !s.contains("1337;File"), "{g:?}");
+            // Exactly the box's width is enough.
+            let s = drawn(LINK, pair_image::BOX_COLS, g);
+            assert!(!s.contains('▀'), "{g:?}");
+        }
+    }
+
+    #[test]
+    fn a_link_too_long_for_a_qr_code_says_so_in_every_terminal() {
+        let long = format!("telchar://pair?c={}", "x".repeat(3000));
+        for g in [Graphics::Text, Graphics::Kitty, Graphics::Iterm] {
+            let s = drawn(&long, 100, g);
+            assert!(s.contains("(The link is too long for a QR code; copy it instead.)"));
+            assert!(!s.contains('▀') && !s.contains("a=T,") && !s.contains("1337;File"));
+            assert!(s.contains(&format!("Link: {long}")));
+        }
+    }
+
+    #[test]
+    fn redrawing_leaves_one_image() {
+        // Three codes in a row, as the countdown renews them: kitty's old
+        // image is deleted before each clear; iTerm2's goes with the text.
+        let mut all = String::new();
+        for i in 0..3 {
+            all.push_str(&drawn(&format!("{LINK}{i}"), 100, Graphics::Kitty));
+        }
+        let del = Graphics::Kitty.delete();
+        assert_eq!(all.matches(&format!("{del}\x1b[2J")).count(), 3);
+        assert_eq!(all.matches("\x1b[2J").count(), 3);
+        assert_eq!(all.matches("a=T,").count(), 3);
+        // Every image comes after a delete and a clear.
+        let mut last_clear = 0;
+        for (i, _) in all.match_indices("a=T,") {
+            let clear = all[..i].rfind(&format!("{del}\x1b[2J")).unwrap();
+            assert!(clear >= last_clear);
+            last_clear = clear + 1;
+        }
+    }
+
+    #[test]
+    fn the_confirmation_takes_kittys_image_away() {
+        let stage = Stage::Asking {
+            id: 1,
+            lines: vec!["Allow?".into()],
+            deadline: Instant::now() + Duration::from_secs(60),
+            since: Instant::now(),
+            edit: LineEdit::default(),
+        };
+        let mut out = Vec::new();
+        draw_asking(&mut out, &stage, Graphics::Kitty).unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.starts_with(&format!("{}\x1b[2J\x1b[H", Graphics::Kitty.delete())));
+        let mut out = Vec::new();
+        draw_asking(&mut out, &stage, Graphics::Iterm).unwrap();
+        assert!(String::from_utf8(out).unwrap().starts_with("\x1b[2J\x1b[H"));
+    }
+
+    /// kitty is sent only the width; the text goes under as many rows as
+    /// the square image covers for the terminal's cell shape.
+    #[test]
+    fn the_text_goes_under_kittys_image_by_the_cell_shape() {
+        let offer = Offer::default();
+        for (size, rows) in [
+            // 10x20 cells: 12 rows.
+            (
+                Size {
+                    cols: 100,
+                    rows: 40,
+                    xpixel: 1000,
+                    ypixel: 800,
+                },
+                12,
+            ),
+            // 8x20 cells: 10 rows.
+            (
+                Size {
+                    cols: 100,
+                    rows: 40,
+                    xpixel: 800,
+                    ypixel: 800,
+                },
+                10,
+            ),
+            // No pixels reported: 12.
+            (Size::cols(100), 12),
+        ] {
+            let mut out = Vec::new();
+            draw_code(&mut out, &offer, &waiting(LINK), size, Graphics::Kitty).unwrap();
+            let s = String::from_utf8(out).unwrap();
+            assert!(!s.contains(",r="), "never a row count");
+            assert!(s.contains(&format!("\x1b\\\x1b[{};1H", rows + 1)), "{rows}");
+            let p = screen(&s, 100);
+            assert!(row(&p, rows as u16 + 1).starts_with("Scan this with Telchar"));
+        }
+        // iTerm2 keeps its 12-row box whatever the cells.
+        let size = Size {
+            cols: 100,
+            rows: 40,
+            xpixel: 800,
+            ypixel: 800,
+        };
+        let mut out = Vec::new();
+        draw_code(&mut out, &offer, &waiting(LINK), size, Graphics::Iterm).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("\x07\x1b[13;1H"));
+    }
+
+    /// The guard deletes kitty's image when dropped by a panic too.
+    #[test]
+    fn a_panic_still_deletes_kittys_image() {
+        let mut out: Vec<u8> = Vec::new();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let g = Unshow {
+                out: &mut out,
+                graphics: Graphics::Kitty,
+            };
+            write!(g.out, "drawn").unwrap();
+            panic!("mid-dialog");
+        }));
+        assert!(r.is_err());
+        let s = String::from_utf8(out).unwrap();
+        assert_eq!(s, format!("drawn{}", Graphics::Kitty.delete()));
+        // Other protocols write nothing.
+        for g in [Graphics::Iterm, Graphics::Text] {
+            let mut out: Vec<u8> = Vec::new();
+            drop(Unshow {
+                out: &mut out,
+                graphics: g,
+            });
+            assert!(out.is_empty());
+        }
+    }
+
+    fn asking(text: &str) -> Stage {
+        let now = Instant::now();
+        Stage::Asking {
+            id: 1,
+            lines: Vec::new(),
+            deadline: now + Duration::from_secs(120),
+            since: now - SETTLE - Duration::from_secs(1),
+            edit: LineEdit { text: text.into() },
+        }
+    }
+
+    fn cells(s: &str) -> usize {
+        UnicodeWidthStr::width(s)
+    }
+
+    #[test]
+    fn the_countdown_is_the_full_sentence_when_it_fits() {
+        let s = waiting("telchar://pair?v=1");
+        let line = countdown_line(&s, Instant::now(), 100);
+        assert!(line.starts_with("Code expires in "), "{line}");
+        assert!(
+            line.ends_with("then a new one shows.  [c] copy link   [q] close"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn the_countdown_gets_shorter_on_a_narrow_terminal_and_never_wraps() {
+        let s = waiting("telchar://pair?v=1");
+        let now = Instant::now();
+        // A phone over ssh is about 60 columns wide.
+        let line = countdown_line(&s, now, 60);
+        assert!(cells(&line) <= 59, "{line}");
+        assert!(
+            line.contains("[c] copy link") && line.contains("[q] close"),
+            "{line}"
+        );
+        let line = countdown_line(&s, now, 40);
+        assert!(cells(&line) <= 39 && line.contains("[q] close"), "{line}");
+        let line = countdown_line(&s, now, 20);
+        assert!(cells(&line) <= 19 && line.contains("[q]"), "{line}");
+        for cols in 0..=200 {
+            let line = countdown_line(&s, now, cols);
+            assert!(
+                cells(&line) <= cols.saturating_sub(1).max(1),
+                "{cols}: {line}"
+            );
+        }
+    }
+
+    /// The bug this fixes: a countdown wider than the terminal wrapped, and
+    /// `\r` went back only to the wrapped row, so every tick left a line.
+    #[test]
+    fn ticking_on_a_narrow_terminal_redraws_one_line_in_place() {
+        for cols in [20u16, 30, 45, 60, 79, 80, 120] {
+            let s = waiting("telchar://pair?v=1&n=abc&c=xyz");
+            let mut out = Vec::new();
+            for _ in 0..12 {
+                draw_countdown(&mut out, &s, cols as usize).unwrap();
+            }
+            let p = screen(&String::from_utf8(out).unwrap(), cols);
+            let shown = (0..60)
+                .map(|r| row(&p, r))
+                .filter(|l| l.contains("[q]") || l.contains("xpires"))
+                .count();
+            assert_eq!(shown, 1, "{cols} columns");
+            assert_eq!(p.screen().cursor_position().0, 0, "{cols} columns");
+        }
+    }
+
+    #[test]
+    fn a_long_answer_keeps_its_end_and_fits() {
+        let typed = "a".repeat(30) + "the end";
+        let line = countdown_line(&asking(&typed), Instant::now(), 40);
+        assert!(cells(&line) <= 39, "{line}");
+        assert!(
+            line.contains("Answer: …") && line.ends_with("the end"),
+            "{line}"
+        );
+        // Short answers are shown whole.
+        let line = countdown_line(&asking("yes"), Instant::now(), 40);
+        assert!(line.ends_with("Answer: yes"), "{line}");
+        // Wider than the prompt itself: the prompt is cut, nothing typed shows.
+        let line = countdown_line(&asking("all"), Instant::now(), 12);
+        assert!(cells(&line) <= 11, "{line}");
+    }
+
+    #[test]
+    fn wide_characters_count_as_two_columns() {
+        let typed = "日本語の答え🙂🙂🙂";
+        for cols in [10, 20, 25, 30, 80] {
+            let line = countdown_line(&asking(typed), Instant::now(), cols);
+            assert!(cells(&line) < cols, "{cols}: {line}");
+        }
+        assert_eq!(clip_end("日本語", 5), "日本");
+        assert_eq!(clip_start("日本語", 5), "…本語");
+        assert_eq!(clip_start("日本語", 4), "…語");
+        assert_eq!(clip_start("abc", 3), "abc");
+        assert_eq!(clip_end("", 0), "");
+    }
+
+    /// Bounded property: any typed text at any width fits, and its last
+    /// character is still shown when there's room for one.
+    #[test]
+    fn any_answer_at_any_width_fits() {
+        let pool: Vec<char> = "ab yes all 日本 🙂 é\u{301}".chars().collect();
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..2000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let len = (x % 60) as usize;
+            let cols = (x >> 8) as usize % 130;
+            let typed: String = (0..len)
+                .map(|i| pool[((x >> (i % 50)) as usize + i) % pool.len()])
+                .collect();
+            let line = countdown_line(&asking(&typed), Instant::now(), cols);
+            assert!(
+                cells(&line) <= cols.saturating_sub(1).max(1),
+                "{cols} {typed:?}: {line}"
+            );
+        }
+    }
 }
 
 /// The dialog against a real gateway (in process, loopback, relays off)
@@ -987,8 +1470,17 @@ mod dialog_tests {
         let screen = Screen::default();
         let mut out = screen.clone();
         let code = Arc::new(Mutex::new(None));
-        let dialog =
-            tokio::spawn(async move { run(&mut conn, &offer, &mut rx, &mut out, 100).await });
+        let dialog = tokio::spawn(async move {
+            run(
+                &mut conn,
+                &offer,
+                &mut rx,
+                &mut out,
+                Size::cols(100),
+                Graphics::Text,
+            )
+            .await
+        });
         World {
             _tmp: tmp,
             db,
@@ -1088,8 +1580,17 @@ mod dialog_tests {
         let screen = Screen::default();
         let mut out = screen.clone();
         let offer = offer();
-        let dialog =
-            tokio::spawn(async move { run(&mut conn, &offer, &mut rx, &mut out, 100).await });
+        let dialog = tokio::spawn(async move {
+            run(
+                &mut conn,
+                &offer,
+                &mut rx,
+                &mut out,
+                Size::cols(100),
+                Graphics::Text,
+            )
+            .await
+        });
         let (gr, mut gw) = theirs.into_split();
         let mut gr = BufReader::new(gr);
         let send = |f: Frame| format!("{}\n", serde_json::to_string(&f).unwrap());
@@ -1149,6 +1650,198 @@ mod dialog_tests {
         screen.until("Not paired: no answer in time.").await;
         drop(gw);
         let _ = tokio::time::timeout(WAIT, dialog).await;
+    }
+
+    /// With kitty's protocol, through a whole dialog (codes renewed, a
+    /// claim asked and refused, a new code, then closed): each code is one
+    /// image drawn after the last one is deleted, the confirmation deletes
+    /// it, and closing deletes it last of all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn kittys_image_is_deleted_on_every_redraw_and_at_the_end() {
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+        let (r, w) = ours.into_split();
+        let mut conn = control::Conn {
+            reader: BufReader::new(r),
+            writer: w,
+            registration: control::Registration {
+                pid: 1,
+                protocol: control::PROTOCOL,
+                version: "0".into(),
+                token: "t".into(),
+                node_id: "n".into(),
+                started: 0,
+            },
+        };
+        let (keys, mut rx) = mpsc::unbounded_channel::<Pressed>();
+        let screen = Screen::default();
+        let mut out = screen.clone();
+        let offer = offer();
+        let dialog = tokio::spawn(async move {
+            run(
+                &mut conn,
+                &offer,
+                &mut rx,
+                &mut out,
+                Size::cols(100),
+                Graphics::Kitty,
+            )
+            .await
+        });
+        let (_gr, mut gw) = theirs.into_split();
+        let send = |f: Frame| format!("{}\n", serde_json::to_string(&f).unwrap());
+        let code = |link: &str| Frame::Code {
+            link: link.into(),
+            code: "c".into(),
+            expires_in_ms: 60_000,
+            machine: "m".into(),
+            relay: None,
+            relay_connected: false,
+        };
+        for v in 1..=2 {
+            gw.write_all(send(code(&format!("telchar://pair?v={v}"))).as_bytes())
+                .await
+                .unwrap();
+            screen.until(&format!("Link: telchar://pair?v={v}")).await;
+        }
+        gw.write_all(
+            send(Frame::Confirm {
+                id: 7,
+                device: Asking {
+                    id: "d".repeat(64),
+                    name: "P".into(),
+                    platform: "ios".into(),
+                    paired: false,
+                },
+                check: "123456789012".into(),
+                expires_in_ms: 60_000,
+            })
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        screen.until("Check code on the phone").await;
+        gw.write_all(
+            send(Frame::Refused {
+                reason: "no".into(),
+            })
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        gw.write_all(send(code("telchar://pair?v=3")).as_bytes())
+            .await
+            .unwrap();
+        screen.until("Link: telchar://pair?v=3").await;
+        keys.send((Instant::now(), Key::Char('q'))).unwrap();
+        let outcome = tokio::time::timeout(WAIT, dialog)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(outcome, Outcome::Closed);
+        let all = screen.0.lock().unwrap().0.clone();
+        let del = Graphics::Kitty.delete();
+        // Three codes, three images; four clears, each after a delete.
+        assert_eq!(all.matches("a=T,").count(), 3);
+        assert_eq!(all.matches("\x1b[2J").count(), 4);
+        assert_eq!(all.matches(&format!("{del}\x1b[2J")).count(), 4);
+        // Closing deletes the image last.
+        assert!(
+            all.ends_with(&del),
+            "{:?}",
+            &all[all.len().saturating_sub(80)..]
+        );
+        // The confirmation's screen starts with a delete, and shows no
+        // image.
+        let ask = all.find("Check code on the phone").unwrap();
+        let clear = all[..ask].rfind("\x1b[2J").unwrap();
+        assert!(all[..clear].ends_with(&del));
+        assert!(!all[clear..ask].contains("a=T,"));
+    }
+
+    /// A dialog with kitty's protocol over a scripted connection, showing
+    /// one code: the gateway's writer, the screen and the dialog.
+    async fn kitty_dialog_showing_a_code() -> (
+        tokio::net::unix::OwnedWriteHalf,
+        tokio::net::unix::OwnedReadHalf,
+        mpsc::UnboundedSender<Pressed>,
+        Screen,
+        tokio::task::JoinHandle<anyhow::Result<Outcome>>,
+    ) {
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+        let (r, w) = ours.into_split();
+        let mut conn = control::Conn {
+            reader: BufReader::new(r),
+            writer: w,
+            registration: control::Registration {
+                pid: 1,
+                protocol: control::PROTOCOL,
+                version: "0".into(),
+                token: "t".into(),
+                node_id: "n".into(),
+                started: 0,
+            },
+        };
+        let (keys, mut rx) = mpsc::unbounded_channel::<Pressed>();
+        let screen = Screen::default();
+        let mut out = screen.clone();
+        let offer = offer();
+        let dialog = tokio::spawn(async move {
+            run(
+                &mut conn,
+                &offer,
+                &mut rx,
+                &mut out,
+                Size::cols(100),
+                Graphics::Kitty,
+            )
+            .await
+        });
+        let (gr, mut gw) = theirs.into_split();
+        let f = Frame::Code {
+            link: "telchar://pair?v=1".into(),
+            code: "c".into(),
+            expires_in_ms: 60_000,
+            machine: "m".into(),
+            relay: None,
+            relay_connected: false,
+        };
+        gw.write_all(format!("{}\n", serde_json::to_string(&f).unwrap()).as_bytes())
+            .await
+            .unwrap();
+        screen.until("Link: telchar://pair?v=1").await;
+        (gw, gr, keys, screen, dialog)
+    }
+
+    /// The gateway going away is an error out of the dialog, and the image
+    /// still goes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_gateway_dropping_the_connection_still_deletes_kittys_image() {
+        let (gw, gr, _keys, screen, dialog) = kitty_dialog_showing_a_code().await;
+        drop(gw);
+        drop(gr);
+        let r = tokio::time::timeout(WAIT, dialog).await.unwrap().unwrap();
+        assert!(r.is_err());
+        let all = screen.0.lock().unwrap().0.clone();
+        assert_eq!(all.matches("a=T,").count(), 1);
+        assert!(all.ends_with(&Graphics::Kitty.delete()));
+    }
+
+    /// The dialog's future dropped part way (its task aborted) runs the
+    /// guard too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dropped_dialog_still_deletes_kittys_image() {
+        let (_gw, _gr, _keys, screen, dialog) = kitty_dialog_showing_a_code().await;
+        dialog.abort();
+        assert!(tokio::time::timeout(WAIT, dialog)
+            .await
+            .unwrap()
+            .unwrap_err()
+            .is_cancelled());
+        let all = screen.0.lock().unwrap().0.clone();
+        assert!(all.ends_with(&Graphics::Kitty.delete()));
     }
 
     #[tokio::test(flavor = "multi_thread")]

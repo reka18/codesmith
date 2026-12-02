@@ -29,6 +29,8 @@ mod cli;
 mod contextctl;
 mod links;
 #[cfg(all(unix, feature = "remote"))]
+mod pair_image;
+#[cfg(all(unix, feature = "remote"))]
 mod pair_tty;
 #[cfg(all(unix, feature = "remote"))]
 mod remotectl;

@@ -355,13 +355,14 @@ async fn mobile(session: String, title: Option<String>, pair: bool) -> Result<()
     )
     .await?;
     let mut out = tty.writer()?;
-    let cols = pair_tty::tty_width(&out);
+    let size = pair_tty::tty_size(&out);
     tty.raw()?;
     tty.flush_input();
     let stop = Arc::new(AtomicBool::new(false));
     let (mut keys, reader) = pair_tty::key_thread(tty, stop.clone());
     let offer = Offer { session, title };
-    let r = pair_tty::run(&mut conn, &offer, &mut keys, &mut out, cols).await;
+    let graphics = pair_tty::Graphics::detect();
+    let r = pair_tty::run(&mut conn, &offer, &mut keys, &mut out, size, graphics).await;
     stop.store(true, Ordering::SeqCst);
     drop(keys);
     use std::io::Write;

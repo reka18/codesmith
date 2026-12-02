@@ -1180,6 +1180,46 @@ Asked for by the app team, whose page reader already takes leading
   leading messages can't be split, because a page's first seq is where
   the next page starts.
 
+<a id="d78"></a>
+### D78. The pairing QR code is an image where the terminal can show one (2026-12-01)
+
+Drawn with half blocks, the pairing link's QR code takes about 65 columns
+by 33 lines, because the link is long. In a terminal that shows inline
+images, it's now a PNG 24 columns wide, about 12 rows high.
+
+- **Two protocols:** iTerm2's inline images for iTerm2 and WezTerm, and
+  kitty's graphics protocol for kitty and Ghostty. WezTerm reads both, but
+  its kitty support is off unless configured, so it gets iTerm2's.
+- **Chosen from the environment** (`TERM`, `TERM_PROGRAM`,
+  `KITTY_WINDOW_ID`, `GHOSTTY_RESOURCES_DIR`, `WEZTERM_PANE`), with no
+  setting. Inside another terminal (tmux, screen, zellij, or Neovim's,
+  Vim's or Emacs's terminal: `TMUX`, `STY`, `ZELLIJ`, `NVIM`,
+  `VIM_TERMINAL` or `INSIDE_EMACS` set to anything), in Apple's Terminal,
+  in a terminal narrower than 24 columns, or whenever the variables don't
+  clearly name one of these terminals, the half blocks stay. Over ssh only
+  `TERM` crosses, so kitty and Ghostty still get an image and iTerm2 and
+  WezTerm get text.
+- **Square, whatever the cells:** iTerm2 is given a 24 by 12 cell box and
+  keeps the aspect ratio inside it. kitty is given only the width
+  (`c=24`, no `r`), so it keeps the image square; the text goes under the
+  rows it covers, worked out from the window's pixel size
+  (`TIOCGWINSZ`), 12 when the terminal doesn't report pixels, and kept
+  between 6 and 24.
+- **Sharp modules:** each module is a whole number of pixels, with the
+  standard 4-module quiet zone, black on white.
+- **No leftovers:** kitty keeps images apart from the text, so its image is
+  deleted by id before the screen is cleared for a new code or the
+  confirmation, and when the dialog ends, however it ends (an error or a
+  panic included). Every chunk asks for no reply (`q=2`), since a reply
+  would arrive as typed keys.
+
+Shortening the link itself would shrink the code everywhere, but it's a
+change to the link's wire format, so it's left for later, with the app
+team.
+
+- **Why:** the code was too big for many terminal windows. The text
+  fallback stays for every terminal that can't show images.
+
 <a id="d79"></a>
 ### D79. The remote protocol's wire names are Telchar's from 1.0.0, a hard cut (2026-12-01)
 

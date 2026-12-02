@@ -141,7 +141,9 @@ starts the gateway if needed, waits up to 5 s for its home relay, and
 shows:
 
 - a QR code drawn with Unicode half-blocks, with a quiet zone and error
-  correction level L (the mouse is never captured);
+  correction level L (the mouse is never captured); in iTerm2, WezTerm,
+  kitty and Ghostty, outside tmux, screen, zellij and editors' terminals,
+  the same code as a PNG 24 cells wide ([D78](../../DECISIONLOG.md#d78));
 - the machine name, the session title and a countdown;
 - the `telchar://pair?…` link as text, under a "copy link" key.
 
