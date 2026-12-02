@@ -109,10 +109,25 @@ fn opt_in() -> Result<settings::Settings> {
     Ok(settings::Settings { enabled: true, ..s })
 }
 
+/// Start the gateway if it isn't running, an older one included, or one
+/// that died and left its files behind (D85): every `/mobile` and
+/// `telchar remote start` does. It's an opt-in, so a `telchar remote stop`
+/// no longer holds the sessions back. A gateway that can't start is said
+/// plainly, with why and what to do.
 async fn ensure() -> Result<(PathBuf, control::Registration)> {
     let dir = remote::dir()?;
-    let reg = control::ensure(&dir, &launch()?).await?;
+    let _ = std::fs::remove_file(dir.join(remote::STOPPED));
+    let reg = control::ensure(&dir, &launch()?)
+        .await
+        .map_err(|e| anyhow!(cant_start(&e.to_string())))?;
     Ok((dir, reg))
+}
+
+/// What a gateway that can't start says: why, and what to do.
+pub(crate) fn cant_start(why: &str) -> String {
+    format!(
+        "couldn't start the remote-access gateway, so a phone can't reach this machine: {why}. Fix that and run /mobile again (or `telchar remote start`); `telchar remote status` shows how it stands."
+    )
 }
 
 async fn start() -> Result<()> {
@@ -129,6 +144,11 @@ async fn start() -> Result<()> {
 
 async fn stop() -> Result<()> {
     let dir = remote::dir_path()?;
+    // Stopped on purpose: the sessions leave it stopped until /mobile or
+    // `telchar remote start` (D85).
+    if dir.is_dir() {
+        let _ = telchar_core::paths::write_private(&dir.join(remote::STOPPED), b"");
+    }
     if control::status(&dir).await.is_none() {
         println!("The gateway isn't running.");
         return Ok(());
@@ -148,6 +168,7 @@ async fn status(json: bool) -> Result<()> {
     let s = settings::load();
     let running = control::status(&dir).await;
     let devices = paired_devices()?.len();
+    let running_is_none = running.is_none();
     if json {
         let v = serde_json::json!({
             "enabled": s.as_ref().map(|s| s.enabled).unwrap_or(false),
@@ -185,6 +206,10 @@ async fn status(json: bool) -> Result<()> {
         None => println!("Gateway: not running"),
     }
     println!("Paired devices: {devices}");
+    let enabled = s.as_ref().is_ok_and(|s| s.enabled);
+    if let Some(n) = control::not_running_notice(enabled, running_is_none, devices) {
+        println!("{n}");
+    }
     Ok(())
 }
 

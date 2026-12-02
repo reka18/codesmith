@@ -346,6 +346,18 @@ pub struct Launch {
 
 /// Make sure a gateway runs in `dir`, starting one when none answers, and
 /// replacing one older than `launch.version`. Only an opt-in calls this.
+/// What to say when the gateway isn't running though remote access is on
+/// and `devices` are paired (D85): the phones can't reach this machine, and
+/// how to fix it. `None` otherwise, so it stays quiet.
+pub fn not_running_notice(enabled: bool, not_running: bool, devices: usize) -> Option<String> {
+    (enabled && not_running && devices > 0).then(|| {
+        let phones = if devices == 1 { "Your paired phone can't" } else { "Your paired phones can't" };
+        format!(
+            "Remote access: the gateway isn't running. {phones} reach this machine until it is: run /mobile in a session, or `telchar remote start`."
+        )
+    })
+}
+
 pub async fn ensure(dir: &Path, launch: &Launch) -> io::Result<Registration> {
     if let Ok(reg) = read_registration(dir) {
         if status(dir).await.is_some() {

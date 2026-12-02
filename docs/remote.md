@@ -138,6 +138,22 @@ the same program as Telchar, one per user on each machine. It runs while
 a device is paired and `remote.enabled` is on, or while a pairing dialog is
 open, and stops a minute after there's nothing to do.
 
+Every `/mobile` starts it when it isn't running: one that stopped, one that
+died and left its files behind, or an older version's. If it can't start,
+`/mobile` says why and what to do.
+
+**It comes back on its own** ([D85](../DECISIONLOG.md#d85)). While remote
+access is on and a phone is paired, every Telchar you have open (the TUI,
+`telchar serve`, an editor over ACP) keeps an eye on it: when its
+connection to the gateway ends, every 30 seconds otherwise, and as soon as
+the Mac wakes from sleep. A gateway that's gone is started again, by one of
+them at a time; a start that fails waits longer before the next try, from
+15 seconds up to 10 minutes, and the TUI says once that it couldn't. After
+`telchar remote stop` it stays stopped (the TUI says so once) until
+`/mobile` or `telchar remote start`. With remote access off or no phone
+paired, nothing starts it. When it isn't running though a phone is paired,
+`telchar remote status` says so, with the fix.
+
 | Command | |
 |---|---|
 | `telchar remote start` | Starts the gateway (and turns `remote.enabled` on). |
@@ -257,7 +273,14 @@ Each phone's read state (which sessions it has read up to where) is kept
 in `remote.db`, so it survives reinstalling the app.
 
 Everything a phone does goes in the machine's audit log (in `remote.db`),
-never what it said.
+never what it said. The gateway's own entries say where and why
+([D85](../DECISIONLOG.md#d85)):
+
+| Entry | `detail` |
+|---|---|
+| `gateway_started` | Its home relay's URL, or `none` until it has one. |
+| `relay_changed` | The new home relay's URL, or `none` when it has none; once per change, not on every reconnect to the same relay. |
+| `gateway_stopped` | Why: `telchar remote stop`, `replaced by Telchar <version>`, `idle: …`, `remote.enabled was turned off`, `the settings couldn't be read: …`, or `the network endpoint closed`. |
 
 **It can't yet:** open terminals or get push notifications. Those come
 next. A phone will never run shell commands outside a turn, fork, delete

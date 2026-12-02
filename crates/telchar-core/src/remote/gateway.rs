@@ -328,6 +328,8 @@ struct State {
     uploads: Arc<super::uploads::Uploads>,
     /// Where media fetches are sent from, [`super::light::AT_ONCE`] at once.
     places: super::light::Places,
+    /// Why a stop request came, for the audit log's `gateway_stopped`.
+    stop_reason: Option<String>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -405,6 +407,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
         control_grants: None,
         uploads: uploads.clone(),
         places: places.clone(),
+        stop_reason: None,
     }));
     {
         // A session no process holds any more takes its photos with it.
@@ -419,9 +422,14 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
                 }
             }));
     }
+    let mut relay_logged = logged_relay(&endpoint, &opts);
     {
         let mut st = state.lock().unwrap();
-        let _ = st.store.audit(None, "gateway_started", None, None);
+        // The home relay, or "none" until it's known; each later change
+        // is a `relay_changed` (D85).
+        let _ = st
+            .store
+            .audit(None, "gateway_started", None, Some(&relay_logged));
         control_grants(&mut st);
     }
     if let Some(r) = ready {
@@ -435,12 +443,31 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     let mut last_settings = Instant::now();
     let mut last_grants = Instant::now();
-    loop {
+    // Why it stopped, for the audit log (D85): a gateway that stops on its
+    // own says why, so a phone that finds nothing can be explained.
+    let why: String = loop {
         tokio::select! {
-            _ = stop.changed() => break,
+            _ = stop.changed() => {
+                break state
+                    .lock()
+                    .unwrap()
+                    .stop_reason
+                    .take()
+                    .unwrap_or_else(|| "asked to stop".into());
+            }
             _ = tick.tick() => {
                 if idle(&state) {
-                    break;
+                    break "idle: no device paired, no pairing dialog and no connection".into();
+                }
+                let relay = logged_relay(&endpoint, &opts);
+                if relay != relay_logged {
+                    let _ = state.lock().unwrap().store.audit(
+                        None,
+                        "relay_changed",
+                        None,
+                        Some(&relay),
+                    );
+                    relay_logged = relay;
                 }
                 if last_grants.elapsed() >= Duration::from_secs(1) {
                     last_grants = Instant::now();
@@ -452,14 +479,18 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
                     if last_settings.elapsed() >= Duration::from_secs(2) {
                         last_settings = Instant::now();
                         // Turned off (or made unreadable): stop.
-                        if !super::settings::load_from(dir).is_ok_and(|s| s.enabled) {
-                            break;
+                        match super::settings::load_from(dir) {
+                            Ok(s) if s.enabled => {}
+                            Ok(_) => break "remote.enabled was turned off".into(),
+                            Err(e) => break format!("the settings couldn't be read: {e}"),
                         }
                     }
                 }
             }
             incoming = endpoint.accept() => {
-                let Some(incoming) = incoming else { break };
+                let Some(incoming) = incoming else {
+                    break "the network endpoint closed".into();
+                };
                 let state = state.clone();
                 let endpoint = endpoint.clone();
                 tokio::spawn(async move {
@@ -475,7 +506,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
                 });
             }
         }
-    }
+    };
     // Leave: our files only, so a gateway that replaced us keeps its own.
     if control::read_registration(&opts.dir).is_ok_and(|r| r.token == token) {
         let _ = std::fs::remove_file(&socket);
@@ -492,7 +523,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
             c.close(close::STOPPING.into(), b"the gateway is stopping");
         }
         st.owners.close();
-        let _ = st.store.audit(None, "gateway_stopped", None, None);
+        let _ = st.store.audit(None, "gateway_stopped", None, Some(&why));
     }
     let _ = tokio::time::timeout(Duration::from_secs(2), endpoint.close()).await;
     uploads.drop_all();
@@ -589,6 +620,13 @@ pub(super) fn reach(
         endpoint.addr().ip_addrs().copied(),
     ));
     (relay, addrs)
+}
+
+/// The home relay as the audit log records it (D85): its URL, or `none`.
+fn logged_relay(endpoint: &Endpoint, opts: &Options) -> String {
+    home_relay(endpoint, &opts.home_relay_for_tests)
+        .map(|(u, _)| u)
+        .unwrap_or_else(|| "none".into())
 }
 
 /// The link for `code`, from the endpoint's current addresses.
@@ -690,6 +728,10 @@ async fn control_conn(
                     message: "only a newer Telchar may replace the gateway".into(),
                 },
                 _ => {
+                    state.lock().unwrap().stop_reason = Some(match version {
+                        Some(v) => format!("replaced by Telchar {v}"),
+                        None => "telchar remote stop".into(),
+                    });
                     let _ = stop.send(true);
                     Frame::Ok
                 }

@@ -1382,3 +1382,127 @@ fn the_link_relay_is_the_first_non_blank_one() {
         assert!(got.as_deref().is_none_or(|u| !u.trim().is_empty()));
     }
 }
+
+/// The gateway's own entries in the audit log: `(action, detail)`.
+fn gateway_log(gw: &Gw) -> Vec<(String, String)> {
+    gw.store()
+        .log(None, 1000)
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.device.is_none())
+        .map(|a| (a.action, a.detail.unwrap_or_default()))
+        .collect()
+}
+
+/// Wait until the gateway's audit log has `n` `relay_changed` entries.
+async fn relay_changes(gw: &Gw, n: usize) -> Vec<String> {
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let got: Vec<String> = gateway_log(gw)
+            .into_iter()
+            .filter(|(a, _)| a == "relay_changed")
+            .map(|(_, d)| d)
+            .collect();
+        if got.len() >= n {
+            return got;
+        }
+        assert!(std::time::Instant::now() < deadline, "{got:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// D85: `gateway_started` records the home relay, `none` until it's known;
+/// each later change is a `relay_changed`, but the same relay again (a
+/// reconnect) isn't; and `gateway_stopped` says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_audit_log_records_the_home_relay_and_its_changes() {
+    let (gw, tx) = reach_gw(|_| {}).await;
+    let log = gateway_log(&gw);
+    assert_eq!(log[0], ("gateway_started".into(), "none".into()), "{log:?}");
+    tx.send_replace(Some(RELAY.into()));
+    assert_eq!(relay_changes(&gw, 1).await, [RELAY]);
+    // The same relay again, as after a reconnect: nothing new.
+    tx.send_replace(Some(RELAY.into()));
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(relay_changes(&gw, 1).await, [RELAY]);
+    // Another one, then none at all.
+    tx.send_replace(Some("https://relay-b.example.com/".into()));
+    relay_changes(&gw, 2).await;
+    tx.send_replace(None);
+    assert_eq!(
+        relay_changes(&gw, 3).await,
+        [RELAY, "https://relay-b.example.com/", "none"]
+    );
+    let store = gw.db.clone();
+    let _ = control::call(&gw.dir, Request::Stop { version: None })
+        .await
+        .unwrap();
+    tokio::time::timeout(WAIT, gw.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let last = Store::open(&store).unwrap().log(None, 1).unwrap().remove(0);
+    assert_eq!(last.action, "gateway_stopped");
+    assert_eq!(last.detail.as_deref(), Some("telchar remote stop"));
+}
+
+/// D85: a gateway that starts with its home relay known records it, and
+/// a blank one is `none`, never empty.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_relay_at_the_start_is_recorded_and_a_blank_one_is_none() {
+    for (relay, want) in [(RELAY, RELAY), ("", "none"), (" ", "none")] {
+        let (tx, rx) = tokio::sync::watch::channel(Some(relay.to_string()));
+        let gw = Gw::start(move |o| o.home_relay_for_tests = Some(rx)).await;
+        let log = gateway_log(&gw);
+        assert_eq!(log[0], ("gateway_started".into(), want.into()), "{log:?}");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(
+            !gateway_log(&gw).iter().any(|(a, _)| a == "relay_changed"),
+            "{:?}",
+            gateway_log(&gw)
+        );
+        drop(tx);
+        gw.stop().await;
+    }
+}
+
+/// D85: a gateway replaced by a newer Telchar, or one that stops on its
+/// own, says why in `gateway_stopped`.
+#[tokio::test(flavor = "multi_thread")]
+async fn gateway_stopped_says_why() {
+    // Replaced.
+    let gw = Gw::start(|o| o.version = "0.0.1".into()).await;
+    let db = gw.db.clone();
+    let r = control::call(
+        &gw.dir,
+        Request::Stop {
+            version: Some("99.0.0".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(r, Frame::Ok);
+    tokio::time::timeout(WAIT, gw.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let last = Store::open(&db).unwrap().log(None, 1).unwrap().remove(0);
+    assert_eq!(last.detail.as_deref(), Some("replaced by Telchar 99.0.0"));
+    // Idle: nothing paired, nothing open.
+    let gw = Gw::start(|o| o.idle = Duration::from_millis(300)).await;
+    let db = gw.db.clone();
+    tokio::time::timeout(WAIT, gw.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let last = Store::open(&db).unwrap().log(None, 1).unwrap().remove(0);
+    assert_eq!(last.action, "gateway_stopped");
+    assert!(
+        last.detail.as_deref().unwrap().starts_with("idle"),
+        "{:?}",
+        last.detail
+    );
+}
