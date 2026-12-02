@@ -60,6 +60,43 @@ behind it, in
   `~/.cache/codesmith` hold nothing you need and can be deleted. Pairing
   links now start `telchar://` (the Telchar app reads both); Telchar 1.0
   still reads `codesmith://` links. ([D76](DECISIONLOG.md#d76))
+- **The rename's summary reads in sections.** The one summary of what the
+  first run of 1.0 moved is now a heading and short sections (*Moved*,
+  *Not moved*, *Change by hand*, *Safe to delete*), only those that apply,
+  with bullets that wrap under their text at the terminal's width (at most
+  100 columns), in the TUI and on stderr. Nothing it says was dropped.
+  ([D76](DECISIONLOG.md#d76))
+- **The install banner says Telchar Code.** The box install.sh,
+  `telchar upgrade` and the Homebrew formula show at the end reads TELCHAR
+  over CODE in block letters, as the README's art does, under "Telchar
+  Code forged successfully" (or "Telchar Code forge failed"). The command
+  is still `telchar`. The busy indicator no longer says "Smithing…", a
+  leftover of the old name; its other forge verbs stay.
+- **A late terminal reply no longer lands in the prompt.** Telchar asks
+  the terminal for its colors at start; an answer that came after it
+  stopped waiting (iTerm2, resuming with `-c`) was typed into the prompt
+  as `11;rgb:0000/0000/0000`. It now waits up to a second (a terminal
+  answers the closing device-attributes query at once, so only as long as
+  the colors take), and the input drops such replies whenever they come,
+  whole or in parts; typing `]` is unaffected.
+- **Models are told which model they are.** The general system prompt
+  now says "You are powered by <model name>." (the configured or catalog
+  name, else the id), as Meta's prompt does, so a model never told
+  otherwise doesn't call itself another (a Qwen fine-tune said it was
+  Claude). It's the same for the whole session, so the prompt prefix stays
+  cached.
+- **No more untested-provider notice.** Telchar no longer warns, at the
+  start of a session, in `/login`, in `telchar auth login` or in
+  `telchar bridge init`, that a provider hasn't been tested and asks for an
+  issue. Untested providers are still tagged `untested` in `/provider`,
+  `/login` and `telchar auth list`, and the *Provider verified* issue form
+  is still how one gets the tag removed (see `CONTRIBUTING.md`).
+- **A slash command typed in full keeps its hint.** In the `/` popup,
+  typing the last letter of a command (`/provider`) no longer hides it: the
+  command stays shown and highlighted until **enter** runs it, **esc**
+  closes the popup or a space starts its arguments. A command that is also
+  the start of others (`/review` beside a `/review-pr` of your own) comes
+  first.
 - **`telchar run -f` checks every file before the model is called, and
   a bad one stops the run.** A missing file, a folder, a FIFO or other
   special file, or a file over 20 MiB fails the run with exit 1 and a

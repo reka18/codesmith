@@ -233,9 +233,8 @@ from `settings.apiKey` in config.
 
 Only `anthropic`, `claude-agent` and `fireworks` have been tested with
 Telchar. The rest, and any provider you add or run locally, are marked
-`untested`: `/provider`, `/login` and `telchar auth list` tag them, and
-Telchar warns the first time a run uses one. The warning doesn't stop
-anything. If an untested provider works for you, please
+`untested`: `/provider`, `/login` and `telchar auth list` tag them. The
+tag doesn't stop anything. If an untested provider works for you, please
 [open an issue](https://github.com/reka18/telchar-code/issues/new?template=provider-verified.md)
 confirming it; if it doesn't, a pull request that fixes it is welcome (see
 [CONTRIBUTING.md](../CONTRIBUTING.md#providers)).

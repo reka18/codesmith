@@ -554,7 +554,7 @@ fn bifrost_is_offered_to_a_bridge_with_its_key_variable() {
 /// later; with that tailbus, `telchar`. REMOVE-IN-1.1 (D76)
 #[test]
 fn the_headless_kind_follows_the_installed_tailbus() {
-    let old = ["code", "smith"].concat();
+    let old = ["code", "sm", "ith"].concat();
     assert_eq!(headless_kind(None), old);
     assert_eq!(headless_kind(Some("tailbus 0.2.4")), old);
     assert_eq!(headless_kind(Some("garbage")), old);

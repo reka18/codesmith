@@ -142,11 +142,21 @@ pub fn popup(
             )
             .collect(),
     };
+    let mut items = items;
     if items.is_empty() {
         return None;
     }
-    // Nothing to offer when the only match is what is already typed.
-    if items.len() == 1 && items[0].label == query {
+    if kind == Kind::Slash {
+        // A command typed in full stays shown (and highlighted) until
+        // Enter runs it, Esc closes it or a space starts its arguments;
+        // it comes first when it's also the start of other commands.
+        if let Some(i) = items.iter().position(|it| it.label == query) {
+            let exact = items.remove(i);
+            items.insert(0, exact);
+        }
+    } else if items.len() == 1 && items[0].label == query {
+        // A file: nothing to offer when the only match is what is
+        // already typed.
         return None;
     }
     Some(Popup {
@@ -239,15 +249,72 @@ mod tests {
         let p = popup("/re", 3, &cmds, &[], &[]).unwrap();
         assert_eq!(p.kind, Kind::Slash);
         assert!(p.items.iter().all(|i| i.label.starts_with('r')));
-        assert!(
-            popup("/review", 7, &cmds, &[], &[]).is_none(),
-            "exact match: done"
-        );
+        // Regression: a command typed in full stayed hidden.
+        let p = popup("/review", 7, &cmds, &[], &[]).expect("exact match stays shown");
+        assert_eq!(p.items[0].label, "review");
+        assert_eq!(p.sel, 0);
+        // A trailing space starts the arguments: no popup, as before.
+        assert!(popup("/review ", 8, &cmds, &[], &[]).is_none());
+        assert!(popup("/review HEAD", 12, &cmds, &[], &[]).is_none());
+        // A file typed in full still closes the popup.
+        let files = vec!["a.rs".to_string()];
+        assert!(popup("@a.rs", 5, &cmds, &[], &files).is_none());
         assert!(popup("hello", 5, &cmds, &[], &[]).is_none());
         let files = vec!["a.rs".to_string(), "b/c.rs".to_string()];
         let p = popup("@c", 2, &cmds, &[], &files).unwrap();
         assert_eq!(p.items[0].label, "b/c.rs");
         assert_eq!(p.start, 0);
+    }
+
+    #[test]
+    fn an_exact_command_that_starts_others_comes_first() {
+        // Whatever fuzzy ranking says, the command typed in full is first
+        // and selected, with the longer ones after it.
+        let cmds = items(&["newest", "new-tab", "renew", "new"]);
+        let p = popup("/new", 4, &cmds, &[], &[]).unwrap();
+        assert_eq!(p.items[0].label, "new");
+        assert_eq!(p.sel, 0);
+        for other in ["newest", "new-tab", "renew"] {
+            assert!(p.items.iter().any(|i| i.label == other), "{other}");
+        }
+        assert_eq!(p.items.iter().filter(|i| i.label == "new").count(), 1);
+    }
+
+    #[test]
+    fn exact_commands_stay_shown_for_many_names() {
+        // A bounded property check: for every prefix of every command,
+        // the popup is shown, and when the prefix is a command, that one
+        // is first.
+        let names = [
+            "provider",
+            "providers",
+            "p",
+            "model",
+            "models",
+            "x",
+            "new",
+            "new-tab",
+            "help",
+            "\u{e9}t\u{e9}",
+            "a-b_c.d",
+        ];
+        let cmds = items(&names);
+        for n in names {
+            let typed = format!("/{n}");
+            for end in typed
+                .char_indices()
+                .map(|(i, _)| i)
+                .skip(1)
+                .chain([typed.len()])
+            {
+                let text = &typed[..end];
+                let p = popup(text, end, &cmds, &[], &[])
+                    .unwrap_or_else(|| panic!("no popup for {text:?}"));
+                if names.contains(&&text[1..]) {
+                    assert_eq!(p.items[0].label, &text[1..], "{text:?}");
+                }
+            }
+        }
     }
 
     #[test]

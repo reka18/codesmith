@@ -2,7 +2,7 @@
 
 Status: **approved by Ray on 2026-11-27** from the moving preview
 (<https://claude.ai/artifact/AVti3PMjhrPd6gPdYtPuau>). Not built yet. The
-input field's busy ember and smithing verbs are unchanged and out of scope.
+input field's busy ember and forge verbs are unchanged and out of scope.
 
 ## Why
 

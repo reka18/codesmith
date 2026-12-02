@@ -963,9 +963,6 @@ async fn headless_setup(
     let ids: Vec<String> = choices.iter().map(|c| c.id.clone()).collect();
     let i = ask.choose("\nWhich provider should it use?", &rows, &ids, None)?;
     let c = &choices[i];
-    if let Some(w) = telchar_core::providers::verified::warning(&c.id, &printable(&c.name)) {
-        eprintln!("warning: {w}");
-    }
     // Bifrost has no default host: the bridge's config names its gateway.
     let mut loaded = loaded;
     if c.id == telchar_core::providers::bifrost::ID {

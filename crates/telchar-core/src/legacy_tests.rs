@@ -175,8 +175,15 @@ fn an_old_install_moves_once_with_its_logins_and_pairings() {
         ])
     );
     h.assert_migrated();
-    let s = summary(&r).unwrap();
-    assert!(s.starts_with("CodeSmith is now Telchar. Moved:"), "{s}");
+    let s = summary(&r).unwrap().plain();
+    assert!(
+        s.starts_with("CodeSmith is now Telchar\n\nMoved\n  - "),
+        "{s}"
+    );
+    assert!(
+        !s.contains("Not moved"),
+        "only the sections that apply: {s}"
+    );
     for hand in [
         "CODESMITH_*",
         "`codesmith`",
@@ -220,7 +227,7 @@ fn when_both_exist_telchars_is_used_and_the_old_one_never_overwrites_it() {
         h.read(".config/codesmith/codesmith.json"),
         r#"{"model": "test/test-model"}"#
     );
-    let s = summary(&r).unwrap();
+    let s = summary(&r).unwrap().plain();
     assert!(s.contains("is not used"), "{s}");
     // The same every time, and still nothing overwritten.
     assert_eq!(migrate(&h.plan(), &plain_rename), r);
@@ -365,7 +372,7 @@ fn a_symlinked_old_folder_is_left_alone_and_never_followed() {
     );
     assert!(!dotfiles.join("telchar.json").exists());
     assert!(!h.has(".config/telchar"));
-    assert!(summary(&r).unwrap().contains("is a symlink"));
+    assert!(summary(&r).unwrap().plain().contains("is a symlink"));
 }
 
 #[cfg(unix)]
@@ -415,7 +422,7 @@ fn a_read_only_folder_fails_clearly_and_moves_on_a_later_run() {
     assert!(h.has(".config/codesmith/codesmith.json") && !h.has(".config/telchar"));
     // The data folder, in a writable place, moved anyway.
     assert!(h.has(".local/share/telchar/telchar.db"));
-    assert!(summary(&r).unwrap().contains("couldn't move"));
+    assert!(summary(&r).unwrap().plain().contains("Couldn't move"));
     // Once it's writable again, the next run finishes.
     let r = migrate(&h.plan(), &plain_rename);
     assert!(r.failed.is_empty(), "{r:?}");
@@ -545,7 +552,7 @@ fn config_lines_that_still_say_codesmith_are_pointed_out() {
         "{:?}",
         r.mentions
     );
-    assert!(summary(&r).unwrap().contains("says codesmith"));
+    assert!(summary(&r).unwrap().plain().contains("says codesmith"));
 }
 
 #[test]
@@ -557,8 +564,199 @@ fn paths_in_the_summary_lose_control_characters() {
         )],
         ..Report::default()
     };
-    let s = summary(&r).unwrap();
+    let s = summary(&r).unwrap().plain();
     assert!(!s.contains('\u{1b}') && !s.contains('\u{202e}'), "{s:?}");
+}
+
+/// Every kind of line a summary can have, with paths outside any home
+/// folder so they show as they are.
+fn full_report() -> Report {
+    Report {
+        moved: vec![
+            (
+                PathBuf::from("/h/.config/codesmith"),
+                PathBuf::from("/h/.config/telchar"),
+            ),
+            (
+                PathBuf::from("/h/.local/share/codesmith"),
+                PathBuf::from("/h/.local/share/telchar"),
+            ),
+        ],
+        both: vec![(
+            PathBuf::from("/h/.local/share/codesmith"),
+            PathBuf::from("/h/.local/share/telchar"),
+        )],
+        links: vec![PathBuf::from("/h/.config/codesmith")],
+        stuck: vec![],
+        failed: vec!["couldn't rename /h/a to /h/b: denied; rename it yourself".into()],
+        mentions: vec!["/h/.config/telchar/telchar.json line 3, 7".into()],
+    }
+}
+
+#[test]
+fn the_summary_reads_in_sections_at_80_columns() {
+    let s = summary(&full_report()).unwrap();
+    let want = "\
+CodeSmith is now Telchar
+
+Moved
+  - /h/.config/codesmith → /h/.config/telchar
+  - /h/.local/share/codesmith → /h/.local/share/telchar
+
+Not moved
+  - /h/.local/share/codesmith is not used: /h/.local/share/telchar is. Remove
+    the old one when you no longer need it.
+  - /h/.config/codesmith is a symlink, so it is read where it points, under its
+    old names, for this release only. Point a telchar link at that folder
+    yourself, and rename codesmith.json[c] and codesmith.db in it.
+  - Couldn't rename /h/a to /h/b: denied; rename it yourself
+
+Change by hand
+  The old names work in this release only, until 1.1.
+  - /h/.config/telchar/telchar.json line 3, 7 says codesmith: check the paths
+    there.
+  - Shell profiles and scripts that set CODESMITH_* variables: use TELCHAR_*.
+  - Scripts, aliases and editor settings that run `codesmith`: use `telchar`
+    (there is no codesmith command any more).
+  - Tailbus bridges of kind \"codesmith\": set command to telchar now, and kind
+    \"telchar\" once your tailbus has it (see docs/tailbus.md).
+  - Config rules and settings that name codesmith (each load names the line).
+  - A repository's .codesmith/ folder: git mv .codesmith .telchar
+
+Safe to delete
+  They hold nothing you need: delete them when CodeSmith isn't running.
+  - ~/.local/state/codesmith
+  - ~/.cache/codesmith";
+    assert_eq!(s.text(80), want, "\n{}", s.text(80));
+}
+
+#[test]
+fn the_summary_keeps_everything_the_old_one_said() {
+    let s = summary(&full_report()).unwrap().plain();
+    for piece in [
+        "CodeSmith is now Telchar",
+        "/h/.config/codesmith → /h/.config/telchar",
+        "/h/.local/share/codesmith is not used: /h/.local/share/telchar is. Remove the old one when you no longer need it.",
+        "is a symlink, so it is read where it points, under its old names, for this release only",
+        "Point a telchar link at that folder yourself, and rename codesmith.json[c] and codesmith.db in it.",
+        "Couldn't rename /h/a to /h/b: denied; rename it yourself",
+        "telchar.json line 3, 7 says codesmith: check the paths there.",
+        "The old names work in this release only, until 1.1.",
+        "CODESMITH_* variables: use TELCHAR_*",
+        "run `codesmith`: use `telchar` (there is no codesmith command any more)",
+        "Tailbus bridges of kind \"codesmith\": set command to telchar now, and kind \"telchar\" once your tailbus has it (see docs/tailbus.md)",
+        "Config rules and settings that name codesmith (each load names the line)",
+        "git mv .codesmith .telchar",
+        "~/.local/state/codesmith",
+        "~/.cache/codesmith",
+        "hold nothing you need",
+        "when CodeSmith isn't running",
+    ] {
+        assert!(s.contains(piece), "{piece}\n{s}");
+    }
+}
+
+#[test]
+fn only_the_sections_that_apply_are_shown() {
+    let titles = |r: &Report| -> Vec<String> {
+        summary(r)
+            .unwrap()
+            .sections
+            .into_iter()
+            .map(|s| s.title)
+            .collect()
+    };
+    let moved = Report {
+        moved: full_report().moved,
+        ..Report::default()
+    };
+    assert_eq!(
+        titles(&moved),
+        ["Moved", "Change by hand", "Safe to delete"]
+    );
+    let failed = Report {
+        failed: vec!["x failed".into()],
+        ..Report::default()
+    };
+    assert_eq!(
+        titles(&failed),
+        ["Not moved", "Change by hand", "Safe to delete"]
+    );
+    let s = summary(&failed).unwrap().plain();
+    assert!(s.contains("  - X failed"), "{s}");
+    assert!(!s.contains("Moved"), "{s}");
+    assert_eq!(
+        titles(&full_report()),
+        ["Moved", "Not moved", "Change by hand", "Safe to delete"]
+    );
+}
+
+#[test]
+fn summary_lines_fit_any_width_with_hanging_bullets() {
+    // A bounded property check: at every width, no line is wider than it
+    // (or than the cap), bullets' continuations hang under their text, and
+    // nothing is lost: the words come back in order.
+    let mut r = full_report();
+    r.failed
+        .push(format!("/{}/long-unbroken-path", "é".repeat(150)));
+    r.failed.push("日本語のフォルダ ".repeat(20));
+    let s = summary(&r).unwrap();
+    let words = |t: &str| -> String {
+        t.split_whitespace()
+            .filter(|w| *w != "-")
+            .collect::<Vec<_>>()
+            .join("")
+    };
+    let all = words(&s.plain());
+    for w in 0..=140 {
+        let shown = s.lines(w);
+        let cap = w.clamp(20, MAX_WIDTH);
+        let mut in_bullet = false;
+        for (part, l) in &shown {
+            assert!(
+                unicode_width::UnicodeWidthStr::width(l.as_str()) <= cap,
+                "width {w}: {l:?}"
+            );
+            assert_eq!(l.trim_end(), l, "no trailing spaces");
+            if *part == Part::Detail {
+                if l.starts_with("  - ") {
+                    in_bullet = true;
+                } else if in_bullet {
+                    assert!(
+                        l.starts_with("    ") && !l.starts_with("     "),
+                        "width {w}: {l:?}"
+                    );
+                }
+            } else {
+                in_bullet = false;
+            }
+        }
+        let joined: String = shown
+            .iter()
+            .map(|(_, l)| l.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(words(&joined), all, "width {w}");
+        assert_eq!(shown[0].0, Part::Heading);
+        assert!(shown[0].1.starts_with("CodeSmith is now"), "{:?}", shown[0]);
+        assert_eq!(
+            s.text(w),
+            shown
+                .into_iter()
+                .map(|(_, l)| l)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+}
+
+#[test]
+fn a_wide_terminal_still_gets_short_lines() {
+    let s = summary(&full_report()).unwrap();
+    assert_eq!(s.text(500), s.text(MAX_WIDTH));
+    assert!(s.text(500).lines().all(|l| l.chars().count() <= MAX_WIDTH));
+    // The record's key doesn't depend on the width.
+    assert!(s.plain().lines().any(|l| l.chars().count() > MAX_WIDTH));
 }
 
 // ---------------------------------------------------------------------------
@@ -699,13 +897,28 @@ fn a_notice_is_recorded_once_in_the_data_folder() {
 #[test]
 fn notices_held_for_the_tui_come_back_in_order() {
     hold();
+    let mut r = Report::default();
+    r.failed.push("legacy test summary".into());
+    let sum = summary(&r).unwrap();
     notice("legacy test one".into());
+    notice_summary(sum.clone());
     notice("legacy test two".into());
-    let got: Vec<String> = take()
+    let got: Vec<Notice> = take()
         .into_iter()
-        .filter(|n| n.starts_with("legacy test"))
+        .filter(|n| match n {
+            Notice::Text(t) => t.starts_with("legacy test"),
+            Notice::Summary(s) => s.plain().contains("Legacy test summary"),
+        })
         .collect();
-    assert_eq!(got, ["legacy test one", "legacy test two"]);
+    // The summary is kept whole, for the TUI to draw in sections.
+    assert_eq!(
+        got,
+        [
+            Notice::Text("legacy test one".into()),
+            Notice::Summary(sum),
+            Notice::Text("legacy test two".into()),
+        ]
+    );
 }
 
 /// The old variables leave the environment once adopted, so no program
@@ -786,7 +999,7 @@ fn a_failed_move_uses_the_old_folder_in_place_and_never_becomes_both() {
             "codesmith.json"
         );
         assert!(!h.has(".local/share/telchar") && !h.has(".config/telchar"));
-        let s = summary(&r).unwrap();
+        let s = summary(&r).unwrap().plain();
         assert!(s.contains("uses it where it is"), "{s}");
         assert!(!s.contains("is not used"), "{s}");
     }
@@ -813,7 +1026,10 @@ fn a_symlinked_config_folder_is_read_where_it_points() {
         let place = in_place_for(&plan, &r);
         assert_eq!(place.config, Some(h.p(".config/codesmith")));
         assert_eq!(place.data, None);
-        assert!(summary(&r).unwrap().contains("read where it points"));
+        assert!(summary(&r)
+            .unwrap()
+            .plain()
+            .contains("read where it points"));
     }
     assert!(dotfiles.join("codesmith.json").exists() && !h.has(".config/telchar"));
     // A Telchar folder made since: it's used, not the link.
