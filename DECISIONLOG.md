@@ -1506,3 +1506,61 @@ the UI:
 Design: [`docs/design/context-import.md`](docs/design/context-import.md).
 
 - **Why:** moving between tools shouldn't mean losing the conversation.
+
+<a id="d82"></a>
+### D82. The session terminal from the phone, and a log the model reads (2026-12-01)
+
+The maintainer decided that each session a phone has gets one session
+terminal on the Mac. It refines [D30](#d30)'s remote terminal: still the
+user's own shell, outside the session's permission rules, behind the
+unlock, with the same routes, attach stream, limits and settings.
+- **The phone's UI is small:** a Copy button on every command block in
+  the agent's output, and a tab at the top of the session screen that
+  opens the session terminal when dragged down. The user pastes and
+  presses Enter; nothing types into the terminal for them. The app uses
+  an existing terminal emulator component, with autocorrect and keyboard
+  learning off and the view hidden from app-switcher snapshots.
+- **The model pulls the output.** The Mac keeps a terminal log per
+  session (one record per command: time, terminal, where the input came
+  from, command, output, exit status, found with OSC 133 marks carrying a
+  nonce; full-screen programs noted, not recorded), 0600, capped and
+  rotated. All of a session's terminals write to it: the phone's, the
+  TUI's and `telchar serve`'s session terminals. The model reads records
+  with a read-only `terminal_log` tool, which runs without asking (it
+  reads only its session's records) and redacts secrets as it reads. The
+  raw log stays the user's, and the agent's reads of it through other
+  tools always ask.
+- **The model is told, briefly.** When commands end during a turn, a
+  one-line notice with counts and record ids (no output) is added at the
+  next step boundary, after the step's tool results, never inside a tool
+  call or a streaming response: at most one per boundary, one per 30
+  seconds and 5 per turn. Otherwise the notice goes with the next user
+  message.
+- **Records are deleted** when the session is deleted or 30 days after
+  they ended, whichever comes first; rotation and size caps still apply.
+- **Keystrokes are never recorded or sent to the model.** A password
+  typed where the program turned echo off isn't shown or in the output.
+- **Command text and output reach a device only through the unlock;**
+  others see counts.
+- **It ships in the same release as [D16](#d16),** passwords for the
+  model's own commands. The terminal is for commands the user runs, where
+  `sudo` and `ssh` read the password themselves; D16 is for commands the
+  model runs, which have no terminal. D16's design is unchanged.
+
+On the same day the maintainer narrowed a first draft, dropping a `$`
+command prefix in the composer, a Play button that typed commands into
+the terminal, a masked password field and a "don't record" switch, and
+then answered the design's open questions: all session terminals are
+recorded, `terminal_log` doesn't ask, the notice also comes mid-turn,
+records expire after 30 days, and D16 ships alongside. On 2026-12-02 the
+maintainer chose a 2-minute grace period for reattaching: a device other
+than the one that opened the terminal can reattach to the same session's
+terminals without a new unlock for 2 minutes after its stream ends, so a
+phone coming back from the background isn't asked for Face ID each time.
+
+Design: [`docs/design/remote-terminal.md`](docs/design/remote-terminal.md).
+
+- **Why:** to run what the agent suggests from the phone, with a real
+  terminal where `sudo` and `ssh` can ask for a password, and let the
+  model see the result only when it asks for it. Keeping the phone's
+  part to Copy and a terminal keeps the user's hands on every command.
