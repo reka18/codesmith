@@ -5,7 +5,7 @@
 # Telchar
 
 > In Tolkien's legendarium, Telchar of Nogrod was the most renowned
-> craftsman of the Dwarves in the First Age. He forged Narsil, the sword of
+> smith of the Dwarves in the First Age. He forged Narsil, the sword of
 > Elendil, and Angrist, the knife with which Beren cut a Silmaril from
 > Morgoth's iron crown.
 
