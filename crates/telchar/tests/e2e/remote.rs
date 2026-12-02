@@ -1857,6 +1857,18 @@ async fn mobile_starts_past_stale_files_and_replaces_an_older_gateway() {
     assert_ne!(reg.pid, stale.pid);
     assert_eq!(reg.version, env!("CARGO_PKG_VERSION"));
     let _ = run(&e, &["remote", "stop"]).await;
+    // `stop` can return while the stopped gateway still holds its lock as
+    // it shuts down; one started in this test before it exits would find
+    // the lock taken and return at once. Wait for the process to go.
+    let deadline = tokio::time::Instant::now() + WAIT;
+    // SAFETY: kill with signal 0 only checks that the process exists.
+    while unsafe { libc::kill(reg.pid as i32, 0) } == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the stopped gateway never exited"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     // An older gateway, running in this test, on the same files.
     let mut o = gateway::Options::new(dir.clone(), Relay::None);
     o.key = e.data.join("telchar/remote-key");
