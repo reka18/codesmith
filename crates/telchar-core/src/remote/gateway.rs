@@ -697,7 +697,8 @@ async fn owner_conn(
 /// (`/mobile` in another session, D81: typing it at the terminal is the
 /// consent, so nothing is asked on the phone). Each device's event streams
 /// on `GET /v1/events` follow the session from now on and get a
-/// `session_granted`. The names of the devices it now shows on.
+/// `session_granted`; one that already had it is left as it is. The names
+/// of the devices it shows on.
 fn share(state: &Shared, session: &str) -> Result<Vec<String>, String> {
     if !super::owners::valid_id(session) || session == store::ALL_SESSIONS {
         return Err("a bad session id".into());
@@ -706,14 +707,18 @@ fn share(state: &Shared, session: &str) -> Result<Vec<String>, String> {
     let devices = st.store.devices(false).map_err(|e| e.to_string())?;
     let mut names = Vec::new();
     for d in devices.iter().filter(|d| d.revoked.is_none()) {
-        if !st.store.grant(&d.id, session).map_err(|e| e.to_string())? {
-            continue;
+        match st.store.grant(&d.id, session).map_err(|e| e.to_string())? {
+            store::GrantResult::NotPaired => continue,
+            // Shown there already: nothing to audit or announce.
+            store::GrantResult::Already => {}
+            store::GrantResult::Added => {
+                let detail = format!("{} {session}", store::Control::NAME);
+                let _ = st
+                    .store
+                    .audit(Some(&d.id), "grant_added", Some(session), Some(&detail));
+                st.owners.granted(&d.id, session);
+            }
         }
-        let detail = format!("{} {session}", store::Control::NAME);
-        let _ = st
-            .store
-            .audit(Some(&d.id), "grant_added", Some(session), Some(&detail));
-        st.owners.granted(&d.id, session);
         names.push(d.name.clone());
     }
     control_grants(&mut st);

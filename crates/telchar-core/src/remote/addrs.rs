@@ -4,10 +4,16 @@
 //! The link's `a=` is capped so its QR code stays small: at most one private
 //! LAN IPv4 address (RFC 1918), then one Tailscale address (`100.64.0.0/10`,
 //! or `fd7a:115c:a1e0::/48`), then, optionally, a private LAN address on a
-//! second interface (wired and Wi-Fi, say). Nothing else: no public,
-//! loopback, link-local or IPv6 LAN address, and none on a container,
-//! bridge or tunnel interface (`docker0`, `br-…`, `veth…`, `utun…` and
-//! the like) or in Docker's default `172.17.0.0/16`. A phone that has the
+//! second interface (wired and Wi-Fi, say). A `100.64.0.0/10` or
+//! `fd7a:115c:a1e0::/48` address counts as Tailscale only on a
+//! `tailscale…` or `utun…` interface, or one whose name isn't known
+//! ([`is_tailnet`]): elsewhere (a carrier's CGNAT, another VPN) it's
+//! neither LAN nor tailnet. Nothing else, normally: no public, loopback,
+//! link-local or IPv6 LAN address, and none on a container, bridge or
+//! tunnel interface (`docker0`, `br-…`, `veth…`, `utun…` and the like) or
+//! in Docker's default `172.17.0.0/16`. When there's no LAN or tailnet
+//! address at all, `a=` carries one fallback instead: a global IPv6
+//! address, else a public IPv4 one ([`fallback`]). A phone that has the
 //! link still pairs over the LAN or the tailnet without the internet, and
 //! the claim's answer then gives it [`direct_addrs`], the whole list (less
 //! what nobody can dial, and container, bridge and tunnel addresses).
@@ -59,6 +65,21 @@ pub fn is_tailscale(ip: IpAddr) -> bool {
             s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
         }
     }
+}
+
+/// Whether `c` is a tailnet address: in Tailscale's ranges
+/// ([`is_tailscale`]) and on an interface Tailscale uses (`tailscale…`,
+/// or `utun…` on macOS), or one whose name isn't known. The same range on
+/// another interface is a carrier's CGNAT or another VPN.
+pub fn is_tailnet(c: &Candidate) -> bool {
+    is_tailscale(c.addr.ip())
+        && match c.iface.as_deref() {
+            None => true,
+            Some(n) => {
+                let n = n.to_ascii_lowercase();
+                n.starts_with("tailscale") || n.starts_with("utun")
+            }
+        }
 }
 
 fn is_link_local_v6(ip: Ipv6Addr) -> bool {
@@ -132,13 +153,31 @@ fn lan_rank(c: &Candidate) -> (u8, u8, SocketAddr) {
     (iface, range, c.addr)
 }
 
+/// The one address a link carries when there's no LAN or tailnet address:
+/// a global IPv6 address (not a ULA), else a public IPv4 address (not
+/// RFC 1918 or `100.64.0.0/10`), dialable ([`is_dialable`]) either way.
+pub fn fallback(cands: &[Candidate]) -> Option<SocketAddr> {
+    let mut ok: Vec<&Candidate> = cands
+        .iter()
+        .filter(|c| is_dialable(c) && !is_tailscale(c.addr.ip()))
+        .filter(|c| match c.addr.ip() {
+            IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) != 0xfc00,
+            // `100.64.0.0/10` is left out above.
+            IpAddr::V4(v4) => !is_private_v4(v4),
+        })
+        .collect();
+    ok.sort_by_key(|c| (!c.addr.is_ipv6(), c.addr));
+    ok.first().map(|c| c.addr)
+}
+
 /// The addresses a pairing link carries, best first: a LAN address, a
-/// Tailscale address (IPv4 before IPv6), and a LAN address on another
-/// interface; at most [`LINK_ADDRS`], possibly none.
+/// tailnet address ([`is_tailnet`], IPv4 before IPv6), and a LAN address
+/// on another interface; at most [`LINK_ADDRS`]. With none of those, the
+/// one [`fallback`] address, if any.
 pub fn link_addrs(cands: &[Candidate]) -> Vec<String> {
     let mut lan: Vec<&Candidate> = cands.iter().filter(|c| is_lan(c)).collect();
     lan.sort_by_key(|c| lan_rank(c));
-    let mut tail: Vec<&Candidate> = cands.iter().filter(|c| is_tailscale(c.addr.ip())).collect();
+    let mut tail: Vec<&Candidate> = cands.iter().filter(|c| is_tailnet(c)).collect();
     tail.sort_by_key(|c| (c.addr.is_ipv6(), c.addr));
     let mut out: Vec<SocketAddr> = vec![];
     let first = lan.first().copied();
@@ -161,20 +200,23 @@ pub fn link_addrs(cands: &[Candidate]) -> Vec<String> {
             out.push(c.addr);
         }
     }
+    if out.is_empty() {
+        out.extend(fallback(cands));
+    }
     out.truncate(LINK_ADDRS);
     out.into_iter().map(|a| a.to_string()).collect()
 }
 
 /// Whether a phone could ever dial `c`: not junk ([`is_junk`]), and not a
 /// container, bridge or tunnel address (on such an interface, or in
-/// Docker's default network), unless it's a Tailscale address, whose
-/// interface is a tunnel.
+/// Docker's default network), unless it's a tailnet address
+/// ([`is_tailnet`]), whose interface is a tunnel.
 pub fn is_dialable(c: &Candidate) -> bool {
     let ip = c.addr.ip();
     if is_junk(ip) {
         return false;
     }
-    if is_tailscale(ip) {
+    if is_tailnet(c) {
         return true;
     }
     let docker = matches!(ip, IpAddr::V4(v4) if is_docker_default(v4));

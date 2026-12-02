@@ -1226,7 +1226,12 @@ The app team's proposal, accepted by the maintainer on 2026-12-01.
   address, an IPv6 duplicate of an interface, an address in Docker's
   `172.17.0.0/16`, or one on a container, bridge or tunnel interface
   (`docker0`, `br-…`, `veth…`, `utun…`, where the interface's name is
-  known). The link's other keys (`v`, `n`, `r`, `m`, `s`, `c`) are as
+  known). A `100.64.0.0/10` or `fd7a:115c:a1e0::/48` address counts as
+  Tailscale only on a `tailscale…` or `utun…` interface, or one whose name
+  isn't known; elsewhere (a carrier's CGNAT, another VPN) it's neither LAN
+  nor tailnet. With no LAN or tailnet address at all, `a` carries one
+  fallback instead: a global IPv6 address, else a public IPv4 one, so a
+  machine on a public network can still be dialled directly. The link's other keys (`v`, `n`, `r`, `m`, `s`, `c`) are as
   before. A link's parser still takes an `a` of any length, so older links
   with long lists still pair.
 - **The claim's answer carries the full list:** `POST /v1/pair/claim`'s 200

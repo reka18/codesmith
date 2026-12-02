@@ -164,7 +164,10 @@ code stays small, `a` carries at most three addresses, best first:
    `192.168/16`), preferring a wired or Wi-Fi interface, then `192.168/16`,
    `10/8`, `172.16/12`;
 2. one Tailscale address (`100.64.0.0/10`, or `fd7a:115c:a1e0::/48` when
-   there's no IPv4 one);
+   there's no IPv4 one), counted as Tailscale only on a `tailscale…` or
+   `utun…` interface, or one whose name isn't known; on any other
+   interface (a carrier's CGNAT, another VPN) the range is neither LAN nor
+   tailnet, and left out;
 3. a private LAN IPv4 address on a second interface (wired and Wi-Fi,
    say), if there is one.
 
@@ -172,8 +175,10 @@ Never a public, loopback or link-local address, an IPv6 LAN address (no
 duplicates of an interface's IPv4 one), an address in Docker's
 `172.17.0.0/16`, or one on a container, VM bridge or tunnel interface
 (`docker0`, `br-…`, `bridge…`, `veth…`, `utun…`, `wg…` and the like,
-where the interface's name is known). A machine with none of these leaves
-`a` out. The link is enough to pair over the LAN or the tailnet without the
+where the interface's name is known). A machine with no LAN or tailnet
+address puts one fallback in `a` instead: a global IPv6 address (not a
+ULA), else a public IPv4 address, on an interface that isn't a container,
+bridge or tunnel. A machine with none of these either leaves `a` out. The link is enough to pair over the LAN or the tailnet without the
 internet, before the phone has reached the relay, or with the relay down;
 the claim's answer then gives the full list. A client must still take an
 `a` of any length: links from before 1.0.0 carry more.

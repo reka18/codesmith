@@ -76,8 +76,9 @@ There's no watch-only pairing and no all-sessions pairing: a paired phone
 controls the sessions you showed it ([D62](../DECISIONLOG.md#d62),
 [D81](../DECISIONLOG.md#d81)).
 
-Each code works once. Opening `/mobile pair` somewhere else replaces the
-code showing here: one pairing dialog runs at a time.
+Each code works once. One pairing dialog runs at a time: `/mobile pair`,
+or plain `/mobile` while no phone is paired, opens one in its session and
+replaces a code showing anywhere else.
 
 ## The confirmation
 

@@ -472,6 +472,49 @@ async fn pair_from(e: &Env, phone: &phone::Phone, session: &str, args: &[&str]) 
         .unwrap();
 }
 
+/// D81: with a phone paired, `/mobile` in a session run with no terminal
+/// (input piped, as an agent or a script would) refuses before sharing:
+/// the phone gets no grant on that session.
+#[tokio::test(flavor = "multi_thread")]
+async fn sharing_with_no_terminal_refuses_and_grants_nothing() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    let e = Env::new();
+    remote_config(&e, true, "none");
+    let one = phone::Phone::new().await.unwrap();
+    pair_from(&e, &one, "ses_a", &[]).await;
+    let mut c = e.command(&["remote", "mobile", "--session", "ses_z", "--title", "z"]);
+    c.env_clear()
+        .envs(vars(&e))
+        .stdin(std::process::Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut stdin = child.stdin.take().unwrap();
+        let _ = stdin.write_all(b"y\n").await;
+    }
+    let out = crate::harness::finish(child).await;
+    assert_ne!(out.code, Some(0), "{}", out.both());
+    assert!(
+        out.stderr.contains("needs you at a terminal"),
+        "{}",
+        out.both()
+    );
+    assert!(!out.both().contains("now shows on"), "{}", out.both());
+    let devs = run(&e, &["remote", "devices", "--json"]).await;
+    let devs: Value = serde_json::from_str(&devs.stdout).unwrap();
+    let sessions: Vec<&str> = devs[0]["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["session"].as_str().unwrap())
+        .collect();
+    assert_eq!(devs.as_array().unwrap().len(), 1, "{devs}");
+    assert_eq!(sessions, ["ses_a"], "{devs}");
+}
+
 /// D81: `/mobile` in another session with phones paired shows that
 /// session on every one at once, with no QR code and nothing asked on the
 /// phones, and says which; `/mobile pair` shows a QR code even then. A

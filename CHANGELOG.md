@@ -82,9 +82,9 @@ behind it, in
   no`. Removed: `telchar remote pair` (with `--session`, `--all` and
   `--watch`), `/mobile all`, `/mobile watch` and the all-sessions answer.
   An all-sessions grant from an earlier build is dropped; the phone stays
-  paired with its other sessions. Older phone apps keep working, but a
-  session shared later shows only after a refresh, until they handle the
-  new `session_granted` event.
+  paired with its other sessions. An app on the new names that doesn't
+  handle the new `session_granted` event sees a shared session at its next
+  refresh.
   ([D81](DECISIONLOG.md#d81))
 - **The rename's summary reads in sections.** The one summary of what the
   first run of 1.0 moved is now a heading and short sections (*Moved*,

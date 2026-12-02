@@ -317,8 +317,14 @@ enum Open {
 /// The sessions some device has control of, as the gateway last said.
 #[derive(Debug, Clone, Default)]
 struct ControlGrants {
-    all: bool,
     sessions: HashSet<String>,
+}
+
+/// Whether a gateway at version `theirs` is older than this owner's
+/// `ours`, so the owner doesn't register with it.
+#[cfg_attr(not(all(unix, feature = "remote")), allow(dead_code))]
+fn gateway_too_old(ours: &str, theirs: &str) -> bool {
+    crate::bus::protocol::newer(ours, theirs)
 }
 
 /// The kinds of owner, as `GET /v1/sessions` names them.
@@ -621,8 +627,7 @@ impl HubInner {
     }
 
     fn controlled(&self, session: &str) -> bool {
-        let g = self.grants.lock().unwrap();
-        g.all || g.sessions.contains(session)
+        self.grants.lock().unwrap().sessions.contains(session)
     }
 
     fn answer(
@@ -1417,7 +1422,7 @@ pub fn timeout_reason(d: Duration) -> String {
 mod link {
     use super::super::control::{self, Frame, Request};
     use super::super::mirror::{Out, Outlet};
-    use super::{Answer, Command, Device, HubInner, Refusal};
+    use super::{gateway_too_old, Answer, Command, Device, HubInner, Refusal};
     use serde_json::{json, Value};
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -1549,6 +1554,19 @@ mod link {
         });
     }
 
+    /// This Telchar's version, which an owner's gateway must be at least.
+    const OURS: &str = env!("CARGO_PKG_VERSION");
+
+    /// How to start a gateway that replaces an older one: this program,
+    /// when it's `telchar` (never a test binary or another embedder).
+    fn replacing_launch() -> Option<control::Launch> {
+        let program = std::env::current_exe().ok()?;
+        (program.file_stem()? == "telchar").then(|| control::Launch {
+            program,
+            version: OURS.to_string(),
+        })
+    }
+
     /// The gateway's folder, when remote access is on and one runs there.
     fn configured() -> Option<PathBuf> {
         let dir = super::super::dir_path().ok()?;
@@ -1561,9 +1579,23 @@ mod link {
             .map(|_| dir)
     }
 
-    /// One connection, until it ends.
+    /// One connection, until it ends. An older gateway (one left running
+    /// from before an upgrade, with the old wire names or grants, D79,
+    /// D81) is never registered with: this Telchar replaces it when it's
+    /// the `telchar` program, and otherwise waits for an opt-in to.
     async fn run(weak: &Weak<HubInner>, dir: &std::path::Path) -> std::io::Result<()> {
         let kind = weak.upgrade().map(|h| h.link.kind).unwrap_or("");
+        let theirs = control::read_registration(dir)?.version;
+        if gateway_too_old(OURS, &theirs) {
+            if let Some(launch) = replacing_launch() {
+                control::ensure(dir, &launch).await?;
+            }
+            if gateway_too_old(OURS, &control::read_registration(dir)?.version) {
+                return Err(std::io::Error::other(format!(
+                    "the gateway is Telchar {theirs}, older than this one ({OURS}): not registering"
+                )));
+            }
+        }
         let mut conn = control::connect(
             dir,
             Request::Owner {
@@ -1572,6 +1604,9 @@ mod link {
             },
         )
         .await?;
+        if gateway_too_old(OURS, &conn.registration.version) {
+            return Err(std::io::Error::other("an older gateway took over"));
+        }
         match tokio::time::timeout(Duration::from_secs(10), conn.next()).await {
             Ok(Ok(Some(Frame::Ok))) => {}
             _ => return Err(std::io::Error::other("the gateway refused the owner")),
@@ -1628,13 +1663,14 @@ mod link {
     }
 
     /// One request from the gateway.
-    fn handle(h: &HubInner, tx: &mpsc::UnboundedSender<String>, v: &Value) {
+    pub(super) fn handle(h: &HubInner, tx: &mpsc::UnboundedSender<String>, v: &Value) {
         let req = v["req"].clone();
         let session = v["session"].as_str().unwrap_or("");
         match v["op"].as_str().unwrap_or("") {
             "control_grants" => {
                 let mut g = h.grants.lock().unwrap();
-                g.all = v["all"].as_bool().unwrap_or(false);
+                // `all` is ignored (D81): there's no all-sessions grant,
+                // whatever an older gateway says.
                 g.sessions = v["sessions"]
                     .as_array()
                     .into_iter()
@@ -1781,6 +1817,41 @@ mod tests {
             },
             kind::TUI,
         ))))
+    }
+
+    /// D81: `all` in a gateway's `control_grants` grants nothing, whatever
+    /// an older gateway sends; only the sessions named are controlled.
+    #[cfg(all(unix, feature = "remote"))]
+    #[test]
+    fn control_grants_all_grants_nothing() {
+        let hub = on();
+        let h = hub.0.as_ref().unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        link::handle(
+            h,
+            &tx,
+            &json!({"op": "control_grants", "all": true, "sessions": []}),
+        );
+        assert!(!hub.controlled("ses_1"));
+        assert!(!hub.controlled("*"));
+        link::handle(
+            h,
+            &tx,
+            &json!({"op": "control_grants", "all": true, "sessions": ["ses_2"]}),
+        );
+        assert!(!hub.controlled("ses_1"));
+        assert!(hub.controlled("ses_2"));
+    }
+
+    /// An owner registers only with a gateway at least its own version.
+    #[test]
+    fn an_older_gateway_is_too_old() {
+        assert!(gateway_too_old("1.0.0", "0.8.0"));
+        assert!(gateway_too_old("1.0.1", "1.0.0"));
+        assert!(gateway_too_old("1.0.0", "garbage"));
+        assert!(!gateway_too_old("1.0.0", "1.0.0"));
+        assert!(!gateway_too_old("1.0.0", "1.2.0"));
+        assert!(!gateway_too_old("0.8.0", "1.0.0-rc.1"));
     }
 
     #[test]

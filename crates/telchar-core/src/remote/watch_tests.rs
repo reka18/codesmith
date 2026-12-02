@@ -312,7 +312,9 @@ async fn share(w: &W, id: &str) -> Vec<String> {
 /// nor one created after pairing, until `/mobile` is typed in it. Then it
 /// shows at once, on every paired phone: listed, readable, and on each
 /// `GET /v1/events` as a `session_granted` (no SSE id) followed by its
-/// events. Another device's stream isn't told.
+/// events. (That a grant reaches only its own device's streams is
+/// `owners::tests::a_grant_reaches_only_its_device`: here every paired
+/// device gets it.)
 #[tokio::test(flavor = "multi_thread")]
 async fn only_shared_sessions_show_and_a_share_shows_at_once() {
     let w = W::start(instant()).await;
@@ -367,8 +369,32 @@ async fn only_shared_sessions_show_and_a_share_shows_at_once() {
         assert_eq!(get(conn, "/v1/sessions/ses_new").await.status, 200);
         assert_eq!(get(conn, "/v1/sessions/ses_other").await.status, 404);
     }
-    // Sharing again changes nothing and still names the phones.
+    // Sharing again (or the session they paired from) changes nothing
+    // and still names the phones: no second `session_granted`, and no
+    // second audit entry.
     assert_eq!(share(&w, "ses_new").await.len(), 2);
+    assert_eq!(share(&w, "ses_a").await.len(), 2);
+    new.push(json!({"type": "notice", "message": "after"}));
+    for e in [&mut ev, &mut ev2] {
+        let (_, x) = next(e).await;
+        assert_eq!(
+            (x["type"].as_str(), x["message"].as_str()),
+            (Some("notice"), Some("after")),
+            "no second session_granted"
+        );
+    }
+    let added: Vec<Option<String>> = w
+        .store()
+        .log(None, 100)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == "grant_added")
+        .map(|e| e.session)
+        .collect();
+    assert_eq!(
+        added,
+        [Some("ses_new".to_string()), Some("ses_new".to_string())]
+    );
     // No `*`, and no bad id.
     for bad in ["*", "a/b", ""] {
         match control::call(
@@ -384,6 +410,33 @@ async fn only_shared_sessions_show_and_a_share_shows_at_once() {
             f => panic!("{bad}: {f:?}"),
         }
     }
+    w.stop().await;
+}
+
+/// An owner never registers with a gateway older than itself (one left
+/// running from before an upgrade, with the old wire names or grants): its
+/// sessions don't reach that gateway, and its phones see none of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_gateway_gets_no_owners() {
+    let w = W::start_with(instant(), |o| o.version = "0.0.1".into()).await;
+    w.stored("ses_a");
+    let _t = w.hub.tap_for(
+        "ses_a",
+        Info {
+            title: Some("t".into()),
+            agent: "build".into(),
+            model: "m/x".into(),
+            directory: "/p".into(),
+            effort: None,
+        },
+        0,
+    );
+    let (_p, c) = w.phone(&["ses_a"]).await;
+    // Many of the hub's 20 ms retries.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(control::status(&w.dir).await.unwrap().owners, 0);
+    let l = get(&c, "/v1/sessions").await.body;
+    assert_eq!(l[0]["owner"], "closed", "{l}");
     w.stop().await;
 }
 

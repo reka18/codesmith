@@ -3,8 +3,8 @@
 //! bounded property test, and the link they make.
 
 use super::addrs::{
-    direct_addrs, is_junk, is_private_v4, is_tailscale, is_virtual_iface, link_addrs, Candidate,
-    LINK_ADDRS,
+    direct_addrs, is_junk, is_private_v4, is_tailnet, is_tailscale, is_virtual_iface, link_addrs,
+    Candidate, LINK_ADDRS,
 };
 use super::link::Link;
 use std::net::{IpAddr, SocketAddr};
@@ -108,7 +108,7 @@ fn the_link_takes_a_lan_then_a_tailnet_then_a_second_lan_address() {
             vec![],
         ),
         (
-            "IPv6 LAN and public addresses are left out (no duplicates)",
+            "IPv6 LAN and public addresses are left out with a LAN (no duplicates)",
             vec![
                 c("192.168.1.20:5000", Some("en0")),
                 c("[fd00::20]:5000", Some("en0")),
@@ -118,15 +118,83 @@ fn the_link_takes_a_lan_then_a_tailnet_then_a_second_lan_address() {
             vec!["192.168.1.20:5000"],
         ),
         (
-            "nothing usable gives an empty a=",
+            "no LAN or tailnet: one fallback, a global IPv6 before a public IPv4",
             vec![
                 c("203.0.113.9:5000", None),
                 c("[2001:db8::20]:5000", Some("en0")),
+                c("[2001:db8::21]:5000", Some("en0")),
                 c("172.17.0.1:5000", Some("docker0")),
                 c("127.0.0.1:5000", Some("lo0")),
                 c("169.254.1.1:5000", Some("en0")),
             ],
+            vec!["[2001:db8::20]:5000"],
+        ),
+        (
+            "no LAN, tailnet or global IPv6: one public IPv4",
+            vec![
+                c("203.0.113.9:5000", Some("en0")),
+                c("198.51.100.4:5000", None),
+                c("[fd00::20]:5000", Some("en0")),
+                c("[fe80::1]:5000", Some("en0")),
+            ],
+            vec!["198.51.100.4:5000"],
+        ),
+        (
+            "a ULA, a tunnel's or a container's address is no fallback",
+            vec![
+                c("[fd00::20]:5000", Some("en0")),
+                c("[2001:db8::30]:5000", Some("utun3")),
+                c("203.0.113.9:5000", Some("docker0")),
+                c("198.51.100.4:5000", Some("wg0")),
+            ],
             vec![],
+        ),
+        (
+            "nothing usable gives an empty a=",
+            vec![
+                c("172.17.0.1:5000", Some("docker0")),
+                c("127.0.0.1:5000", Some("lo0")),
+                c("169.254.1.1:5000", Some("en0")),
+                c("[::1]:5000", Some("lo0")),
+            ],
+            vec![],
+        ),
+        (
+            "100.64/10 on tailscale0, utun or an unknown interface is the tailnet",
+            vec![c("100.70.1.2:5000", None)],
+            vec!["100.70.1.2:5000"],
+        ),
+        (
+            "100.64/10 on another interface (a carrier's CGNAT) is not the tailnet",
+            vec![
+                c("100.70.1.2:5000", Some("en0")),
+                c("192.168.1.20:5000", Some("en0")),
+            ],
+            vec!["192.168.1.20:5000"],
+        ),
+        (
+            "100.64/10 on another VPN is not the tailnet, nor a fallback",
+            vec![
+                c("100.70.1.2:5000", Some("wg0")),
+                c("[fd7a:115c:a1e0::7]:5000", Some("eth0")),
+            ],
+            vec![],
+        ),
+        (
+            "CGNAT alone falls back to a public address, never to itself",
+            vec![
+                c("100.70.1.2:5000", Some("eth0")),
+                c("203.0.113.9:5000", Some("eth0")),
+            ],
+            vec!["203.0.113.9:5000"],
+        ),
+        (
+            "the tailnet on tailscale0 beats CGNAT on eth0",
+            vec![
+                c("100.70.1.2:5000", Some("eth0")),
+                c("100.101.2.3:5000", Some("tailscale0")),
+            ],
+            vec!["100.101.2.3:5000"],
         ),
         (
             "a wired or Wi-Fi interface beats an unknown one",
@@ -203,6 +271,21 @@ fn the_ranges_are_the_ones_named() {
         "10.0.0.1",
     ] {
         assert!(!is_tailscale(ip(no)), "{no}");
+    }
+    for (addr, iface, want) in [
+        ("100.64.0.1:1", Some("tailscale0"), true),
+        ("100.64.0.1:1", Some("utun4"), true),
+        ("100.64.0.1:1", Some("UTUN4"), true),
+        ("100.64.0.1:1", None, true),
+        ("[fd7a:115c:a1e0::1]:1", Some("utun4"), true),
+        ("100.64.0.1:1", Some("en0"), false),
+        ("100.64.0.1:1", Some("eth0"), false),
+        ("100.64.0.1:1", Some("wg0"), false),
+        ("100.64.0.1:1", Some("ppp0"), false),
+        ("[fd7a:115c:a1e0::1]:1", Some("en0"), false),
+        ("192.168.1.1:1", Some("tailscale0"), false),
+    ] {
+        assert_eq!(is_tailnet(&c(addr, iface)), want, "{addr} {iface:?}");
     }
     for junk in [
         "0.0.0.0",
@@ -308,8 +391,9 @@ fn the_full_list_keeps_every_dialable_address_uncapped() {
 }
 
 /// Bounded property test: from any mix of interfaces, the link's `a=` has
-/// at most three addresses, each from the candidates, none junk, public,
-/// IPv6 LAN or Docker's, LAN before tailnet, and the link parses back.
+/// at most three addresses, each from the candidates, none junk, IPv6 LAN
+/// or Docker's, LAN before tailnet, a public or global address only alone
+/// (the fallback), and the link parses back.
 #[test]
 fn any_interface_set_gives_a_small_link_that_parses() {
     use rand::{Rng, SeedableRng};
@@ -324,6 +408,7 @@ fn any_interface_set_gives_a_small_link_that_parses() {
         Some("veth3"),
         Some("utun4"),
         Some("tailscale0"),
+        Some("wg0"),
         Some("lo0"),
         None,
     ];
@@ -356,7 +441,26 @@ fn any_interface_set_gives_a_small_link_that_parses() {
         for (i, p) in parsed.iter().enumerate() {
             let from = cands.iter().find(|c| c.addr == *p).expect("a candidate");
             assert!(!is_junk(p.ip()), "{p}");
+            let public = match p.ip() {
+                IpAddr::V4(v4) => !is_private_v4(v4) && !is_tailscale(p.ip()),
+                IpAddr::V6(_) => !is_tailscale(p.ip()),
+            };
+            if public {
+                assert_eq!(a.len(), 1, "a fallback comes alone: {a:?}");
+                assert!(
+                    !from.iface.as_deref().is_some_and(is_virtual_iface),
+                    "{p} {from:?}"
+                );
+                assert!(
+                    cands
+                        .iter()
+                        .all(|c| !is_tailnet(c) && !(c.addr.is_ipv4() && is_lan_like(c))),
+                    "a fallback only without a LAN or tailnet: {cands:?}"
+                );
+                continue;
+            }
             if is_tailscale(p.ip()) {
+                assert!(is_tailnet(from), "{from:?}");
                 // After the first LAN address, if there is one.
                 assert_eq!(i, usize::from(lan > 0), "{a:?}");
             } else {
@@ -394,6 +498,19 @@ fn any_interface_set_gives_a_small_link_that_parses() {
         let back = Link::parse(&url).unwrap();
         assert_eq!(back, l, "{url}");
         assert!(back.addrs.len() <= LINK_ADDRS);
+    }
+}
+
+/// A LAN address as the link counts one: private IPv4, not Docker's
+/// default network, not on a virtual interface.
+fn is_lan_like(c: &Candidate) -> bool {
+    match c.addr.ip() {
+        IpAddr::V4(v4) => {
+            is_private_v4(v4)
+                && v4.octets()[..2] != [172, 17]
+                && !c.iface.as_deref().is_some_and(is_virtual_iface)
+        }
+        IpAddr::V6(_) => false,
     }
 }
 

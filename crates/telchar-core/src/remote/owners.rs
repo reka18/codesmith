@@ -573,3 +573,53 @@ pub fn valid_id(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frames(rx: &mut mpsc::Receiver<Item>) -> Vec<String> {
+        let mut out = vec![];
+        while let Ok(i) = rx.try_recv() {
+            if let Item::Frame(f) = i {
+                out.push(f.to_string());
+            }
+        }
+        out
+    }
+
+    /// D81: a grant reaches only the device it's for. That device's
+    /// machine streams (each of them) get one `session_granted` without an
+    /// SSE id and then the session's events; another device's stream gets
+    /// neither.
+    #[test]
+    fn a_grant_reaches_only_its_device() {
+        let o = Owners::default();
+        let (t1, mut r1) = mpsc::channel(16);
+        let (t1b, mut r1b) = mpsc::channel(16);
+        let (t2, mut r2) = mpsc::channel(16);
+        o.subscribe_all("d1", Granted::new(), t1);
+        o.subscribe_all("d1", Granted::new(), t1b);
+        o.subscribe_all("d2", ["ses_b".to_string()].into(), t2);
+        let (otx, _orx) = mpsc::unbounded_channel();
+        let owner = o.connect("tui", otx);
+        o.handle(
+            owner,
+            &json!({"op": "hold", "session": "ses_x", "info": {}}),
+        );
+        let ev = json!({"op": "event", "session": "ses_x",
+                        "event": {"v": 1, "epoch": "e", "seq": 1, "session": "ses_x", "type": "notice"}});
+        o.handle(owner, &ev);
+        assert!(frames(&mut r1).is_empty(), "not granted yet");
+        o.granted("d1", "ses_x");
+        o.handle(owner, &ev);
+        for r in [&mut r1, &mut r1b] {
+            let f = frames(r);
+            assert_eq!(f.len(), 2, "{f:?}");
+            assert!(f[0].starts_with("event: session_granted\n"), "{}", f[0]);
+            assert!(f[0].contains("\"session\":\"ses_x\""), "{}", f[0]);
+            assert!(f[1].starts_with("id: e:1\n"), "{}", f[1]);
+        }
+        assert!(frames(&mut r2).is_empty(), "another device is told nothing");
+    }
+}

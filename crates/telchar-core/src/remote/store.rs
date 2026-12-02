@@ -64,6 +64,17 @@ pub struct Grant {
     pub granted: i64,
 }
 
+/// What [`Store::grant`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantResult {
+    /// The device has the session now, and didn't before.
+    Added,
+    /// It already had it: nothing changed.
+    Already,
+    /// It isn't a paired, unrevoked device.
+    NotPaired,
+}
+
 /// A passkey the device registered for unlocking terminals (T4): ES256,
 /// its DER SubjectPublicKeyInfo as standard base64 with padding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -299,21 +310,43 @@ impl Store {
     }
 
     /// Give the paired, unrevoked device `id` a grant on `session` (a
-    /// session `/mobile` shares, D81). `false` when it isn't paired.
-    pub fn grant(&self, id: &str, session: &str) -> Result<bool> {
+    /// session `/mobile` shares, D81): whether it was added, was already
+    /// there (nothing changes), or the device isn't paired.
+    pub fn grant(&self, id: &str, session: &str) -> Result<GrantResult> {
         if session == ALL_SESSIONS {
             return Err(anyhow!("{ALL_REMOVED}"));
         }
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let n = tx.execute(
-            "INSERT INTO grants (device, session, scope, granted)
-             SELECT id, ?2, ?3, ?4 FROM devices WHERE id = ?1 AND revoked IS NULL
+        let paired = tx
+            .query_row(
+                "SELECT 1 FROM devices WHERE id = ?1 AND revoked IS NULL",
+                [id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !paired {
+            return Ok(GrantResult::NotPaired);
+        }
+        let had = tx
+            .query_row(
+                "SELECT 1 FROM grants WHERE device = ?1 AND session = ?2 AND scope = 'control'",
+                params![id, session],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if had {
+            return Ok(GrantResult::Already);
+        }
+        tx.execute(
+            "INSERT INTO grants (device, session, scope, granted) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(device, session) DO UPDATE SET scope = ?3, granted = ?4",
             params![id, session, Control::NAME, now_ms()],
         )?;
         tx.commit()?;
-        Ok(n > 0)
+        Ok(GrantResult::Added)
     }
 
     /// Revoke a device: it's no longer paired, and its grants and push
@@ -879,10 +912,19 @@ mod tests {
         s.pair(&id('b'), "Q", "ios", None, None, Some("ses_1"))
             .unwrap();
         s.revoke(&id('b')).unwrap();
-        assert!(s.grant(&id('a'), "ses_2").unwrap());
-        assert!(s.grant(&id('a'), "ses_2").unwrap(), "again: still one row");
-        assert!(!s.grant(&id('b'), "ses_2").unwrap(), "revoked");
-        assert!(!s.grant(&id('c'), "ses_2").unwrap(), "never paired");
+        assert_eq!(s.grant(&id('a'), "ses_2").unwrap(), GrantResult::Added);
+        assert_eq!(
+            s.grant(&id('a'), "ses_2").unwrap(),
+            GrantResult::Already,
+            "again: nothing changes"
+        );
+        assert_eq!(
+            s.grant(&id('a'), "ses_1").unwrap(),
+            GrantResult::Already,
+            "the session it paired from"
+        );
+        assert_eq!(s.grant(&id('b'), "ses_2").unwrap(), GrantResult::NotPaired);
+        assert_eq!(s.grant(&id('c'), "ses_2").unwrap(), GrantResult::NotPaired);
         assert_eq!(
             s.grant_rows_all(),
             [
