@@ -162,7 +162,10 @@ async fn a_server_that_wants_a_key_asks_for_it_then_its_models_load() {
     ui.send(format!("{KEY}\r").as_bytes()).await;
     ui.wait_for("Saved").await;
     ui.send(b"\r").await;
+    // Esc alone, read before anything else is sent (an Esc read together
+    // with the next key is taken for Alt+that key).
     ui.send(b"\x1b").await;
+    ui.wait_gone("Sign in").await;
     // Saved the usual way, then asked with it: its models load and one is
     // chosen.
     ui.wait_for("omlx/test-model").await;
@@ -175,7 +178,7 @@ async fn a_server_that_wants_a_key_asks_for_it_then_its_models_load() {
     ui.send(b"/model\r").await;
     ui.wait_for("262K context").await;
     ui.send(b"\x1b").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    ui.wait_gone("262K context").await;
     ui.quit_reading().await;
 }
 
@@ -228,7 +231,7 @@ async fn not_found_on_its_port_it_asks_which_port_and_saves_the_answer() {
     ui.send(b"/provider\r").await;
     ui.wait_for("2 models").await;
     ui.send(b"\x1b").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    ui.wait_gone("2 models").await;
     ui.quit_reading().await;
 }
 
@@ -280,7 +283,10 @@ async fn a_typed_address_is_saved_only_after_a_key_works_there() {
     ui.send(format!("{KEY}\r").as_bytes()).await;
     ui.wait_for("Saved").await;
     ui.send(b"\r").await;
+    // Esc alone, read before anything else is sent (an Esc read together
+    // with the next key is taken for Alt+that key).
     ui.send(b"\x1b").await;
+    ui.wait_gone("Sign in").await;
     ui.wait_for("omlx/test-model").await;
     ui.wait_for("is saved in").await;
     assert_eq!(saved_base(&e).as_deref(), Some(omlx.as_str()));
@@ -319,7 +325,10 @@ async fn a_typed_address_is_used_even_when_it_cant_be_saved() {
     ui.send(format!("{KEY}\r").as_bytes()).await;
     ui.wait_for("Saved").await;
     ui.send(b"\r").await;
+    // Esc alone, read before anything else is sent (an Esc read together
+    // with the next key is taken for Alt+that key).
     ui.send(b"\x1b").await;
+    ui.wait_gone("Sign in").await;
     ui.wait_for("could not save its address").await;
     ui.wait_for("omlx/test-model").await;
     assert_eq!(
@@ -348,7 +357,10 @@ async fn a_pasted_key_fills_the_hidden_field_only() {
     ui.send(b"\r").await;
     ui.wait_for("Saved").await;
     ui.send(b"\r").await;
+    // Esc alone, read before anything else is sent (an Esc read together
+    // with the next key is taken for Alt+that key).
     ui.send(b"\x1b").await;
+    ui.wait_gone("Sign in").await;
     ui.wait_for("omlx/test-model").await;
     ui.quit_reading().await;
     assert!(!ui.screen.contains(KEY), "the key was drawn");
@@ -448,7 +460,10 @@ async fn a_key_typed_as_keystrokes_fills_the_hidden_field_only() {
     ui.send(b"\r").await;
     ui.wait_for("Saved").await;
     ui.send(b"\r").await;
+    // Esc alone, read before anything else is sent (an Esc read together
+    // with the next key is taken for Alt+that key).
     ui.send(b"\x1b").await;
+    ui.wait_gone("Sign in").await;
     ui.wait_for("omlx/test-model").await;
     ui.quit_reading().await;
     assert!(!ui.screen.contains(KEY), "the key was drawn");
@@ -478,7 +493,10 @@ async fn a_key_pasted_before_the_key_entry_opens_waits_for_it() {
     ui.send(b"\r").await;
     ui.wait_for("Saved").await;
     ui.send(b"\r").await;
+    // Esc alone, read before anything else is sent (an Esc read together
+    // with the next key is taken for Alt+that key).
     ui.send(b"\x1b").await;
+    ui.wait_gone("Sign in").await;
     ui.wait_for("omlx/test-model").await;
     ui.quit_reading().await;
     assert!(!ui.screen.contains(KEY), "the key was drawn");
