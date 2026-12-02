@@ -2,9 +2,10 @@
 
 Status: **plan; the maintainer's decision of 2026-12-01
 ([D82](../../DECISIONLOG.md#d82)), narrowed the same day, with the app
-team's review points that still apply folded in and the maintainer's
-answers to its questions recorded ([Decisions](#decisions)). Nothing here
-is built yet.**
+team's review points that still apply folded in, the maintainer's
+answers to its questions recorded ([Decisions](#decisions)), and the app
+team's second review folded into [Protocol](#protocol). Nothing here is
+built yet.**
 
 This refines two sections of the remote access design,
 [The remote terminal](remote.md#the-remote-terminal) and
@@ -53,11 +54,11 @@ button that types into the terminal, and no special password field.
 ### The terminal view
 
 - **An existing emulator.** The app renders the terminal with an existing
-  emulator component, for example SwiftTerm on iOS, the Apache-2.0
-  Termux `terminal-view` and `terminal-emulator` libraries on Android, or
-  xterm.js in a web view. The app team picks. Telchar uses the pty and
-  shell machinery it already has; no new terminal emulator is written on
-  either side.
+  emulator component: SwiftTerm on iOS, and the Apache-2.0 Termux
+  `terminal-emulator` library (with its `terminal-view`) on Android. Both
+  are fed the raw bytes of the attach stream's `data` frames. Telchar uses
+  the pty and shell machinery it already has; no new terminal emulator is
+  written on either side.
 - **Passwords.** A terminal shows only what the program sends back. When
   `sudo`, `ssh`, `read -s` or a passphrase prompt turns echo off, what the
   user types isn't echoed, so it isn't on the screen, and it isn't in the
@@ -80,7 +81,8 @@ button that types into the terminal, and no special password field.
   in `GET /v1/sessions/{id}/terminals` with `"session_terminal": true`,
   and it's the one the tab opens. It's opened with
   `POST /v1/sessions/{id}/terminals {"session_terminal": true}`, which is
-  409 `terminal_exists` while one runs (the app attaches to it instead).
+  409 `terminal_exists`, naming its pty, while one runs (the app attaches
+  to it instead). [Opening](#opening) has the details.
 - **Every session terminal is recorded.** All terminals that belong to a
   session write to that session's log and get the shell integration
   below: the phone's session terminal and any other terminal a device
@@ -92,10 +94,11 @@ button that types into the terminal, and no special password field.
   unlocked* while it holds an attach stream to any terminal in the
   session, got with the unlock (or, for the device that opened it, by
   reattaching, as [T10](remote-requirements.md) allows). Anything that
-  shows a command's text or output needs this; a device that only has a
-  grant gets counts. An unlocked terminal is a full shell as the user,
-  which could read the log files anyway, so one unlock covers the log of
-  all the session's terminals.
+  shows a command's text or output needs this: the log route answers 403
+  `terminal_not_attached` otherwise, and takes no unlock of its own. A
+  device that only has a grant gets counts. An unlocked terminal is a
+  full shell as the user, which could read the log files anyway, so one
+  attach covers the log of all the session's terminals.
 
 ## How a command is found
 
@@ -274,7 +277,9 @@ the log and the model, which is easy to test.
 
 Additions to the [remote protocol](../remote-protocol.md); clients ignore
 what they don't know. They go into that document when the terminal is
-built.
+built. One change to [T2](remote-requirements.md): a terminal's size is
+set only at open and with the attach stream's `resize` frame, so
+`PUT /v1/terminals/{pty}` is for renaming only.
 
 ### Features
 
@@ -283,68 +288,222 @@ stream, as [T2](remote-requirements.md) names them, with the session
 terminal marker) and `terminal_log` (the log routes and
 `terminal_activity`; absent when `remote.terminal_log.enabled` is false).
 
+### Opening
+
+`POST /v1/sessions/{id}/terminals` takes the size the terminal starts
+at: `{"session_terminal": true, "cols": 120, "rows": 40}`. `cols` is 1 to
+1000 and `rows` 1 to 500; both default to 80 by 24.
+
+- **One session terminal.** While a session terminal runs, a request
+  for another answers 409
+  `{"error": {"code": "terminal_exists", "message"}, "pty": "pty_4"}`,
+  and the app attaches to that pty instead.
+- **Limits.** The session terminal counts toward the 4-terminal limit of
+  the device that opened it, and toward the machine's 16. Devices that
+  attach to it don't count it.
+- **If the opener is revoked.** Its own streams end with `closed`
+  `revoked`, but the session terminal stays open for the other devices
+  attached to it and closes when the last of them detaches (at once if
+  none is attached). Each of them unlocked it themselves, so revoking one
+  device shouldn't cut off another's shell mid-command. It then counts
+  toward no device's limit, only the machine's.
+- **The environment.** Terminals opened from a device get
+  `TERM=xterm-256color`, which both apps' emulators handle.
+
 ### The attach stream
 
-`GET /v1/terminals/{pty}/attach` upgrades to frames laid out as event
-frames are: a type byte, a flags byte (bit 0: the payload is a zstd
-frame; other bits 0), a 3-byte big-endian length (at most 65,536), and
-the payload.
+#### The handshake
+
+```
+GET /v1/terminals/{pty}/attach?replay=<bytes>&compress=1
+Connection: Upgrade
+Upgrade: telchar-terminal/1
+Telchar-Unlock: <base64url, no padding, of the unlock JSON>
+```
+
+- **Success** is `101 Switching Protocols` with
+  `Upgrade: telchar-terminal/1`; frames follow in both directions.
+- **The unlock** is the `{"method": "passkey", "signature": "…"}` or
+  `{"method": "password", "password": "…"}` object an open sends in its
+  body, carried in the `Telchar-Unlock` header because a GET has no body.
+  It's needed when [T10](remote-requirements.md) asks for one (a device
+  other than the opener, purpose `attach`). Without it, the answer is 401
+  `unlock_required` with the challenge, as for an open
+  ([T6](remote-requirements.md)); the app signs and repeats the GET. A
+  wrong one is 401 `unlock_failed`, and the lockout applies.
+- A missing or different `Upgrade` token is 400 `bad_request`.
+
+#### Frames
+
+Every frame is a 5-byte header and a payload:
+
+| Bytes | |
+|---|---|
+| 1 | Type (below). |
+| 1 | Flags. Bit 0 (`1`): the payload is a zstd frame. The other bits are 0. |
+| 3 | The payload's length in bytes, big-endian, at most 65,536. |
+| that many | The payload. |
 
 | Type | Name | Way | Payload |
 |---|---|---|---|
+| `0x00` | `ping` | both | None: length 0, flags 0. The Mac sends one every 15 seconds with nothing else to send; the app may too. Ignored on receipt. |
 | `0x01` | `data` | both | Bytes: output from the Mac, keystrokes and pastes from the app. |
-| `0x02` | `resize` | app → Mac | JSON `{"cols": 120, "rows": 40}`. |
-| `0x03` | `cursor` | Mac → app | JSON `{"cursor": N}`: the output position after the replay. |
-| `0x04` | `exit` | Mac → app | JSON `{"code": 0}`; the stream ends. |
+| `0x02` | `resize` | both | JSON `{"cols": 120, "rows": 40}`. |
+| `0x03` | `cursor` | Mac → app | JSON `{"cursor": N, "last_record": 12}`. |
+| `0x04` | `exit` | Mac → app | JSON `{"code": 0, "signal": null}`; the stream ends. |
+| `0x05` | `closed` | Mac → app | JSON `{"reason": "lagged"}`; the stream ends. |
 
-A frame of an unknown type is ignored. A frame over the length limit, or
-a flags byte with other bits set, ends the stream.
+- **Length 0** is allowed only for `ping`. Any other frame of length 0
+  ends the stream.
+- **Compression.** Only `data` frames from the Mac may be compressed. A
+  compressed frame is one zstd frame with its content size in its header,
+  at most 65,536 bytes; a frame without the size, or over it, is refused
+  before anything is decoded. The compressed bit on any other type, or on
+  any frame from the app, ends the stream.
+- A frame of an unknown type is ignored. A length over 65,536, a flags
+  byte with another bit set, or bad JSON in `resize`, `cursor`, `exit` or
+  `closed` ends the stream.
+- **The emulators.** The app feeds `data` payloads to its emulator as raw
+  bytes, decompressed if need be: SwiftTerm on iOS, Termux's
+  `terminal-emulator` on Android.
+
+#### Order and the replay
 
 - **Order.** The Mac sends the replay (`data`), then `cursor`, then live
-  output, all on the one stream. Everything after `cursor` is new since
-  the replay; the app draws the replay before anything live.
-- **Reconnect and the replay cap.** An attach replays at most the last
-  256 KiB of output (`?replay=N` asks for less, `0` for none), however
-  much the terminal keeps, so a flood of output doesn't make every
-  reattach large. To see what ran while it was away, the app reads the
-  log route from the last record it saw.
+  output, all on the one stream. Everything after the first `cursor` is
+  new since the replay. The app resets its emulator (a full reset, as for
+  `ESC c`) before it feeds a replay, so state from an earlier attach
+  doesn't carry over.
+- **`cursor`.** `cursor` is the terminal's output position at that point
+  in the stream. `last_record` is the latest record id in the session's
+  log, or `null` when it has none. The Mac sends `cursor` after the
+  replay and again whenever a record is written in any of the session's
+  terminals, so the app always knows where the log stands.
+- **The replay cap.** An attach replays at most the last 256 KiB of
+  output (`?replay=N` asks for less, `0` for none), however much the
+  terminal keeps, so a flood of output doesn't make every reattach large.
+- **A safe cut.** The replay never starts inside an escape sequence or a
+  UTF-8 sequence: the Mac moves the cut forward to the next boundary.
+- **The preamble.** The replay starts with a few control sequences that
+  restore the modes in effect at the cut, which the cut-off output had
+  set: the alternate screen (`CSI ? 1049 h`), bracketed paste
+  (`CSI ? 2004 h`), application cursor keys (`CSI ? 1 h`) and cursor
+  visibility (`CSI ? 25 l`), each only when it differs from a fresh
+  terminal. The Mac tracks these modes as the output passes.
+- **Filling the gap.** On reattach the app keeps the `last_record` it saw
+  last and, after the new `cursor`, reads the log route with
+  `since=<that id>` to see what ran while it was away.
+- **Reattach after a drop.** iOS drops the stream soon after the app goes
+  to the background. Coming back, the app attaches again, with a new
+  replay. Under the current design, a device that didn't open the
+  terminal needs a new unlock (a biometric prompt) every time it
+  reattaches, including after such a drop; the device that opened it
+  doesn't ([T10](remote-requirements.md)). Whether to allow a short grace
+  period without a new unlock is a question for the maintainer.
 - **Low data.** `?compress=1` asks for the Mac's `data` frames as zstd,
   level 3, no dictionary, each frame on its own with nothing carried
   over, as [D64](../../DECISIONLOG.md#d64) requires; a frame compression
-  wouldn't shrink goes as it is. The app's frames are never compressed.
-  A low-data client also asks for a small replay (`?replay=32768`), as
-  [D63](../../DECISIONLOG.md#d63)'s low data mode does for events.
+  wouldn't shrink goes as it is. A low-data client also asks for a small
+  replay (`?replay=32768`), as [D63](../../DECISIONLOG.md#d63)'s low data
+  mode does for events.
+
+#### Input and size
+
+- **Input.** The app sends keystrokes and pastes as `data`. A paste over
+  64 KiB is split across consecutive `data` frames by the app (the
+  bracketed-paste brackets go around the whole paste, not each frame).
+  The Mac applies no cap per frame beyond the 65,536-byte frame limit,
+  and no cap on how many frames come.
+- **Resize** has one mechanism: the `resize` frame. The size given at
+  open applies until the first one. On a terminal more than one device
+  has attached, the most recent `resize` from any of them wins; the Mac
+  applies it and sends it, as a `resize` frame, to the other attached
+  devices so their emulators match. The app sends a `resize` right after
+  the replay and whenever its view changes. `PUT /v1/terminals/{pty}`
+  keeps renaming; it no longer takes a size, and one with `size` answers
+  400 `bad_request`.
+
+#### How the stream ends
+
+- **`exit`:** the program ended. `code` is its exit status, or `null`
+  when a signal ended it; `signal` is the signal's name (`"SIGHUP"`), or
+  `null`. The terminal is gone.
+- **`closed`:** the Mac ended this stream; `reason` is one of:
+
+  | Reason | |
+  |---|---|
+  | `session_closed` | The session was closed, and its terminals with it. |
+  | `session_deleted` | The session was deleted. |
+  | `lagged` | The device fell 4 MiB behind the output. The terminal keeps running; the app may reattach. |
+  | `terminal_deleted` | A device (another, or this one on another stream) closed the terminal with `DELETE`. |
+  | `revoked` | The device's pairing or its grant on the session was revoked. |
+  | `shutdown` | The machine's server is stopping. |
+
+  A client treats a reason it doesn't know as `shutdown`. The Mac closes
+  the connection after `exit` or `closed`.
 
 ### The log route
 
-Needs the session's terminals unlocked by the device (an attach stream
-held to one of them); otherwise 401 `unlock_required` with a challenge for purpose
-`log`, which joins `open` and `attach` in the unlock's signed string,
-under the same lockout.
+Allowed only while the requesting device holds an attach stream to a
+terminal in that session (an unlocked terminal); otherwise 403
+`terminal_not_attached`. It takes no unlock of its own.
 
 ```
-GET /v1/sessions/{id}/terminal-log?after=<record>&limit=<n>
+GET /v1/sessions/{id}/terminal-log?since=<record>&limit=<n>
 ```
 
 ```json
 {"records": [{"id": 12, "started": "2026-12-01T14:03:22Z", "duration_ms": 812,
               "terminal": "pty_4", "session_terminal": true, "source": "device",
               "device": "Phone", "command": "cargo test", "exit": 0, "notes": [],
-              "output": "…", "output_offset": 0, "output_bytes": 2048, "output_cut_bytes": 0}],
- "next": 13, "running": false}
+              "output": "…", "output_offset": 0, "output_bytes": 2048,
+              "output_stored_bytes": 2048, "output_cut_bytes": 0}],
+ "next": 12, "running": false}
 ```
 
-- `after` is a record id (default 0); `limit` is 1 to 50 (default 20).
-  `next` is the `after` for the next page, or `null` at the end.
+- `since` is a record id: the page holds records with larger ids
+  (default 0, from the start). `limit` is 1 to 50 (default 20). `next` is
+  the `since` for the next page, or `null` at the end.
+- `notes` values are strings; clients ignore values they don't know.
+- **Output and its numbers.** All counts are bytes of the UTF-8 text.
+  - `output_cut_bytes`: how much of the command's output was dropped
+    from the front when the record was stored (the `record_bytes` cap).
+  - `output_stored_bytes`: how much was stored, the rest of the output.
+  - `output_offset`: where this `output` starts within the stored
+    output, from 0. Its position in the command's whole output is
+    `output_cut_bytes + output_offset`.
+  - `output_bytes`: the length of this `output`.
 - `output` is the stored text, unredacted (control sequences stripped,
   invalid UTF-8 replaced): the user's own output, as the terminal showed
   it.
 - A page holds at most 64 KiB of output. A record that doesn't fit comes
-  alone, with the end of its output and `output_offset` saying where that
-  starts; `GET /v1/sessions/{id}/terminal-log/{record}?offset=N` pages
-  through it.
+  alone, with the end of its stored output (`output_offset` greater than
+  0).
 - `running` says a command is running now; its record is listed once it
   ends.
+
+One record's output, paged:
+
+```
+GET /v1/sessions/{id}/terminal-log/{record}?offset=<bytes>
+```
+
+```json
+{"id": 12, "started": "2026-12-01T14:03:22Z", "duration_ms": 812,
+ "terminal": "pty_4", "session_terminal": true, "source": "device",
+ "device": "Phone", "command": "cargo test", "exit": 0, "notes": ["output_cut"],
+ "output": "…", "output_offset": 65536, "output_bytes": 65536,
+ "output_stored_bytes": 262144, "output_cut_bytes": 1048576,
+ "next_offset": 131072}
+```
+
+- `offset` is a position in the stored output (default 0). The answer
+  holds at most 64 KiB from there, ending on a UTF-8 character boundary;
+  an `offset` inside a character moves back to its start, and
+  `output_offset` says where the answer really starts.
+- `next_offset` is `output_offset + output_bytes`, or `null` at the end.
+- An `offset` past the end is 400 `bad_request`. Same access rule as the
+  list.
 
 ### Session events
 
@@ -377,10 +536,11 @@ transcript, the snapshot and a phone rebuilding the turn agree:
 
 | Code | Status | |
 |---|---|---|
-| `terminal_exists` | 409 | The session terminal the tab opens already runs in the session. |
+| `terminal_exists` | 409 | The session terminal the tab opens already runs in the session; `pty` names it. |
+| `terminal_not_attached` | 403 | A log route, from a device holding no attach stream to a terminal in the session. |
 | `not_found` | 404 | No such record, or a session the device has no grant for (existing code). |
-| `unlock_required`, `unlock_failed`, `unlock_locked` | 401, 401, 429 | As for opening, on the log routes (purpose `log`). |
-| `bad_request` | 400 | A bad `after`, `limit`, `offset` or `replay`. |
+| `unlock_required`, `unlock_failed`, `unlock_locked` | 401, 401, 429 | As for opening, on the attach handshake (purpose `attach`). |
+| `bad_request` | 400 | A bad `since`, `limit`, `offset`, `replay`, `cols` or `rows`, a missing `Upgrade` token, or a `PUT` with `size`. |
 
 ## Settings
 
@@ -404,13 +564,14 @@ Read only from the user's global config, as every `remote.*` setting is:
 
 **Who can open it.** Unchanged: a device paired with a grant on the
 session, with an unlock on every open; a different device attaching
-unlocks with purpose `attach`; 10 failures lock it for 5 minutes;
+unlocks with purpose `attach` (in the `Telchar-Unlock` header); 10 failures lock it for 5 minutes;
 `remote.terminal: false` turns terminals off. Nothing new types into the
 terminal: the user pastes and presses Enter. The model has no way to type
 into it, and there's no route for one.
 
 **Who sees what was run.** Command text and output reach a device only
-through the unlock: its attach stream or the log routes. A device with
+through the unlock: its attach stream, or the log routes while that
+stream is held. A device with
 only a grant sees counts and the notice's record ids.
 
 **What the model sees.** Only what it asks the tool for, redacted, plus a
@@ -486,9 +647,20 @@ and fake device keys, plus unit tests next to the code.
   U+FFFD.
 
 **Negative and security**
-- A device with a grant and no attach gets 401 `unlock_required` on the
-  log routes, and `terminal_activity` carries no text; an `attach` unlock
-  doesn't pass for `log`.
+- A device with a grant and no attach stream gets 403
+  `terminal_not_attached` on both log routes, also right after its stream
+  ends, and `terminal_activity` carries no text; an unlock field or
+  header on a log route changes nothing.
+- An attach by a device other than the opener without `Telchar-Unlock`
+  gets 401 with a challenge; a wrong one gets `unlock_failed` and counts
+  toward the lockout; a missing `Upgrade` token gets 400; success is 101.
+- The frame parser ends the stream on: a length over 65,536; a length 0
+  frame that isn't `ping`; another flags bit; the compressed bit on a
+  non-`data` frame or on any frame from the app; a zstd frame without its
+  content size or over 65,536 bytes decompressed.
+- The opener is revoked while another device is attached: the opener's
+  stream ends with `closed` `revoked`, the other keeps working, and the
+  terminal closes when it detaches.
 - Output with OSC 133 marks without the nonce, or with a wrong one,
   changes no record; a fake header line creates no record.
 - `sudo -k true` in the session terminal: the typed password is in no
@@ -539,7 +711,30 @@ and fake device keys, plus unit tests next to the code.
 - Two devices attached: a record names the device whose input started
   the command.
 - Reattach: the replay is at most 256 KiB (or `?replay=`), `cursor`
-  follows it, and the log route from the last record seen fills the gap.
+  follows it with `last_record`, and the log route with `since` set to
+  the last `last_record` seen returns exactly the records written while
+  away.
+- `cursor` comes again each time a record is written, in this terminal
+  or another of the session's.
+- A replay cut that would fall inside an escape sequence or a UTF-8
+  sequence moves to the next boundary; with `vim` open, bracketed paste
+  on and the cursor hidden at the cut, the preamble restores all three,
+  and an emulator reset and fed the replay draws the same screen as one
+  that saw everything.
+- Two devices resize: the later wins, and the other device gets it as a
+  `resize` frame; `PUT` with `size` is 400; `cols`/`rows` at open set
+  the first size.
+- A 1 MiB paste split into `data` frames arrives whole and inside one
+  pair of paste brackets.
+- `exit` after `kill -9` has `code: null, signal: "SIGKILL"`; each
+  `closed` reason comes in its case (session closed, session deleted,
+  4 MiB lag, another device's `DELETE`, revoked, server stopping).
+- A second session terminal request gets 409 with the existing `pty`;
+  the session terminal counts toward the opener's limit only.
+- `/terminal-log/{record}?offset=` pages through a cut record: the
+  chunks join to the stored output, `next_offset` ends with `null`, an
+  offset inside a character moves back, one past the end is 400.
+- An unknown `notes` value doesn't break a client's parsing.
 - `?compress=1`: every compressed frame decodes alone.
 
 **Bounded property**
