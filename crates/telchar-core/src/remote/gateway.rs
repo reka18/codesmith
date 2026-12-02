@@ -91,7 +91,8 @@ pub struct Options {
     pub loopback: bool,
     pub code_ttl: Duration,
     pub confirm_timeout: Duration,
-    /// How long a dialog waits for the home relay before showing a code.
+    /// How long a dialog waits for the home relay before showing its first
+    /// code ([`ONLINE_WAIT`]), so the link names it (D85).
     pub online_wait: Duration,
     /// How long it runs with nothing paired and no dialog open.
     pub idle: Duration,
@@ -120,7 +121,15 @@ pub struct Options {
     /// Where the snapshot repositories are, read for a session's changes:
     /// `snapshot` beside the database when `None`.
     pub snapshots: Option<PathBuf>,
+    /// Tests only: stands in for the endpoint's home relay (the URL once
+    /// it has one), so a test needs no relay server. `None` reads the
+    /// endpoint.
+    pub home_relay_for_tests: Option<watch::Receiver<Option<String>>>,
 }
+
+/// How long a pairing dialog waits for the home relay at most (D85): short,
+/// since the code shows only after it.
+pub const ONLINE_WAIT: Duration = Duration::from_secs(3);
 
 /// Overrides of [`Options`] for tests, in milliseconds.
 pub const IDLE_VAR: &str = "TELCHAR_REMOTE_IDLE_MS";
@@ -147,7 +156,7 @@ impl Options {
             loopback: false,
             code_ttl: ms_var(CODE_TTL_VAR, Duration::from_secs(180)),
             confirm_timeout: ms_var(CONFIRM_VAR, Duration::from_secs(90)),
-            online_wait: Duration::from_secs(5),
+            online_wait: ONLINE_WAIT,
             idle: ms_var(IDLE_VAR, Duration::from_secs(60)),
             version: env!("CARGO_PKG_VERSION").to_string(),
             machine: machine_name(),
@@ -160,6 +169,7 @@ impl Options {
             uploads: None,
             upload_limits: Default::default(),
             snapshots: None,
+            home_relay_for_tests: None,
         }
     }
 }
@@ -318,6 +328,8 @@ struct State {
     uploads: Arc<super::uploads::Uploads>,
     /// Where media fetches are sent from, [`super::light::AT_ONCE`] at once.
     places: super::light::Places,
+    /// Why a stop request came, for the audit log's `gateway_stopped`.
+    stop_reason: Option<String>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -395,6 +407,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
         control_grants: None,
         uploads: uploads.clone(),
         places: places.clone(),
+        stop_reason: None,
     }));
     {
         // A session no process holds any more takes its photos with it.
@@ -409,9 +422,14 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
                 }
             }));
     }
+    let mut relay_logged = logged_relay(&endpoint, &opts);
     {
         let mut st = state.lock().unwrap();
-        let _ = st.store.audit(None, "gateway_started", None, None);
+        // The home relay, or "none" until it's known; each later change
+        // is a `relay_changed` (D85).
+        let _ = st
+            .store
+            .audit(None, "gateway_started", None, Some(&relay_logged));
         control_grants(&mut st);
     }
     if let Some(r) = ready {
@@ -425,12 +443,31 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     let mut last_settings = Instant::now();
     let mut last_grants = Instant::now();
-    loop {
+    // Why it stopped, for the audit log (D85): a gateway that stops on its
+    // own says why, so a phone that finds nothing can be explained.
+    let why: String = loop {
         tokio::select! {
-            _ = stop.changed() => break,
+            _ = stop.changed() => {
+                break state
+                    .lock()
+                    .unwrap()
+                    .stop_reason
+                    .take()
+                    .unwrap_or_else(|| "asked to stop".into());
+            }
             _ = tick.tick() => {
                 if idle(&state) {
-                    break;
+                    break "idle: no device paired, no pairing dialog and no connection".into();
+                }
+                let relay = logged_relay(&endpoint, &opts);
+                if relay != relay_logged {
+                    let _ = state.lock().unwrap().store.audit(
+                        None,
+                        "relay_changed",
+                        None,
+                        Some(&relay),
+                    );
+                    relay_logged = relay;
                 }
                 if last_grants.elapsed() >= Duration::from_secs(1) {
                     last_grants = Instant::now();
@@ -442,14 +479,18 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
                     if last_settings.elapsed() >= Duration::from_secs(2) {
                         last_settings = Instant::now();
                         // Turned off (or made unreadable): stop.
-                        if !super::settings::load_from(dir).is_ok_and(|s| s.enabled) {
-                            break;
+                        match super::settings::load_from(dir) {
+                            Ok(s) if s.enabled => {}
+                            Ok(_) => break "remote.enabled was turned off".into(),
+                            Err(e) => break format!("the settings couldn't be read: {e}"),
                         }
                     }
                 }
             }
             incoming = endpoint.accept() => {
-                let Some(incoming) = incoming else { break };
+                let Some(incoming) = incoming else {
+                    break "the network endpoint closed".into();
+                };
                 let state = state.clone();
                 let endpoint = endpoint.clone();
                 tokio::spawn(async move {
@@ -465,7 +506,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
                 });
             }
         }
-    }
+    };
     // Leave: our files only, so a gateway that replaced us keeps its own.
     if control::read_registration(&opts.dir).is_ok_and(|r| r.token == token) {
         let _ = std::fs::remove_file(&socket);
@@ -482,7 +523,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
             c.close(close::STOPPING.into(), b"the gateway is stopping");
         }
         st.owners.close();
-        let _ = st.store.audit(None, "gateway_stopped", None, None);
+        let _ = st.store.audit(None, "gateway_stopped", None, Some(&why));
     }
     let _ = tokio::time::timeout(Duration::from_secs(2), endpoint.close()).await;
     uploads.drop_all();
@@ -506,20 +547,97 @@ fn idle(state: &Shared) -> bool {
     st.busy_at.elapsed() >= st.opts.idle
 }
 
+/// The gateway's home relay: its URL, and whether it's connected to it.
+/// The relay it's connected to, else the one it chose (the endpoint's
+/// address names it before it's reached); `None` until it has one, and
+/// never an empty URL.
+/// `stand_in` is [`Options::home_relay_for_tests`].
+pub(super) fn home_relay(
+    endpoint: &Endpoint,
+    stand_in: &Option<watch::Receiver<Option<String>>>,
+) -> Option<(String, bool)> {
+    let home = match stand_in {
+        Some(rx) => rx.borrow().clone().map(|u| (u, true)),
+        None => {
+            let status = endpoint.home_relay_status().get();
+            status
+                .iter()
+                .find(|s| s.is_connected())
+                .map(|s| (s.url().to_string(), true))
+                .or_else(|| {
+                    endpoint
+                        .addr()
+                        .relay_urls()
+                        .next()
+                        .map(|u| (u.to_string(), false))
+                })
+        }
+    };
+    home.filter(|(u, _)| !u.trim().is_empty())
+}
+
+/// The relay a link names (its `r`): the home relay, else the first one
+/// `remote.relay` names; `None` (no `r`) with neither. Never empty.
+pub(super) fn link_relay(home: Option<&str>, configured: &[String]) -> Option<String> {
+    home.into_iter()
+        .chain(configured.iter().map(String::as_str))
+        .find(|u| !u.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// Wait for the home relay before a dialog's first code, for at most
+/// `opts.online_wait` (D85), so the link names it whenever there is one.
+/// With relays off (`remote.relay` `"none"`) there's none to wait for, so
+/// it returns at once.
+pub(super) async fn wait_for_home_relay(endpoint: &Endpoint, opts: &Options) {
+    if opts.relay == Relay::None || opts.online_wait.is_zero() {
+        return;
+    }
+    let online = async {
+        match &opts.home_relay_for_tests {
+            Some(rx) => {
+                let mut rx = rx.clone();
+                // A closed sender has nothing more to say: stop waiting.
+                let _ = rx
+                    .wait_for(|u| u.as_deref().is_some_and(|u| !u.trim().is_empty()))
+                    .await;
+            }
+            None => endpoint.online().await,
+        }
+    };
+    let _ = tokio::time::timeout(opts.online_wait, online).await;
+}
+
+/// Where a phone can reach the machine now (D85): its home relay (`None`
+/// until it has one) and every direct address, as the claim's
+/// `machine.addrs` (D80) lists them.
+pub(super) fn reach(
+    endpoint: &Endpoint,
+    stand_in: &Option<watch::Receiver<Option<String>>>,
+) -> super::routes::Reach {
+    let relay = home_relay(endpoint, stand_in).map(|(u, _)| u);
+    let addrs = super::addrs::direct_addrs(&super::addrs::candidates(
+        endpoint.addr().ip_addrs().copied(),
+    ));
+    (relay, addrs)
+}
+
+/// The home relay as the audit log records it (D85): its URL, or `none`.
+fn logged_relay(endpoint: &Endpoint, opts: &Options) -> String {
+    home_relay(endpoint, &opts.home_relay_for_tests)
+        .map(|(u, _)| u)
+        .unwrap_or_else(|| "none".into())
+}
+
 /// The link for `code`, from the endpoint's current addresses.
 fn link_for(endpoint: &Endpoint, st: &State, code: &str) -> (Link, Option<String>, bool) {
     let addr = endpoint.addr();
-    let home: Vec<(String, bool)> = endpoint
-        .home_relay_status()
-        .get()
-        .into_iter()
-        .map(|s| (s.url().to_string(), s.is_connected()))
-        .collect();
-    let connected = home.iter().find(|(_, c)| *c).map(|(u, _)| u.clone());
-    let relay = connected
-        .clone()
-        .or_else(|| addr.relay_urls().next().map(|u| u.to_string()))
-        .or_else(|| st.opts.relay.urls().into_iter().next());
+    let home = home_relay(endpoint, &st.opts.home_relay_for_tests);
+    let connected = home.as_ref().is_some_and(|(_, c)| *c);
+    let relay = link_relay(
+        home.as_ref().map(|(u, _)| u.as_str()),
+        &st.opts.relay.urls(),
+    );
     let addrs = super::addrs::link_addrs(&super::addrs::candidates(addr.ip_addrs().copied()));
     let l = Link {
         node_id: st.node_id.clone(),
@@ -529,7 +647,7 @@ fn link_for(endpoint: &Endpoint, st: &State, code: &str) -> (Link, Option<String
         session: st.pairing.as_ref().and_then(|p| p.request.session.clone()),
         code: code.to_string(),
     };
-    (l, relay, connected.is_some())
+    (l, relay, connected)
 }
 
 /// Give the dialog `dialog` a new code, if it's still the one open.
@@ -610,6 +728,10 @@ async fn control_conn(
                     message: "only a newer Telchar may replace the gateway".into(),
                 },
                 _ => {
+                    state.lock().unwrap().stop_reason = Some(match version {
+                        Some(v) => format!("replaced by Telchar {v}"),
+                        None => "telchar remote stop".into(),
+                    });
                     let _ = stop.send(true);
                     Frame::Ok
                 }
@@ -807,7 +929,7 @@ async fn dialog(
             .await;
     }
     let (tx, mut rx) = mpsc::unbounded_channel::<Frame>();
-    let (me, online_wait, relay) = {
+    let (me, opts) = {
         let mut st = state.lock().unwrap();
         let me = st.next;
         st.next += 1;
@@ -821,12 +943,10 @@ async fn dialog(
             code: None,
             pending: None,
         });
-        (me, st.opts.online_wait, st.opts.relay.clone())
+        (me, st.opts.clone())
     };
-    // The home relay first, briefly, so the link names it.
-    if relay != Relay::None {
-        let _ = tokio::time::timeout(online_wait, endpoint.online()).await;
-    }
+    // The home relay first, briefly, so the link names it (D85).
+    wait_for_home_relay(&endpoint, &opts).await;
     new_code(&state, &endpoint, me);
     let result: io::Result<()> = async {
         loop {
@@ -909,7 +1029,7 @@ async fn accept(state: Shared, endpoint: Endpoint, incoming: iroh::endpoint::Inc
     if alpn == PAIR_ALPN {
         pair_conn(&state, &endpoint, conn).await;
     } else if alpn == REMOTE_ALPN {
-        remote_conn(&state, conn).await;
+        remote_conn(&state, &endpoint, conn).await;
     } else {
         conn.close(close::ALPN.into(), b"unknown protocol");
     }
@@ -1301,19 +1421,18 @@ async fn claim(state: &Shared, endpoint: &Endpoint, device: &str, body: &[u8]) -
         .map(|g| json!({"session": g.session, "scope": g.scope}))
         .collect();
     // The full list of direct addresses (D80): the phone keeps it in place
-    // of the link's few.
-    let addrs = super::addrs::direct_addrs(&super::addrs::candidates(
-        endpoint.addr().ip_addrs().copied(),
-    ));
+    // of the link's few. And the home relay, null until there is one
+    // (D85), for a link that had no `r`.
+    let (relay, addrs) = reach(endpoint, &st.opts.home_relay_for_tests);
     Response::ok(json!({
-        "machine": {"id": st.node_id, "name": st.opts.machine, "addrs": addrs},
+        "machine": {"id": st.node_id, "name": st.opts.machine, "relay": relay, "addrs": addrs},
         "device": {"id": device, "name": name, "platform": platform},
         "grants": grants,
     }))
 }
 
 /// A connection on `telchar/remote/1`: paired, unrevoked devices only.
-async fn remote_conn(state: &Shared, conn: Connection) {
+async fn remote_conn(state: &Shared, endpoint: &Endpoint, conn: Connection) {
     let device = conn.remote_id().to_string();
     {
         // Checked and registered under one lock, so a revoke can't fall
@@ -1342,7 +1461,7 @@ async fn remote_conn(state: &Shared, conn: Connection) {
         let _ = st.store.audit(Some(&device), "connected", None, None);
     }
     while let Ok((mut send, mut recv)) = conn.accept_bi().await {
-        let (state, device) = (state.clone(), device.clone());
+        let (state, device, endpoint) = (state.clone(), device.clone(), endpoint.clone());
         tokio::spawn(async move {
             // Refused before the whole body was read (a 413 or 429 from
             // the head alone, say): the rest is never wanted.
@@ -1353,7 +1472,7 @@ async fn remote_conn(state: &Shared, conn: Connection) {
                     unread = true;
                     Reply::Json(r)
                 }
-                Ok((req, ticket)) => route(&state, &device, req, ticket).await,
+                Ok((req, ticket)) => route(&state, &endpoint, &device, req, ticket).await,
             };
             match reply {
                 Reply::Json(resp) => {
@@ -1471,6 +1590,7 @@ async fn read(
 /// A paired device's request: see [`super::routes`].
 async fn route(
     state: &Shared,
+    endpoint: &Endpoint,
     device: &str,
     req: HttpRequest,
     ticket: Option<super::uploads::Ticket>,
@@ -1536,8 +1656,14 @@ async fn route(
                 Arc::new(marks) as super::routes::ReadMarks,
             )
         };
+        // Read when asked (`GET /v1/machine`), not for every request.
+        let here = {
+            let (endpoint, stand_in) = (endpoint.clone(), st.opts.home_relay_for_tests.clone());
+            Arc::new(move || reach(&endpoint, &stand_in)) as super::routes::Here
+        };
         Arc::new(super::routes::Ctx {
             node_id: st.node_id.clone(),
+            here,
             machine: st.opts.machine.clone(),
             version: st.opts.version.clone(),
             grants: d.grants,

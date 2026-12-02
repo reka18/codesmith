@@ -334,6 +334,9 @@ pub mod kind {
     pub const ACP: &str = "acp";
 }
 
+/// Where a hub's notices for the user go.
+pub type Notices = Arc<dyn Fn(String) + Send + Sync>;
+
 /// A process's link to the gateway. Cheap to clone; an inert one (the
 /// default) gives inert taps.
 #[derive(Clone, Default)]
@@ -353,6 +356,8 @@ struct HubInner {
     jobs: Mutex<HashMap<String, crate::tool::shell::Jobs>>,
     #[cfg(all(unix, feature = "remote"))]
     link: link::Link,
+    /// Where the hub's notices for the user go (the TUI's transcript).
+    notices: Mutex<Option<Notices>>,
 }
 
 impl Hub {
@@ -461,6 +466,14 @@ impl Hub {
     }
 
     /// Run devices' [`Command`]s on this process's sessions with `c`.
+    /// Where to show the hub's notices for the user: that the gateway
+    /// stopped and couldn't be started again, say (D85).
+    pub fn on_notice(&self, f: Notices) {
+        if let Some(h) = &self.0 {
+            *h.notices.lock().unwrap() = Some(f);
+        }
+    }
+
     pub fn set_controller(&self, c: Arc<dyn Controller>) {
         if let Some(h) = &self.0 {
             *h.controller.lock().unwrap() = Some(c);
@@ -588,6 +601,16 @@ impl HubInner {
             jobs: Mutex::new(HashMap::new()),
             #[cfg(all(unix, feature = "remote"))]
             link: link::Link::new(kind),
+            notices: Mutex::new(None),
+        }
+    }
+
+    /// Tell the user `message`, where the owner shows notices.
+    #[cfg_attr(not(all(unix, feature = "remote")), allow(dead_code))]
+    fn notice(&self, message: &str) {
+        let f = self.notices.lock().unwrap().clone();
+        if let Some(f) = f {
+            f(message.to_string());
         }
     }
 
@@ -1432,6 +1455,8 @@ mod link {
     use tokio::io::AsyncWriteExt;
     use tokio::sync::{mpsc, oneshot, watch};
 
+    use super::super::watchdog::{should_start, Watchdog};
+
     pub enum Target {
         /// The gateway `remote.*` settings and the runtime folder name,
         /// while `remote.enabled` is on.
@@ -1535,16 +1560,34 @@ mod link {
             }
         });
         tokio::spawn(async move {
+            let mut dog = Watchdog::new();
+            // Whether this process said the gateway was stopped on purpose.
+            let mut told = false;
+            // Whether the last try to connect failed.
+            let mut failing = false;
             loop {
                 let (dir, poll) = match &target {
                     Target::Dir(d, p) => (Some(d.clone()), *p),
                     Target::Configured => (configured(), Duration::from_secs(2)),
                 };
                 if let Some(dir) = dir {
-                    if weak.upgrade().is_none() {
-                        return;
+                    let Some(h) = weak.upgrade() else { return };
+                    let mut connected = h.link.connected.subscribe();
+                    connected.mark_unchanged();
+                    drop(h);
+                    let failed = run(&weak, &dir).await.is_err();
+                    // It was connected and that ended, or a gateway that
+                    // left its files behind stopped answering: check at
+                    // once (once, not on every failed try after).
+                    if connected.has_changed().unwrap_or(false) || (failed && !failing) {
+                        dog.lost();
                     }
-                    let _ = run(&weak, &dir).await;
+                    failing = failed;
+                } else {
+                    failing = false;
+                }
+                if matches!(target, Target::Configured) {
+                    keep_alive(&weak, &mut dog, &mut told).await;
                 }
                 if weak.upgrade().is_none() {
                     return;
@@ -1552,6 +1595,112 @@ mod link {
                 tokio::time::sleep(poll).await;
             }
         });
+    }
+
+    /// Bring the gateway back when it's gone (D85), as [`Watchdog`] times
+    /// it. A start that fails is said once, through the hub's notice, until
+    /// the gateway runs again.
+    async fn keep_alive(weak: &Weak<HubInner>, dog: &mut Watchdog, told: &mut bool) {
+        if !dog.due(Instant::now(), std::time::SystemTime::now()) {
+            return;
+        }
+        dog.checked(Instant::now());
+        match revive().await {
+            Ok(Revived::Running) => dog.running(),
+            Ok(Revived::Started) => {
+                // Said only after a failure was: otherwise it's quiet.
+                if dog.failures() > 0 {
+                    if let Some(h) = weak.upgrade() {
+                        h.notice("Remote access: the gateway is running again.");
+                    }
+                }
+                dog.running();
+            }
+            Ok(Revived::Left) => {}
+            // Once per process: stopped on purpose, with phones paired.
+            Ok(Revived::Stopped(devices)) => {
+                if !*told {
+                    *told = true;
+                    if let (Some(h), Some(n)) = (
+                        weak.upgrade(),
+                        control::not_running_notice(true, true, devices),
+                    ) {
+                        h.notice(&n);
+                    }
+                }
+            }
+            Err(e) => {
+                dog.failed(Instant::now());
+                if dog.failures() == 1 {
+                    if let Some(h) = weak.upgrade() {
+                        h.notice(&format!(
+                            "Remote access: the gateway stopped and couldn't be started again ({e}). Your paired phones can't reach this machine until it runs: run /mobile, or `telchar remote start`."
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    /// What a check of the gateway found.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Revived {
+        /// It was running.
+        Running,
+        /// It was gone, and this session started it.
+        Started,
+        /// It isn't running, and shouldn't be started from here: remote
+        /// access is off, nothing is paired, or this isn't the `telchar`
+        /// program.
+        Left,
+        /// It was stopped on purpose (`telchar remote stop`) with remote
+        /// access on and this many devices paired.
+        Stopped(usize),
+    }
+
+    /// Check the gateway and start it if it's gone and should run.
+    async fn revive() -> Result<Revived, String> {
+        let Ok(dir) = super::super::dir_path() else {
+            return Ok(Revived::Left);
+        };
+        let running = control::status(&dir).await.is_some();
+        if running {
+            return Ok(Revived::Running);
+        }
+        let enabled = super::super::settings::load().is_ok_and(|s| s.enabled);
+        let stopped = dir.join(super::super::STOPPED).exists();
+        let launch = replacing_launch();
+        // remote.db is read only when it could matter, and never created.
+        let devices = if enabled && launch.is_some() {
+            paired()
+        } else {
+            0
+        };
+        if stopped && enabled && devices > 0 {
+            return Ok(Revived::Stopped(devices));
+        }
+        if !should_start(enabled, devices, stopped, running, launch.is_some()) {
+            return Ok(Revived::Left);
+        }
+        let dir = super::super::dir().map_err(|e| e.to_string())?;
+        let launch = launch.expect("checked");
+        control::ensure(&dir, &launch)
+            .await
+            .map(|_| Revived::Started)
+            .map_err(|e| e.to_string())
+    }
+
+    /// How many devices are paired and not revoked, without creating
+    /// `remote.db`.
+    fn paired() -> usize {
+        let p = super::super::db_path();
+        if !p.exists() {
+            return 0;
+        }
+        super::super::store::Store::open(&p)
+            .and_then(|s| s.devices(false))
+            .map(|d| d.iter().filter(|d| d.revoked.is_none()).count())
+            .unwrap_or(0)
     }
 
     /// This Telchar's version, which an owner's gateway must be at least.

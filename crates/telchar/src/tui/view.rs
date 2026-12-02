@@ -1652,6 +1652,13 @@ fn mark(app: &App, change: impl FnOnce(&mut super::mouse::Areas)) {
 }
 
 pub fn draw(f: &mut Frame, app: &App) {
+    draw_frame(f, app);
+    // Inside GNU screen or in 256-color mode, the finished frame is
+    // adapted in one place, whatever drew it (D83).
+    super::mux::adapt(f.buffer_mut(), app.output);
+}
+
+fn draw_frame(f: &mut Frame, app: &App) {
     let full = f.area();
     app.areas.set(Default::default());
     let Some(v) = &app.diff else {
@@ -1991,7 +1998,8 @@ fn input_hint(app: &App, p: &theme::Palette) -> Line<'static> {
 
 /// The resting forge: a hammer, cold. It shows in the idle title. The
 /// text-presentation selector keeps fonts from drawing it as a (larger)
-/// emoji, so it matches the ember glyphs' size.
+/// emoji, so it matches the ember glyphs' size. Inside GNU screen, which
+/// miscounts the selector, the frame drops it ([`super::mux::adapt`]).
 const HAMMER: &str = "\u{2692}\u{FE0E}";
 /// How long the hammer takes to heat from cold steel to white heat when a
 /// turn starts, before the ember takes over. Slow enough to read each
@@ -3934,3 +3942,7 @@ mod tests {
 #[cfg(test)]
 #[path = "view_rename_tests.rs"]
 mod rename_tests;
+
+#[cfg(test)]
+#[path = "view_mux_tests.rs"]
+mod mux_tests;

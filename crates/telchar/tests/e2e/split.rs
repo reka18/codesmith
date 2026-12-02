@@ -1,0 +1,46 @@
+//! Split installs (D85): `telchar --version` with a PATH of its own,
+//! holding a fake `telchar`.
+
+use crate::harness::Env;
+
+/// D85: `telchar --version` names another `telchar` on PATH that's a
+/// different version, on stderr, and says which one PATH runs; with only
+/// itself on PATH, or the check off, stderr stays empty.
+#[tokio::test]
+async fn telchar_version_names_another_copy_on_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::new();
+    let other = e.root.join("otherbin");
+    std::fs::create_dir_all(&other).unwrap();
+    let fake = other.join("telchar");
+    std::fs::write(&fake, "#!/bin/sh\necho 'telchar 0.0.1'\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mine = std::path::Path::new(crate::harness::BIN).parent().unwrap();
+    let run = |path: String, check: bool| {
+        let mut c = e.command(&["--version"]);
+        c.env("PATH", path);
+        if check {
+            c.env_remove("TELCHAR_NO_SPLIT_CHECK");
+        }
+        c
+    };
+    let path = format!("{}:{}:/usr/bin:/bin", other.display(), mine.display());
+    let out = crate::harness::finish(run(path.clone(), true).spawn().unwrap()).await;
+    out.ok();
+    assert!(out.stdout.starts_with("telchar "), "{}", out.both());
+    assert!(out.stderr.contains("installed twice"), "{}", out.both());
+    assert!(out.stderr.contains("(0.0.1)"), "{}", out.both());
+    let fake = fake.canonicalize().unwrap();
+    assert!(
+        out.stderr.contains(&format!("runs {}", fake.display())),
+        "{}",
+        out.both()
+    );
+    // Off: nothing on stderr.
+    let out = crate::harness::finish(run(path, false).spawn().unwrap()).await;
+    assert!(out.stderr.is_empty(), "{}", out.both());
+    // Only this copy on PATH: nothing either.
+    let only = format!("{}:/usr/bin:/bin", mine.display());
+    let out = crate::harness::finish(run(only, true).spawn().unwrap()).await;
+    assert!(out.stderr.is_empty(), "{}", out.both());
+}

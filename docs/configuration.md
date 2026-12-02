@@ -186,7 +186,7 @@ is parsed:
 | `catalog` | no fetching | `{"fetch": true, "url": "..."}` opts in to fetching the models.dev catalog. See [the model catalog](#the-model-catalog-modelsdev). |
 | `update` | `"disable"` | Global config only: `"notify"` checks for a new release once a day and says so after the UI exits. See [update checks](cli.md#update-checks). |
 | `plugins` | all on | `{"<id>": {...options}}`, or `false` to turn a compiled-in plugin off. See [plugins](plugins.md). |
-| `tui` | `{}` | The terminal UI: theme, key bindings, cursor, reasoning display, transcript verbosity and session tabs. See [The terminal UI](#the-terminal-ui-tui). |
+| `tui` | `{}` | The terminal UI: theme, key bindings, cursor, colors, reasoning display, transcript verbosity and session tabs. See [The terminal UI](#the-terminal-ui-tui). |
 | `watcher` | `{}` | `{"ignore": [...]}`: paths or globs, relative to the project, that are not watched. See [File watching](#file-watching). |
 
 Unknown keys are ignored, so a config written for a newer Telchar still
@@ -2258,6 +2258,7 @@ theme):
     "animations": true,
     "mouse": true,
     "hover": true,
+    "colors": "truecolor",
     "session": { "thinking": "show", "markdown": "rendered", "verbosity": "medium", "grouping": "auto" },
     "diffs": { "source": "working", "view": "auto", "tree": true, "single": false, "fullscreen": false }
   }
@@ -2278,6 +2279,7 @@ theme):
 | `animations` | `true` | `false` keeps every [tool group glyph](interactive-ui.md#glyphs) on its first frame, for less motion. The input box's busy ember is not affected. |
 | `mouse` | `true` | Mouse reporting: the wheel scrolls what is under the pointer. Shift-drag (Option-drag in iTerm2) still selects natively; `false` never turns reporting on, so the terminal keeps the mouse. `/mouse` turns it off or on for one run. See [the mouse](interactive-ui.md#the-mouse). |
 | `hover` | `true` | With `mouse` on, also report every move of the pointer (`?1003`). `false` asks only for presses, drags and the wheel, which helps over slow SSH links. |
+| `colors` | `truecolor` | `truecolor` sends 24-bit colors; `256` sends the nearest of the 256 xterm colors, for a terminal that can't show 24-bit color. Nothing is guessed from the environment. See [GNU screen and tmux](#gnu-screen-and-tmux). |
 | `prompt.paste` | `compact` | `full` pastes long text in whole rather than as a `[Pasted ~N lines]` chip. |
 | `session.tps` | `true` | Show a turn's throughput (output tokens a second) in its footer. |
 | `session.new_location` | `launch` | Where `/new` starts a session after the [open menu](interactive-ui.md#projects-worktrees-and-other-folders) moved the UI to another folder: `launch`, the folder Telchar was started in, or `inherit`, the folder it is in now. |
@@ -2293,6 +2295,33 @@ Copying on a mouse selection (`terminal.copy`) has no counterpart yet:
 selecting and copying with the mouse is the terminal's own, with
 Shift-drag while Telchar has the mouse (see
 [the mouse](interactive-ui.md#the-mouse)).
+
+### GNU screen and tmux
+
+Telchar draws with 24-bit colors everywhere, and never guesses from your
+environment whether the terminal can show them. GNU screen drops them
+unless its `truecolor` setting is on (it's off by default), and tmux turns
+them into 256 colors unless its terminal has the `RGB` feature. For full
+color, run once:
+
+```sh
+echo 'truecolor on' >> ~/.screenrc                             # screen
+echo "set -as terminal-features ',*:RGB'" >> ~/.tmux.conf      # tmux
+```
+
+The screen setting applies to screens started after that (Ctrl-A then
+`:truecolor on` turns it on in a running one), and the tmux setting after
+`tmux source-file ~/.tmux.conf` or in a new tmux server. install.sh,
+`telchar upgrade` and Homebrew print these lines after their banner, the
+same for everyone. Telchar never edits these files itself.
+
+For a terminal that can't show 24-bit color, set `"colors": "256"`: each
+color goes out as the nearest of the 256 xterm colors (from the color cube
+and the gray ramp, never the 16 your terminal theme sets).
+
+Inside screen (`STY` set, or `TERM` starting with `screen` while `TMUX` is
+unset) the idle title's hammer is drawn without its U+FE0E selector, which
+screen miscounts. That changes nothing else.
 
 ### Session tabs: `tui.tabs`
 
