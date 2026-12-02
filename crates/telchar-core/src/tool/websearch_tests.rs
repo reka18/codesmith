@@ -1112,3 +1112,108 @@ fn webfetch_tells_the_model_never_to_guess_urls() {
     assert!(d.contains("URLs from search results"));
     assert!(d.starts_with("Fetch content from an HTTP or HTTPS URL"));
 }
+
+#[test]
+fn only_refusals_of_the_search_tool_itself_match() {
+    use telchar_ai::Error;
+    let status = |status: u16, body: &str| Error::Status {
+        status,
+        body: body.into(),
+    };
+    let yes = [
+        (
+            Protocol::AnthropicMessages,
+            status(
+                400,
+                r#"{"error":{"type":"invalid_request_error","message":"Web search is not enabled for this organization."}}"#,
+            ),
+        ),
+        (
+            Protocol::AnthropicMessages,
+            status(400, "'web_search_20250305' is not supported on this model"),
+        ),
+        (
+            Protocol::OpenaiResponses,
+            status(400, "Hosted tool 'web_search' is not supported with gpt-x."),
+        ),
+        (
+            Protocol::OpenaiResponses,
+            status(
+                403,
+                "The web_search tool is not available for your organization",
+            ),
+        ),
+        (
+            Protocol::GoogleGemini,
+            status(400, "Search Grounding is not supported."),
+        ),
+        (
+            Protocol::GoogleGemini,
+            status(400, "Tool use with function calling is unsupported"),
+        ),
+        (
+            Protocol::GoogleGemini,
+            status(400, "google_search tool is not supported for this model"),
+        ),
+        // Inside a stream (a failed response).
+        (
+            Protocol::OpenaiResponses,
+            Error::Provider {
+                message: "web_search is not supported for this model".into(),
+                retryable: false,
+            },
+        ),
+    ];
+    for (p, e) in &yes {
+        assert!(is_search_refusal(*p, e), "{p:?} {e}");
+    }
+    let no = [
+        // Another 400, or one naming the tool without refusing it.
+        (
+            Protocol::AnthropicMessages,
+            status(400, "max_tokens: must be at most 8192"),
+        ),
+        (
+            Protocol::AnthropicMessages,
+            status(400, "tools.0.max_uses: must be greater than 0 (web_search)"),
+        ),
+        // The refusal text on a status that isn't a refusal.
+        (
+            Protocol::AnthropicMessages,
+            status(500, "Web search is not enabled"),
+        ),
+        (
+            Protocol::AnthropicMessages,
+            status(429, "web search not available, slow down"),
+        ),
+        // The other protocol's tool name.
+        (
+            Protocol::GoogleGemini,
+            status(400, "web_search is not supported"),
+        ),
+        (
+            Protocol::AnthropicMessages,
+            status(400, "Search Grounding is not supported."),
+        ),
+        // Protocols with no hosted search.
+        (
+            Protocol::OpenaiChat,
+            status(400, "web_search is not supported"),
+        ),
+        (
+            Protocol::BedrockConverse,
+            status(400, "web_search is not supported"),
+        ),
+        (
+            Protocol::AnthropicMessages,
+            Error::Transport("web_search not supported".into()),
+        ),
+        (
+            Protocol::AnthropicMessages,
+            Error::Invalid("web_search not supported".into()),
+        ),
+    ];
+    for (p, e) in &no {
+        assert!(!is_search_refusal(*p, e), "{p:?} {e}");
+    }
+}

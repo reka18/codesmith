@@ -270,6 +270,58 @@ pub fn plan(
     Plan { hosted, local }
 }
 
+/// Whether `e` is the provider refusing the hosted search tool itself:
+/// an Anthropic organization with web search turned off, or a model that
+/// doesn't take `web_search` (Anthropic, OpenAI Responses) or
+/// `google_search` (Gemini, including older models that can't combine it
+/// with function calling). Matched narrowly: a 400 or 403 (or an error
+/// inside the stream) whose message names the search tool and says it is
+/// not enabled, not supported or not available, so every other error
+/// surfaces as before.
+pub fn is_search_refusal(protocol: telchar_ai::Protocol, e: &telchar_ai::Error) -> bool {
+    use telchar_ai::{Error, Protocol};
+    let text = match e {
+        Error::Status {
+            status: 400 | 403,
+            body,
+        } => body,
+        Error::Provider { message, .. } => message,
+        _ => return false,
+    };
+    let t = text.to_ascii_lowercase();
+    let refused = [
+        "not enabled",
+        "not supported",
+        "unsupported",
+        "does not support",
+        "doesn't support",
+        "not available",
+        "is disabled",
+        "been disabled",
+    ]
+    .iter()
+    .any(|w| t.contains(w));
+    if !refused {
+        return false;
+    }
+    let names: &[&str] = match protocol {
+        Protocol::AnthropicMessages | Protocol::OpenaiResponses => {
+            &["web_search", "web search", "websearch"]
+        }
+        Protocol::GoogleGemini => &[
+            "google_search",
+            "googlesearch",
+            "google search",
+            "search grounding",
+            "grounding with google",
+            // Gemini 2.x: built-in tools can't be combined with functions.
+            "tool use with function calling is unsupported",
+        ],
+        _ => return false,
+    };
+    names.iter().any(|n| t.contains(n))
+}
+
 /// `options` with the plan's hosted search added.
 pub fn with_hosted(options: &telchar_ai::Options, plan: Plan) -> telchar_ai::Options {
     let mut out = options.clone();

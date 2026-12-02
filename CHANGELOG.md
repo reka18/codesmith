@@ -100,6 +100,10 @@ behind it, in
   and saves it as `websearch.mode`; `"websearch": false` turns it off. A
   `hostedTools` list of your own still wins. `webfetch` now tells the
   model to fetch only URLs it was given or found, never guessed ones.
+  When a provider refuses its search for a model (an Anthropic
+  organization with web search turned off, a model without it), the
+  request is retried once without it and the session uses the built-in
+  search for that model, saying so in one line.
   ([D86](DECISIONLOG.md#d86))
 - **The rename's summary reads in sections.** The one summary of what the
   first run of 1.0 moved is now a heading and short sections (*Moved*,

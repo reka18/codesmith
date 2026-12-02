@@ -2171,9 +2171,13 @@ Web search works with no setup, no key and no account
   count as input tokens. At the time of writing (December 2026): Anthropic
   $10 per 1,000 searches; OpenAI $10 per 1,000 calls; Gemini 3 and newer
   $14 per 1,000 after 5,000 free a month (older Gemini models $35 per
-  1,000 grounded prompts). An Anthropic organization whose admin turned web
-  search off refuses requests that carry it: set `"hostedTools": []` or
-  `/web-search auto` there.
+  1,000 grounded prompts). When the provider refuses the search tool (an
+  Anthropic organization whose admin turned web search off, or a model
+  that doesn't take it), Telchar sends the request once more without it
+  and that model uses the `websearch` tool for the rest of the session,
+  saying so in one line ("Web search isn't available for this model at
+  …; using the built-in search."). Nothing is saved. A `hostedTools` list
+  of your own is never retried: its error is shown as it is.
 - **Otherwise, the `websearch` tool**, which tries these in turn until one
   gives results:
   1. your [SearXNG](https://docs.searxng.org/) instance, when `url` is set;

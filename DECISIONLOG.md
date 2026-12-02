@@ -1404,11 +1404,23 @@ configure anything."
   $10 per 1,000 searches; OpenAI $10 per 1,000 web search calls; Gemini 3
   and newer $14 per 1,000 requests after 5,000 free a month (older Gemini
   models $35 per 1,000 grounded prompts). The local backends cost nothing.
-- **Known limits.** An Anthropic organization whose admin turned web
-  search off refuses requests carrying the tool, and a first-party model
-  that doesn't support the tool would refuse it too; `"hostedTools": []`
-  or `/web-search auto` is the way out. A keyless service may change its
-  terms or markup at any time, which is why there are several.
+- **A refused default falls back.** When the provider refuses a request
+  because of the search tool Telchar added (an Anthropic organization
+  whose admin turned web search off, a model that doesn't take
+  `web_search` or `google_search`, an older Gemini model that can't combine
+  it with function calling), the request is sent once more without it, and
+  that model uses the built-in `websearch` (the `auto` chain) for the rest
+  of the session, in memory only, never saved. The user is told in one
+  line: "Web search isn't available for this model at <provider>; using
+  the built-in search." A refusal is matched narrowly: a 400 or 403, or an
+  error inside the stream, whose message names the search tool and says it
+  isn't enabled, supported or available; any other error surfaces as
+  before. A `hostedTools` the user set is never retried: its error stands.
+  The retry happens once per step, so a retry that fails too ends the
+  turn with its error. A refusal that arrives inside a stream after some
+  output drops that partial output, as any retried failure does.
+- **Known limits.** A keyless service may change its terms or markup at
+  any time, which is why there are several.
 
 Docs: [web search](docs/configuration.md#web-search).
 
