@@ -1725,3 +1725,77 @@ Design: [`docs/design/remote-terminal.md`](docs/design/remote-terminal.md).
   terminal where `sudo` and `ssh` can ask for a password, and let the
   model see the result only when it asks for it. Keeping the phone's
   part to Copy and a terminal keeps the user's hands on every command.
+
+<a id="d87"></a>
+### D87. Closing tool gaps with no setup: unreadable pages, images, code lookup, language servers (2026-12-02)
+
+A plan for four gaps a new user hits, in the pattern of the zero-setup
+web search change (a mode, a slash command, a cooldown, no Telchar
+server). Nothing is built yet.
+
+Answered by the maintainer on 2026-12-02:
+- **Pages `webfetch` can't read:** Telchar detects challenge,
+  JavaScript-only and blocked pages locally and recovers embedded page
+  data. Then it falls back automatically to page readers, in the order
+  Jina Reader, Exa, Parallel, for public URLs with no secrets in them,
+  never local addresses. `/web-fetch` turns the fallback off or pins one
+  reader. Anthropic's hosted `web_fetch` isn't used. When nothing works,
+  the result tells the model it hasn't seen the page and must not guess.
+- **Images, framing:** a built-in image describer, off until installed.
+  Only the model files and a small helper program are downloaded, with
+  the user's agreement. [D3](#d3) stays as it is. The model gets a marked
+  machine description, never presented as the image.
+- **Images, the flow:** the describer is never downloaded at install
+  time (not by `install.sh`, Homebrew, apt or `telchar upgrade`). It's
+  offered when an image is attached while the session's model can't take
+  images. Yes downloads it from Telchar's own GitHub (a `describer-v<N>`
+  release on `reka18/telchar-code`, published as not latest, with the
+  model's Apache-2.0 license and a NOTICE of its source and revision,
+  `SHA256SUMS` signed with the release minisign key, and sizes and hashes
+  pinned in Telchar). No suggests switching to a vision model the user
+  has; otherwise the image is skipped, with a one-line note to the user
+  and a marker telling the model an image was attached but not sent. A
+  "no" is remembered for the session; `/vision` brings the offer back. A
+  phone can't start the download: the app learns from the session's
+  `images` field and warns before upload.
+- **Images, resources:** the offer and `/vision` state the disk space
+  (1.6 GB) and the memory and GPU or CPU time while describing, as
+  estimates, labelled as such (about 2.5–3.5 GB of memory; about 3–15
+  seconds per image on an Apple silicon GPU, 15–60 on a CPU). Nothing is
+  measured before release.
+- **Images, loading:** the describer is never a resident service.
+  Telchar starts the helper when there's an image to describe, sends the
+  queued images as a batch, and lets it exit, after at most a 10-second
+  idle grace within a turn. Nothing runs at startup or between turns. A
+  deadline kills a hung helper, Esc kills it, it can't outlive Telchar
+  (its own process group, exit at end of input, and parent-death on
+  Linux), and one helper runs at a time on the machine, with a lock and
+  a queue.
+- **Images, extras:** Telchar offers describing with a vision model the
+  user already has at another provider; an `images` field is proposed to
+  the app team; the helper, a one-shot program on llama.cpp's `libmtmd`,
+  is built and signed in Telchar's own releases. The release step that
+  uploads the describer is the maintainer's.
+- **Code search:** a `codesearch` tool, the project's dependency sources
+  on this machine first, then Context7. grep.app isn't included for now.
+  OpenCode's Exa code search was removed upstream and isn't copied.
+- **Language servers:** Telchar offers once per project to turn `lsp`
+  on, and remembers the answer. It keeps an exhaustive catalogue of
+  servers it can offer to install when it detects a need, each installed
+  by its package manager or as a pinned download checked against a hash
+  compiled into Telchar, always with consent.
+- **Images, default model:** Qwen3-VL-2B-Instruct (Apache-2.0), chosen
+  from the design's comparison table, which is built only from published
+  numbers. Its scores were read from a benchmark image on its model card.
+  The files are Qwen's `Qwen3VL-2B-Instruct-Q4_K_M.gguf` and
+  `mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf` (1.6 GB together), pinned in a
+  manifest compiled into Telchar by size and SHA-256 (with the upstream
+  repository and revision they were copied from), and kept only when
+  both match.
+
+Nothing in the plan is left open.
+
+Design: [`docs/design/tool-gaps.md`](docs/design/tool-gaps.md).
+
+- **Why:** things should work for a new user without setup, while
+  Telchar stays local, with no service of its own ([D2](#d2)).
