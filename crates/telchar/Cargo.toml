@@ -22,7 +22,7 @@ path = "src/main.rs"
 default = ["remote"]
 # Remote access from a phone (docs/remote.md): built in, dormant until
 # you opt in. `--no-default-features` builds Telchar without it.
-remote = ["telchar-core/remote", "dep:qrcode"]
+remote = ["telchar-core/remote", "dep:qrcode", "dep:image"]
 
 [dependencies]
 anyhow.workspace = true
@@ -56,6 +56,7 @@ tokio-tungstenite.workspace = true
 regex.workspace = true
 toml_edit.workspace = true
 qrcode = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
 
 # The .deb packages in reka18's apt repository (scripts/update-apt.sh). They
 # hold the released static (musl) Linux binary, never a build of their own,

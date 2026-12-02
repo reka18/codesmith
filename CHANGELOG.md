@@ -275,6 +275,13 @@ behind it, in
   `telchar stats` count them. `--turns N` alone still means the last N
   turns; `--dry-run` prints the request and sends nothing. See
   [summary mode](docs/sessions.md#summary-mode). ([D40](DECISIONLOG.md#d40))
+- **The pairing QR code is a small image in terminals that show images.**
+  In iTerm2, WezTerm, kitty and Ghostty, `/mobile` and `telchar remote
+  pair` draw the code as an image 24 columns by 12 rows, instead of text
+  about 65 columns by 33 lines. Inside tmux or screen, in Apple's
+  Terminal, in a window narrower than 24 columns and in every other
+  terminal, it's drawn with text as before. See
+  [pairing a phone](docs/remote.md#pairing-a-phone). ([D78](DECISIONLOG.md#d78))
 - **Remote access: no watch-only grant.** A paired phone controls the
   sessions it's granted. The pairing prompt is `[y] yes  [a] all sessions
   on this machine  [n] no`, and `w` refuses. `telchar remote pair

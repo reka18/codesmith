@@ -47,7 +47,7 @@ phone or other client. The **gateway** is `telchar __remoted`.
 
 | Id | Requirement |
 |---|---|
-| P1 | **Changed** 2026-11-29 ([D62](../../DECISIONLOG.md#d62)). No `--watch` (it says it's gone and does nothing), and no `/mobile watch`. `/mobile` and `telchar remote pair [--session ID] [--all]` start the gateway if needed, wait up to 5 s for the home relay, and show a QR code with Unicode half-blocks, a quiet zone and error correction level L. The mouse is never captured. |
+| P1 | **Changed** 2026-11-29 ([D62](../../DECISIONLOG.md#d62)). No `--watch` (it says it's gone and does nothing), and no `/mobile watch`. `/mobile` and `telchar remote pair [--session ID] [--all]` start the gateway if needed, wait up to 5 s for the home relay, and show a QR code with Unicode half-blocks, a quiet zone and error correction level L; where the terminal shows images, as a 24 by 12 cell PNG instead ([D78](../../DECISIONLOG.md#d78)). The mouse is never captured. |
 | P2 | Under the QR: the machine name, the session title, a countdown, and the `telchar://pair?…` link as text under a copy key. |
 | P3 | The link is `telchar://pair?v=1&n=&r=&a=&m=&s=&c=` exactly as in the brief's A4, with every value percent-encoded using RFC 3986 unreserved characters only. Its builder passes the app's published test vectors. |
 | P4 | The pairing code is 16 bytes from the OS RNG as base64url without padding, valid 180 s, single use, one live code per gateway, and replaced when it expires until the dialog is closed. |

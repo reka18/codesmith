@@ -336,7 +336,8 @@ async fn pair(session: Option<String>, title: Option<String>, all: bool) -> Resu
         title,
         all,
     };
-    let r = pair_tty::run(&mut conn, &offer, &mut keys, &mut out, cols).await;
+    let graphics = pair_tty::Graphics::detect();
+    let r = pair_tty::run(&mut conn, &offer, &mut keys, &mut out, cols, graphics).await;
     stop.store(true, Ordering::SeqCst);
     drop(keys);
     use std::io::Write;

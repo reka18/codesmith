@@ -138,7 +138,9 @@ a device or read the keys:
 to 5 s for its home relay, and shows:
 
 - a QR code drawn with Unicode half-blocks, with a quiet zone and error
-  correction level L (the mouse is never captured);
+  correction level L (the mouse is never captured); in iTerm2, WezTerm,
+  kitty and Ghostty, outside tmux and screen, the same code as a PNG in a
+  24 by 12 cell box ([D78](../../DECISIONLOG.md#d78));
 - the machine name, the session title and a countdown;
 - the `telchar://pair?…` link as text, under a "copy link" key.
 

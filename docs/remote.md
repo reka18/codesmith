@@ -50,6 +50,13 @@ for its relay, and shows:
   shows, until you close the dialog with `q` or Esc. `c` copies the link,
   where your terminal allows it.
 
+In iTerm2, WezTerm, kitty and Ghostty the QR code is an image, 24 columns
+wide by 12 rows. Everywhere else it's drawn with text, about 65 columns by
+33 lines, so make the window that big: inside tmux or screen (which don't
+pass images through), in Apple's Terminal, in a window narrower than 24
+columns, and in any terminal Telchar doesn't recognise from its `TERM` and
+`TERM_PROGRAM` variables ([D78](../DECISIONLOG.md#d78)).
+
 | Command | Offers the phone |
 |---|---|
 | `/mobile` | Control of this session. |

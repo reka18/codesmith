@@ -6,6 +6,8 @@
 //! run with no terminal (the agent's own commands have none) refuses
 //! before anything starts (P10, X3). The mouse is never captured.
 
+pub use crate::pair_image::Graphics;
+use crate::pair_image::{self, BOX_ROWS};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::time::{Duration, Instant};
@@ -468,8 +470,16 @@ fn mmss(d: Duration) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// Draw the code screen; the row the countdown is on.
-fn draw_code(out: &mut dyn Write, offer: &Offer, stage: &Stage, cols: usize) -> io::Result<()> {
+/// Draw the code screen: the QR code as an image where `graphics` can show
+/// one and it fits in `cols`, as half blocks otherwise, then the lines
+/// under it. The countdown goes on the line after.
+fn draw_code(
+    out: &mut dyn Write,
+    offer: &Offer,
+    stage: &Stage,
+    cols: usize,
+    graphics: Graphics,
+) -> io::Result<()> {
     let Stage::Waiting {
         link,
         machine,
@@ -480,15 +490,26 @@ fn draw_code(out: &mut dyn Write, offer: &Offer, stage: &Stage, cols: usize) -> 
     else {
         return Ok(());
     };
-    write!(out, "\x1b[2J\x1b[H")?;
+    // The last code's image first: clearing the screen leaves kitty's.
+    write!(out, "{}\x1b[2J\x1b[H", graphics.delete())?;
+    let png = graphics
+        .image_fits(cols)
+        .then(|| pair_image::qr_png(link))
+        .flatten();
     let quiet = if cols >= 90 { 4 } else { 2 };
-    match qr_lines(link, quiet) {
-        Some(lines) => {
+    match (png, qr_lines(link, quiet)) {
+        (Some(png), _) => {
+            // The image starts at the top left of the cleared screen; the
+            // text goes on the row under its box, wherever the terminal
+            // left the cursor.
+            write!(out, "{}\x1b[{};1H", graphics.show(&png), BOX_ROWS + 1)?;
+        }
+        (None, Some(lines)) => {
             for l in lines {
                 writeln!(out, "{l}")?;
             }
         }
-        None => writeln!(
+        (None, None) => writeln!(
             out,
             "(The link is too long for a QR code; copy it instead.)"
         )?,
@@ -563,11 +584,11 @@ fn draw_countdown(out: &mut dyn Write, stage: &Stage) -> io::Result<()> {
     out.flush()
 }
 
-fn draw_asking(out: &mut dyn Write, stage: &Stage) -> io::Result<()> {
+fn draw_asking(out: &mut dyn Write, stage: &Stage, graphics: Graphics) -> io::Result<()> {
     let Stage::Asking { lines, all, .. } = stage else {
         return Ok(());
     };
-    write!(out, "\x1b[2J\x1b[H")?;
+    write!(out, "{}\x1b[2J\x1b[H", graphics.delete())?;
     for l in lines {
         writeln!(out, "{l}")?;
     }
@@ -590,13 +611,33 @@ fn copy(out: &mut dyn Write, text: &str) -> io::Result<()> {
 }
 
 /// Run the dialog on `conn` (a `pair` connection), reading `keys` and
-/// drawing on `out`, until a phone is paired or the dialog closes.
+/// drawing on `out` (a terminal `cols` wide that can show `graphics`),
+/// until a phone is paired or the dialog closes. However it ends, the QR
+/// code's image is taken off the screen.
 pub async fn run(
     conn: &mut control::Conn,
     offer: &Offer,
     keys: &mut mpsc::UnboundedReceiver<Pressed>,
     out: &mut (dyn Write + Send),
     cols: usize,
+    graphics: Graphics,
+) -> anyhow::Result<Outcome> {
+    let r = dialog(conn, offer, keys, out, cols, graphics).await;
+    let gone = graphics.delete();
+    if !gone.is_empty() {
+        let _ = write!(out, "{gone}");
+        let _ = out.flush();
+    }
+    r
+}
+
+async fn dialog(
+    conn: &mut control::Conn,
+    offer: &Offer,
+    keys: &mut mpsc::UnboundedReceiver<Pressed>,
+    out: &mut (dyn Write + Send),
+    cols: usize,
+    graphics: Graphics,
 ) -> anyhow::Result<Outcome> {
     let mut stage: Option<Stage> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -626,7 +667,7 @@ pub async fn run(
                             relay,
                             relay_connected,
                         };
-                        draw_code(out, offer, &s, cols)?;
+                        draw_code(out, offer, &s, cols, graphics)?;
                         if let Some(n) = note.take() {
                             writeln!(out, "{n}")?;
                         }
@@ -644,7 +685,7 @@ pub async fn run(
                             all: false,
                         };
                         write!(out, "\x07")?;
-                        draw_asking(out, &s)?;
+                        draw_asking(out, &s, graphics)?;
                         draw_countdown(out, &s)?;
                         stage = Some(s);
                     }
@@ -725,7 +766,7 @@ pub async fn run(
                             None => {
                                 if let Some(s) = &stage {
                                     if matches!(s, Stage::Asking { all: true, edit, .. } if edit.text.is_empty()) {
-                                        draw_asking(out, s)?;
+                                        draw_asking(out, s, graphics)?;
                                     }
                                     draw_countdown(out, s)?;
                                 }
@@ -966,6 +1007,165 @@ mod tests {
         assert_eq!(code.error_correction_level(), qrcode::EcLevel::L);
         assert_eq!(w, code.width() + 8);
     }
+
+    const LINK: &str = "telchar://pair?v=1&n=aa980150be84faa3788d7d170f02984f084bcaeb6871fe1fe7805ff2505a375c&m=mini&c=pn00cOpwBxfLmPR62H1EaQ";
+
+    fn waiting(link: &str) -> Stage {
+        Stage::Waiting {
+            link: link.into(),
+            machine: "mini".into(),
+            expires: Instant::now() + Duration::from_secs(180),
+            relay: None,
+            relay_connected: false,
+        }
+    }
+
+    fn drawn(link: &str, cols: usize, g: Graphics) -> String {
+        let offer = Offer {
+            session: Some("ses_1".into()),
+            title: Some("fix it".into()),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        draw_code(&mut out, &offer, &waiting(link), cols, g).unwrap();
+        draw_countdown(&mut out, &waiting(link)).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    /// The screen a terminal shows for `s` (the terminal turns `\n` into
+    /// `\r\n`; images are invisible to vt100).
+    fn screen(s: &str, cols: u16) -> vt100::Parser {
+        let mut p = vt100::Parser::new(60, cols, 0);
+        p.process(s.replace('\n', "\r\n").as_bytes());
+        p
+    }
+
+    fn row(p: &vt100::Parser, r: u16) -> String {
+        let cols = p.screen().size().1;
+        p.screen().contents_between(r, 0, r, cols)
+    }
+
+    #[test]
+    fn an_image_terminal_gets_the_image_and_the_text_under_its_box() {
+        for g in [Graphics::Kitty, Graphics::Iterm] {
+            let s = drawn(LINK, 100, g);
+            // Cleared (kitty's last image deleted first), then the image at
+            // the top left, then the cursor under the box.
+            let start = format!("{}\x1b[2J\x1b[H", g.delete());
+            assert!(s.starts_with(&start), "{g:?}");
+            let png = pair_image::qr_png(LINK).unwrap();
+            let show = g.show(&png);
+            assert_eq!(s[start.len()..].find(&show), Some(0), "{g:?}");
+            assert!(s[start.len() + show.len()..].starts_with("\x1b[13;1H"));
+            // No half blocks, and one image.
+            assert!(!s.contains('▀'));
+            let marker = match g {
+                Graphics::Kitty => "a=T,",
+                _ => "]1337;File=",
+            };
+            assert_eq!(s.matches(marker).count(), 1);
+            // On screen: the box's rows are empty, the text below.
+            let p = screen(&s, 100);
+            for r in 0..BOX_ROWS as u16 {
+                assert_eq!(row(&p, r).trim(), "", "{g:?} row {r}");
+            }
+            assert_eq!(row(&p, BOX_ROWS as u16).trim(), "");
+            assert!(row(&p, BOX_ROWS as u16 + 1)
+                .starts_with("Scan this with Telchar to pair it with mini."));
+            assert_eq!(row(&p, BOX_ROWS as u16 + 2), "Session: fix it (ses_1)");
+            assert!(row(&p, BOX_ROWS as u16 + 3).starts_with("Relay: none"));
+            assert_eq!(
+                row(&p, BOX_ROWS as u16 + 4),
+                format!("Link: {LINK}")
+                    .chars()
+                    .take(100)
+                    .collect::<String>()
+            );
+            let all = p.screen().contents();
+            assert!(
+                all.contains("Code expires in 2:5") || all.contains("Code expires in 3:00"),
+                "{all}"
+            );
+            // The mouse is never captured.
+            assert!(
+                !s.contains("\x1b[?1000") && !s.contains("\x1b[?1002") && !s.contains("\x1b[?1006")
+            );
+        }
+    }
+
+    #[test]
+    fn a_text_terminal_keeps_the_half_blocks() {
+        let s = drawn(LINK, 100, Graphics::Text);
+        assert!(s.starts_with("\x1b[2J\x1b[H"));
+        assert!(s.contains('▀'));
+        assert!(!s.contains("\x1b_G") && !s.contains("1337;File"));
+        let rows = qr_lines(LINK, 4).unwrap().len() as u16;
+        let p = screen(&s, 100);
+        assert!(row(&p, rows + 1).starts_with("Scan this with Telchar"));
+    }
+
+    #[test]
+    fn a_terminal_narrower_than_the_box_gets_text() {
+        for g in [Graphics::Kitty, Graphics::Iterm] {
+            let s = drawn(LINK, pair_image::BOX_COLS - 1, g);
+            assert!(s.contains('▀'), "{g:?}");
+            assert!(!s.contains("a=T,") && !s.contains("1337;File"), "{g:?}");
+            // Exactly the box's width is enough.
+            let s = drawn(LINK, pair_image::BOX_COLS, g);
+            assert!(!s.contains('▀'), "{g:?}");
+        }
+    }
+
+    #[test]
+    fn a_link_too_long_for_a_qr_code_says_so_in_every_terminal() {
+        let long = format!("telchar://pair?c={}", "x".repeat(3000));
+        for g in [Graphics::Text, Graphics::Kitty, Graphics::Iterm] {
+            let s = drawn(&long, 100, g);
+            assert!(s.contains("(The link is too long for a QR code; copy it instead.)"));
+            assert!(!s.contains('▀') && !s.contains("a=T,") && !s.contains("1337;File"));
+            assert!(s.contains(&format!("Link: {long}")));
+        }
+    }
+
+    #[test]
+    fn redrawing_leaves_one_image() {
+        // Three codes in a row, as the countdown renews them: kitty's old
+        // image is deleted before each clear; iTerm2's goes with the text.
+        let mut all = String::new();
+        for i in 0..3 {
+            all.push_str(&drawn(&format!("{LINK}{i}"), 100, Graphics::Kitty));
+        }
+        let del = Graphics::Kitty.delete();
+        assert_eq!(all.matches(&format!("{del}\x1b[2J")).count(), 3);
+        assert_eq!(all.matches("\x1b[2J").count(), 3);
+        assert_eq!(all.matches("a=T,").count(), 3);
+        // Every image comes after a delete and a clear.
+        let mut last_clear = 0;
+        for (i, _) in all.match_indices("a=T,") {
+            let clear = all[..i].rfind(&format!("{del}\x1b[2J")).unwrap();
+            assert!(clear >= last_clear);
+            last_clear = clear + 1;
+        }
+    }
+
+    #[test]
+    fn the_confirmation_takes_kittys_image_away() {
+        let stage = Stage::Asking {
+            id: 1,
+            lines: vec!["Allow?".into()],
+            deadline: Instant::now() + Duration::from_secs(60),
+            since: Instant::now(),
+            edit: LineEdit::default(),
+            all: false,
+        };
+        let mut out = Vec::new();
+        draw_asking(&mut out, &stage, Graphics::Kitty).unwrap();
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.starts_with(&format!("{}\x1b[2J\x1b[H", Graphics::Kitty.delete())));
+        let mut out = Vec::new();
+        draw_asking(&mut out, &stage, Graphics::Iterm).unwrap();
+        assert!(String::from_utf8(out).unwrap().starts_with("\x1b[2J\x1b[H"));
+    }
 }
 
 /// The dialog against a real gateway (in process, loopback, relays off)
@@ -1070,8 +1270,9 @@ mod dialog_tests {
         let screen = Screen::default();
         let mut out = screen.clone();
         let code = Arc::new(Mutex::new(None));
-        let dialog =
-            tokio::spawn(async move { run(&mut conn, &offer, &mut rx, &mut out, 100).await });
+        let dialog = tokio::spawn(async move {
+            run(&mut conn, &offer, &mut rx, &mut out, 100, Graphics::Text).await
+        });
         World {
             _tmp: tmp,
             db,
@@ -1178,8 +1379,9 @@ mod dialog_tests {
         let screen = Screen::default();
         let mut out = screen.clone();
         let offer = offer();
-        let dialog =
-            tokio::spawn(async move { run(&mut conn, &offer, &mut rx, &mut out, 100).await });
+        let dialog = tokio::spawn(async move {
+            run(&mut conn, &offer, &mut rx, &mut out, 100, Graphics::Text).await
+        });
         let (gr, mut gw) = theirs.into_split();
         let mut gr = BufReader::new(gr);
         let send = |f: Frame| format!("{}\n", serde_json::to_string(&f).unwrap());
@@ -1239,6 +1441,106 @@ mod dialog_tests {
         screen.until("Not paired: no answer in time.").await;
         drop(gw);
         let _ = tokio::time::timeout(WAIT, dialog).await;
+    }
+
+    /// With kitty's protocol, through a whole dialog (codes renewed, a
+    /// claim asked and refused, a new code, then closed): each code is one
+    /// image drawn after the last one is deleted, the confirmation deletes
+    /// it, and closing deletes it last of all.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn kittys_image_is_deleted_on_every_redraw_and_at_the_end() {
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+        let (r, w) = ours.into_split();
+        let mut conn = control::Conn {
+            reader: BufReader::new(r),
+            writer: w,
+            registration: control::Registration {
+                pid: 1,
+                protocol: control::PROTOCOL,
+                version: "0".into(),
+                token: "t".into(),
+                node_id: "n".into(),
+                started: 0,
+            },
+        };
+        let (keys, mut rx) = mpsc::unbounded_channel::<Pressed>();
+        let screen = Screen::default();
+        let mut out = screen.clone();
+        let offer = offer();
+        let dialog = tokio::spawn(async move {
+            run(&mut conn, &offer, &mut rx, &mut out, 100, Graphics::Kitty).await
+        });
+        let (_gr, mut gw) = theirs.into_split();
+        let send = |f: Frame| format!("{}\n", serde_json::to_string(&f).unwrap());
+        let code = |link: &str| Frame::Code {
+            link: link.into(),
+            code: "c".into(),
+            expires_in_ms: 60_000,
+            machine: "m".into(),
+            relay: None,
+            relay_connected: false,
+        };
+        for v in 1..=2 {
+            gw.write_all(send(code(&format!("telchar://pair?v={v}"))).as_bytes())
+                .await
+                .unwrap();
+            screen.until(&format!("Link: telchar://pair?v={v}")).await;
+        }
+        gw.write_all(
+            send(Frame::Confirm {
+                id: 7,
+                device: Asking {
+                    id: "d".repeat(64),
+                    name: "P".into(),
+                    platform: "ios".into(),
+                    paired: false,
+                },
+                check: "123456789012".into(),
+                expires_in_ms: 60_000,
+            })
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        screen.until("Check code on the phone").await;
+        gw.write_all(
+            send(Frame::Refused {
+                reason: "no".into(),
+            })
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        gw.write_all(send(code("telchar://pair?v=3")).as_bytes())
+            .await
+            .unwrap();
+        screen.until("Link: telchar://pair?v=3").await;
+        keys.send((Instant::now(), Key::Char('q'))).unwrap();
+        let outcome = tokio::time::timeout(WAIT, dialog)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(outcome, Outcome::Closed);
+        let all = screen.0.lock().unwrap().0.clone();
+        let del = Graphics::Kitty.delete();
+        // Three codes, three images; four clears, each after a delete.
+        assert_eq!(all.matches("a=T,").count(), 3);
+        assert_eq!(all.matches("\x1b[2J").count(), 4);
+        assert_eq!(all.matches(&format!("{del}\x1b[2J")).count(), 4);
+        // Closing deletes the image last.
+        assert!(
+            all.ends_with(&del),
+            "{:?}",
+            &all[all.len().saturating_sub(80)..]
+        );
+        // The confirmation's screen starts with a delete, and shows no
+        // image.
+        let ask = all.find("Check code on the phone").unwrap();
+        let clear = all[..ask].rfind("\x1b[2J").unwrap();
+        assert!(all[..clear].ends_with(&del));
+        assert!(!all[clear..ask].contains("a=T,"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
