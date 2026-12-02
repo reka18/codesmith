@@ -283,6 +283,11 @@ behind it, in
   Terminal, in a window narrower than 24 columns and in every other
   terminal, it's drawn with text as before. See
   [pairing a phone](docs/remote.md#pairing-a-phone). ([D78](DECISIONLOG.md#d78))
+- **The pairing countdown ticks in place on a narrow terminal.** The
+  "Code expires in…" line was wider than a phone's ssh window, so it
+  wrapped and every second left another copy. It's now shortened to fit
+  the window (down to `M:SS  [c] [q]`), and a long typed answer shows its
+  end.
 - **Remote access: no watch-only grant.** A paired phone controls the
   sessions it's granted. The pairing prompt is `[y] yes  [a] all sessions
   on this machine  [n] no`, and `w` refuses. `telchar remote pair

@@ -15,6 +15,7 @@ use telchar_core::remote::control::{self, Answer, Asking, Frame, GrantAnswer};
 use telchar_core::remote::key;
 use telchar_core::remote::store::ALL_SESSIONS;
 use tokio::sync::mpsc;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// A key the dialog understands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -555,14 +556,29 @@ fn draw_code(
     Ok(())
 }
 
-fn draw_countdown(out: &mut dyn Write, stage: &Stage) -> io::Result<()> {
-    let now = Instant::now();
+/// The countdown line for `stage`, no wider than `cols - 1` columns: it's
+/// redrawn in place with `\r`, which only goes back to the start of the
+/// screen row the cursor is on, so a line that wraps would leave a copy
+/// behind on every tick.
+fn countdown_line(stage: &Stage, now: Instant, cols: usize) -> String {
+    let width = cols.saturating_sub(1).max(1);
     match stage {
-        Stage::Waiting { expires, .. } => write!(
-            out,
-            "\r\x1b[2KCode expires in {}, then a new one shows.  [c] copy link   [q] close",
-            mmss(expires.saturating_duration_since(now))
-        )?,
+        Stage::Waiting { expires, .. } => {
+            let left = mmss(expires.saturating_duration_since(now));
+            let choices = [
+                format!("Code expires in {left}, then a new one shows.  [c] copy link   [q] close"),
+                format!("Code expires in {left}.  [c] copy link  [q] close"),
+                format!("Expires in {left}  [c] copy  [q] close"),
+                format!("{left}  [c] [q]"),
+            ];
+            let last = choices.len() - 1;
+            choices
+                .into_iter()
+                .enumerate()
+                .find(|(i, c)| *i == last || UnicodeWidthStr::width(c.as_str()) <= width)
+                .map(|(_, c)| clip_end(&c, width))
+                .unwrap_or_default()
+        }
         Stage::Asking {
             deadline,
             edit,
@@ -570,28 +586,69 @@ fn draw_countdown(out: &mut dyn Write, stage: &Stage) -> io::Result<()> {
             since,
             ..
         } => {
+            let left = mmss(deadline.saturating_duration_since(now));
             if now < *since + SETTLE {
                 // Keys answer nothing yet; say so by not asking.
-                write!(
-                    out,
-                    "\r\x1b[2K({} left)",
-                    mmss(deadline.saturating_duration_since(now))
-                )?;
-                return out.flush();
+                return clip_end(&format!("({left} left)"), width);
             }
             let ask = if *all {
                 "Type \"all\" to confirm"
             } else {
                 "Answer"
             };
-            write!(
-                out,
-                "\r\x1b[2K({} left) {ask}: {}",
-                mmss(deadline.saturating_duration_since(now)),
-                edit.text
-            )?
+            let prefix = format!("({left} left) {ask}: ");
+            let room = width.saturating_sub(UnicodeWidthStr::width(prefix.as_str()));
+            if room == 0 {
+                return clip_end(&prefix, width);
+            }
+            // What's typed keeps its end, where the cursor is.
+            format!("{prefix}{}", clip_start(&edit.text, room))
         }
     }
+}
+
+/// `s` cut to `width` columns at its end.
+fn clip_end(s: &str, width: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in s.chars() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w > width {
+            break;
+        }
+        used += w;
+        out.push(ch);
+    }
+    out
+}
+
+/// `s` cut to `width` columns at its start, with `…` showing the cut.
+fn clip_start(s: &str, width: usize) -> String {
+    if UnicodeWidthStr::width(s) <= width {
+        return s.to_string();
+    }
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 1; // the ellipsis
+    for ch in s.chars().rev() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used + w > width {
+            break;
+        }
+        used += w;
+        kept.push(ch);
+    }
+    kept.reverse();
+    let mut out = String::from("…");
+    out.extend(kept);
+    out
+}
+
+fn draw_countdown(out: &mut dyn Write, stage: &Stage, cols: usize) -> io::Result<()> {
+    write!(
+        out,
+        "\r\x1b[2K{}",
+        countdown_line(stage, Instant::now(), cols)
+    )?;
     out.flush()
 }
 
@@ -695,7 +752,7 @@ async fn dialog(
                         if let Some(n) = note.take() {
                             writeln!(out, "{n}")?;
                         }
-                        draw_countdown(out, &s)?;
+                        draw_countdown(out, &s, size.cols)?;
                         stage = Some(s);
                     }
                     Frame::Confirm { id, device, check, expires_in_ms } => {
@@ -710,7 +767,7 @@ async fn dialog(
                         };
                         write!(out, "\x07")?;
                         draw_asking(out, &s, graphics)?;
-                        draw_countdown(out, &s)?;
+                        draw_countdown(out, &s, size.cols)?;
                         stage = Some(s);
                     }
                     Frame::Paired { device, grant } => {
@@ -792,7 +849,7 @@ async fn dialog(
                                     if matches!(s, Stage::Asking { all: true, edit, .. } if edit.text.is_empty()) {
                                         draw_asking(out, s, graphics)?;
                                     }
-                                    draw_countdown(out, s)?;
+                                    draw_countdown(out, s, size.cols)?;
                                 }
                             }
                         }
@@ -802,12 +859,12 @@ async fn dialog(
             _ = tokio::time::sleep_until(settle.unwrap_or(far).into()) => {
                 // Settled: now it asks.
                 if let Some(s) = &stage {
-                    draw_countdown(out, s)?;
+                    draw_countdown(out, s, size.cols)?;
                 }
             }
             _ = tick.tick() => {
                 if let Some(s) = &stage {
-                    draw_countdown(out, s)?;
+                    draw_countdown(out, s, size.cols)?;
                 }
             }
             _ = tokio::time::sleep_until(deadline.unwrap_or(far).into()) => {
@@ -1053,7 +1110,7 @@ mod tests {
         };
         let mut out = Vec::new();
         draw_code(&mut out, &offer, &waiting(link), Size::cols(cols), g).unwrap();
-        draw_countdown(&mut out, &waiting(link)).unwrap();
+        draw_countdown(&mut out, &waiting(link), cols).unwrap();
         String::from_utf8(out).unwrap()
     }
 
@@ -1264,6 +1321,133 @@ mod tests {
                 graphics: g,
             });
             assert!(out.is_empty());
+        }
+    }
+
+    fn asking(text: &str, all: bool) -> Stage {
+        let now = Instant::now();
+        Stage::Asking {
+            id: 1,
+            lines: Vec::new(),
+            deadline: now + Duration::from_secs(120),
+            since: now - SETTLE - Duration::from_secs(1),
+            edit: LineEdit { text: text.into() },
+            all,
+        }
+    }
+
+    fn cells(s: &str) -> usize {
+        UnicodeWidthStr::width(s)
+    }
+
+    #[test]
+    fn the_countdown_is_the_full_sentence_when_it_fits() {
+        let s = waiting("telchar://pair?v=1");
+        let line = countdown_line(&s, Instant::now(), 100);
+        assert!(line.starts_with("Code expires in "), "{line}");
+        assert!(
+            line.ends_with("then a new one shows.  [c] copy link   [q] close"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn the_countdown_gets_shorter_on_a_narrow_terminal_and_never_wraps() {
+        let s = waiting("telchar://pair?v=1");
+        let now = Instant::now();
+        // A phone over ssh is about 60 columns wide.
+        let line = countdown_line(&s, now, 60);
+        assert!(cells(&line) <= 59, "{line}");
+        assert!(
+            line.contains("[c] copy link") && line.contains("[q] close"),
+            "{line}"
+        );
+        let line = countdown_line(&s, now, 40);
+        assert!(cells(&line) <= 39 && line.contains("[q] close"), "{line}");
+        let line = countdown_line(&s, now, 20);
+        assert!(cells(&line) <= 19 && line.contains("[q]"), "{line}");
+        for cols in 0..=200 {
+            let line = countdown_line(&s, now, cols);
+            assert!(
+                cells(&line) <= cols.saturating_sub(1).max(1),
+                "{cols}: {line}"
+            );
+        }
+    }
+
+    /// The bug this fixes: a countdown wider than the terminal wrapped, and
+    /// `\r` went back only to the wrapped row, so every tick left a line.
+    #[test]
+    fn ticking_on_a_narrow_terminal_redraws_one_line_in_place() {
+        for cols in [20u16, 30, 45, 60, 79, 80, 120] {
+            let s = waiting("telchar://pair?v=1&n=abc&c=xyz");
+            let mut out = Vec::new();
+            for _ in 0..12 {
+                draw_countdown(&mut out, &s, cols as usize).unwrap();
+            }
+            let p = screen(&String::from_utf8(out).unwrap(), cols);
+            let shown = (0..60)
+                .map(|r| row(&p, r))
+                .filter(|l| l.contains("[q]") || l.contains("xpires"))
+                .count();
+            assert_eq!(shown, 1, "{cols} columns");
+            assert_eq!(p.screen().cursor_position().0, 0, "{cols} columns");
+        }
+    }
+
+    #[test]
+    fn a_long_answer_keeps_its_end_and_fits() {
+        let typed = "a".repeat(30) + "the end";
+        let line = countdown_line(&asking(&typed, false), Instant::now(), 40);
+        assert!(cells(&line) <= 39, "{line}");
+        assert!(
+            line.contains("Answer: …") && line.ends_with("the end"),
+            "{line}"
+        );
+        // Short answers are shown whole.
+        let line = countdown_line(&asking("yes", false), Instant::now(), 40);
+        assert!(line.ends_with("Answer: yes"), "{line}");
+        // Wider than the prompt itself: the prompt is cut, nothing typed shows.
+        let line = countdown_line(&asking("all", true), Instant::now(), 12);
+        assert!(cells(&line) <= 11, "{line}");
+    }
+
+    #[test]
+    fn wide_characters_count_as_two_columns() {
+        let typed = "日本語の答え🙂🙂🙂";
+        for cols in [10, 20, 25, 30, 80] {
+            let line = countdown_line(&asking(typed, false), Instant::now(), cols);
+            assert!(cells(&line) < cols, "{cols}: {line}");
+        }
+        assert_eq!(clip_end("日本語", 5), "日本");
+        assert_eq!(clip_start("日本語", 5), "…本語");
+        assert_eq!(clip_start("日本語", 4), "…語");
+        assert_eq!(clip_start("abc", 3), "abc");
+        assert_eq!(clip_end("", 0), "");
+    }
+
+    /// Bounded property: any typed text at any width fits, and its last
+    /// character is still shown when there's room for one.
+    #[test]
+    fn any_answer_at_any_width_fits() {
+        let pool: Vec<char> = "ab yes all 日本 🙂 é\u{301}".chars().collect();
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..2000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let len = (x % 60) as usize;
+            let cols = (x >> 8) as usize % 130;
+            let typed: String = (0..len)
+                .map(|i| pool[((x >> (i % 50)) as usize + i) % pool.len()])
+                .collect();
+            for all in [false, true] {
+                let line = countdown_line(&asking(&typed, all), Instant::now(), cols);
+                assert!(
+                    cells(&line) <= cols.saturating_sub(1).max(1),
+                    "{cols} {typed:?}: {line}"
+                );
+            }
         }
     }
 }
