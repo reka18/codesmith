@@ -1421,3 +1421,39 @@ the UI:
 Design: [`docs/design/context-import.md`](docs/design/context-import.md).
 
 - **Why:** moving between tools shouldn't mean losing the conversation.
+
+<a id="d87"></a>
+### D87. Closing tool gaps with no setup: unreadable pages, images, code lookup, language servers (2026-12-02)
+
+**Proposed, awaiting the maintainer. Nothing here is decided or built.**
+A plan for four gaps a new user hits, in the pattern of the zero-setup
+web search change (a mode, a slash command, a cooldown, no Telchar
+server):
+- **Pages `webfetch` can't read:** detect challenge, JavaScript-only and
+  blocked pages locally; recover embedded page data; then fall back to
+  keyless page readers (Jina Reader, Exa, Parallel) for public URLs only,
+  never local addresses or URLs carrying secrets; `/web-fetch` picks the
+  mode. When nothing works, the result tells the model it hasn't seen the
+  page and must not guess.
+- **Images for text-only models:** tell the user when an image isn't
+  sent, and offer to switch to a vision model, describe it with a vision
+  model they already use, or install a local image describer (built in,
+  off until installed; a small Apache-2.0 vision model run by a pinned
+  llama.cpp helper, downloaded on request and checked against hashes
+  compiled into Telchar). The model gets a marked machine description,
+  never presented as the image.
+- **Code and docs lookup:** a `codesearch` tool that searches the
+  project's dependency sources on this machine first, then Context7.
+  OpenCode's Exa code search was removed upstream and isn't copied.
+- **Language servers:** offer to turn `lsp` on for detected languages,
+  once per project, and offer to install rust-analyzer, gopls,
+  typescript-language-server and basedpyright through each language's own
+  toolchain, with consent and pinned versions. When no server applies,
+  the tool says which one is missing and not to guess.
+
+Each area ends with open questions for the maintainer.
+
+Design: [`docs/design/tool-gaps.md`](docs/design/tool-gaps.md).
+
+- **Why:** things should work for a new user without setup, while
+  Telchar stays local, with no service of its own ([D2](#d2)).
