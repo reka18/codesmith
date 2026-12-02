@@ -93,7 +93,8 @@ button that types into the terminal, and no special password field.
 - **Unlocked means attached.** A device *has the session's terminals
   unlocked* while it holds an attach stream to any terminal in the
   session, got with the unlock (or, for the device that opened it, by
-  reattaching, as [T10](remote-requirements.md) allows). Anything that
+  reattaching, as [T10](remote-requirements.md) allows, and for another
+  device, by reattaching within its 2-minute grace period). Anything that
   shows a command's text or output needs this: the log route answers 403
   `terminal_not_attached` otherwise, and takes no unlock of its own. A
   device that only has a grant gets counts. An unlocked terminal is a
@@ -327,7 +328,8 @@ Telchar-Unlock: <base64url, no padding, of the unlock JSON>
   `{"method": "password", "password": "…"}` object an open sends in its
   body, carried in the `Telchar-Unlock` header because a GET has no body.
   It's needed when [T10](remote-requirements.md) asks for one (a device
-  other than the opener, purpose `attach`). Without it, the answer is 401
+  other than the opener, purpose `attach`, outside the 2-minute grace
+  period under *Reattach after a drop* below). Without it, the answer is 401
   `unlock_required` with the challenge, as for an open
   ([T6](remote-requirements.md)); the app signs and repeats the GET. A
   wrong one is 401 `unlock_failed`, and the lockout applies.
@@ -395,11 +397,22 @@ Every frame is a 5-byte header and a payload:
   `since=<that id>` to see what ran while it was away.
 - **Reattach after a drop.** iOS drops the stream soon after the app goes
   to the background. Coming back, the app attaches again, with a new
-  replay. Under the current design, a device that didn't open the
-  terminal needs a new unlock (a biometric prompt) every time it
-  reattaches, including after such a drop; the device that opened it
-  doesn't ([T10](remote-requirements.md)). Whether to allow a short grace
-  period without a new unlock is a question for the maintainer.
+  replay. The device that opened the terminal reattaches without a new
+  unlock ([T10](remote-requirements.md)). Any other device gets a
+  **2-minute grace period**: when its attach stream to a session's
+  terminal ends, it may attach again to any terminal of that session
+  without `Telchar-Unlock` for 2 minutes after the stream ended. After
+  that, or for another session, it unlocks again. The grace period
+  - belongs to one device and one session, and is kept in memory only, so
+    it doesn't survive a gateway restart;
+  - ends early when the device is revoked, its grant on the session is
+    removed, or the session's last terminal closes;
+  - doesn't make the device unlocked on its own: the log routes still
+    answer 403 `terminal_not_attached` until it holds an attach stream
+    again;
+  - starts again from each stream's end, so a device that keeps
+    reattaching within 2 minutes isn't asked again, and one that stays
+    away longer is.
 - **Low data.** `?compress=1` asks for the Mac's `data` frames as zstd,
   level 3, no dictionary, each frame on its own with nothing carried
   over, as [D64](../../DECISIONLOG.md#d64) requires; a frame compression
@@ -651,8 +664,16 @@ and fake device keys, plus unit tests next to the code.
   `terminal_not_attached` on both log routes, also right after its stream
   ends, and `terminal_activity` carries no text; an unlock field or
   header on a log route changes nothing.
-- An attach by a device other than the opener without `Telchar-Unlock`
-  gets 401 with a challenge; a wrong one gets `unlock_failed` and counts
+- Grace period: a device other than the opener whose stream ended
+  reattaches without `Telchar-Unlock` at 1:59 and gets 401 at 2:01 (a
+  fake clock); a reattach within the window starts a new window from that
+  stream's end; another session's terminal still needs an unlock; revoking
+  the device, removing its grant or closing the session's last terminal
+  ends the window at once; a gateway restart forgets it; during the
+  window, with no stream, the log routes answer 403
+  `terminal_not_attached`.
+- An attach by a device other than the opener without `Telchar-Unlock`,
+  outside a grace period, gets 401 with a challenge; a wrong one gets `unlock_failed` and counts
   toward the lockout; a missing `Upgrade` token gets 400; success is 101.
 - The frame parser ends the stream on: a length over 65,536; a length 0
   frame that isn't `ping`; another flags bit; the compressed bit on a

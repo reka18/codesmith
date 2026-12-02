@@ -1303,7 +1303,11 @@ command prefix in the composer, a Play button that typed commands into
 the terminal, a masked password field and a "don't record" switch, and
 then answered the design's open questions: all session terminals are
 recorded, `terminal_log` doesn't ask, the notice also comes mid-turn,
-records expire after 30 days, and D16 ships alongside.
+records expire after 30 days, and D16 ships alongside. On 2026-12-02 the
+maintainer chose a 2-minute grace period for reattaching: a device other
+than the one that opened the terminal can reattach to the same session's
+terminals without a new unlock for 2 minutes after its stream ends, so a
+phone coming back from the background isn't asked for Face ID each time.
 
 Design: [`docs/design/remote-terminal.md`](docs/design/remote-terminal.md).
 
