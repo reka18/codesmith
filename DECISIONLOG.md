@@ -1271,24 +1271,39 @@ unlock, with the same routes, attach stream, limits and settings.
   presses Enter; nothing types into the terminal for them. The app uses
   an existing terminal emulator component, with autocorrect and keyboard
   learning off and the view hidden from app-switcher snapshots.
-- **The model pulls, never gets pushed.** The Mac keeps a terminal log
-  per session (one record per command: time, device, command, output,
-  exit status, found with OSC 133 marks carrying a nonce; full-screen
-  programs noted, not recorded), 0600, capped and rotated, deleted with
-  the session. The model's next turn gets one line with counts, and it
-  reads records with a read-only `terminal_log` tool, which redacts
-  secrets as it reads. The raw log stays the user's, and the agent's
-  reads of it through other tools always ask.
+- **The model pulls the output.** The Mac keeps a terminal log per
+  session (one record per command: time, terminal, where the input came
+  from, command, output, exit status, found with OSC 133 marks carrying a
+  nonce; full-screen programs noted, not recorded), 0600, capped and
+  rotated. All of a session's terminals write to it: the phone's, the
+  TUI's and `telchar serve`'s session terminals. The model reads records
+  with a read-only `terminal_log` tool, which runs without asking (it
+  reads only its session's records) and redacts secrets as it reads. The
+  raw log stays the user's, and the agent's reads of it through other
+  tools always ask.
+- **The model is told, briefly.** When commands end during a turn, a
+  one-line notice with counts and record ids (no output) is added at the
+  next step boundary, after the step's tool results, never inside a tool
+  call or a streaming response: at most one per boundary, one per 30
+  seconds and 5 per turn. Otherwise the notice goes with the next user
+  message.
+- **Records are deleted** when the session is deleted or 30 days after
+  they ended, whichever comes first; rotation and size caps still apply.
 - **Keystrokes are never recorded or sent to the model.** A password
   typed where the program turned echo off isn't shown or in the output.
 - **Command text and output reach a device only through the unlock;**
   others see counts.
-- Separate from [D16](#d16), which covers passwords for commands the
-  model runs and is still planned.
+- **It ships in the same release as [D16](#d16),** passwords for the
+  model's own commands. The terminal is for commands the user runs, where
+  `sudo` and `ssh` read the password themselves; D16 is for commands the
+  model runs, which have no terminal. D16's design is unchanged.
 
 On the same day the maintainer narrowed a first draft, dropping a `$`
 command prefix in the composer, a Play button that typed commands into
-the terminal, a masked password field and a "don't record" switch.
+the terminal, a masked password field and a "don't record" switch, and
+then answered the design's open questions: all session terminals are
+recorded, `terminal_log` doesn't ask, the notice also comes mid-turn,
+records expire after 30 days, and D16 ships alongside.
 
 Design: [`docs/design/remote-terminal.md`](docs/design/remote-terminal.md).
 

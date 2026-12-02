@@ -2,8 +2,9 @@
 
 Status: **plan; the maintainer's decision of 2026-12-01
 ([D82](../../DECISIONLOG.md#d82)), narrowed the same day, with the app
-team's review points that still apply folded in. Nothing here is built
-yet.**
+team's review points that still apply folded in and the maintainer's
+answers to its questions recorded ([Decisions](#decisions)). Nothing here
+is built yet.**
 
 This refines two sections of the remote access design,
 [The remote terminal](remote.md#the-remote-terminal) and
@@ -18,7 +19,8 @@ opening, attaching and closing are audited while what's typed is not.
 
 This document adds three things: a session terminal the phone can reach
 in one gesture, a Copy button on the agent's commands, and a log of what
-the user ran that the model can read when it wants to.
+the user ran in the session's terminals that the model can read when it
+wants to.
 
 ## Why
 
@@ -40,9 +42,10 @@ would anywhere.
    Enter. Nothing runs without the user, because nothing is typed for
    them.
 3. **The model can read what was run.** The Mac keeps a log of the
-   session terminal's commands and output. The model isn't sent the
-   output. Its next turn gets one line saying the user ran commands, and
-   it reads them with a tool when it wants to.
+   commands and output of the session's terminals. The model isn't sent
+   the output. It gets a short line saying the user ran commands (during
+   the turn if one is running, otherwise with the next message), and it
+   reads them with a tool when it wants to.
 
 That's the whole phone UI. There's no command prefix in the composer, no
 button that types into the terminal, and no special password field.
@@ -78,18 +81,25 @@ button that types into the terminal, and no special password field.
   and it's the one the tab opens. It's opened with
   `POST /v1/sessions/{id}/terminals {"session_terminal": true}`, which is
   409 `terminal_exists` while one runs (the app attaches to it instead).
-- **Other terminals stay plain.** A device may still open other terminals
-  in the session, up to the limits. They aren't recorded and get no shell
-  integration.
-- **Unlocked means attached.** A device *has the session terminal
-  unlocked* while it holds an attach stream to it, got with the unlock
-  (or, for the device that opened it, by reattaching, as
-  [T10](remote-requirements.md) allows). Anything that shows a command's
-  text or output needs this; a device that only has a grant gets counts.
+- **Every session terminal is recorded.** All terminals that belong to a
+  session write to that session's log and get the shell integration
+  below: the phone's session terminal and any other terminal a device
+  opens in the session (up to the limits), terminals the TUI opens in the
+  session, and `telchar serve`'s session terminals
+  (`POST /sessions/{id}/terminals`). A terminal that belongs to no session
+  (serve's `POST /pty`) isn't recorded.
+- **Unlocked means attached.** A device *has the session's terminals
+  unlocked* while it holds an attach stream to any terminal in the
+  session, got with the unlock (or, for the device that opened it, by
+  reattaching, as [T10](remote-requirements.md) allows). Anything that
+  shows a command's text or output needs this; a device that only has a
+  grant gets counts. An unlocked terminal is a full shell as the user,
+  which could read the log files anyway, so one unlock covers the log of
+  all the session's terminals.
 
 ## How a command is found
 
-- **Shell integration.** When the Mac starts the session terminal's shell
+- **Shell integration.** When the Mac starts a session terminal's shell
   it injects a prompt hook, without touching the user's own files: for
   zsh, a private `ZDOTDIR` whose files source the user's real ones and
   then add the hook; for bash, `--rcfile` with a file that sources
@@ -104,8 +114,9 @@ button that types into the terminal, and no special password field.
   sequences. Without the nonce it could end a record early, start a fake
   one or put words in the command field. The nonce lives in the shell's
   environment, which a file being printed doesn't know.
-- **Fallback.** A shell without integration (another shell, or a hook the
-  user's own files broke) gives no marks. Output is then recorded as
+- **Fallback.** A shell without integration (another shell, a program
+  that isn't a shell, or a hook the user's own files broke) gives no
+  marks. Output is then recorded as
   "output since the last record", cut when the model reads the log, when
   a device attaches or detaches, and after 10 seconds without output; the
   command is `null`.
@@ -126,7 +137,9 @@ One record per command:
 |---|---|
 | `id` | Rises by one per session, from 1. |
 | `started`, `duration_ms` | When the command started, and how long it ran. |
-| `device` | The name of the device whose input started the command (the 64-character, cleaned name pairing keeps), or `null` when none was attached. |
+| `terminal`, `session_terminal` | The terminal it ran in (its pty id), and whether that's the session terminal the phone's tab opens. |
+| `source` | Where the input that started it came from: `"device"`, `"tui"`, `"serve"` (a local server client), or `null` when nothing was attached. |
+| `device` | For `"device"`, the name of the device (the 64-character, cleaned name pairing keeps); otherwise `null`. |
 | `command` | The command line from the shell's mark, or `null` without integration. |
 | `output` | The output as text: control sequences taken out, carriage-return overwrites (progress bars) collapsed to their last state, invalid UTF-8 replaced with U+FFFD (lossy; the log is text, not bytes). |
 | `exit` | The exit status from `D`, or `null` (unknown, or the terminal closed first). |
@@ -134,7 +147,9 @@ One record per command:
 
 Keystrokes are never recorded, only output. Input typed with echo off
 isn't in the output, so it isn't in the log. A running command's record
-is held in memory (its last `record_bytes`) and written when it ends.
+is held in memory (its last `record_bytes`) and written, with its id,
+when it ends, so ids follow the order commands end in, across all the
+session's terminals.
 
 ### Where it lives
 
@@ -152,21 +167,70 @@ is held in memory (its last `record_bytes`) and written when it ends.
   to `log.1.txt` (with its index) and an older `log.1.txt` is deleted, so
   a session's log is at most about 16 MiB. Both are
   [settings](#settings).
-- **Deleted with the session.** `telchar session export` doesn't include
-  it.
+- **How long it's kept.** A record is deleted when its session is deleted
+  or 30 days after it ended, whichever comes first. Age is per record: a
+  long session loses its oldest records day by day and keeps the recent
+  ones. Expired records are never returned by the tool or the route, and
+  the process holding the session removes them from the files when it
+  starts and then hourly (rewriting `log.txt` and its index without them,
+  or deleting a rotated file whose records have all expired). The size
+  caps and rotation above still apply, so a record can go sooner. Deleting
+  the session deletes the folder, also while a command runs.
+- **Not exported.** `telchar session export` doesn't include it.
 
 ### How the model reads it
 
-The model pulls; nothing is pushed.
+The model pulls the output; it's only told, briefly, that commands ran.
 
-- **The notice.** When the user has run recorded commands since the
-  model's last turn, the next turn's prompt (from the terminal, a device
-  or the bus) gets one line from Telchar, outside the user's text:
-  `The user ran 2 commands in the session terminal (records 12–13). The
-  terminal_log tool reads them.` It carries counts and ids only, never a
-  command, its output or a device name. A command running when the turn
-  starts is counted once it ends. Nothing starts a turn by itself.
-- **The `terminal_log` tool.** Read-only, with:
+#### The notice
+
+A command counts for the notice when its record is written (when it
+ends). The model hears about it in one of two places:
+
+- **During a turn.** When recorded commands end while a turn runs, a
+  notice is added to the turn at the next safe point: a step boundary,
+  after every tool call of the model's last response has returned and
+  before the next request to the model. It's never added inside a tool
+  call or while a response streams. It goes in as a Telchar text part
+  after that step's tool results, in the same message, so the request
+  stays valid for every provider and the earlier messages (and their
+  prompt cache) don't change.
+- **Between turns.** When no turn runs, or the turn ends (a final
+  response, an error or a cancel) before a safe point takes them, the
+  notice goes with the next user message, from the TUI, a device or the
+  bus, outside the user's text. Nothing starts a turn by itself.
+
+The text is exactly one line:
+
+```
+[telchar] The user ran 2 commands in this session's terminals (records 12-13). The terminal_log tool reads them.
+```
+
+- One command: `ran 1 command`, `(record 12)`, `reads it`.
+- Ids are listed as ranges and single ids, comma-separated, in order:
+  `(records 12-13, 15)`. A gap appears when the model already read a
+  record with `terminal_log` before the notice; such records are left
+  out.
+- During a turn the line starts `[telchar] While you worked, the user
+  ran …`, and is otherwise the same.
+- It carries counts and ids only, never a command, its output, a
+  terminal name or a device name.
+
+**Coalescing.** At most one notice per step boundary, covering every
+record written since the last notice (or, for the first one, since the
+model last heard). A command that ends while the model streams or a tool
+runs waits for the next boundary with the others; it never gets a notice
+of its own.
+
+**Rate limit.** In one turn, a mid-turn notice is added only when at
+least 30 seconds have passed since the turn's last one, and at most 5 are
+added. Records that miss a boundary because of either limit roll into the
+next notice that's allowed, or into the next user message. Neither number
+is a setting.
+
+#### The `terminal_log` tool
+
+- **What it reads.** Read-only, with:
   - `last`: the most recent N records (default 5, at most 50);
   - `since`: records after an id or an RFC 3339 time;
   - `id`: one record, with `offset` to page through a long output.
@@ -180,10 +244,12 @@ The model pulls; nothing is pushed.
   credentials Telchar holds become `[redacted:credential]`, and
   secret-shaped text (private keys, prefixed keys, bearer tokens,
   `password=` values) becomes `[redacted:secret]`.
-- **Which sessions have it.** The tool is offered in a session once it
-  has had a session terminal, so the tool list doesn't change in sessions
-  that never use one. A permission rule `terminal_log: deny` removes it.
-  It reads only its own session's log.
+- **It doesn't ask.** `terminal_log` runs without a permission prompt:
+  it's read-only, it reads only its own session's records, and it redacts
+  what it returns. A permission rule `terminal_log: deny` removes it.
+- **Which sessions have it.** The tool is offered in a session once one
+  of its terminals has written a record, so the tool list doesn't change
+  in sessions that never use one.
 
 **Why a tool, not the read tool on the file.** The read tool would need
 the log's path let through the sandbox and past the file guards, and it
@@ -251,8 +317,8 @@ a flags byte with other bits set, ends the stream.
 
 ### The log route
 
-Needs the session terminal unlocked by the device (an attach stream to it
-held); otherwise 401 `unlock_required` with a challenge for purpose
+Needs the session's terminals unlocked by the device (an attach stream
+held to one of them); otherwise 401 `unlock_required` with a challenge for purpose
 `log`, which joins `open` and `attach` in the unlock's signed string,
 under the same lockout.
 
@@ -262,6 +328,7 @@ GET /v1/sessions/{id}/terminal-log?after=<record>&limit=<n>
 
 ```json
 {"records": [{"id": 12, "started": "2026-12-01T14:03:22Z", "duration_ms": 812,
+              "terminal": "pty_4", "session_terminal": true, "source": "device",
               "device": "Phone", "command": "cargo test", "exit": 0, "notes": [],
               "output": "…", "output_offset": 0, "output_bytes": 2048, "output_cut_bytes": 0}],
  "next": 13, "running": false}
@@ -285,28 +352,32 @@ Every device with a grant gets, on the session's event stream:
 
 | Type | Fields |
 |---|---|
-| `terminal_activity` | `pending`: recorded commands the model hasn't been told about yet; `running`: whether a command runs in the session terminal. Counts only: no command text, output, record id or device name. |
+| `terminal_activity` | `pending`: recorded commands the model hasn't been told about yet; `running`: how many commands run in the session's terminals now. Counts only: no command text, output, record id or device name. |
+| `terminal_notice` | `records`: the ids a mid-turn notice named, sent when it's added to the turn. |
 
 The TUI shows a dim line for each recorded command
-(`$ cargo test · exit 0 · from Phone`). It's display-only: not stored in
-the session and not sent to devices.
+(`$ cargo test · exit 0 · from Phone`, or `from the TUI`, `from serve`).
+It's display-only: not stored in the session and not sent to devices.
 
 ### The notice in messages
 
-The notice is part of the stored user message, so the transcript, the
-snapshot and a phone rebuilding the turn agree:
+The notice is part of the stored message it went into, so the
+transcript, the snapshot and a phone rebuilding the turn agree:
 
 - **`user_message` event:** a field `terminal_notice: {"records": [12, 13]}`,
   absent when there's none. `text` is unchanged.
-- **Snapshot and `/messages`:** the user message has a part
-  `{"type": "terminal_notice", "records": [12, 13]}` after its text and
-  attachments.
+- **Mid-turn:** the `terminal_notice` event above, and the message
+  holding that step's tool results gets the part.
+- **Snapshot and `/messages`:** the message has a part
+  `{"type": "terminal_notice", "records": [12, 13], "during_turn": false}`
+  after its text and attachments (a user message) or after its tool
+  results (mid-turn, with `during_turn: true`).
 
 ### Errors
 
 | Code | Status | |
 |---|---|---|
-| `terminal_exists` | 409 | A session terminal already runs in the session. |
+| `terminal_exists` | 409 | The session terminal the tab opens already runs in the session. |
 | `not_found` | 404 | No such record, or a session the device has no grant for (existing code). |
 | `unlock_required`, `unlock_failed`, `unlock_locked` | 401, 401, 429 | As for opening, on the log routes (purpose `log`). |
 | `bad_request` | 400 | A bad `after`, `limit`, `offset` or `replay`. |
@@ -343,11 +414,14 @@ through the unlock: its attach stream or the log routes. A device with
 only a grant sees counts and the notice's record ids.
 
 **What the model sees.** Only what it asks the tool for, redacted, plus a
-line with counts and ids. Never keystrokes. Output is untrusted data,
-treated as tool output, so text in it is not an instruction.
+line with counts and ids, during the turn or with the next message.
+Never keystrokes. Output is untrusted data, treated as tool output, so
+text in it is not an instruction. The notice's text is fixed by Telchar
+and holds only numbers, so a command can't put words into it.
 
-**What's logged where.** The terminal log holds the output of the session
-terminal's commands, 0600, deleted with the session. The audit log holds
+**What's logged where.** The terminal log holds the output of the
+commands run in the session's terminals, 0600, deleted with the session
+or after 30 days. The audit log holds
 open, attach, close and unlock results; never keystrokes, commands or
 output.
 
@@ -362,16 +436,27 @@ output.
 | Keyboards, the app switcher, notifications | Autocorrect, prediction and learning off in the terminal view; hidden from snapshots and `FLAG_SECURE`; no terminal notifications. |
 | Compression revealing output | Each `data` frame is compressed on its own (D64); the app's frames never are. |
 | A full screen of private data | Alternate-screen content is never recorded. |
-| The log on disk | 0600 in a 0700 folder, size-capped, rotated, deleted with the session, not in exports. |
+| The log on disk | 0600 in a 0700 folder, size-capped, rotated, each record deleted after 30 days or with the session, not in exports. |
+| Commands flooding the model's context mid-turn | One notice per step boundary, at most one per 30 seconds and 5 per turn, one line each with no output. |
 
-## Relation to askpass
+## Release
 
-[D16](../../DECISIONLOG.md#d16) and [the askpass design](askpass.md)
-cover passwords for commands **the model runs**: they have no terminal,
-so Telchar asks through an askpass helper and seals the answer. That's
-separate and still planned. This design covers commands **the user runs**
-in a real terminal, where `sudo` and `ssh` read the password from the
-terminal themselves.
+The session terminal ships in the same release as
+[D16](../../DECISIONLOG.md#d16), passwords for the model's own commands
+([the askpass design](askpass.md)). The two cover different commands and
+don't share a path:
+
+- **This terminal is for commands the user runs.** It's a real terminal,
+  so `sudo` and `ssh` read the password from it themselves, with echo
+  off. Telchar never handles the password.
+- **D16 is for commands the model runs.** They have no terminal, so
+  Telchar asks through an askpass helper, in the TUI or on the phone, and
+  seals the answer for that one helper.
+
+Shipping them together gives one answer to "the agent needs a password":
+the model's own command asks through D16, and a command the user would
+rather run themselves goes through Copy and the terminal. This document
+doesn't change D16's design.
 
 ## Tests
 
@@ -381,9 +466,13 @@ and fake device keys, plus unit tests next to the code.
 **Regression**
 - The existing terminal tests pass unchanged: unlock, lockout, limits,
   `remote.terminal: false`, attach by another device.
-- A session that never opens a session terminal has no `terminal_log`
-  tool, no notice and no `terminal-log/` folder; plain terminals are
-  never recorded.
+- A session whose terminals never write a record has no `terminal_log`
+  tool, no notice and no `terminal-log/` folder; a serve terminal that
+  belongs to no session (`POST /pty`) is never recorded.
+- The phone's session terminal, another device terminal, a TUI terminal
+  and a serve session terminal in one session all write to its one log,
+  with ids in the order commands end and the right `terminal`, `source`
+  and `device`.
 
 **Records and boundaries**
 - zsh, bash and fish each give one record per command with the right
@@ -411,15 +500,42 @@ and fake device keys, plus unit tests next to the code.
 - `terminal_log` can't read another session's log; a device with no grant
   gets 404.
 - `remote.terminal_log` in a project config has no effect.
-- The notice has only counts and ids.
+- The notice has only counts and ids, matches the exact text for one
+  command, several, and ids with a gap, and a command line or output
+  crafted to look like a notice changes nothing in it.
+- `terminal_log` runs with no permission prompt under default rules;
+  with `terminal_log: deny` it isn't offered.
+
+**The notice during a turn**
+- A command that ends while a tool runs is noticed at the next step
+  boundary, after the tool results, never inside the tool call; one that
+  ends while a response streams is noticed after the response's tool
+  calls return.
+- Three commands ending in one step give one notice naming all three.
+- Commands ending at every step of a long turn give at most one notice
+  per 30 seconds and at most 5 in the turn; the rest go in the next
+  allowed notice or with the next user message, none lost or repeated.
+- A turn that ends with a final response, an error or a cancel leaves its
+  pending records for the next user message.
+- A record the model already read with `terminal_log` is left out of the
+  next notice.
+- The provider request with a mid-turn notice is valid for every built-in
+  provider, and the messages before it are byte-for-byte unchanged.
+- The stored part, the `terminal_notice` event and the snapshot agree.
 
 **Edge**
-- A command still running when a turn starts is counted when it ends.
+- A command still running when a turn starts, or at a step boundary, is
+  counted when it ends.
 - The terminal closes mid-command: the record ends with `exit: null`.
 - A record over `record_bytes` keeps its end and says how much was cut;
   `offset` pages through it, in the tool and the route.
 - Rotation keeps one old file, and the tool and route read across both.
 - Deleting the session deletes the folder, also while a command runs.
+- With a fake clock, a record is gone from the tool and the route the
+  moment it's 30 days old, and from the files at the next sweep, while
+  newer records in the same file stay; a rotated file whose records have
+  all expired is deleted; a record pushed out by the size cap goes
+  sooner.
 - Two devices attached: a record names the device whose input started
   the command.
 - Reattach: the replay is at most 256 KiB (or `?replay=`), `cursor`
@@ -445,16 +561,21 @@ and fake device keys, plus unit tests next to the code.
 - 16 terminals across 4 devices, one session terminal per session,
   recording at once.
 
-## Open questions
+## Decisions
 
-1. Should the TUI's own terminals, or `telchar serve`'s session
-   terminals, write to the same log? The plan: not yet; the phone's
-   session terminal only.
-2. Should `terminal_log` be allowed without asking? The plan: yes, since
-   the user ran the commands in this session, with `terminal_log: deny`
-   to turn it off. Asking once per session is the alternative.
-3. Should the notice also reach the model mid-turn (a command the user ran
-   while the agent works), or only on the next prompt? The plan: next
-   prompt only, so a turn's context doesn't change under it.
-4. Should the log also expire with age (say 30 days), not only with the
-   session?
+The maintainer answered the design's questions on 2026-12-01:
+
+1. All of a session's terminals write to its terminal log: the phone's,
+   the TUI's and `telchar serve`'s session terminals
+   ([The session terminal](#the-session-terminal)).
+2. `terminal_log` runs without asking: it's read-only, reads only its
+   session's records and redacts on read
+   ([The `terminal_log` tool](#the-terminal_log-tool)).
+3. The model hears about commands mid-turn too: a short notice with
+   counts only, at the next safe point between steps, coalesced and rate
+   limited; with the next user message when no turn runs
+   ([The notice](#the-notice)).
+4. Records are deleted when the session is deleted or after 30 days,
+   whichever comes first, by each record's age; rotation and size caps
+   still apply ([Where it lives](#where-it-lives)).
+5. D16 ships in the same release as the terminal ([Release](#release)).
