@@ -1,0 +1,3 @@
+Using GNU screen or tmux? For full color, run once:
+  screen:  echo 'truecolor on' >> ~/.screenrc
+  tmux:    echo "set -as terminal-features ',*:RGB'" >> ~/.tmux.conf

@@ -247,6 +247,40 @@ async fn oc_upgrade_detects_the_installation_method_and_resolves_the_latest_vers
     assert!(out.contains("Telchar Code forged successfully"), "{out}");
 }
 
+/// D83: a successful upgrade ends with the color tip, a blank line after
+/// the banner; a failed one or a check prints none.
+#[tokio::test]
+async fn an_upgrade_ends_with_the_color_tip() {
+    let (out, ok) = cli(&mut Fake::new(), &[]).await;
+    assert!(ok, "{out}");
+    assert!(out.ends_with(&format!("╝\n\n{COLOR_TIP}")), "{out}");
+    for (args, install_error) in [(&[][..], true), (&["--check"][..], false)] {
+        let mut fake = Fake::new();
+        fake.install_error = install_error;
+        let (out, _) = cli(&mut fake, args).await;
+        assert!(!out.contains("truecolor"), "{args:?}: {out}");
+    }
+}
+
+/// D83: the tip is the same few lines for everyone, and only ever appends.
+#[test]
+fn the_color_tip_is_short_and_only_appends() {
+    let lines: Vec<&str> = COLOR_TIP.lines().collect();
+    assert_eq!(lines.len(), 3, "{COLOR_TIP}");
+    assert!(COLOR_TIP.ends_with('\n'));
+    for line in &lines[1..] {
+        let command = line.split_once(":  ").expect("name:  command").1.trim();
+        assert!(command.starts_with("echo "), "{line}");
+        assert!(command.contains(" >> ~/."), "{line}");
+        assert_eq!(command.matches('>').count(), 2, "only >>: {line}");
+        assert!(!command.starts_with('!'), "{line}");
+    }
+    assert!(lines.iter().all(|l| l.chars().count() <= 80), "{COLOR_TIP}");
+    // Nothing a Ruby heredoc or sh would read specially.
+    assert!(!COLOR_TIP.contains("#{") && !COLOR_TIP.contains('\\'));
+    assert!(!COLOR_TIP.contains("\nTIP\n"));
+}
+
 #[tokio::test]
 async fn oc_upgrade_resolves_the_latest_version_for_an_explicit_method_without_detection() {
     let mut fake = Fake::new();
@@ -1258,6 +1292,11 @@ fn install_sh_checks_the_signature_when_minisign_is_installed() {
         !err.contains("Press Enter"),
         "no prompt without a terminal: {err}"
     );
+    // D83: the color tip ends the output, a blank line after the box.
+    assert!(
+        err.ends_with(&format!("╝\n\n{COLOR_TIP}")),
+        "the color tip after the banner: {err}"
+    );
 
     let (ok, err, dir) = run_install_sh(&server, &key, Some("exit 1"));
     assert!(!ok && !installed(&dir), "{err}");
@@ -1267,6 +1306,7 @@ fn install_sh_checks_the_signature_when_minisign_is_installed() {
         "no success banner on failure: {err}"
     );
     assert!(err.contains("Telchar Code forge failed"), "{err}");
+    assert!(!err.contains("truecolor"), "no color tip on failure: {err}");
 
     let (ok, err, dir) = run_install_sh(
         &server,
@@ -1617,6 +1657,15 @@ fn install_sh_carries_the_same_banners() {
         BANNER_FAILED,
         "copy packaging/banner-failed.txt into install.sh"
     );
+    // D83: and the color tip, as packaging/color-tip.txt has it.
+    let open = "<<'TIP'\n";
+    let start = script.find(open).expect("the color tip's heredoc") + open.len();
+    let end = start + script[start..].find("\nTIP\n").unwrap() + 1;
+    assert_eq!(
+        &script[start..end],
+        COLOR_TIP,
+        "copy packaging/color-tip.txt into install.sh"
+    );
     // The success banner comes last, after the install; the failure one
     // from the exit trap, set before anything can fail.
     let main = script.rfind("\nmain() {").unwrap();
@@ -1642,6 +1691,13 @@ fn the_homebrew_formula_carries_the_banner_without_the_prompt() {
         "copy packaging/banner.txt into the formula's caveats"
     );
     assert!(!formula.contains("Press Enter"));
+    // D83: the color tip follows the box, a blank line after it, and ends
+    // the caveats.
+    let tip: String = COLOR_TIP.lines().map(|l| format!("      {l}\n")).collect();
+    assert!(
+        formula.contains(&format!("{expected}\n{tip}    EOS\n  end\n")),
+        "copy packaging/color-tip.txt into the formula's caveats, after the banner"
+    );
     // Nothing Ruby would interpolate in the heredoc.
     assert!(!expected.contains("#{") && !expected.contains('\\'));
 }

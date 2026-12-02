@@ -97,6 +97,15 @@ behind it, in
   with bullets that wrap under their text at the terminal's width (at most
   100 columns), in the TUI and on stderr. Nothing it says was dropped.
   ([D76](DECISIONLOG.md#d76))
+- **GNU screen no longer shifts the prompt by one.** Inside screen the
+  idle title's hammer drops the selector screen miscounts. For full color
+  in screen or tmux, the installers (install.sh, `telchar upgrade` and
+  Homebrew) now print the one-line setup after their banner:
+  `echo 'truecolor on' >> ~/.screenrc` and
+  `echo "set -as terminal-features ',*:RGB'" >> ~/.tmux.conf`. A new
+  `tui.colors: "256"` setting sends the nearest of 256 colors, for a
+  terminal that can't show 24-bit color; the default, `truecolor`, is
+  unchanged. ([D83](DECISIONLOG.md#d83))
 - **The install banner says Telchar Code.** The box install.sh,
   `telchar upgrade` and the Homebrew formula show at the end reads TELCHAR
   over CODE in block letters, as the README's art does, under "Telchar

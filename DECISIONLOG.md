@@ -683,6 +683,59 @@ A compact mode (OpenCode's "mini") is parked as issue #1.
 
 - **Why:** other work came first.
 
+<a id="d83"></a>
+### D83. GNU screen: a plain hammer; full color is the user's one-line setup, never guessed (2026-12-02)
+
+The maintainer's decision, 2026-12-02, after checking GNU screen 5.0.2.
+Screen mishandles the U+FE0E variation selector (a `hardcopy` of `A⚒︎B|`
+reads `AB|`), so the idle title's row came out one cell off, lost its
+right border and shifted the prompt's row. And with its `truecolor`
+setting off, the default, screen drops 24-bit colors entirely, which is
+all Telchar sends, so Telchar had no color at all.
+
+- **The hammer:** inside screen (`STY` set, or `TERM` starting with
+  `screen` while `TMUX` is unset, since tmux often uses `TERM=screen…`
+  too; read once at startup), it's drawn without its U+FE0E selector.
+  Everywhere else it keeps it, so fonts don't draw it as a larger emoji.
+  This fixes a rendering bug and changes nothing else; confirmed in a real
+  screen 5.0.2.
+- **Colors are never guessed.** Telchar sends 24-bit color everywhere by
+  default, inside screen too: someone who turned screen's `truecolor` on
+  would otherwise be stuck with 256 colors. `tui.colors` is `truecolor`
+  (the default) or `256`, the opt-in for a terminal that can't show 24-bit
+  color. There's no `auto`, and no environment variable overrides it,
+  since no other TUI setting has one.
+- **256 colors in one place:** with `256`, each finished frame is adapted
+  just before it's flushed: every 24-bit foreground, background and
+  underline color is replaced by the nearest xterm color, so the theme,
+  diffs, syntax highlighting and the forge animation are all covered
+  without each knowing. The search covers the 6x6x6 cube and the 24-step
+  gray ramp (16 to 255) with a weighted ("redmean") distance. 0 to 15 are
+  never used, since terminal themes remap them. The same pass removes the
+  hammer's selector inside screen.
+- **The setup, printed for everyone:** after the "Telchar Code" success
+  banner, install.sh, `telchar upgrade` and the Homebrew formula's
+  caveats print the same three lines, from `packaging/color-tip.txt`
+  (a test keeps the copies in install.sh and the formula equal):
+
+  ```
+  Using GNU screen or tmux? For full color, run once:
+    screen:  echo 'truecolor on' >> ~/.screenrc
+    tmux:    echo "set -as terminal-features ',*:RGB'" >> ~/.tmux.conf
+  ```
+
+  Nothing about the user's setup is checked: no rc file read, no program
+  looked for. Each command appends (`>>`, never `>`), with no leading
+  `!`, and Telchar never edits those files itself. Nothing shows in the
+  UI.
+
+- **Why:** in the maintainer's words, "Never attempt to detect a user's
+  current settings. The install and upgrade scripts should simply print
+  the recommended command the user can copy and run in order to configure
+  their terminal. That is enough." Earlier drafts of this change guessed
+  256 colors inside screen, showed a hint in new sessions, and had the
+  installers read rc files; none of that shipped.
+
 ## Running headless
 
 <a id="d24"></a>

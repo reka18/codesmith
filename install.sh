@@ -238,6 +238,18 @@ banner() {
             *) printf '%s%s%s\n' "$frame" "$line" "$reset" ;;
         esac
     done >&2
+    # After a successful install, how to give GNU screen and tmux full
+    # color (D83): the same text as packaging/color-tip.txt.
+    if [ "$kind" = ok ]; then
+        {
+            printf '\n'
+            cat <<'TIP'
+Using GNU screen or tmux? For full color, run once:
+  screen:  echo 'truecolor on' >> ~/.screenrc
+  tmux:    echo "set -as terminal-features ',*:RGB'" >> ~/.tmux.conf
+TIP
+        } >&2
+    fi
     if [ "$prompt" = 1 ]; then
         IFS= read -r _ </dev/tty || true
     fi

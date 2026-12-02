@@ -51,6 +51,7 @@ mod models;
 mod mouse;
 #[cfg(test)]
 mod mouse_tests;
+mod mux;
 mod navigation;
 mod outside;
 mod panel;
@@ -2971,6 +2972,8 @@ async fn run_in(
     r.app.tps = tui.tps;
     r.app.paste_full = tui.paste_full;
     r.app.still = !tui.animations;
+    // The plain hammer inside GNU screen (read once) and `tui.colors` (D83).
+    r.app.output = mux::Output::new(tui.colors, mux::inside_screen(|k| std::env::var(k).ok()));
     r.app.turn_tokens = tui.turn_tokens;
     r.diffs = tui.diffs;
     r.app.diff_source = tui.diffs.source;

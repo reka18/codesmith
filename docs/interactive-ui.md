@@ -161,6 +161,12 @@ so, once.
 tmux config; otherwise tmux keeps it and nothing changes. In GNU screen it
 needs `mousetrack on`.
 
+**Colors in screen and tmux:** Telchar sends 24-bit colors, which GNU
+screen drops unless `truecolor` is on and tmux turns into 256 without
+`RGB`. The installers print the one-line commands that turn them on;
+`tui.colors: "256"` suits a terminal that can't. See
+[GNU screen and tmux](configuration.md#gnu-screen-and-tmux).
+
 **What Telchar asks the terminal for:** mouse reporting with SGR
 coordinates (`?1000`, `?1002` and `?1006`), plus every move of the pointer
 (`?1003`) unless `tui.hover` is `false`. It turns them off whenever it
