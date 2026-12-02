@@ -2230,24 +2230,27 @@ If your `~/.screenrc` has `truecolor on`, set `"colors": "truecolor"` to
 keep 24-bit colors in screen. `"colors": "256"` sends 256 colors
 everywhere, for any other terminal that can't show 24-bit colors.
 
-**The fix at the top of a new session.** With `colors` at `auto`, a new
-session starts with a line you can copy that fixes the multiplexer for
-good. Telchar never edits these files itself, and the line always appends
-(`>>`):
-- **In screen** (`STY` set), when the screen config (`$SCREENRC`, else
+**The fix after installing.** When install.sh, `telchar upgrade` or
+Homebrew finishes, after the "Telchar Code" banner it prints a command to
+copy for each multiplexer that's installed but not set up for 24-bit
+color. It goes by what's on your `PATH` and in your config files, not by
+whether the installer runs inside one. Telchar never edits these files
+itself, and each command appends (`>>`):
+- **screen** (on `PATH`), when its config (`$SCREENRC`, else
   `~/.screenrc`) has no `truecolor` line, on or off:
   `echo 'truecolor on' >> ~/.screenrc`. It applies to screen sessions
-  started after that; in the current one, Ctrl-A then `:truecolor on`
+  started after that; in a running one, Ctrl-A then `:truecolor on`
   turns it on now.
-- **In tmux** (`TMUX` set), when `tmux display -p
-  '#{client_termfeatures}'` doesn't list `RGB` (tmux then turns 24-bit
-  colors into 256 itself):
-  `echo "set -as terminal-features ',*:RGB'" >> ~/.tmux.conf` (or
-  `~/.config/tmux/tmux.conf` when only that one exists). It takes effect
-  after `tmux source-file` on that file, or in a new tmux server.
+- **tmux** (on `PATH`), when its config (`~/.tmux.conf`, or
+  `$XDG_CONFIG_HOME/tmux/tmux.conf`, by default
+  `~/.config/tmux/tmux.conf`, when only that one exists) has no
+  `terminal-features` or `terminal-overrides` line granting `RGB` or `Tc`
+  (tmux otherwise turns 24-bit colors into 256 itself):
+  `echo "set -as terminal-features ',*:RGB'" >> ~/.tmux.conf`. It takes
+  effect after `tmux source-file` on that file, or in a new tmux server.
+  A setting in a file the config only sources isn't seen.
 
-The line is gone on the next start once the file has the setting.
-Setting `colors` to `truecolor` or `256` hides it too.
+Once the file has the setting, the next install prints nothing for it.
 
 ### Session tabs: `tui.tabs`
 

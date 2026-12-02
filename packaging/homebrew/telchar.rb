@@ -63,6 +63,23 @@ class Telchar < Formula
       ║                                                            ║
       ╚════════════════════════════════════════════════════════════╝
     EOS
+      .then { |box| box + color_fix }
+  end
+
+  # The commands that set GNU screen and tmux up for 24-bit color, when
+  # they need it (D83), from `telchar color-fix`. Caveats are worked out in
+  # brew's own process, not the build sandbox, so it can read your home
+  # folder; it's given your PATH (HOMEBREW_PATH), since brew's own leaves
+  # out where screen and tmux usually are. Nothing when it can't run.
+  def color_fix
+    exe = opt_bin/"telchar"
+    return "" unless exe.executable?
+
+    path = ENV.fetch("HOMEBREW_PATH", ENV.fetch("PATH", ""))
+    out = Utils.popen_read({ "PATH" => path }, exe.to_s, "color-fix", err: File::NULL)
+    $CHILD_STATUS.success? ? out : ""
+  rescue StandardError
+    ""
   end
 
   test do

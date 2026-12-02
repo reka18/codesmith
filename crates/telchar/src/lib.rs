@@ -26,6 +26,7 @@ mod bridge_init;
 mod busctl;
 mod claude_token;
 mod cli;
+mod color_fix;
 mod contextctl;
 mod links;
 #[cfg(all(unix, feature = "remote"))]

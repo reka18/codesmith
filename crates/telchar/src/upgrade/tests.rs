@@ -163,6 +163,8 @@ struct Fake {
     install_error: bool,
     /// What `latest` returns, when not the default.
     latest: Option<String>,
+    /// What `color_fix` returns.
+    color_fix: String,
 }
 
 impl Fake {
@@ -173,11 +175,15 @@ impl Fake {
             latest_error: false,
             install_error: false,
             latest: None,
+            color_fix: String::new(),
         }
     }
 }
 
 impl Updater for Fake {
+    fn color_fix(&mut self) -> String {
+        self.color_fix.clone()
+    }
     fn method(&mut self) -> Detected {
         self.events.push("method".into());
         self.detected.clone()
@@ -245,6 +251,30 @@ async fn oc_upgrade_detects_the_installation_method_and_resolves_the_latest_vers
     assert_eq!(fake.events, ["method", "latest", "upgrade 0.0.1-beta-new"]);
     assert!(out.contains("Upgrade complete"), "{out}");
     assert!(out.contains("Telchar Code forged successfully"), "{out}");
+}
+
+/// D83: the screen and tmux fix comes right after the success banner,
+/// and nowhere else.
+#[tokio::test]
+async fn an_upgrade_prints_the_color_fix_right_after_its_banner() {
+    let fix = "\nGNU screen: …\n  echo 'truecolor on' >> ~/.screenrc\n";
+    let mut fake = Fake::new();
+    fake.color_fix = fix.into();
+    let (out, ok) = cli(&mut fake, &[]).await;
+    assert!(ok, "{out}");
+    let banner_end = out.rfind('╝').expect("the banner") + '╝'.len_utf8();
+    assert_eq!(&out[banner_end..], format!("\n{fix}"), "{out}");
+    // None needed: the banner ends the output.
+    let (out, _) = cli(&mut Fake::new(), &[]).await;
+    assert!(out.ends_with("╝\n"), "{out:?}");
+    // A failed upgrade, or a check, prints none.
+    for (args, install_error) in [(&[][..], true), (&["--check"][..], false)] {
+        let mut fake = Fake::new();
+        fake.color_fix = fix.into();
+        fake.install_error = install_error;
+        let (out, _) = cli(&mut fake, args).await;
+        assert!(!out.contains("truecolor"), "{args:?}: {out}");
+    }
 }
 
 #[tokio::test]
@@ -553,11 +583,27 @@ impl Server {
     /// Publish `version` for `target` with a fake binary that reports
     /// `reports`; returns the tarball's name.
     fn publish(&self, version: &str, target: &str, reports: &str, sums: Option<&str>) -> String {
+        self.publish_script(
+            version,
+            target,
+            &format!("#!/bin/sh\necho 'telchar {reports}'\n"),
+            sums,
+        )
+    }
+
+    /// [`Server::publish`] with the binary's whole script given.
+    fn publish_script(
+        &self,
+        version: &str,
+        target: &str,
+        script: &str,
+        sums: Option<&str>,
+    ) -> String {
         let work = tempfile::tempdir().unwrap();
         let name = format!("telchar-{version}-{target}");
         std::fs::create_dir(work.path().join(&name)).unwrap();
         let bin = work.path().join(&name).join("telchar");
-        std::fs::write(&bin, format!("#!/bin/sh\necho 'telchar {reports}'\n")).unwrap();
+        std::fs::write(&bin, script).unwrap();
         std::fs::write(work.path().join(&name).join("LICENSE"), "MIT").unwrap();
         let file = format!("{name}.tar.gz");
         let status = std::process::Command::new("tar")
@@ -1293,6 +1339,61 @@ fn install_sh_checks_the_signature_when_minisign_is_installed() {
     let (ok, err, dir) = run_install_sh(&server, &key, Some(good));
     assert!(!ok && !installed(&dir), "{err}");
     assert!(err.contains("SHA256SUMS.minisig"), "{err}");
+}
+
+/// D83: install.sh prints what the installed telchar's `color-fix` says,
+/// right after the success banner; the command's errors are dropped, and
+/// one that fails (an older telchar that doesn't know it) never fails the
+/// install.
+#[test]
+fn install_sh_prints_the_color_fix_after_its_banner() {
+    if !Path::new("/usr/bin/curl").exists() || !Path::new("/usr/bin/tar").exists() {
+        return; // install.sh needs curl and tar from the system.
+    }
+    let target = TARGET.unwrap_or(T);
+    let good = "echo 'telchar 2.0.0 SHA256SUMS timestamp:1'";
+    let key = test_key().public_line();
+    let script = |fix: &str| {
+        format!("#!/bin/sh\ncase \"$1\" in color-fix) {fix} ;; *) echo 'telchar 2.0.0' ;; esac\n")
+    };
+
+    let server = Server::start();
+    let line = "  echo 'truecolor on' >> ~/.screenrc";
+    server.publish_script(
+        "2.0.0",
+        target,
+        &script(&format!(
+            "printf '%s\\n' '' 'GNU screen: note' \"{line}\"; echo noise >&2"
+        )),
+        None,
+    );
+    let (ok, err, dir) = run_install_sh(&server, &key, Some(good));
+    assert!(ok && dir.path().join("bin/telchar").exists(), "{err}");
+    let end = err.rfind('╝').expect("the banner") + '╝'.len_utf8();
+    let after = &err[end..];
+    assert_eq!(after, format!("\n\nGNU screen: note\n{line}\n"), "{err}");
+    assert!(err.contains("forged successfully"), "{err}");
+    assert!(!err.contains("noise"), "{err}");
+
+    // An older telchar: an unknown command, an error and no output.
+    let server = Server::start();
+    server.publish_script(
+        "2.0.0",
+        target,
+        &script("echo \"error: unrecognized subcommand 'color-fix'\" >&2; exit 2"),
+        None,
+    );
+    let (ok, err, _dir) = run_install_sh(&server, &key, Some(good));
+    assert!(ok, "{err}");
+    assert!(err.ends_with("╝\n"), "{err}");
+    assert!(!err.contains("unrecognized"), "{err}");
+
+    // A failed install doesn't ask.
+    let server = Server::start();
+    server.publish_script("2.0.0", target, &script("echo ASKED"), None);
+    let (ok, err, _dir) = run_install_sh(&server, &key, Some("exit 1"));
+    assert!(!ok && err.contains("forge failed"), "{err}");
+    assert!(!err.contains("ASKED"), "{err}");
 }
 
 // "method detection identifies ${method} using the V2 package": by path.

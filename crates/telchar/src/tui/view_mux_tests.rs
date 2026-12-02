@@ -1,9 +1,8 @@
-//! How a drawn frame looks inside GNU screen and in 256-color mode, and
-//! where the multiplexer fix shows (D83).
+//! How a drawn frame looks inside GNU screen and in 256-color mode (D83).
 
 use super::*;
 use crate::tui::app::App;
-use crate::tui::mux::{Colors, Hint, Output};
+use crate::tui::mux::{Colors, Output};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::Terminal;
@@ -104,55 +103,4 @@ fn screen_with_truecolor_on_keeps_24_bit_colors() {
     let mut a = colorful();
     a.output = Output::new(Colors::Truecolor, true);
     assert!(rgb_cells(&frame(&a, 80, 30)) > 0);
-}
-
-fn hinted() -> (App, Hint) {
-    let h = Hint {
-        note: "screen drops 24-bit color. Run this for screens started later \
-               (Ctrl-A :truecolor on for this one):"
-            .into(),
-        command: "echo 'truecolor on' >> ~/.screenrc".into(),
-    };
-    let mut a = App::new();
-    a.entries = vec![Entry::ColorHint(h.clone()), Entry::Notice("later".into())];
-    (a, h)
-}
-
-#[test]
-fn the_fix_shows_right_under_the_header_in_two_rows() {
-    let (a, h) = hinted();
-    let r = rows(&frame(&a, 120, 14));
-    assert!(r[0].contains("Telchar"), "{r:#?}");
-    assert!(r[1].contains(&h.note), "{r:#?}");
-    assert!(r[2].contains(&format!("  {}", h.command)), "{r:#?}");
-    assert!(r[3].contains("later"), "{r:#?}");
-}
-
-#[test]
-fn at_narrow_widths_the_fix_is_clipped_not_wrapped() {
-    let (a, h) = hinted();
-    for w in [20u16, 30, 36, 38, 40, 50, 60, 80] {
-        let r = rows(&frame(&a, w, 14));
-        // Transcript lines are laid out four columns narrower than the frame.
-        let room = w as usize - 4;
-        let note = r[1].trim_end();
-        assert!(
-            note.trim_start().starts_with("screen drops"),
-            "at {w}: {r:#?}"
-        );
-        if h.note.width() > room {
-            assert!(note.ends_with('…'), "at {w}: {note:?}");
-        }
-        let command = r[2].trim();
-        if h.command.width() <= room {
-            assert_eq!(command, h.command, "whole at {w}");
-        } else {
-            assert!(
-                h.command.starts_with(command),
-                "clipped at {w}: {command:?}"
-            );
-        }
-        // Nothing of the hint spills into the row after it.
-        assert!(r[3].contains("later"), "at {w}: {r:#?}");
-    }
 }

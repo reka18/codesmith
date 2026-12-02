@@ -1513,13 +1513,6 @@ fn entry_lines(app: &App, e: &Entry, w: usize, out: &mut Vec<Line<'static>>) {
         Entry::Notice(t) => out.extend(styled(wrap(t, w), "", fg(p.warning))),
         // REMOVE-IN-1.1 (D76)
         Entry::Rename(s) => out.extend(rename_lines(s, w)),
-        // Two rows, never wrapped: the note cut short, the command whole
-        // when it fits, so it can be copied (D83).
-        Entry::ColorHint(h) => {
-            let [note, command] = super::mux::hint_rows(h, w);
-            out.push(Line::from(Span::styled(note, fg(p.warning))));
-            out.push(Line::from(Span::styled(command, fg(p.text))));
-        }
         Entry::Media(label) => out.push(media_line(label, w)),
         Entry::Instructions(paths) => {
             for p in paths {

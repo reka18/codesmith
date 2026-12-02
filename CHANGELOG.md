@@ -97,9 +97,10 @@ behind it, in
   screen miscounts, and colors go out as the nearest of 256, since screen
   drops 24-bit colors unless `truecolor` is on. The new `tui.colors`
   setting (`auto`, `truecolor` or `256`) chooses; with `truecolor on` in
-  your `~/.screenrc`, set `truecolor`. In screen or tmux without 24-bit
-  color, a new session starts with a one-line command to copy that turns
-  it on for good; Telchar never edits those files itself.
+  your `~/.screenrc`, set `truecolor`. After the install banner,
+  install.sh, `telchar upgrade` and Homebrew print a command to copy that
+  turns 24-bit color on for good in screen or tmux, when either is
+  installed without it; Telchar never edits those files itself.
   ([D83](DECISIONLOG.md#d83))
 - **The install banner says Telchar Code.** The box install.sh,
   `telchar upgrade` and the Homebrew formula show at the end reads TELCHAR

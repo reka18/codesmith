@@ -35,9 +35,6 @@ pub enum Entry {
     Instructions(Vec<std::path::PathBuf>),
     /// The rename's summary, drawn in sections. REMOVE-IN-1.1 (D76)
     Rename(telchar_core::legacy::Summary),
-    /// The fix for a multiplexer that drops 24-bit color, at the top of a
-    /// new session (D83).
-    ColorHint(super::mux::Hint),
 }
 
 /// A turn's footer, as OpenCode's: `Build · model · 12.3s · 45.2 tok/s`.

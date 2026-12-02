@@ -234,6 +234,11 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Print the commands that set GNU screen and tmux up for 24-bit
+    /// color, if they need it (D83). Run by install.sh and the Homebrew
+    /// formula after their banner.
+    #[command(hide = true)]
+    ColorFix,
 }
 
 #[derive(Subcommand)]
@@ -1083,6 +1088,12 @@ pub(crate) fn help(path: &[&str]) -> String {
 /// Parse the command line and run it; returns the exit code.
 pub async fn entry() -> i32 {
     let cli = Cli::parse();
+    // An installer's helper: it reads nothing of Telchar's own, so it
+    // runs before anything else does (no folders moved, no config read).
+    if matches!(cli.command, Some(Command::ColorFix)) {
+        print!("{}", crate::color_fix::detect());
+        return 0;
+    }
     // The first run after CodeSmith: move its folders (D76), before REMOVE-IN-1.1 (D76)
     // anything reads them. The TUI shows what this says on its own screen.
     // REMOVE-IN-1.1 (D76): remove.
@@ -1613,6 +1624,11 @@ async fn run(cli: Cli) -> Result<()> {
                 &mut std::io::stdout(),
             )
             .await
+        }
+        // Handled in `entry`, before anything else runs.
+        Some(Command::ColorFix) => {
+            print!("{}", crate::color_fix::detect());
+            Ok(())
         }
     }
 }

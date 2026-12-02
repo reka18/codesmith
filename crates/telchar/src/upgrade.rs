@@ -467,6 +467,9 @@ pub(crate) trait Updater {
     fn method(&mut self) -> Detected;
     async fn latest(&mut self) -> Result<String>;
     async fn upgrade(&mut self, version: &str) -> Result<()>;
+    /// The commands that set screen and tmux up for 24-bit color, printed
+    /// after the banner (D83); empty when none is needed.
+    fn color_fix(&mut self) -> String;
 }
 
 /// `telchar upgrade [TARGET] [--method M] [--check]`.
@@ -542,6 +545,7 @@ pub(crate) async fn command(
             use std::io::IsTerminal;
             let colour = colour_for(std::io::stdout().is_terminal());
             write!(out, "{}", banner(Ending::Ok, colour))?;
+            write!(out, "{}", updater.color_fix())?;
             Ok(())
         }
         Err(e) => {
@@ -750,6 +754,10 @@ async fn download(client: &reqwest::Client, url: &str, max: usize) -> Result<Vec
 impl Updater for Github {
     fn method(&mut self) -> Detected {
         self.detected.clone()
+    }
+
+    fn color_fix(&mut self) -> String {
+        crate::color_fix::detect()
     }
 
     async fn latest(&mut self) -> Result<String> {

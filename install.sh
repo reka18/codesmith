@@ -238,6 +238,12 @@ banner() {
             *) printf '%s%s%s\n' "$frame" "$line" "$reset" ;;
         esac
     done >&2
+    # After a successful install: the commands that set GNU screen and tmux
+    # up for 24-bit color, if they need it (D83), from the telchar just
+    # installed. One too old to know them prints nothing. Never fatal.
+    if [ "$kind" = ok ] && [ -n "${installed:-}" ]; then
+        { "$installed" color-fix 2>/dev/null </dev/null || true; } >&2
+    fi
     if [ "$prompt" = 1 ]; then
         IFS= read -r _ </dev/tty || true
     fi
@@ -339,6 +345,7 @@ main() {
         *":${INSTALL_DIR}:"*) ;;
         *) say "note: ${INSTALL_DIR} is not on your PATH; add it in your shell profile" ;;
     esac
+    installed="${INSTALL_DIR}/telchar"
     banner ok
 }
 
