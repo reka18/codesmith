@@ -151,7 +151,7 @@ p()
 const dz = {}
 for (const r of rows.filter((r) => r.bucket === "design")) (dz[r.ref] ??= []).push(r)
 const label = {
-  deliberate: "Deliberate differences, documented in the module headers (no steers, queues or session moves; subagents run inside the tool call; no live config reload or v1 config migration; compiled-in plugins; SearXNG-only web search; ...)",
+  deliberate: "Deliberate differences, documented in the module headers (no steers, queues or session moves; subagents run inside the tool call; no live config reload or v1 config migration; compiled-in plugins; a fixed keyless web search chain; ...)",
   "effect-internal": "OpenCode internals with no counterpart: Effect layers, services, fibers and schema types",
   "storage-model": "OpenCode's SQLite/drizzle event store, projector rows and bus (Telchar has its own session store)",
   "client-server": "OpenCode's client/server architecture: Locations, instances, workspaces, RPC and API shapes",

@@ -198,6 +198,8 @@ pub enum Pick {
     ContextMode,
     /// A summary's estimated cost, confirmed before it is sent.
     ContextConfirm,
+    /// `/web-search`: which search the model uses.
+    WebSearch,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -662,6 +664,7 @@ const HELP_COMMANDS: &str = "/new            start a new session
 /model [p/m]    switch model (p/m#variant picks a variant)
 /variant [name] cycle the model's variants (reasoning effort), or pick one
 /effort [level] pick the model's reasoning effort, where its provider offers it
+/web-search [s] pick the model's web search (provider, auto, exa, …, off)
 /themes [name]  pick a theme (/theme too); /themes dark|light|system sets the mode
 /compact        summarize older history now
 /clear          clear the screen (the session is kept)
@@ -836,6 +839,10 @@ pub const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     (
         "effort",
         "pick the reasoning effort, where the provider offers it",
+    ),
+    (
+        "web-search",
+        "pick the model's web search: provider, auto, exa, duckduckgo, …, off",
     ),
     ("compact", "summarize older history now"),
     (

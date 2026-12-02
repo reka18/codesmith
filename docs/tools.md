@@ -14,7 +14,7 @@ its rules don't deny outright (`telchar debug agents` lists them).
 | `grep` | Search file contents with ripgrep's regex engine. | always |
 | `shell` | Run a command. See [below](#shell). | always |
 | `webfetch` | Fetch a URL as Markdown, text or HTML. | always |
-| `websearch` | Search through your own SearXNG instance. | `websearch.url` is set ([config](configuration.md#web-search)) |
+| `websearch` | Search the web with no key or account: your SearXNG if set, then Exa, Parallel, DuckDuckGo and Wikipedia in turn. | the model has no search of its own from its provider, and web search isn't off ([config](configuration.md#web-search), `/web-search`) |
 | `todowrite` | Keep a visible todo list for multi-step work. | always |
 | `subagent` | Delegate a task to a subagent in a child session. | the agent has subagents to call ([agents](agents-and-subagents.md#subagents)) |
 | `skill` | Load a skill's instructions. | skills exist ([skills](skills-and-commands.md#skills)) |

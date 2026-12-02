@@ -1007,6 +1007,275 @@ async fn hosted_tool_calls_settle_without_running_or_continuing() {
     assert_eq!(replayed["content"][1]["content"], found);
 }
 
+/// Which search tools a request offers (D86): the local `websearch` for a
+/// model with no provider search (a local or gateway Anthropic-format
+/// server here), never both it and a hosted search, nothing when web search
+/// is off, and the user's `hostedTools` always as written.
+#[tokio::test(flavor = "multi_thread")]
+async fn web_search_offers_one_search_tool_per_request() {
+    let done: String = [
+        json!({"type": "message_start", "message": {"usage": {"input_tokens": 1}}}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
+        json!({"type": "message_stop"}),
+    ]
+    .into_iter()
+    .map(|v| format!("event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap()))
+    .collect();
+    // (models, extra config) -> (local websearch offered, hosted search sent)
+    let cases = [
+        // The regression: a model whose server runs no search still gets one.
+        (json!({}), json!({}), true, false),
+        // A hosted search the user asked for is the only search tool.
+        (
+            json!({"m": {"options": {"hostedTools": ["web_search"]}}}),
+            json!({}),
+            false,
+            true,
+        ),
+        // An empty list turns the provider's search off; the local one stays.
+        (
+            json!({"m": {"options": {"hostedTools": []}}}),
+            json!({}),
+            true,
+            false,
+        ),
+        // Off: neither (the user's own hostedTools would still go out).
+        (json!({}), json!({"websearch": false}), false, false),
+        (
+            json!({}),
+            json!({"websearch": {"enabled": false}}),
+            false,
+            false,
+        ),
+        (
+            json!({"m": {"options": {"hostedTools": ["web_search"]}}}),
+            json!({"websearch": {"mode": "off"}}),
+            false,
+            true,
+        ),
+        // A backend chosen by name is offered; explicit hostedTools still win.
+        (
+            json!({}),
+            json!({"websearch": {"mode": "duckduckgo"}}),
+            true,
+            false,
+        ),
+        (
+            json!({"m": {"options": {"hostedTools": ["web_search"]}}}),
+            json!({"websearch": {"mode": "exa"}}),
+            true,
+            true,
+        ),
+    ];
+    for (models, extra, local, hosted) in cases {
+        let mut t = start(Setup {
+            protocol: "anthropic-messages",
+            models: models.clone(),
+            extra: extra.clone(),
+            ..Default::default()
+        })
+        .await;
+        t.push([http(200, "text/event-stream", &done)]);
+        t.prompt("hi").await.unwrap();
+        let req = &t.requests()[0];
+        let tools = req["tools"].as_array().cloned().unwrap_or_default();
+        let has_local = tools.iter().any(|t| t["name"] == "websearch");
+        let has_hosted = tools.iter().any(|t| t["type"] == "web_search_20250305");
+        assert_eq!(
+            (has_local, has_hosted),
+            (local, hosted),
+            "{models} {extra}: {tools:?}"
+        );
+    }
+}
+
+/// A finished, empty answer in `protocol`'s stream format.
+fn done_stream(protocol: &str) -> String {
+    let sse = |evs: Vec<Value>, named: bool| -> String {
+        evs.into_iter()
+            .map(|v| {
+                if named {
+                    format!("event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap())
+                } else {
+                    format!("data: {v}\n\n")
+                }
+            })
+            .collect()
+    };
+    let body = match protocol {
+        "anthropic-messages" => sse(
+            vec![
+                json!({"type": "message_start", "message": {"usage": {"input_tokens": 1}}}),
+                json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
+                json!({"type": "message_stop"}),
+            ],
+            true,
+        ),
+        "openai-responses" => sse(
+            vec![
+                json!({"type": "response.created", "response": {"id": "resp_1"}}),
+                json!({"type": "response.output_item.added", "item": {"type": "message", "id": "m1"}}),
+                json!({"type": "response.output_text.delta", "item_id": "m1", "delta": "ok"}),
+                json!({"type": "response.completed", "response": {"id": "resp_1", "status": "completed"}}),
+            ],
+            true,
+        ),
+        _ => sse(
+            vec![
+                json!({"candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP"}],
+                "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1}}),
+            ],
+            false,
+        ),
+    };
+    http(200, "text/event-stream", &body)
+}
+
+/// Whether a request carried the hosted search, and the local `websearch`.
+fn search_tools(req: &Value) -> (bool, bool) {
+    let tools = req["tools"].to_string();
+    let hosted = tools.contains("\"web_search_20250305\"")
+        || tools.contains("\"type\":\"web_search\"")
+        || tools.contains("\"googleSearch\"");
+    (hosted, tools.contains("\"websearch\""))
+}
+
+/// Refusal shapes of the default search tool (D86), per protocol: the
+/// provider's 400 body (Anthropic's disabled-organization and unsupported
+/// model errors, OpenAI's hosted-tool error, Gemini's grounding and
+/// function-calling errors).
+const REFUSALS: &[(&str, &str, &str)] = &[
+    (
+        "anthropic-messages",
+        "web_search",
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"Web search is not enabled for this organization. An admin can turn it on in the Console."}}"#,
+    ),
+    (
+        "anthropic-messages",
+        "web_search",
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"tools.0: 'web_search_20250305' is not supported on this model"}}"#,
+    ),
+    (
+        "openai-responses",
+        "web_search",
+        r#"{"error":{"message":"Hosted tool 'web_search' is not supported with this model.","type":"invalid_request_error","param":"tools","code":null}}"#,
+    ),
+    (
+        "google-gemini",
+        "google_search",
+        r#"{"error":{"code":400,"message":"Search Grounding is not supported.","status":"INVALID_ARGUMENT"}}"#,
+    ),
+    (
+        "google-gemini",
+        "google_search",
+        r#"{"error":{"code":400,"message":"Tool use with function calling is unsupported","status":"INVALID_ARGUMENT"}}"#,
+    ),
+];
+
+async fn first_party(protocol: &'static str, tool: &'static str, models: Value) -> T {
+    let mut t = start(Setup {
+        protocol,
+        models,
+        ..Default::default()
+    })
+    .await;
+    t.s.set_provider_search(Some(tool));
+    t
+}
+
+/// A provider that refuses the search tool Telchar added gets the request
+/// once more without it; the model then uses the built-in `websearch` for
+/// the rest of the session, and the user is told once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_default_search_is_retried_without_it_and_the_session_switches() {
+    for (protocol, tool, body) in REFUSALS {
+        let mut t = first_party(protocol, tool, json!({})).await;
+        t.push([
+            http(400, "application/json", body),
+            done_stream(protocol),
+            done_stream(protocol),
+        ]);
+        t.prompt("search something")
+            .await
+            .unwrap_or_else(|e| panic!("{protocol}: {e:#}"));
+        let reqs = t.requests();
+        assert_eq!(reqs.len(), 2, "{protocol}: {body}");
+        assert_eq!(search_tools(&reqs[0]), (true, false), "{protocol}");
+        assert_eq!(search_tools(&reqs[1]), (false, true), "{protocol}");
+        let notices = t.seen.lock().unwrap().notices.clone();
+        assert_eq!(
+            notices
+                .iter()
+                .filter(|n| n.starts_with(
+                    "Web search isn't available for this model at fake; using the built-in search."
+                ))
+                .count(),
+            1,
+            "{protocol}: {notices:?}"
+        );
+        // The next request in the session uses the local tool.
+        t.prompt("again").await.unwrap();
+        let reqs = t.requests();
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(search_tools(&reqs[2]), (false, true), "{protocol}");
+    }
+}
+
+/// Other 400s surface as before, an explicit `hostedTools` is never
+/// retried, and a retry that fails too is not retried again.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_refusal_of_the_default_search_is_retried_and_only_once() {
+    let (protocol, tool, refusal) = REFUSALS[0];
+    // A 400 about something else, even one naming the tool.
+    for other in [
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: must be at most 8192"}}"#,
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"tools.0.max_uses: must be greater than 0 (web_search)"}}"#,
+    ] {
+        let mut t = first_party(protocol, tool, json!({})).await;
+        t.push([http(400, "application/json", other), done_stream(protocol)]);
+        assert!(t.prompt("hi").await.is_err());
+        assert_eq!(t.requests().len(), 1, "{other}");
+        assert!(t
+            .seen
+            .lock()
+            .unwrap()
+            .notices
+            .iter()
+            .all(|n| !n.contains("Web search")));
+    }
+    // The same refusal on a 500 is the ordinary retry path, not this one.
+    let mut t = first_party(protocol, tool, json!({})).await;
+    t.push([
+        http(500, "application/json", refusal),
+        done_stream(protocol),
+    ]);
+    t.prompt("hi").await.unwrap();
+    assert_eq!(search_tools(&t.requests()[1]), (true, false));
+    // The user's own hostedTools: the error stands.
+    let mut t = first_party(
+        protocol,
+        tool,
+        json!({"m": {"options": {"hostedTools": ["web_search"]}}}),
+    )
+    .await;
+    t.push([
+        http(400, "application/json", refusal),
+        done_stream(protocol),
+    ]);
+    let err = t.prompt("hi").await.unwrap_err();
+    assert!(format!("{err:#}").contains("not enabled"), "{err:#}");
+    assert_eq!(t.requests().len(), 1);
+    // The retry refused too: no loop.
+    let mut t = first_party(protocol, tool, json!({})).await;
+    t.push([
+        http(400, "application/json", refusal),
+        http(400, "application/json", refusal),
+        done_stream(protocol),
+    ]);
+    assert!(t.prompt("hi").await.is_err());
+    assert_eq!(t.requests().len(), 2);
+}
+
 // --- Interrupted turns ---
 
 #[tokio::test(flavor = "multi_thread")]

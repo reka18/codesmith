@@ -12,7 +12,7 @@
 A terminal coding agent, written in Rust, built to be safe to hand your
 machine to.
 
-- **Fully local.** No hosted services, no accounts, no telemetry. Sessions,
+- **Fully local.** No Telchar servers, no accounts, no telemetry. Sessions,
   keys and logs stay on your machine.
 - **Careful by default.** Every shell command is checked, secret files
   ask, your keys are kept from the commands it runs, and a repository's
@@ -131,7 +131,7 @@ git diff | telchar run "review this change"
   diffs, model, agent and session pickers, `@` file mentions, image and PDF
   attachments, and leader-key shortcuts.
 - **[Tools](docs/tools.md)**: read, write, edit, glob, grep, shell (with
-  background commands), web fetch, self-hosted web search, todos, questions,
+  background commands), web fetch, web search with no setup, todos, questions,
   and native image and PDF input.
 - **[Permissions](docs/permissions.md)**: last-match-wins rules. Every
   command in a shell line is checked separately, including wrappers,
@@ -208,7 +208,9 @@ enforced in the core and covered by tests, including attack-style ones.
   back in. [More](docs/permissions.md#unattended-runs)
 - **Undo for every turn.** File changes are snapshotted per turn, so
   `undo` puts them back. [More](docs/sessions.md)
-- **Nothing leaves your machine but the model calls you set up.** No
+- **Nothing leaves your machine but the model calls you set up**, and the
+  web fetches and searches the model makes, straight to the site or search
+  service (`/web-search off` stops searches). No
   accounts, no telemetry, no update checks unless you opt in. Keys are
   stored readable only by you. The local server and the
   [local bus](docs/bus.md) listen on loopback or a private socket and

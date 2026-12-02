@@ -93,6 +93,7 @@ mod tool_group_tests;
 mod turn;
 mod usage;
 mod view;
+mod web_search;
 
 pub(crate) use app::PickItem;
 pub(crate) use view::display_safe;
@@ -113,6 +114,7 @@ use telchar_core::session::{self, Options, Session};
 use telchar_core::snapshot::Snapshots;
 use telchar_core::store::{self, Store};
 use telchar_core::tool::shell::Jobs;
+use telchar_core::tool::websearch;
 use telchar_core::{agent, command};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
@@ -780,6 +782,7 @@ impl Runner {
             "clear" => self.app.set_entries(Vec::new()),
             "editor" => self.edit = true,
             "mouse" => self.mouse_command(args)?,
+            "web-search" => self.web_search_command(args),
             "diff" => {
                 let dir = self
                     .session
@@ -1476,6 +1479,7 @@ impl Runner {
             Pick::Model if id == provider_pick::OTHER_PROVIDERS => self.open_provider_picker(),
             Pick::Provider if self.idle_or_say() => self.choose_provider(&id)?,
             Pick::Effort if self.idle_or_say() => self.set_effort(&id),
+            Pick::WebSearch => self.set_web_search(&id),
             // A provider without listed models: let the user type the model.
             Pick::Model if id.ends_with('/') => self.app.input.set(format!("/model {id}")),
             Pick::Model if self.idle_or_say() => {
@@ -2045,6 +2049,33 @@ impl Runner {
         };
         self.set_mouse(on);
         Ok(())
+    }
+
+    /// `/web-search [choice]`: pick the search the model uses, or set it.
+    fn web_search_command(&mut self, args: &str) {
+        let cfg = &self.loaded.config.websearch;
+        if args.trim().is_empty() {
+            let items = web_search::items(websearch::mode(cfg), cfg.searxng());
+            self.app.modal = Some(Modal::Picker(Picker::new(
+                Pick::WebSearch,
+                "Web search",
+                items,
+            )));
+            return;
+        }
+        self.set_web_search(args);
+    }
+
+    /// Use web search `choice` from the next request on, and save it.
+    fn set_web_search(&mut self, choice: &str) {
+        match web_search::choose(choice, self.loaded.config.websearch.searxng()) {
+            Ok(m) => {
+                let saved = web_search::apply(m, &telchar_core::paths::config_dir());
+                self.loaded.config.websearch.mode = Some(m);
+                self.app.notice(web_search::notice(m, &saved));
+            }
+            Err(why) => self.app.notice(why),
+        }
     }
 
     /// Turn the mouse on or off now, for the rest of this run (a relaunch
@@ -3255,6 +3286,7 @@ const BUILTINS: &[(&str, bool)] = &[
     ("diff", false),
     ("editor", false),
     ("mouse", true),
+    ("web-search", true),
 ];
 
 /// The `telchar` arguments `/mobile ARGS` hands the terminal to, in

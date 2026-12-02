@@ -154,7 +154,8 @@ pub struct Config {
     /// rather than failing the whole config.
     #[serde(deserialize_with = "crate::codemode::openapi::lenient")]
     pub openapi: BTreeMap<String, crate::codemode::openapi::ApiConfig>,
-    /// Web search through a self-hosted SearXNG instance.
+    /// Web search (D86): `false` turns it off; `mode` picks the search,
+    /// `url` a SearXNG instance.
     pub websearch: crate::tool::websearch::WebSearchConfig,
     /// Commands defined inline: name → template and options.
     pub commands: BTreeMap<String, crate::command::Command>,

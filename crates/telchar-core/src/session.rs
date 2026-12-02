@@ -447,6 +447,13 @@ pub struct Session {
     bus_turn: Option<crate::bus::Message>,
     /// Requests this session answered with `bus_send`.
     bus_answered: std::collections::HashSet<String>,
+    /// The model (`provider/model`) whose provider refused its default
+    /// search tool: it uses the built-in `websearch` for the rest of the
+    /// session (D86). Kept in memory only.
+    search_fallback: Option<String>,
+    /// The provider search assumed instead of detecting it from the base
+    /// URL ([`Session::set_provider_search`]).
+    provider_search: Option<Option<&'static str>>,
 }
 
 /// What keeps a session consistent with other processes using the same
@@ -714,9 +721,9 @@ impl Session {
         if opts.questioner.is_none() {
             tools.retain(|t| *t != Tool::Question);
         }
-        if !config.websearch.enabled() {
-            tools.retain(|t| *t != Tool::Websearch);
-        }
+        // `websearch` stays in the list: whether a request offers it is
+        // decided per request (see `Session::search_plan`), so a
+        // `/web-search` choice takes effect on the next one.
         // GPT-5 and later edit with `patch`; other models with `edit` and `write`.
         tool::apply_patch::offer_for_spec(&mut tools, &model_spec, &model.model_id);
         let lsp = crate::lsp::Lsp::new(config.lsp.as_ref(), loaded.root.clone())
@@ -929,6 +936,8 @@ impl Session {
             bus_tools,
             bus_turn: None,
             bus_answered: Default::default(),
+            search_fallback: None,
+            provider_search: None,
         })
     }
 
@@ -1574,6 +1583,14 @@ impl Session {
         self.turn.asker = asker;
     }
 
+    /// Assume the provider runs `tool` as its web search (or none),
+    /// instead of judging by its base URL: for tests whose local server
+    /// stands in for a first-party API.
+    #[doc(hidden)]
+    pub fn set_provider_search(&mut self, tool: Option<&'static str>) {
+        self.provider_search = Some(tool);
+    }
+
     /// Scale the waits between retried model calls (tests use a tiny factor).
     pub fn set_retry_scale(&mut self, scale: f64) {
         self.turn.retry_scale = scale;
@@ -1805,7 +1822,7 @@ impl Session {
             namespaces: Vec::new(),
             max_tokens: self.requested_output(),
             temperature: self.model.temperature,
-            options: self.model.options.clone(),
+            options: tool::websearch::with_hosted(&self.model.options, self.search_plan()),
             body: self.model.body.clone(),
             cache: self.model.cache.clone(),
             // Stable for the session (a subagent shares its parent's), so
@@ -1819,6 +1836,28 @@ impl Session {
             },
             headers: self.tag().headers,
         }
+    }
+
+    /// Web search for the next request (D86): the provider's own search
+    /// as a hosted tool where its first-party API runs one, else the local
+    /// `websearch` tool, as the mode in effect says.
+    pub fn search_plan(&self) -> tool::websearch::Plan {
+        use tool::websearch::Mode;
+        let p = &self.model.provider;
+        let mut mode = tool::websearch::mode(&self.loaded.config.websearch);
+        // The provider refused its search for this model: the built-in one.
+        if mode == Mode::Provider && self.search_fallback.as_deref() == Some(&self.model_key()) {
+            mode = Mode::Auto;
+        }
+        let provider_search = self
+            .provider_search
+            .unwrap_or_else(|| tool::websearch::provider_search(p.protocol, &p.base_url));
+        tool::websearch::plan(mode, provider_search, p.protocol, &self.model.options)
+    }
+
+    /// The current model as `provider/model`.
+    fn model_key(&self) -> String {
+        format!("{}/{}", self.model.provider_id, self.model.model_id)
     }
 
     /// What every model request of this session carries: its correlation
@@ -2115,6 +2154,9 @@ impl Session {
             }
         });
         let (mut hidden, inside) = self.placement();
+        if !self.search_plan().local {
+            hidden.push(Tool::Websearch);
+        }
         // `webfetch` gives way to the `fetch` global only where there is
         // an `execute` to call it from.
         if execute.is_none() {
@@ -3828,18 +3870,24 @@ impl Session {
         if !self.codemode_on() {
             return vec![];
         }
-        let builtins = self.placement().1.into_iter().map(|t| {
-            let spec = t.spec(&self.shell);
-            crate::codemode::Entry {
-                tool: spec.name.clone(),
-                namespace: String::new(),
-                name: spec.name,
-                description: spec.description,
-                schema: spec.parameters,
-                output: None,
-                freeform: spec.freeform.is_some(),
-            }
-        });
+        let local_search = self.search_plan().local;
+        let builtins = self
+            .placement()
+            .1
+            .into_iter()
+            .filter(|t| local_search || *t != Tool::Websearch)
+            .map(|t| {
+                let spec = t.spec(&self.shell);
+                crate::codemode::Entry {
+                    tool: spec.name.clone(),
+                    namespace: String::new(),
+                    name: spec.name,
+                    description: spec.description,
+                    schema: spec.parameters,
+                    output: None,
+                    freeform: spec.freeform.is_some(),
+                }
+            });
         let mut entries: Vec<_> = self
             .permitted_mcp()
             .into_iter()
@@ -4955,61 +5003,87 @@ impl Session {
         // Pick up tool and prompt lists a server announced as changed.
         self.mcp.refresh().await;
         self.auto_route = self.route_auto().await;
-        let (mut req, renamed) = self.request();
-        self.fit_output(&mut req);
-        self.turn.offered = req.tools.iter().map(|t| t.name.clone()).collect();
-        self.turn.schemas = req
-            .tools
-            .iter()
-            .map(|t| (t.name.clone(), t.parameters.clone()))
-            .collect();
-        self.turn.renamed = renamed;
-        if final_step {
-            req.messages.push(Message::system(runner::MAX_STEPS_PROMPT));
-            // The tool definitions stay, so the cached prefix does too.
-            req.tool_choice = Some(telchar_ai::ToolChoice::None);
-        }
-        self.warm_send(Some(&req));
-        let mut policy = retry::Policy::default().for_protocol(self.model.provider.protocol);
-        let mut attempt = 0;
-        loop {
-            match self.attempt(&req, sink).await.and_then(unknown_finish) {
-                Ok(r) => return Ok(r),
-                Err(telchar_ai::Failure { error: e, partial }) => {
-                    // A ChatGPT sign-in's failures that retrying cannot fix.
-                    let chatgpt = self.model.provider_id == crate::providers::chatgpt::ID
-                        && self.loaded.config.chatgpt();
-                    let text = e.to_string();
-                    let wait = policy
-                        .next(&e, std::time::Instant::now())
-                        .filter(|_| !(chatgpt && crate::providers::chatgpt::is_final(&text)));
-                    let guidance = chatgpt
-                        .then(|| crate::providers::chatgpt::guidance(&text))
-                        .flatten();
-                    let e = match guidance {
-                        Some(g) => anyhow!("{g}\n{text}"),
-                        None => anyhow!(
-                            "{}",
-                            retry::explain(
+        // At most once per step: the request without the refused search.
+        let mut search_retried = false;
+        'build: loop {
+            let hosted_search = self.search_plan().hosted.is_some();
+            let (mut req, renamed) = self.request();
+            self.fit_output(&mut req);
+            self.turn.offered = req.tools.iter().map(|t| t.name.clone()).collect();
+            self.turn.schemas = req
+                .tools
+                .iter()
+                .map(|t| (t.name.clone(), t.parameters.clone()))
+                .collect();
+            self.turn.renamed = renamed;
+            if final_step {
+                req.messages.push(Message::system(runner::MAX_STEPS_PROMPT));
+                // The tool definitions stay, so the cached prefix does too.
+                req.tool_choice = Some(telchar_ai::ToolChoice::None);
+            }
+            self.warm_send(Some(&req));
+            let mut policy = retry::Policy::default().for_protocol(self.model.provider.protocol);
+            let mut attempt = 0;
+            loop {
+                match self.attempt(&req, sink).await.and_then(unknown_finish) {
+                    Ok(r) => return Ok(r),
+                    // The provider refused the search tool Telchar added by
+                    // default (never one the user set): send the request again
+                    // without it, and use the built-in search from now on.
+                    // A refusal inside a stream drops its partial output, as
+                    // any retried failure does.
+                    Err(telchar_ai::Failure { error: e, .. })
+                        if hosted_search
+                            && !search_retried
+                            && tool::websearch::is_search_refusal(
+                                self.model.provider.protocol,
                                 &e,
-                                &retry::Target::of(&self.model, Some(&self.loaded.config))
-                            )
-                        ),
-                    };
-                    let Some(wait) = wait else {
-                        let kept = failed_partial(partial.map(|p| p.parts).unwrap_or_default());
-                        if !kept.is_empty() {
-                            self.push(Message {
-                                role: Role::Assistant,
-                                parts: kept,
-                            })?;
-                        }
-                        return Err(e);
-                    };
-                    attempt += 1;
-                    let wait = wait.mul_f64(self.turn.retry_scale);
-                    sink.retry(attempt, &e.to_string(), wait);
-                    tokio::time::sleep(wait).await;
+                            ) =>
+                    {
+                        search_retried = true;
+                        self.search_fallback = Some(self.model_key());
+                        sink.notice(&format!(
+                        "Web search isn't available for this model at {}; using the built-in search.",
+                        self.model.provider_id
+                    ));
+                        continue 'build;
+                    }
+                    Err(telchar_ai::Failure { error: e, partial }) => {
+                        // A ChatGPT sign-in's failures that retrying cannot fix.
+                        let chatgpt = self.model.provider_id == crate::providers::chatgpt::ID
+                            && self.loaded.config.chatgpt();
+                        let text = e.to_string();
+                        let wait = policy
+                            .next(&e, std::time::Instant::now())
+                            .filter(|_| !(chatgpt && crate::providers::chatgpt::is_final(&text)));
+                        let guidance = chatgpt
+                            .then(|| crate::providers::chatgpt::guidance(&text))
+                            .flatten();
+                        let e = match guidance {
+                            Some(g) => anyhow!("{g}\n{text}"),
+                            None => anyhow!(
+                                "{}",
+                                retry::explain(
+                                    &e,
+                                    &retry::Target::of(&self.model, Some(&self.loaded.config))
+                                )
+                            ),
+                        };
+                        let Some(wait) = wait else {
+                            let kept = failed_partial(partial.map(|p| p.parts).unwrap_or_default());
+                            if !kept.is_empty() {
+                                self.push(Message {
+                                    role: Role::Assistant,
+                                    parts: kept,
+                                })?;
+                            }
+                            return Err(e);
+                        };
+                        attempt += 1;
+                        let wait = wait.mul_f64(self.turn.retry_scale);
+                        sink.retry(attempt, &e.to_string(), wait);
+                        tokio::time::sleep(wait).await;
+                    }
                 }
             }
         }

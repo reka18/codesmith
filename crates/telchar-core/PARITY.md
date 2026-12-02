@@ -155,7 +155,7 @@ Tests for behaviour Telchar already has but no test pins (0 cases), by area, wit
 | Reason | Cases |
 |---|---:|
 | Windows, PowerShell, Bun/Node and npm/AI SDK packages | 696 |
-| Deliberate differences, documented in the module headers (no steers, queues or session moves; subagents run inside the tool call; no live config reload or v1 config migration; compiled-in plugins; SearXNG-only web search; ...) | 692 |
+| Deliberate differences, documented in the module headers (no steers, queues or session moves; subagents run inside the tool call; no live config reload or v1 config migration; compiled-in plugins; a fixed keyless web search chain; ...) | 692 |
 | OpenCode's SQLite/drizzle event store, projector rows and bus (Telchar has its own session store) | 352 |
 | OpenCode internals with no counterpart: Effect layers, services, fibers and schema types | 316 |
 | OpenCode's client/server architecture: Locations, instances, workspaces, RPC and API shapes | 262 |
@@ -1265,12 +1265,12 @@ The tests not listed in the roadmap or the backlog, by file: `P` ported, `F` por
 
 **`plugin/websearch.test.ts`**
 
-- D releases rate-limited HTTP requests for ${plugin.id} before caching their errors ×5 · registers a provider without an integration · registers Firecrawl with the standard key method · registers Exa with its MCP schema · registers Parallel and keeps its credential in the authorization header · registers Tavily with keyless and keyed Search API access · registers TinyFish with keyless and keyed MCP search access — deliberate: tool/websearch.rs: self-hosted SearXNG only, no hosted search providers
+- D releases rate-limited HTTP requests for ${plugin.id} before caching their errors ×5 · registers a provider without an integration · registers Firecrawl with the standard key method · registers Exa with its MCP schema · registers Parallel and keeps its credential in the authorization header · registers Tavily with keyless and keyed Search API access · registers TinyFish with keyless and keyed MCP search access — deliberate: tool/websearch.rs: a fixed keyless chain (SearXNG, Exa, Parallel, DuckDuckGo, Wikipedia), no provider registry or integrations
 
 **`tool-websearch.test.ts`**
 
 - P asserts permission before delegating to WebSearch — `tests/oc_tools_backlog2.rs::oc_websearch_asks_permission_before_searching`
-- P returns flat results and keeps the provider in metadata — `tests/oc_tools_backlog2.rs::oc_websearch_returns_flat_results` (adapted: one search service (SearXNG), so no provider in the result)
+- P returns flat results and keeps the provider in metadata — `tests/oc_tools_backlog2.rs::oc_websearch_returns_flat_results` (adapted: SearXNG alone; the result names the service that answered in its first line)
 - P uses the concise no-results fallback — `tests/oc_tools_backlog2.rs::oc_websearch_uses_the_concise_no_results_fallback`
 - D asks once and uses the default provider when web search is first enabled · honors automatic consent when the configured provider is unavailable · asks a second form when choosing another provider · shares provider consent across concurrent searches · persists the choice to disable web search · keeps provider progress, output, and metadata accurate across automatic failover · does not reopen consent when all automatic providers are cooling down — deliberate: tool/websearch.rs: no provider consent forms, provider choice or failover
 - P reports safe HTTP failures with the attempted provider — `tests/oc_tools_backlog2.rs::oc_websearch_reports_safe_http_failures` (adapted: the status, without the service's reply)

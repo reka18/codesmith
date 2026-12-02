@@ -10,7 +10,11 @@ use telchar_core::config::{self, ToolOutputConfig};
 use telchar_core::format::{Formatter, Setting};
 use telchar_core::media;
 use telchar_core::permission::{Asker, Gate, Reply, Request};
-use telchar_core::tool::{self, websearch::WebSearchConfig, Ctx};
+use telchar_core::tool::{
+    self,
+    websearch::{Mode, WebSearchConfig},
+    Ctx,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 struct Recorder {
@@ -108,8 +112,12 @@ async fn searxng(status: u16, body: Value) -> (String, Arc<Mutex<Vec<String>>>) 
 
 fn searching(reply: Reply, url: String) -> Env {
     let mut env = Env::new(reply);
+    // SearXNG alone (`"mode": "searxng"`), as before D86: in the default
+    // mode a failing SearXNG falls through to hosted backends, which these
+    // tests must never reach.
     env.websearch = Some(WebSearchConfig {
         url: Some(url),
+        mode: Some(Mode::Searxng),
         ..Default::default()
     });
     env
@@ -149,7 +157,7 @@ async fn oc_websearch_asks_permission_before_searching() {
     assert!(!err, "{out}");
     assert_eq!(
         out,
-        "## [Search results](https://example.com)\n\nsearch results"
+        "Results from SearXNG.\n\n## [Search results](https://example.com)\n\nsearch results"
     );
     let sent = seen.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
@@ -172,7 +180,7 @@ async fn oc_websearch_returns_flat_results() {
     assert!(!err, "{out}");
     assert_eq!(
         out,
-        "## [Effect](https://effect.website) (published 2026-07-25T00:00:00.000Z)\n\nparallel results"
+        "Results from SearXNG.\n\n## [Effect](https://effect.website) (published 2026-07-25T00:00:00.000Z)\n\nparallel results"
     );
 }
 

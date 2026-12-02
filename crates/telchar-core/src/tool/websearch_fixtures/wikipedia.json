@@ -1,0 +1,43 @@
+{
+    "batchcomplete": "",
+    "continue": {
+        "sroffset": 3,
+        "continue": "-||"
+    },
+    "query": {
+        "searchinfo": {
+            "totalhits": 2683,
+            "suggestion": "ruby programming language",
+            "suggestionsnippet": "ruby programming language"
+        },
+        "search": [
+            {
+                "ns": 0,
+                "title": "Rust (programming language)",
+                "pageid": 29414838,
+                "size": 120388,
+                "wordcount": 11095,
+                "snippet": "<span class=\"searchmatch\">Rust</span> is a general-purpose <span class=\"searchmatch\">programming</span> <span class=\"searchmatch\">language</span> that emphasizes performance, type safety, concurrency, and memory safety. <span class=\"searchmatch\">Rust</span> supports multiple programming",
+                "timestamp": "2026-12-02T11:40:34Z"
+            },
+            {
+                "ns": 0,
+                "title": "Outline of the Rust programming language",
+                "pageid": 81297551,
+                "size": 16807,
+                "wordcount": 1080,
+                "snippet": "topical guide to <span class=\"searchmatch\">Rust</span>: <span class=\"searchmatch\">Rust</span> is a multi-paradigm <span class=\"searchmatch\">programming</span> <span class=\"searchmatch\">language</span> emphasizing performance, memory safety, and concurrency. <span class=\"searchmatch\">Rust</span> was initially developed",
+                "timestamp": "2026-05-27T12:01:42Z"
+            },
+            {
+                "ns": 0,
+                "title": "Rust syntax",
+                "pageid": 66392073,
+                "size": 51375,
+                "wordcount": 4799,
+                "snippet": "functional <span class=\"searchmatch\">programming</span> <span class=\"searchmatch\">languages</span> such as OCaml. Although <span class=\"searchmatch\">Rust</span> syntax is heavily influenced by the syntaxes of C and C++, the syntax of <span class=\"searchmatch\">Rust</span> is far more",
+                "timestamp": "2026-12-01T20:40:57Z"
+            }
+        ]
+    }
+}
