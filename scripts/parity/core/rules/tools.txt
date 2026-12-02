@@ -34,7 +34,7 @@
 * :: feature :: Code Mode Tool Placement Policy :: per-model direct vs Code Mode tool placement under full_codemode
 
 @plugin/websearch.test.ts
-* :: design :: deliberate :: tool/websearch.rs: self-hosted SearXNG only, no hosted search providers
+* :: design :: deliberate :: tool/websearch.rs: a fixed keyless chain (SearXNG, Exa, Parallel, DuckDuckGo, Wikipedia), no provider registry or integrations
 
 @websearch.test.ts
 * :: design :: deliberate :: tool/websearch.rs: one SearXNG backend, no provider registry, consent or failover

@@ -130,7 +130,7 @@
 238 :: design :: other :: Telchar keeps no background file index (OpenCode's fff search); glob and grep scan the session's folder when called
 @tool-websearch.test.ts
 101 :: ported :: tests/oc_tools_backlog2.rs::oc_websearch_asks_permission_before_searching
-144 :: ported :: tests/oc_tools_backlog2.rs::oc_websearch_returns_flat_results :: adapted: one search service (SearXNG), so no provider in the result
+144 :: ported :: tests/oc_tools_backlog2.rs::oc_websearch_returns_flat_results :: adapted: SearXNG alone; the result names the service that answered in its first line
 185 :: ported :: tests/oc_tools_backlog2.rs::oc_websearch_uses_the_concise_no_results_fallback
 431 :: ported :: tests/oc_tools_backlog2.rs::oc_websearch_reports_safe_http_failures :: adapted: the status, without the service's reply
 @tool-question.test.ts

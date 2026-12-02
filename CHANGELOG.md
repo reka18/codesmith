@@ -86,6 +86,21 @@ behind it, in
   handle the new `session_granted` event sees a shared session at its next
   refresh.
   ([D81](DECISIONLOG.md#d81))
+- **Web search works with no setup.** On Anthropic's, OpenAI's
+  (Responses) and Gemini's own APIs the model gets the provider's web
+  search by default (billed by the provider per search: about $10 per
+  1,000 on Anthropic and OpenAI, $14 per 1,000 on Gemini 3 after 5,000
+  free a month). Every other model (local servers, gateways, OpenAI Chat)
+  gets the `websearch` tool, which no longer needs SearXNG: it tries your
+  SearXNG if `websearch.url` is set, then Exa, Parallel, DuckDuckGo and
+  Wikipedia, with no key or account, moving on when one is rate limited,
+  blocked or changed. Queries go from your machine straight to the
+  provider or search service. `/web-search` picks the search (`provider`,
+  `auto`, `exa`, `parallel`, `duckduckgo`, `wikipedia`, `searxng`, `off`)
+  and saves it as `websearch.mode`; `"websearch": false` turns it off. A
+  `hostedTools` list of your own still wins. `webfetch` now tells the
+  model to fetch only URLs it was given or found, never guessed ones.
+  ([D86](DECISIONLOG.md#d86))
 - **The rename's summary reads in sections.** The one summary of what the
   first run of 1.0 moved is now a heading and short sections (*Moved*,
   *Not moved*, *Change by hand*, *Safe to delete*), only those that apply,

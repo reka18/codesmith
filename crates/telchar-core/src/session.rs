@@ -714,9 +714,9 @@ impl Session {
         if opts.questioner.is_none() {
             tools.retain(|t| *t != Tool::Question);
         }
-        if !config.websearch.enabled() {
-            tools.retain(|t| *t != Tool::Websearch);
-        }
+        // `websearch` stays in the list: whether a request offers it is
+        // decided per request (see `Session::search_plan`), so a
+        // `/web-search` choice takes effect on the next one.
         // GPT-5 and later edit with `patch`; other models with `edit` and `write`.
         tool::apply_patch::offer_for_spec(&mut tools, &model_spec, &model.model_id);
         let lsp = crate::lsp::Lsp::new(config.lsp.as_ref(), loaded.root.clone())
@@ -1805,7 +1805,7 @@ impl Session {
             namespaces: Vec::new(),
             max_tokens: self.requested_output(),
             temperature: self.model.temperature,
-            options: self.model.options.clone(),
+            options: tool::websearch::with_hosted(&self.model.options, self.search_plan()),
             body: self.model.body.clone(),
             cache: self.model.cache.clone(),
             // Stable for the session (a subagent shares its parent's), so
@@ -1819,6 +1819,19 @@ impl Session {
             },
             headers: self.tag().headers,
         }
+    }
+
+    /// Web search for the next request (D86): the provider's own search
+    /// as a hosted tool where its first-party API runs one, else the local
+    /// `websearch` tool, as the mode in effect says.
+    pub fn search_plan(&self) -> tool::websearch::Plan {
+        let p = &self.model.provider;
+        tool::websearch::plan(
+            tool::websearch::mode(&self.loaded.config.websearch),
+            tool::websearch::provider_search(p.protocol, &p.base_url),
+            p.protocol,
+            &self.model.options,
+        )
     }
 
     /// What every model request of this session carries: its correlation
@@ -2115,6 +2128,9 @@ impl Session {
             }
         });
         let (mut hidden, inside) = self.placement();
+        if !self.search_plan().local {
+            hidden.push(Tool::Websearch);
+        }
         // `webfetch` gives way to the `fetch` global only where there is
         // an `execute` to call it from.
         if execute.is_none() {
@@ -3828,18 +3844,24 @@ impl Session {
         if !self.codemode_on() {
             return vec![];
         }
-        let builtins = self.placement().1.into_iter().map(|t| {
-            let spec = t.spec(&self.shell);
-            crate::codemode::Entry {
-                tool: spec.name.clone(),
-                namespace: String::new(),
-                name: spec.name,
-                description: spec.description,
-                schema: spec.parameters,
-                output: None,
-                freeform: spec.freeform.is_some(),
-            }
-        });
+        let local_search = self.search_plan().local;
+        let builtins = self
+            .placement()
+            .1
+            .into_iter()
+            .filter(|t| local_search || *t != Tool::Websearch)
+            .map(|t| {
+                let spec = t.spec(&self.shell);
+                crate::codemode::Entry {
+                    tool: spec.name.clone(),
+                    namespace: String::new(),
+                    name: spec.name,
+                    description: spec.description,
+                    schema: spec.parameters,
+                    output: None,
+                    freeform: spec.freeform.is_some(),
+                }
+            });
         let mut entries: Vec<_> = self
             .permitted_mcp()
             .into_iter()

@@ -174,7 +174,7 @@ is parsed:
 | `codemode` | `true` | `false` offers every MCP tool as a direct tool call instead of through [Code Mode](mcp.md#code-mode). |
 | `full_codemode` | `false` | Hide glob, grep and webfetch (programs use the [`fetch`](mcp.md#fetch) global), and let GPT and Claude models call the other built-ins from inside `execute`. See [built-in tools in Code Mode](mcp.md#built-in-tools-in-code-mode-full_codemode). |
 | `openapi` | `{}` | `{"<name>": {"spec", "base_url", "auth", "headers", "timeout", "enabled"}}`: OpenAPI specs whose operations are Code Mode tools. See [OpenAPI tools](mcp.md#openapi-tools). |
-| `websearch` | off | `{"url", "engines", "results"}`. See [Web search](#web-search). |
+| `websearch` | on | `false` turns web search off, or `{"mode", "url", "engines", "results", "enabled"}`. See [Web search](#web-search). |
 | `review` | see below | `/review` and `/calibrate` settings. See [code review](code-review.md#settings). |
 | `worktree` | | `{"directory", "start"}`. `directory` is the folder new worktrees go in: absolute, or relative to the main checkout (default `.worktrees`, inside it, kept out of git by `.git/info/exclude`; `~` is not expanded). `start` is a setup command run in each new one. See [worktrees](sessions.md#worktrees). |
 | `automations` | `true` | `false` keeps this process from running automations. See [automations](automations.md). |
@@ -1782,6 +1782,13 @@ declaration (camelCase keys are converted):
 }
 ```
 
+Web search is added for you on the first-party Anthropic, OpenAI
+Responses and Gemini APIs (`web_search`, or `google_search` on Gemini; see
+[web search](#web-search)). A `hostedTools` list you set replaces that
+default, so `"hostedTools": []` turns the provider's search off for a
+model (the `websearch` tool is offered instead), and a list without a
+search, such as `["code_execution"]`, leaves search out of it.
+
 The provider runs these tools; Telchar never does. A hosted call shows up
 as a tool row that settles when its result arrives (generated images are
 shown like tool images), it does not start another step, and it is not
@@ -2150,17 +2157,86 @@ so it can read the rest when it needs to.
 
 ## Web search
 
-The `websearch` tool uses your own [SearXNG](https://docs.searxng.org/)
-instance, never a hosted search API. The tool is offered only when `url` is
-set. Turn on SearXNG's JSON format in its `settings.yml`
-(`search: formats: [html, json]`), then add:
+Web search works with no setup, no key and no account
+([D86](../DECISIONLOG.md#d86)). Which search the model gets:
+
+- **The provider's own search**, when the model runs on a provider's
+  first-party API that has one: Anthropic's Messages API and OpenAI's
+  Responses API get `web_search`, the Gemini API `google_search`, sent as a
+  [hosted tool](#hosted-tools). This is judged by the provider's protocol
+  and base URL (`api.anthropic.com`, `api.openai.com`,
+  `generativelanguage.googleapis.com`); gateways, proxies, other base URLs,
+  local servers and OpenAI Chat don't get it, as they may reject it. The
+  provider bills each search on top of tokens, and the results it reads
+  count as input tokens. At the time of writing (December 2026): Anthropic
+  $10 per 1,000 searches; OpenAI $10 per 1,000 calls; Gemini 3 and newer
+  $14 per 1,000 after 5,000 free a month (older Gemini models $35 per
+  1,000 grounded prompts). An Anthropic organization whose admin turned web
+  search off refuses requests that carry it: set `"hostedTools": []` or
+  `/web-search auto` there.
+- **Otherwise, the `websearch` tool**, which tries these in turn until one
+  gives results:
+  1. your [SearXNG](https://docs.searxng.org/) instance, when `url` is set;
+  2. [Exa](https://exa.ai) and then [Parallel](https://parallel.ai), hosted
+     search APIs reached over MCP without an account (as OpenCode does). An
+     optional `EXA_API_KEY` or `PARALLEL_API_KEY` in the environment is
+     sent along;
+  3. DuckDuckGo's results page, then its Lite page;
+  4. Wikipedia's search API.
+
+  A rate limit, a used-up quota, a CAPTCHA page or a page that no longer
+  looks like results moves on to the next, and a service that was rate
+  limited is skipped for 15 minutes (remembered until Telchar exits). A key
+  of yours that a service refuses is reported, not skipped silently. The
+  result says which service answered, and when none does, the error names
+  each one tried.
+
+The model never gets both: when the provider's search is on, the
+`websearch` tool isn't offered.
+
+Queries go from your machine straight to the provider or the search
+service, as `webfetch`'s requests do: there is no Telchar server in
+between. The requests carry `webfetch`'s User-Agent, which names Telchar
+and nothing about you, and follow its rules (no automatic redirects, each
+hop checked against your `webfetch` deny rules, bounded replies and
+timeouts).
+
+### Choosing the search: `/web-search`
+
+`/web-search` in the terminal UI picks the search, or sets it by name
+(`/web-search duckduckgo`). The choice applies from the next request, in
+every session of this Telchar, and is saved as `websearch.mode` in your
+global `telchar.json` (comments and the rest of the file are kept):
+
+| Choice | Search |
+|---|---|
+| `provider` | The default: the provider's own search where the model has it, else the `websearch` tool with every service above in turn. |
+| `auto` | The `websearch` tool with every service above in turn, never the provider's search. |
+| `exa`, `parallel`, `duckduckgo`, `wikipedia` | That service only, with no fallback (`duckduckgo` tries its Lite page too). |
+| `searxng` | Your SearXNG only; needs `url`. |
+| `off` | No web search: neither the provider's nor the tool. |
+
+Any choice but `provider` adds no hosted search and offers the `websearch`
+tool instead. A `hostedTools` list you set yourself always wins (see
+[hosted tools](#hosted-tools)): it's sent as written, whatever the choice,
+and with `provider` a search in it counts as the provider's search, so the
+tool isn't offered beside it. A project's `websearch.mode` overrides the
+saved choice when a session starts there; `/web-search` overrides both until
+Telchar exits.
+
+### Settings
 
 ```jsonc
-{ "websearch": { "url": "http://localhost:8888", "results": 8, "engines": "duckduckgo,wikipedia" } }
+{ "websearch": { "mode": "auto", "url": "http://localhost:8888", "results": 8, "engines": "duckduckgo,wikipedia" } }
 ```
 
-`results` (default 8) caps the results returned to the model, and `engines`
-(comma-separated) overrides the instance's default engines.
+- `mode`: one of the choices above (default `provider`).
+- `false` (`"websearch": false`), or `"enabled": false`, turns web search
+  off, like `"mode": "off"`; a `mode` set beside `enabled` wins.
+- `url`: your SearXNG. Turn on its JSON format in its `settings.yml`
+  (`search: formats: [html, json]`).
+- `results` (default 8) caps the results returned to the model, and
+  `engines` (comma-separated) overrides SearXNG's default engines.
 
 ## The terminal UI: `tui`
 

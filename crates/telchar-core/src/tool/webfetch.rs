@@ -15,9 +15,12 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
 pub const MAX_TIMEOUT_SECS: u64 = 120;
 pub const MAX_REDIRECTS: usize = 10;
 
+/// What the model is told about URLs: only real ones, never guessed (D86).
+pub const NO_GUESSED_URLS: &str = "Only fetch URLs the user gave, URLs from search results, or links found in pages already fetched. Never construct or guess a URL.";
+
 pub fn spec() -> (String, Value) {
     (
-        "Fetch content from an HTTP or HTTPS URL and return it as text, markdown, or HTML. Markdown is the default.\n\nUse a more targeted tool when one is available. This tool is read-only. Large text results may be replaced with a preview while the complete output is retained in managed storage.".into(),
+        format!("Fetch content from an HTTP or HTTPS URL and return it as text, markdown, or HTML. Markdown is the default.\n\nUse a more targeted tool when one is available. This tool is read-only. Large text results may be replaced with a preview while the complete output is retained in managed storage.\n\n{NO_GUESSED_URLS}"),
         json!({
             "type": "object",
             "properties": {
@@ -397,7 +400,7 @@ fn public_reach(to: &reqwest::Url) -> Reach {
 /// each hop is followed by hand so its target is checked against the rules
 /// (a client with reqwest's default policy would follow up to ten hops
 /// unchecked).
-fn client(reach: Reach) -> Result<&'static reqwest::Client, String> {
+pub(crate) fn client(reach: Reach) -> Result<&'static reqwest::Client, String> {
     static CLIENTS: [std::sync::OnceLock<Option<reqwest::Client>>; 2] =
         [const { std::sync::OnceLock::new() }; 2];
     shared_client(&CLIENTS, reach, || {

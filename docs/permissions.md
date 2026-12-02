@@ -56,7 +56,7 @@ Patterns:
 | `shell` | each command | See [Shell commands](#shell-commands). |
 | `webfetch` | the URL | Redirect targets are checked against `deny` rules too. Code Mode's `fetch` asks the same. |
 | `openapi` | `<METHOD> <url>` | A call to an [OpenAPI tool](mcp.md#openapi-tools) in Code Mode. Credentials in the query are left out of the URL. |
-| `websearch` | the query | |
+| `websearch` | the query | Allowed by default. The provider's own [web search](configuration.md#web-search) runs at the provider, like any hosted tool, and isn't checked: `/web-search off` or `"hostedTools": []` turns it off. |
 | `subagent` | the subagent id | |
 | `bus_send` | the recipient's name, or `*` | A message to another session on the [local bus](bus.md). Allowed by default. |
 | `bus_receive` | the sender's name | Whether a request from another session starts a turn. Allowed by default; see [the local bus](bus.md#permissions). |

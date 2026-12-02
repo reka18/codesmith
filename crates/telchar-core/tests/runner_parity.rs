@@ -1007,6 +1007,88 @@ async fn hosted_tool_calls_settle_without_running_or_continuing() {
     assert_eq!(replayed["content"][1]["content"], found);
 }
 
+/// Which search tools a request offers (D86): the local `websearch` for a
+/// model with no provider search (a local or gateway Anthropic-format
+/// server here), never both it and a hosted search, nothing when web search
+/// is off, and the user's `hostedTools` always as written.
+#[tokio::test(flavor = "multi_thread")]
+async fn web_search_offers_one_search_tool_per_request() {
+    let done: String = [
+        json!({"type": "message_start", "message": {"usage": {"input_tokens": 1}}}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
+        json!({"type": "message_stop"}),
+    ]
+    .into_iter()
+    .map(|v| format!("event: {}\ndata: {v}\n\n", v["type"].as_str().unwrap()))
+    .collect();
+    // (models, extra config) -> (local websearch offered, hosted search sent)
+    let cases = [
+        // The regression: a model whose server runs no search still gets one.
+        (json!({}), json!({}), true, false),
+        // A hosted search the user asked for is the only search tool.
+        (
+            json!({"m": {"options": {"hostedTools": ["web_search"]}}}),
+            json!({}),
+            false,
+            true,
+        ),
+        // An empty list turns the provider's search off; the local one stays.
+        (
+            json!({"m": {"options": {"hostedTools": []}}}),
+            json!({}),
+            true,
+            false,
+        ),
+        // Off: neither (the user's own hostedTools would still go out).
+        (json!({}), json!({"websearch": false}), false, false),
+        (
+            json!({}),
+            json!({"websearch": {"enabled": false}}),
+            false,
+            false,
+        ),
+        (
+            json!({"m": {"options": {"hostedTools": ["web_search"]}}}),
+            json!({"websearch": {"mode": "off"}}),
+            false,
+            true,
+        ),
+        // A backend chosen by name is offered; explicit hostedTools still win.
+        (
+            json!({}),
+            json!({"websearch": {"mode": "duckduckgo"}}),
+            true,
+            false,
+        ),
+        (
+            json!({"m": {"options": {"hostedTools": ["web_search"]}}}),
+            json!({"websearch": {"mode": "exa"}}),
+            true,
+            true,
+        ),
+    ];
+    for (models, extra, local, hosted) in cases {
+        let mut t = start(Setup {
+            protocol: "anthropic-messages",
+            models: models.clone(),
+            extra: extra.clone(),
+            ..Default::default()
+        })
+        .await;
+        t.push([http(200, "text/event-stream", &done)]);
+        t.prompt("hi").await.unwrap();
+        let req = &t.requests()[0];
+        let tools = req["tools"].as_array().cloned().unwrap_or_default();
+        let has_local = tools.iter().any(|t| t["name"] == "websearch");
+        let has_hosted = tools.iter().any(|t| t["type"] == "web_search_20250305");
+        assert_eq!(
+            (has_local, has_hosted),
+            (local, hosted),
+            "{models} {extra}: {tools:?}"
+        );
+    }
+}
+
 // --- Interrupted turns ---
 
 #[tokio::test(flavor = "multi_thread")]

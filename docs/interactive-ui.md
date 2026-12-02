@@ -526,6 +526,7 @@ and `opencode` is used.
 | `/clear` | Clear the screen. The session is kept. |
 | `/thinking` | Show or hide reasoning. |
 | `/editor` | Edit the prompt in `$VISUAL` or `$EDITOR`. |
+| `/web-search [choice]` | Pick the search the model uses, or set it: `provider` (the default), `auto`, `exa`, `parallel`, `duckduckgo`, `wikipedia`, `searxng` (with `websearch.url` set) or `off`. Applies from the next request and is saved in your global `telchar.json`. See [web search](configuration.md#web-search). |
 | `/mouse [on\|off]` | Turn [the mouse](#the-mouse) off or on until Telchar exits (`tui.mouse.toggle`, unbound by default, does the same). |
 | `/diff` | Open or close the [diff viewer and review panel](#the-diff-viewer-and-review-panel). |
 | `/verbosity [low\|medium\|high]` | Cycle the transcript's [verbosity](#verbosity), or set it. |

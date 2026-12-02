@@ -1338,6 +1338,85 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#the-claim).
   Showing a session should take a deliberate act at its terminal, and
   typing `/mobile` there is one.
 
+<a id="d86"></a>
+### D86. Web search works with no setup: the provider's search, else keyless backends (2026-12-02)
+
+The maintainer's decision, 2026-12-02. A local model asked to find
+something on the web had no search tool (it existed only with
+`websearch.url` pointing at your own SearXNG), so it made up URLs for
+`webfetch`, two of them on domains that don't exist. The maintainer: "We
+need this to work for any new user without them having to set up or
+configure anything."
+
+- **Provider search by default.** When the model runs on a provider's
+  first-party API that runs its own web search, it's added as a
+  [hosted tool](docs/configuration.md#hosted-tools): `web_search` on the
+  Anthropic Messages API (`api.anthropic.com`) and the OpenAI Responses API
+  (`api.openai.com`), `google_search` on the Gemini API
+  (`generativelanguage.googleapis.com`). It's judged by protocol and base
+  URL, so gateways, proxies, other base URLs, local servers and OpenAI
+  Chat never get it. The user's own `hostedTools` always wins: an explicit
+  list, even an empty one, replaces the default. The default is added per
+  request (`Session::search_plan`), not to the model's options, so a
+  summary or compaction request never carries it.
+- **Else a built-in `websearch` with fallbacks, no key and no account.**
+  The tool exists whenever the model has no provider search, and tries, in
+  order: your SearXNG (`websearch.url`, unchanged), Exa and Parallel (the
+  keyless hosted search APIs OpenCode uses, called as OpenCode calls them:
+  one direct MCP `tools/call`, JSON or server-sent events), DuckDuckGo's
+  HTML results page, its Lite page, and Wikipedia's search API. A rate
+  limit, a used-up quota, an MCP tool error, a CAPTCHA page or markup that
+  no longer parses moves on to the next; a backend that was rate limited
+  (or answered with a CAPTCHA or a tool error) is skipped for 15 minutes,
+  in memory only. When all fail, the error names each one tried. The
+  result says which backend answered, in one line, then OpenCode's format.
+  Optional `EXA_API_KEY` (sent as `exaApiKey` in the URL, as OpenCode
+  does) and `PARALLEL_API_KEY` (a bearer token) are used when set; a key
+  the service refuses (401/403) is reported, never skipped silently.
+- **Never two search tools.** When provider search is active for a
+  request (the default, or a search in the user's `hostedTools`), the
+  local `websearch` isn't offered.
+- **`/web-search`** picks the search: `provider` (the default), `auto`
+  (the whole chain, never the provider's), `exa`, `parallel`,
+  `duckduckgo`, `wikipedia`, `searxng` (refused without `websearch.url`)
+  or `off`. A backend picked by name is the only one tried. Any choice but
+  `provider` adds no hosted default and offers the local tool; `off`
+  offers neither (the user's own `hostedTools` is still sent as written).
+  It applies from the next request, in every session of the process, and
+  is saved as `websearch.mode` in the global `telchar.json`, edited in
+  place with comments kept, the way a login's default model is saved
+  there (`model_spec::save_global_model`).
+- **Opting out:** `"websearch": false`, `{"enabled": false}` or
+  `{"mode": "off"}`; a `mode` beside `enabled` wins.
+- **No guessed URLs.** `webfetch`'s description now says to fetch only
+  URLs the user gave, URLs from search results, or links found in pages
+  already fetched, and never to construct or guess one.
+- **Where queries go.** From the user's machine straight to the provider
+  or the search service (Exa, Parallel, DuckDuckGo, Wikipedia, or your
+  SearXNG), as `webfetch`'s requests do: no Telchar server is in between,
+  and nothing about the user is sent (the User-Agent is `webfetch`'s, which
+  names Telchar). Exa and Parallel are third-party hosted search APIs,
+  used without an account. The `websearch` permission entry is unchanged
+  (allowed by default); the provider's search runs at the provider, like
+  any hosted tool, and isn't subject to permissions.
+- **What provider search costs.** Each search is billed on top of tokens,
+  and the results count as input tokens. At the time of writing: Anthropic
+  $10 per 1,000 searches; OpenAI $10 per 1,000 web search calls; Gemini 3
+  and newer $14 per 1,000 requests after 5,000 free a month (older Gemini
+  models $35 per 1,000 grounded prompts). The local backends cost nothing.
+- **Known limits.** An Anthropic organization whose admin turned web
+  search off refuses requests carrying the tool, and a first-party model
+  that doesn't support the tool would refuse it too; `"hostedTools": []`
+  or `/web-search auto` is the way out. A keyless service may change its
+  terms or markup at any time, which is why there are several.
+
+Docs: [web search](docs/configuration.md#web-search).
+
+- **Why:** a new user's model should be able to search the web without
+  any setup, key or account, and a model with no search should never be
+  left to guess URLs. The README's "Fully local" stays true in its sense:
+  no Telchar servers, no accounts, no telemetry.
+
 ## Planned
 
 <a id="d40"></a>
