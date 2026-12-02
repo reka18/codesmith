@@ -126,6 +126,19 @@ async fn nothing_touches_the_network_until_you_opt_in() {
     let out = run(&e, &["remote", "stop"]).await;
     assert_eq!(out.code, Some(0), "{}", out.both());
     assert!(out.stdout.contains("stopped"), "{}", out.stdout);
+    // `start` right after `stop` starts a new gateway, though the old one
+    // may still hold its lock while it shuts down; again and again.
+    for round in 0..3 {
+        let out = run(&e, &["remote", "start"]).await;
+        assert_eq!(out.code, Some(0), "round {round}: {}", out.both());
+        assert!(
+            out.stdout.contains("running"),
+            "round {round}: {}",
+            out.stdout
+        );
+        let out = run(&e, &["remote", "stop"]).await;
+        assert_eq!(out.code, Some(0), "round {round}: {}", out.both());
+    }
 }
 
 /// P10, X3: a piped `y` with no terminal refuses, before anything starts.

@@ -383,6 +383,37 @@ pub async fn ensure(dir: &Path, launch: &Launch) -> io::Result<Registration> {
     start(dir, launch).await
 }
 
+/// Wait, up to [`START_TIMEOUT`], until no process holds the gateway's lock
+/// in `dir`: taking it and letting it go at once (closing the file releases
+/// it) proves a gateway started now can take it.
+async fn wait_gateway_lock_free(dir: &Path) -> io::Result<()> {
+    let path = dir.join(super::LOCK);
+    tokio::task::spawn_blocking(move || -> io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&path)?;
+        let deadline = std::time::Instant::now() + START_TIMEOUT;
+        while !fs::try_lock(&f) {
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::other(
+                    "the previous gateway is still shutting down; try again in a moment",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(f);
+        Ok(())
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
 /// Start a gateway in `dir` unless one starts meanwhile, and wait until it
 /// answers.
 async fn start(dir: &Path, launch: &Launch) -> io::Result<Registration> {
@@ -411,6 +442,14 @@ async fn start(dir: &Path, launch: &Launch) -> io::Result<Registration> {
     if status(dir).await.is_some() {
         drop(lock);
         return read_registration(dir);
+    }
+    // A gateway that was just told to stop (`telchar remote stop`, or an
+    // older one making way) can still hold its lock while it shuts down; a
+    // new one started then finds the lock taken and exits at once. Wait for
+    // the lock to be free first.
+    if let Err(e) = wait_gateway_lock_free(dir).await {
+        drop(lock);
+        return Err(e);
     }
     let mut cmd = std::process::Command::new(&launch.program);
     cmd.arg(super::CHILD_ARG)
