@@ -13,7 +13,6 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::time::{Duration, Instant};
 use telchar_core::remote::control::{self, Answer, Asking, Frame, GrantAnswer};
 use telchar_core::remote::key;
-use telchar_core::remote::store::ALL_SESSIONS;
 use tokio::sync::mpsc;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -259,78 +258,39 @@ impl LineEdit {
     }
 }
 
-/// What the first answer chose.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Choice {
-    Yes,
-    All,
-    No,
+/// The answer to the confirmation: only `y` or `yes` allows; anything
+/// else, Enter alone included, refuses (`a`, `all` and `w` too: there's no
+/// all-sessions or watch-only answer, D62, D81).
+pub fn allows(line: &str) -> bool {
+    matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
-/// The answer to the confirmation: only `y` or `yes` allows; `a` asks for
-/// every session; anything else, Enter alone included, refuses. `w` is
-/// nothing now (D62: there's no watch-only grant), so it refuses too.
-pub fn choice(line: &str) -> Choice {
-    match line.trim().to_ascii_lowercase().as_str() {
-        "y" | "yes" => Choice::Yes,
-        "a" | "all" => Choice::All,
-        _ => Choice::No,
-    }
-}
-
-/// The second confirmation for every session: exactly `all`.
-pub fn confirms_all(line: &str) -> bool {
-    line.trim().eq_ignore_ascii_case("all")
-}
-
-/// What the dialog offers.
+/// What the dialog offers: the session `/mobile` was typed in (D81).
 #[derive(Debug, Clone, Default)]
 pub struct Offer {
-    pub session: Option<String>,
+    pub session: String,
     pub title: Option<String>,
-    /// `--all`: every session.
-    pub all: bool,
 }
 
 impl Offer {
     fn what(&self) -> String {
-        if self.all {
-            return "to control every session on this machine".into();
-        }
-        match (&self.session, &self.title) {
-            (Some(_), Some(t)) => format!(
+        match &self.title {
+            Some(t) => format!(
                 "to control \"{}\"",
                 telchar_core::remote::link::printable(t)
             ),
-            (Some(s), None) => format!("to control session {s}"),
-            (None, _) => "to pair with this machine (no session yet)".into(),
+            None => format!("to control session {}", self.session),
         }
     }
 
-    fn keys(&self) -> &'static str {
-        if self.all {
-            "[y] yes   [n] no"
-        } else {
-            "[y] yes   [a] all sessions on this machine   [n] no"
-        }
-    }
-
-    /// The grant a first answer gives (always control, D62), or
-    /// `Err(NeedsAll)` when it needs the second confirmation for every
-    /// session; `None` to refuse.
-    pub fn grant(&self, c: Choice) -> Option<Result<Option<GrantAnswer>, NeedsAll>> {
-        match c {
-            Choice::No => None,
-            Choice::All => Some(Err(NeedsAll)),
-            Choice::Yes if self.all => Some(Err(NeedsAll)),
-            Choice::Yes => Some(Ok(self.session.as_ref().map(GrantAnswer::new))),
-        }
+    /// The grant a yes gives: control of the session (D62).
+    pub fn grant(&self) -> GrantAnswer {
+        GrantAnswer::new(self.session.clone())
     }
 }
 
-/// The answer asks for every session: it needs typing `all` to confirm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NeedsAll;
+/// The confirmation's answer keys.
+pub const KEYS: &str = "[y] yes   [n] no";
 
 /// The confirmation's lines (P8).
 pub fn prompt_lines(offer: &Offer, device: &Asking, check: &str) -> Vec<String> {
@@ -348,7 +308,7 @@ pub fn prompt_lines(offer: &Offer, device: &Asking, check: &str) -> Vec<String> 
             offer.what()
         ),
         format!("Check code on the phone: {check}"),
-        offer.keys().to_string(),
+        KEYS.to_string(),
     ]
 }
 
@@ -467,8 +427,6 @@ enum Stage {
         deadline: Instant,
         since: Instant,
         edit: LineEdit,
-        /// After `a`: waiting for `all` to confirm every session.
-        all: bool,
     },
 }
 
@@ -532,19 +490,19 @@ fn draw_code(
         "Scan this with Telchar to pair it with {}.",
         telchar_core::remote::link::printable(machine)
     )?;
-    match (&offer.session, &offer.title, offer.all) {
-        (_, _, true) => writeln!(out, "It asks for every session on this machine.")?,
-        (Some(s), Some(t), _) => writeln!(
+    let s = &offer.session;
+    match &offer.title {
+        Some(t) => writeln!(
             out,
             "Session: {} ({s})",
             telchar_core::remote::link::printable(t)
         )?,
-        (Some(s), None, _) => writeln!(out, "Session: {s}")?,
-        (None, _, _) => writeln!(
-            out,
-            "No session: the phone is paired and gets a session later."
-        )?,
+        None => writeln!(out, "Session: {s}")?,
     }
+    writeln!(
+        out,
+        "The phone gets this session only; /mobile in another session adds that one."
+    )?;
     match (relay, relay_connected) {
         (Some(r), true) => writeln!(out, "Relay: {r}")?,
         (Some(r), false) => writeln!(out, "Relay: {r} (not reached yet; the phone can still try)")?,
@@ -582,7 +540,6 @@ fn countdown_line(stage: &Stage, now: Instant, cols: usize) -> String {
         Stage::Asking {
             deadline,
             edit,
-            all,
             since,
             ..
         } => {
@@ -591,12 +548,7 @@ fn countdown_line(stage: &Stage, now: Instant, cols: usize) -> String {
                 // Keys answer nothing yet; say so by not asking.
                 return clip_end(&format!("({left} left)"), width);
             }
-            let ask = if *all {
-                "Type \"all\" to confirm"
-            } else {
-                "Answer"
-            };
-            let prefix = format!("({left} left) {ask}: ");
+            let prefix = format!("({left} left) Answer: ");
             let room = width.saturating_sub(UnicodeWidthStr::width(prefix.as_str()));
             if room == 0 {
                 return clip_end(&prefix, width);
@@ -653,18 +605,12 @@ fn draw_countdown(out: &mut dyn Write, stage: &Stage, cols: usize) -> io::Result
 }
 
 fn draw_asking(out: &mut dyn Write, stage: &Stage, graphics: Graphics) -> io::Result<()> {
-    let Stage::Asking { lines, all, .. } = stage else {
+    let Stage::Asking { lines, .. } = stage else {
         return Ok(());
     };
     write!(out, "{}\x1b[2J\x1b[H", graphics.delete())?;
     for l in lines {
         writeln!(out, "{l}")?;
-    }
-    if *all {
-        writeln!(
-            out,
-            "\nThat grants every session on this machine, now and future."
-        )?;
     }
     writeln!(out)?;
     Ok(())
@@ -763,7 +709,6 @@ async fn dialog(
                             deadline: now + Duration::from_millis(expires_in_ms),
                             since: now,
                             edit: LineEdit::default(),
-                            all: false,
                         };
                         write!(out, "\x07")?;
                         draw_asking(out, &s, graphics)?;
@@ -779,7 +724,7 @@ async fn dialog(
                     }
                     Frame::Replaced => return Ok(Outcome::Replaced),
                     Frame::Error { message } => anyhow::bail!(message),
-                    Frame::Ok | Frame::Status(_) => {}
+                    Frame::Ok | Frame::Status(_) | Frame::Shared { .. } => {}
                 }
             }
             k = keys.recv() => {
@@ -805,7 +750,7 @@ async fn dialog(
                         }
                         _ => {}
                     },
-                    Some(Stage::Asking { id, since, edit, all, .. }) => {
+                    Some(Stage::Asking { id, since, edit, .. }) => {
                         // A key pressed as the prompt appeared answers nothing.
                         if at < *since + SETTLE {
                             continue;
@@ -819,22 +764,12 @@ async fn dialog(
                                 conn.send(&refuse).await?;
                                 return Ok(Outcome::Closed);
                             }
-                            Edit::Submit(line) => match std::mem::take(all) {
-                                true if confirms_all(&line) => Some(Answer {
-                                    id,
-                                    allow: true,
-                                    grant: Some(GrantAnswer::new(ALL_SESSIONS)),
-                                }),
-                                true => Some(refuse),
-                                false => match offer.grant(choice(&line)) {
-                                    None => Some(refuse),
-                                    Some(Ok(grant)) => Some(Answer { id, allow: true, grant }),
-                                    Some(Err(NeedsAll)) => {
-                                        *all = true;
-                                        None
-                                    }
-                                },
-                            },
+                            Edit::Submit(line) if allows(&line) => Some(Answer {
+                                id,
+                                allow: true,
+                                grant: Some(offer.grant()),
+                            }),
+                            Edit::Submit(_) => Some(refuse),
                         };
                         match send {
                             Some(a) => {
@@ -846,9 +781,6 @@ async fn dialog(
                             }
                             None => {
                                 if let Some(s) = &stage {
-                                    if matches!(s, Stage::Asking { all: true, edit, .. } if edit.text.is_empty()) {
-                                        draw_asking(out, s, graphics)?;
-                                    }
                                     draw_countdown(out, s, size.cols)?;
                                 }
                             }
@@ -975,18 +907,18 @@ mod tests {
     #[test]
     fn only_y_or_yes_allows() {
         for y in ["y", "Y", "yes", " YES "] {
-            assert_eq!(choice(y), Choice::Yes, "{y}");
+            assert!(allows(y), "{y}");
         }
         for n in ["", "n", "no", "yy", "ye", "yes please", "1", "true", "ok"] {
-            assert_eq!(choice(n), Choice::No, "{n:?}");
+            assert!(!allows(n), "{n:?}");
         }
-        // D62: `w` was watch only; now it's no answer, so it refuses.
-        for w in ["w", "W", "watch", " watch ", "w y", "yw"] {
-            assert_eq!(choice(w), Choice::No, "{w:?}");
+        // D62, D81: `w` was watch only and `a` all sessions; now they're
+        // anything else, so they refuse.
+        for w in [
+            "w", "W", "watch", " watch ", "w y", "yw", "a", "A", "all", " ALL ", "a y",
+        ] {
+            assert!(!allows(w), "{w:?}");
         }
-        assert_eq!(choice("a"), Choice::All);
-        assert!(confirms_all("all") && confirms_all(" ALL "));
-        assert!(!confirms_all("a") && !confirms_all("") && !confirms_all("yes"));
     }
 
     #[test]
@@ -1006,39 +938,21 @@ mod tests {
         assert_eq!(e.text.len(), 16, "bounded");
     }
 
+    /// D81: a yes grants the session `/mobile` was typed in, nothing more.
     #[test]
-    fn what_each_answer_grants() {
+    fn a_yes_grants_the_session_alone() {
         let s = Offer {
-            session: Some("ses_1".into()),
+            session: "ses_1".into(),
             title: Some("t".into()),
-            ..Default::default()
         };
-        let g = |o: &Offer, c| o.grant(c);
-        assert_eq!(
-            g(&s, Choice::Yes),
-            Some(Ok(Some(GrantAnswer::new("ses_1"))))
-        );
-        assert_eq!(g(&s, Choice::All), Some(Err(NeedsAll)));
-        assert_eq!(g(&s, Choice::No), None);
-        assert_eq!(g(&s, choice("w")), None, "D62: w grants nothing");
-        // --all: yes still needs the second confirmation.
-        let a = Offer {
-            all: true,
-            ..s.clone()
-        };
-        assert_eq!(g(&a, Choice::Yes), Some(Err(NeedsAll)));
-        assert_eq!(g(&a, choice("w")), None);
-        // No session: yes pairs the device alone.
-        let none = Offer::default();
-        assert_eq!(g(&none, Choice::Yes), Some(Ok(None)));
+        assert_eq!(s.grant(), GrantAnswer::new("ses_1"));
     }
 
     #[test]
     fn the_prompt_shows_name_platform_short_id_session_and_check_code() {
         let o = Offer {
-            session: Some("ses_1".into()),
+            session: "ses_1".into(),
             title: Some("fix-the-login-page".into()),
-            ..Default::default()
         };
         let d = Asking {
             id: "f8820d751e90d88eca3b848440efc98ae226f1552a6fb5c76c7ad09c96832dc6".into(),
@@ -1052,8 +966,11 @@ mod tests {
             "Allow \"My iPhone\" (ios, f8820d751e) to control \"fix-the-login-page\"?"
         );
         assert_eq!(l[1], "Check code on the phone: 779 852 318 371");
-        assert_eq!(l[2], "[y] yes   [a] all sessions on this machine   [n] no");
-        assert!(!l.iter().any(|l| l.contains("watch")), "D62: {l:?}");
+        assert_eq!(l[2], "[y] yes   [n] no");
+        assert!(
+            !l.iter().any(|l| l.contains("watch") || l.contains("all")),
+            "D62, D81: {l:?}"
+        );
         let paired = Asking {
             paired: true,
             ..d.clone()
@@ -1104,9 +1021,8 @@ mod tests {
 
     fn drawn(link: &str, cols: usize, g: Graphics) -> String {
         let offer = Offer {
-            session: Some("ses_1".into()),
+            session: "ses_1".into(),
             title: Some("fix it".into()),
-            ..Default::default()
         };
         let mut out = Vec::new();
         draw_code(&mut out, &offer, &waiting(link), Size::cols(cols), g).unwrap();
@@ -1155,9 +1071,13 @@ mod tests {
             assert!(row(&p, BOX_ROWS as u16 + 1)
                 .starts_with("Scan this with Telchar to pair it with mini."));
             assert_eq!(row(&p, BOX_ROWS as u16 + 2), "Session: fix it (ses_1)");
-            assert!(row(&p, BOX_ROWS as u16 + 3).starts_with("Relay: none"));
             assert_eq!(
-                row(&p, BOX_ROWS as u16 + 4),
+                row(&p, BOX_ROWS as u16 + 3),
+                "The phone gets this session only; /mobile in another session adds that one."
+            );
+            assert!(row(&p, BOX_ROWS as u16 + 4).starts_with("Relay: none"));
+            assert_eq!(
+                row(&p, BOX_ROWS as u16 + 5),
                 format!("Link: {LINK}")
                     .chars()
                     .take(100)
@@ -1238,7 +1158,6 @@ mod tests {
             deadline: Instant::now() + Duration::from_secs(60),
             since: Instant::now(),
             edit: LineEdit::default(),
-            all: false,
         };
         let mut out = Vec::new();
         draw_asking(&mut out, &stage, Graphics::Kitty).unwrap();
@@ -1324,7 +1243,7 @@ mod tests {
         }
     }
 
-    fn asking(text: &str, all: bool) -> Stage {
+    fn asking(text: &str) -> Stage {
         let now = Instant::now();
         Stage::Asking {
             id: 1,
@@ -1332,7 +1251,6 @@ mod tests {
             deadline: now + Duration::from_secs(120),
             since: now - SETTLE - Duration::from_secs(1),
             edit: LineEdit { text: text.into() },
-            all,
         }
     }
 
@@ -1398,17 +1316,17 @@ mod tests {
     #[test]
     fn a_long_answer_keeps_its_end_and_fits() {
         let typed = "a".repeat(30) + "the end";
-        let line = countdown_line(&asking(&typed, false), Instant::now(), 40);
+        let line = countdown_line(&asking(&typed), Instant::now(), 40);
         assert!(cells(&line) <= 39, "{line}");
         assert!(
             line.contains("Answer: …") && line.ends_with("the end"),
             "{line}"
         );
         // Short answers are shown whole.
-        let line = countdown_line(&asking("yes", false), Instant::now(), 40);
+        let line = countdown_line(&asking("yes"), Instant::now(), 40);
         assert!(line.ends_with("Answer: yes"), "{line}");
         // Wider than the prompt itself: the prompt is cut, nothing typed shows.
-        let line = countdown_line(&asking("all", true), Instant::now(), 12);
+        let line = countdown_line(&asking("all"), Instant::now(), 12);
         assert!(cells(&line) <= 11, "{line}");
     }
 
@@ -1416,7 +1334,7 @@ mod tests {
     fn wide_characters_count_as_two_columns() {
         let typed = "日本語の答え🙂🙂🙂";
         for cols in [10, 20, 25, 30, 80] {
-            let line = countdown_line(&asking(typed, false), Instant::now(), cols);
+            let line = countdown_line(&asking(typed), Instant::now(), cols);
             assert!(cells(&line) < cols, "{cols}: {line}");
         }
         assert_eq!(clip_end("日本語", 5), "日本");
@@ -1441,13 +1359,11 @@ mod tests {
             let typed: String = (0..len)
                 .map(|i| pool[((x >> (i % 50)) as usize + i) % pool.len()])
                 .collect();
-            for all in [false, true] {
-                let line = countdown_line(&asking(&typed, all), Instant::now(), cols);
-                assert!(
-                    cells(&line) <= cols.saturating_sub(1).max(1),
-                    "{cols} {typed:?}: {line}"
-                );
-            }
+            let line = countdown_line(&asking(&typed), Instant::now(), cols);
+            assert!(
+                cells(&line) <= cols.saturating_sub(1).max(1),
+                "{cols} {typed:?}: {line}"
+            );
         }
     }
 }
@@ -1544,7 +1460,7 @@ mod dialog_tests {
         let mut conn = control::connect(
             &dir,
             control::Request::Pair(control::PairRequest {
-                session: offer.session.clone(),
+                session: Some(offer.session.clone()),
                 title: offer.title.clone(),
             }),
         )
@@ -1619,14 +1535,8 @@ mod dialog_tests {
                 serde_json::json!({"code": code, "device": {"name": "P", "platform": "ios"}});
             let claim = tokio::spawn(async move { phone::claim(&conn, &body).await.unwrap() });
             self.screen.until("Check code on the phone: ").await;
-            for (i, a) in answers.iter().enumerate() {
-                self.screen
-                    .until(if i == 0 {
-                        "Answer: "
-                    } else {
-                        "Type \"all\" to confirm: "
-                    })
-                    .await;
+            for a in answers {
+                self.screen.until("Answer: ").await;
                 self.type_(a);
             }
             tokio::time::timeout(WAIT, claim)
@@ -1639,9 +1549,8 @@ mod dialog_tests {
 
     fn offer() -> Offer {
         Offer {
-            session: Some("ses_1".into()),
+            session: "ses_1".into(),
             title: Some("t".into()),
-            ..Default::default()
         }
     }
 
@@ -1943,13 +1852,16 @@ mod dialog_tests {
             &["n\r"][..],
             &["\r"],
             &["\x1b"],
-            &["a\r", "yes\r"],
             &["yy\r"],
-            // D62: `w` (watch only, once) grants nothing: it refuses.
+            // D62, D81: `w` (watch only) and `a`/`all` (every session) are
+            // anything else now: they refuse, with no second question.
             &["w\r"],
             &["W\r"],
             &["watch\r"],
-            &["a\r", "w\r"],
+            &["a\r"],
+            &["A\r"],
+            &["all\r"],
+            &["ALL\r"],
             &[],
         ] {
             assert_eq!(w.claim(&p, answers).await, 403, "{answers:?}");

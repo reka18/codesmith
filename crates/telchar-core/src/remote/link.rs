@@ -3,7 +3,9 @@
 //! The link is
 //! `telchar://pair?v=1&n=<node id>&r=<relay URL>&a=<addresses>&m=<machine>&s=<session>&c=<code>`,
 //! every value percent-encoded with only RFC 3986's unreserved characters
-//! left as they are; `r`, `a` and `s` are optional. [`Link::parse`] reads
+//! left as they are; `r`, `a` and `s` are optional. The gateway puts at
+//! most three addresses in `a` ([`super::addrs::link_addrs`], D80), but
+//! [`Link::parse`] takes a list of any length. [`Link::parse`] reads
 //! links as the phone apps do (their published `pairing.json` vectors), so
 //! the tests can check that what [`Link::url`] writes reads back the same.
 
@@ -234,11 +236,11 @@ pub fn new_code() -> String {
 
 /// The 12-digit check code both screens show, as `ddd ddd ddd ddd`: the
 /// first 8 bytes of SHA-256 over
-/// `"codesmith-pair-check/1\n" + code + "\n" + machine + "\n" + device`
+/// `"telchar-pair-check/1\n" + code + "\n" + machine + "\n" + device`
 /// (node ids lower-cased), as a big-endian integer mod 10^12.
 pub fn check_code(code: &str, machine: &str, device: &str) -> String {
     let msg = format!(
-        "codesmith-pair-check/1\n{code}\n{}\n{}",
+        "telchar-pair-check/1\n{code}\n{}\n{}",
         machine.to_ascii_lowercase(),
         device.to_ascii_lowercase()
     );
@@ -271,7 +273,7 @@ mod tests {
                 MACHINE,
                 "f8820d751e90d88eca3b848440efc98ae226f1552a6fb5c76c7ad09c96832dc6"
             ),
-            "779 852 318 371"
+            "301 031 044 091"
         );
         assert_eq!(
             check_code(
@@ -279,7 +281,7 @@ mod tests {
                 MACHINE,
                 "2862abb12e90d88eca3b848440efc98ae226f1552a6fb5c76c7ad09c96832dc6"
             ),
-            "425 748 398 457"
+            "303 186 440 695"
         );
         assert_eq!(
             check_code(
@@ -287,7 +289,7 @@ mod tests {
                 MACHINE,
                 &format!("65b2276e47{}", "0".repeat(54))
             ),
-            "203 664 825 594"
+            "056 876 694 969"
         );
         for v in fixture()["checkCodes"].as_array().unwrap() {
             let got = check_code(
@@ -296,6 +298,37 @@ mod tests {
                 v["device"].as_str().unwrap(),
             );
             assert_eq!(got, v["expect"].as_str().unwrap(), "{v}");
+        }
+    }
+
+    /// D79: the check code is over `telchar-pair-check/1`; the old
+    /// prefix's codes (the vectors before 1.0.0) no longer come out, so a
+    /// phone still on the old name shows a code that doesn't match.
+    #[test]
+    fn the_old_check_prefix_is_gone() {
+        let old = |code: &str, machine: &str, device: &str| {
+            let msg = format!(
+                "{}\n{code}\n{machine}\n{device}",
+                crate::remote::old_wire::check_prefix()
+            );
+            let h = Sha256::digest(msg.as_bytes());
+            let mut first = [0u8; 8];
+            first.copy_from_slice(&h[..8]);
+            let d = format!("{:012}", u64::from_be_bytes(first) % 1_000_000_000_000);
+            format!("{} {} {} {}", &d[0..3], &d[3..6], &d[6..9], &d[9..12])
+        };
+        let d = "f8820d751e90d88eca3b848440efc98ae226f1552a6fb5c76c7ad09c96832dc6";
+        let c = "pn00cOpwBxfLmPR62H1EaQ";
+        // The old vector, as it was published.
+        assert_eq!(old(c, MACHINE, d), "779 852 318 371");
+        assert_ne!(check_code(c, MACHINE, d), old(c, MACHINE, d));
+        for v in fixture()["checkCodes"].as_array().unwrap() {
+            let (c, m, d) = (
+                v["code"].as_str().unwrap(),
+                v["machine"].as_str().unwrap().to_ascii_lowercase(),
+                v["device"].as_str().unwrap().to_ascii_lowercase(),
+            );
+            assert_ne!(old(c, &m, &d), v["expect"].as_str().unwrap(), "{v}");
         }
     }
 
@@ -348,37 +381,71 @@ mod tests {
         }
     }
 
-    /// D76: links are read with either scheme, so a phone that has moved
-    /// to `telchar://` and one that hasn't both pair; every vector reads
-    /// the same under both.
+    /// D76: links are read with either scheme, so a link from a machine
+    /// before 1.0.0 still pairs; every vector (written `telchar://` since
+    /// D79) reads the same under the old one. REMOVE-IN-1.1 (D76)
     #[test]
     fn both_schemes_parse_the_same() {
         let f = fixture();
+        let mixed = format!("{}{}://", OLD_SCHEME[..1].to_uppercase(), &OLD_SCHEME[1..]);
+        let upper = format!("{}://", OLD_SCHEME.to_uppercase());
+        let lower = format!("{OLD_SCHEME}://");
         for v in f["valid"].as_array().unwrap() {
             let url = v["url"].as_str().unwrap();
             let (scheme, rest) = url.split_once("://").unwrap();
-            assert!(scheme.trim().eq_ignore_ascii_case(OLD_SCHEME), "{url}");
-            let old = Link::parse(url).unwrap();
-            let mixed = format!("{}{}://", OLD_SCHEME[..1].to_uppercase(), &OLD_SCHEME[1..]);
-            for scheme in ["telchar://", "TELCHAR://", "Telchar://", &mixed] {
+            assert!(scheme.trim().eq_ignore_ascii_case(TELCHAR_SCHEME), "{url}");
+            let new = Link::parse(url).unwrap();
+            for scheme in [lower.as_str(), upper.as_str(), mixed.as_str(), "Telchar://"] {
                 let other = format!("{scheme}{rest}");
-                assert_eq!(Link::parse(&other), Ok(old.clone()), "{other}");
+                assert_eq!(Link::parse(&other), Ok(new.clone()), "{other}");
             }
         }
         for v in f["invalid"].as_array().unwrap() {
             let url = v["url"].as_str().unwrap();
             let Some((_, rest)) = url
                 .split_once("://")
-                .filter(|(scheme, _)| scheme.trim().eq_ignore_ascii_case(OLD_SCHEME))
+                .filter(|(scheme, _)| scheme.trim().eq_ignore_ascii_case(TELCHAR_SCHEME))
             else {
                 continue;
             };
             let want = Link::parse(url).map(|_| ()).map_err(LinkError::name);
-            let got = Link::parse(&format!("telchar://{rest}"))
+            let got = Link::parse(&format!("{lower}{rest}"))
                 .map(|_| ())
                 .map_err(LinkError::name);
-            assert_eq!(got, want, "telchar://{rest}");
+            assert_eq!(got, want, "{lower}{rest}");
         }
+    }
+
+    /// D80: a link from before the cap, with a long `a=` (public, IPv6,
+    /// container and tailnet addresses alike), still parses, every
+    /// address kept in its order.
+    #[test]
+    fn an_old_link_with_a_long_address_list_still_parses() {
+        let addrs: Vec<String> = (0..40)
+            .map(|i| {
+                if i % 2 == 0 {
+                    format!("192.0.2.{i}:{}", 1000 + i)
+                } else {
+                    format!("[2001:db8::{i:x}]:{}", 1000 + i)
+                }
+            })
+            .collect();
+        let url = format!(
+            "telchar://pair?v=1&n={MACHINE}&a={}&m=mini&c=pn00cOpwBxfLmPR62H1EaQ",
+            encode(&addrs.join(","))
+        );
+        let l = Link::parse(&url).unwrap();
+        assert_eq!(l.addrs, addrs);
+        // The fixture's long vector too.
+        let f = fixture();
+        assert!(
+            f["valid"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["expect"]["addrs"].as_array().unwrap().len() > 3),
+            "the fixture has a link with more than three addresses"
+        );
     }
 
     /// Only those two schemes, and only their `pair` path: near misses are

@@ -113,7 +113,7 @@ repository's `.telchar/`, `TELCHAR_*`. The phone app is Telchar too
   `codesmith/remote/1`, the media type `application/x-codesmith-events-1`
   and the check code's `codesmith-pair-check/1`. Renaming them would break
   every paired phone; whether and how is a separate change, pending the
-  maintainer's confirmation.
+  maintainer's confirmation. [D79](#d79) renames them, a hard cut at 1.0.0.
 - **Where the old name stays** (the maintainer, 2026-12-01: "Git and other
   historical documents should keep those references. Everything else
   goes."): history (git, released changelog sections, the entries above
@@ -795,7 +795,9 @@ agreed with the app team. The main decisions:
 - **Pairing:** a QR code, then your `y` at a real terminal, comparing a
   12-digit check code.
 - **What a phone may do:** a paired phone controls the sessions it's
-  granted, with no watch-only grant ([D62](#d62)): it may send messages,
+  granted, with no watch-only grant ([D62](#d62)) and, since [D81](#d81),
+  no all-sessions grant: a phone pairs from a session and gets the
+  sessions you type `/mobile` in. It may send messages,
   answer prompts once or for the session, switch agent, model or effort,
   approve secret reads, and run slash commands.
 - **The remote terminal:** a plain terminal that needs a passkey or
@@ -1007,11 +1009,15 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#light-loading).
 ### D62. A paired phone controls its sessions; there's no watch-only grant (2026-11-29)
 
 There's one kind of grant: a paired phone controls the sessions it's
-granted (one session, or every session with `all`). The pairing prompt is
-`[y] yes  [a] all sessions on this machine  [n] no`, and `w` refuses like
-any other answer. `codesmith remote pair --watch` and `/mobile watch` say
-they're gone and do nothing. No route answers 403 `forbidden_scope` any
-more; a session the device has no grant for is still 404.
+granted. ~~(one session, or every session with `all`). The pairing prompt
+is `[y] yes  [a] all sessions on this machine  [n] no`~~ (superseded by
+[D81](#d81): grants are on single sessions only, and the prompt is
+`[y] yes  [n] no`), and `w` refuses like any other answer. ~~`codesmith
+remote pair --watch` and `/mobile watch` say they're gone and do
+nothing.~~ (Superseded by [D81](#d81): `telchar remote pair` is removed
+with all its flags, and `watch` is an unknown argument to `/mobile`.) No
+route answers 403 `forbidden_scope` any more; a session the device has no
+grant for is still 404.
 
 The watch-only grant came from the app team's brief, through
 [`docs/design/remote.md`](docs/design/remote.md), and was built into
@@ -1213,6 +1219,124 @@ team.
 
 - **Why:** the code was too big for many terminal windows. The text
   fallback stays for every terminal that can't show images.
+
+<a id="d79"></a>
+### D79. The remote protocol's wire names are Telchar's from 1.0.0, a hard cut (2026-12-01)
+
+The names [D76](#d76) left on the wire change at 1.0.0, with the phone app
+team:
+- the ALPNs `codesmith/pair/1` and `codesmith/remote/1` become
+  `telchar/pair/1` and `telchar/remote/1`;
+- the framed event stream's media type
+  `application/x-codesmith-events-1` becomes
+  `application/x-telchar-events-1` (the framing and dictionary are
+  unchanged);
+- the check code's prefix `codesmith-pair-check/1` becomes
+  `telchar-pair-check/1`, so every check code changes, with new vectors
+  in `pairing.json`.
+
+- **No fallback.** The old names aren't accepted anywhere: an old ALPN
+  fails the handshake like any unknown one, an old media type gets plain
+  Server-Sent Events, and a phone on the old prefix shows a check code that
+  doesn't match. A phone app from before the change can't connect or pair
+  with 1.0.0 until it's updated, and an app on the new names can't reach
+  an older machine.
+- **The pairing link's scheme stays as D76 has it:** written `telchar://`,
+  and `codesmith://` still read until 1.1. That's the link, not a wire name
+  the connection carries.
+- **The old-name check's exceptions shrink:** the wire names leave its
+  kept list, and `pairing.json` and `remote_frames.json` leave its list of
+  others' files, since they carry the new names.
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md).
+
+- **Why:** the maintainer, confirmed directly on 2026-12-01. 1.0.0 is
+  already a reinstall for everyone, the app is renamed in the same release,
+  and a fallback would keep the old names on the wire indefinitely.
+
+<a id="d80"></a>
+### D80. The pairing link carries a few direct addresses; the claim's answer gives them all (2026-12-01)
+
+The app team's proposal, accepted by the maintainer on 2026-12-01.
+
+- **The link's `a` is capped at three,** best first: one private LAN IPv4
+  address (RFC 1918), one Tailscale address (`100.64.0.0/10`, or
+  `fd7a:115c:a1e0::/48`), and optionally a private LAN address on a second
+  interface (wired and Wi-Fi, say). Never a public, loopback or link-local
+  address, an IPv6 duplicate of an interface, an address in Docker's
+  `172.17.0.0/16`, or one on a container, bridge or tunnel interface
+  (`docker0`, `br-…`, `veth…`, `utun…`, where the interface's name is
+  known). A `100.64.0.0/10` or `fd7a:115c:a1e0::/48` address counts as
+  Tailscale only on a `tailscale…` or `utun…` interface, or one whose name
+  isn't known; elsewhere (a carrier's CGNAT, another VPN) it's neither LAN
+  nor tailnet. With no LAN or tailnet address at all, `a` carries one
+  fallback instead: a global IPv6 address, else a public IPv4 one, so a
+  machine on a public network can still be dialled directly. The link's other keys (`v`, `n`, `r`, `m`, `s`, `c`) are as
+  before. A link's parser still takes an `a` of any length, so older links
+  with long lists still pair.
+- **The claim's answer carries the full list:** `POST /v1/pair/claim`'s 200
+  gains `machine.addrs`, every direct address (`ip:port`) a phone could
+  dial, public and IPv6 ones included, uncapped: only the ones nobody can
+  dial (unspecified, loopback, multicast, broadcast, link-local) and
+  container, bridge and tunnel addresses other than Tailscale's are left
+  out. The app keeps it in place of the link's; when
+  it's missing (an older machine), the app keeps the link's `a`.
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#the-link).
+
+- **Why:** a smaller QR code, which scans more easily. Direct addresses
+  stay in the link, because pairing over the LAN or the tailnet without the
+  internet, before the phone has reached a relay, or with the relay down
+  still needs them; the claim, which needs a connection anyway, is where
+  the full list can travel.
+
+<a id="d81"></a>
+### D81. A phone pairs from a session and gets only the sessions you show it (2026-12-01)
+
+The maintainer's decision, 2026-12-01. It refines [D30](#d30)'s grants and
+supersedes [D62](#d62)'s all-sessions grant and its "says it's gone"
+commands.
+
+- **Pairing happens only from a session.** `/mobile` in a session with no
+  phone paired shows the QR code; when the phone pairs (the check code and
+  `y` at the terminal, as before), that session is granted to it and shows
+  in the app. `/mobile pair` always shows the QR code, to pair another
+  phone. There's no pairing with no session (the "No session: the phone is
+  paired and gets a session later" state is gone), and the gateway refuses
+  a pairing dialog without one.
+- **Showing another session.** With a phone paired, `/mobile` in another
+  session grants it to every paired phone at once, with no QR code and
+  nothing asked on the phone: typing `/mobile` at that terminal is the
+  consent. It needs the terminal, as pairing does, so the agent's own
+  commands can't do it. It prints `This session now shows on "My
+  iPhone".`, naming each phone. The phone sees it live: a
+  `session_granted` event on `GET /v1/events`, then its events; its next
+  `GET /v1/sessions` lists it.
+- **Nothing else shows.** No all-sessions grant: not your other open
+  sessions, nor one created later, until you type `/mobile` in it. A phone
+  stays paired when every session closes; it shows them closed, and one
+  comes alive when it's opened again.
+- **The confirmation is `[y] yes  [n] no`.** `a`, `all` and `w` are
+  anything else, and refuse. The check code, the settle delay, the timeout
+  and terminal-only input are unchanged.
+- **Removed, not refused:** `telchar remote pair` (with `--session`,
+  `--all` and `--watch`) is gone, so it's an unknown command; `/mobile all`
+  and `/mobile watch` are unknown arguments. `/mobile` runs a hidden
+  `telchar remote mobile`.
+- **remote.db:** a `*` grant an earlier build made is deleted as the file
+  opens, with a `grant_removed` audit entry (`all-sessions grants are no
+  longer supported`); the device stays paired with its grants on single
+  sessions, or none. It's never written again, and one an older build
+  writes meanwhile isn't read. The schema doesn't change.
+- **The wire:** a claim's `grants` and a grant's `session` are never `*`;
+  the link's `s` is always written. Revocation is unchanged.
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#the-claim).
+
+- **Why:** pairing from the session you want on the phone is what people
+  expect; a phone with no session, or one that sees every session, wasn't.
+  Showing a session should take a deliberate act at its terminal, and
+  typing `/mobile` there is one.
 
 ## Planned
 

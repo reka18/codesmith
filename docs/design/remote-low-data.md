@@ -147,7 +147,7 @@ What follows from it, as built (the wire format is in
 [the protocol](../remote-protocol.md#compression)):
 
 - **Event streams as frames instead of SSE** when the client asks
-  (`Accept: application/x-codesmith-events-1`): a flags byte, a 3-byte
+  (`Accept: application/x-telchar-events-1`): a flags byte, a 3-byte
   length and a payload, each event one zstd frame of its own. The encoder
   keeps nothing between events, so an event's bytes are the same wherever
   it comes in a stream; a test holds that. SSE with base64 inside was the

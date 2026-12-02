@@ -4,7 +4,7 @@
 //! `docs/design/remote.md`.
 //!
 //! Nothing here touches the network until the user opts in (`/mobile`,
-//! `telchar remote pair` or `start`, or `remote.enabled: true`): only
+//! `telchar remote start`, or `remote.enabled: true`): only
 //! [`gateway`] binds a socket, and only a gateway started by one of those
 //! runs.
 //!
@@ -12,6 +12,8 @@
 //! - [`key`]: the machine key (`remote-key`), whose public key is the
 //!   machine's node id.
 //! - [`link`]: the pairing link (`telchar://pair?…`) and the check code.
+//! - [`addrs`]: the direct addresses a link carries, and the full list a
+//!   claim's answer gives.
 //! - [`store`]: `remote.db`, the devices, their grants and the audit log.
 //! - [`gateway`]: the gateway process and its endpoint.
 //! - [`control`]: the gateway's local socket, which `telchar remote …`
@@ -36,6 +38,8 @@ pub mod diff;
 pub mod settings;
 pub mod tap;
 
+#[cfg(feature = "remote")]
+pub mod addrs;
 #[cfg(feature = "remote")]
 pub mod client;
 #[cfg(feature = "remote")]
@@ -71,6 +75,8 @@ pub mod store;
 #[cfg(feature = "remote")]
 pub mod uploads;
 
+#[cfg(all(test, feature = "remote"))]
+mod addrs_tests;
 #[cfg(all(test, unix, feature = "remote"))]
 mod compression_tests;
 #[cfg(all(test, unix, feature = "remote"))]
@@ -101,9 +107,32 @@ pub const CHILD_ARG: &str = "__remoted";
 pub const DIR_VAR: &str = "TELCHAR_REMOTE_DIR";
 
 /// The ALPN a phone pairs on.
-pub const PAIR_ALPN: &[u8] = b"codesmith/pair/1";
+pub const PAIR_ALPN: &[u8] = b"telchar/pair/1";
 /// The ALPN a paired device uses for everything else.
-pub const REMOTE_ALPN: &[u8] = b"codesmith/remote/1";
+pub const REMOTE_ALPN: &[u8] = b"telchar/remote/1";
+
+/// The wire names from before the hard cut at 1.0.0 (D79), which nothing
+/// accepts any more: tests check each is refused. Spelled in pieces so the
+/// old-name check (D76) doesn't count them.
+#[cfg(all(test, feature = "remote"))]
+pub(crate) mod old_wire {
+    /// The project's name before 1.0.0.
+    pub fn name() -> String {
+        ["code", "sm", "ith"].concat()
+    }
+    pub fn pair_alpn() -> Vec<u8> {
+        format!("{}/pair/1", name()).into_bytes()
+    }
+    pub fn remote_alpn() -> Vec<u8> {
+        format!("{}/remote/1", name()).into_bytes()
+    }
+    pub fn media_type() -> String {
+        format!("application/x-{}-events-1", name())
+    }
+    pub fn check_prefix() -> String {
+        format!("{}-pair-check/1", name())
+    }
+}
 
 /// Connection close codes (QUIC application error codes).
 pub mod close {

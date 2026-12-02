@@ -1,8 +1,11 @@
-//! `telchar remote`: pair a phone, list and revoke devices, and start,
-//! stop or look at the gateway. See `docs/remote.md`.
+//! `telchar remote`: list and revoke devices, and start, stop or look at
+//! the gateway. See `docs/remote.md`.
 //!
-//! Only `pair` and `start` (the opt-ins) start the gateway or touch the
-//! network; `id`, `status`, `devices` and `revoke` never do.
+//! A phone pairs only from a session (D81): `/mobile` in the TUI runs the
+//! hidden `telchar remote mobile`, which shows the QR code or, when a phone
+//! is already paired, shows the session on it at once. Only `mobile` and
+//! `start` (the opt-ins) start the gateway or touch the network; `id`,
+//! `status`, `devices` and `revoke` never do.
 
 use crate::pair_tty::{self, Offer, Outcome, Tty};
 use anyhow::{anyhow, Context, Result};
@@ -13,24 +16,22 @@ use telchar_core::remote::{self, control, key, settings, store};
 
 #[derive(clap::Subcommand)]
 pub enum RemoteCmd {
-    /// Pair a phone: show a QR code for it to scan, then confirm here.
-    /// Turns remote access on.
-    Pair {
-        /// The session to offer (its id); without one the phone is paired
-        /// with no session.
+    /// What `/mobile` runs in session `session` (D81): with a phone
+    /// paired, show the session on it at once; with none, or with
+    /// `--pair`, show a QR code to pair a phone with it. Turns remote
+    /// access on. Hidden: pairing is only from a session, with /mobile.
+    #[command(hide = true)]
+    Mobile {
+        /// The session (its id).
         #[arg(long)]
-        session: Option<String>,
-        /// Offer every session on this machine, now and future.
+        session: String,
+        /// The session's title to show, instead of reading it from the
+        /// session store.
         #[arg(long)]
-        all: bool,
-        /// Removed (D62): a paired phone controls the sessions it's
-        /// granted. Kept, hidden, only to say so.
-        #[arg(long, hide = true)]
-        watch: bool,
-        /// The session's title to show (as `/mobile` passes it), instead
-        /// of reading it from the session store.
-        #[arg(long, hide = true, requires = "session")]
         title: Option<String>,
+        /// Show a QR code even when a phone is paired (`/mobile pair`).
+        #[arg(long)]
+        pair: bool,
     },
     /// List the paired devices.
     Devices {
@@ -63,17 +64,11 @@ pub enum RemoteCmd {
 
 pub async fn run(what: RemoteCmd) -> Result<()> {
     match what {
-        RemoteCmd::Pair {
+        RemoteCmd::Mobile {
             session,
-            all,
-            watch,
             title,
-        } => {
-            if watch {
-                return Err(anyhow!(WATCH_REMOVED));
-            }
-            pair(session, title, all).await
-        }
+            pair,
+        } => mobile(session, title, pair).await,
         RemoteCmd::Devices { all, json } => devices(all, json),
         RemoteCmd::Revoke { device } => revoke(&device).await,
         RemoteCmd::Start => start().await,
@@ -86,9 +81,6 @@ pub async fn run(what: RemoteCmd) -> Result<()> {
         RemoteCmd::Status { json } => status(json).await,
     }
 }
-
-/// What `telchar remote pair --watch` says now.
-pub const WATCH_REMOVED: &str = "--watch is gone: remote access has no watch-only pairing any more, and a paired phone controls the sessions it's granted. Run `telchar remote pair` without --watch, or don't pair the phone";
 
 fn launch() -> Result<control::Launch> {
     Ok(control::Launch {
@@ -131,7 +123,7 @@ async fn start() -> Result<()> {
     if let Some(s) = control::status(&dir).await {
         println!("Relay: {}", s.home_relay.unwrap_or(s.relay));
     }
-    println!("It runs while a device is paired; pair one with `telchar remote pair`.");
+    println!("It runs while a device is paired; pair one with /mobile in a session.");
     Ok(())
 }
 
@@ -217,7 +209,7 @@ fn devices(all: bool, json: bool) -> Result<()> {
         return Ok(());
     }
     if list.is_empty() {
-        println!("No devices are paired. Pair one with `telchar remote pair` or /mobile.");
+        println!("No devices are paired. Pair one with /mobile in a session.");
         return Ok(());
     }
     for d in list {
@@ -235,12 +227,7 @@ fn devices(all: bool, json: bool) -> Result<()> {
             d.platform
         );
         for g in d.grants {
-            let what = if g.session == store::ALL_SESSIONS {
-                "every session".to_string()
-            } else {
-                g.session
-            };
-            println!("    control: {what}");
+            println!("    control: {}", g.session);
         }
         if d.unlock_key.is_some() {
             println!("    unlock passkey registered");
@@ -303,24 +290,66 @@ fn title_in(loc: &telchar_core::store::Location, id: &str) -> Result<Option<Stri
     }
 }
 
-async fn pair(session: Option<String>, title: Option<String>, all: bool) -> Result<()> {
-    // The terminal first: with none, nothing starts (P10).
+/// `"A"`, `"A" and "B"`, `"A", "B" and "C"`: device names for a sentence.
+pub fn names(list: &[String]) -> String {
+    let q: Vec<String> = list
+        .iter()
+        .map(|n| format!("\"{}\"", remote::link::printable(n)))
+        .collect();
+    match q.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// `/mobile` in session `session` (D81): with a phone paired (and no
+/// `pair`), show the session on every paired phone at once, since typing
+/// /mobile at this terminal is the consent; otherwise show a QR code and
+/// ask the terminal to confirm the phone that scans it.
+async fn mobile(session: String, title: Option<String>, pair: bool) -> Result<()> {
+    // The terminal first: with none, nothing starts and nothing is shared
+    // (P10), so an agent's commands can't show a session on a phone.
     let mut tty = Tty::open().map_err(|_| {
         anyhow!(
-            "pairing needs you at a terminal: its confirmation is read from the terminal, never from piped input. Run `telchar remote pair` in one."
+            "/mobile needs you at a terminal: it's read from the terminal, never from piped input. Run /mobile in Telchar in one."
         )
     })?;
-    let title = match (&session, title) {
-        (_, Some(t)) => Some(t),
-        (Some(id), None) => session_title(id)?,
-        (None, None) => None,
+    let title = match title {
+        Some(t) => Some(t),
+        None => session_title(&session)?,
     };
     opt_in()?;
     let (dir, _) = ensure().await?;
+    if !pair && !paired_devices()?.is_empty() {
+        match control::call(
+            &dir,
+            control::Request::Share {
+                session: session.clone(),
+            },
+        )
+        .await?
+        {
+            control::Frame::Shared { devices } if !devices.is_empty() => {
+                let msg = format!("This session now shows on {}.", names(&devices));
+                use std::io::Write;
+                let mut out = tty.writer()?;
+                let _ = writeln!(out, "{msg}");
+                if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                    println!("{msg}");
+                }
+                return Ok(());
+            }
+            // Revoked meanwhile: pair one instead.
+            control::Frame::Shared { .. } => {}
+            control::Frame::Error { message } => return Err(anyhow!(message)),
+            f => return Err(anyhow!("the gateway said {f:?}")),
+        }
+    }
     let mut conn = control::connect(
         &dir,
         control::Request::Pair(control::PairRequest {
-            session: session.clone(),
+            session: Some(session.clone()),
             title: title.clone(),
         }),
     )
@@ -331,11 +360,7 @@ async fn pair(session: Option<String>, title: Option<String>, all: bool) -> Resu
     tty.flush_input();
     let stop = Arc::new(AtomicBool::new(false));
     let (mut keys, reader) = pair_tty::key_thread(tty, stop.clone());
-    let offer = Offer {
-        session,
-        title,
-        all,
-    };
+    let offer = Offer { session, title };
     let graphics = pair_tty::Graphics::detect();
     let r = pair_tty::run(&mut conn, &offer, &mut keys, &mut out, size, graphics).await;
     stop.store(true, Ordering::SeqCst);
@@ -346,13 +371,11 @@ async fn pair(session: Option<String>, title: Option<String>, all: bool) -> Resu
     // The key thread puts the terminal back as it ends.
     let _ = reader.join();
     match r? {
-        Outcome::Paired { name, grant } => {
-            let what = match grant {
-                Some(g) if g.session == store::ALL_SESSIONS => "control every session".into(),
-                Some(g) => format!("control {}", g.session),
-                None => "no session yet".into(),
-            };
-            let msg = format!("Paired \"{}\": {what}.", remote::link::printable(&name));
+        Outcome::Paired { name, .. } => {
+            let msg = format!(
+                "Paired \"{}\": this session now shows on it. /mobile in another session adds that one.",
+                remote::link::printable(&name)
+            );
             let _ = writeln!(out, "\x1b[2J\x1b[H{msg}");
             if !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
                 println!("{msg}");
@@ -373,7 +396,18 @@ async fn pair(session: Option<String>, title: Option<String>, all: bool) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::title_in;
+    use super::{names, title_in};
+
+    #[test]
+    fn device_names_read_as_a_sentence() {
+        let n = |l: &[&str]| names(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(n(&[]), "");
+        assert_eq!(n(&["My iPhone"]), "\"My iPhone\"");
+        assert_eq!(n(&["A", "B"]), "\"A\" and \"B\"");
+        assert_eq!(n(&["A", "B", "C"]), "\"A\", \"B\" and \"C\"");
+        // A hostile name can't move the cursor.
+        assert!(!n(&["\u{1b}[2Jx"]).contains('\u{1b}'));
+    }
     use telchar_core::store::{Info, Location, Store};
 
     fn at(path: std::path::PathBuf) -> Location {
@@ -383,7 +417,7 @@ mod tests {
         }
     }
 
-    /// Regression: `remote pair --session ID` looked the title up through
+    /// Regression: `/mobile`'s pairing looked the title up through
     /// a database it created, then said there was no session.
     #[test]
     fn a_missing_database_is_named_and_not_created() {

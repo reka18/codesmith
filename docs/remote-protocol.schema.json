@@ -22,7 +22,7 @@
       ],
       "properties": {
         "session": {
-          "description": "A session id, or \"*\" for every session on the machine, now and future.",
+          "description": "A session id. Never \"*\" since 1.0.0 (D81): there's no all-sessions grant; a client from before treats one it still sees as no session.",
           "type": "string",
           "minLength": 1
         },
@@ -75,7 +75,7 @@
       }
     },
     "claimRequest": {
-      "description": "POST /v1/pair/claim on ALPN codesmith/pair/1.",
+      "description": "POST /v1/pair/claim on ALPN telchar/pair/1.",
       "type": "object",
       "required": [
         "code",
@@ -163,6 +163,13 @@
             },
             "name": {
               "type": "string"
+            },
+            "addrs": {
+              "description": "Every direct address of the machine a phone could dial (ip:port, IPv6 in brackets): public and IPv6 ones too, but no loopback, link-local, container, bridge or non-Tailscale tunnel address; best first, uncapped (D80). A client keeps it in place of the pairing link's a=, which carries at most three; without it, the link's. May be empty.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           }
         },
@@ -303,7 +310,7 @@
           "const": 1
         },
         "features": {
-          "description": "What this machine supports; a client hides what isn't listed. \"watch\": the read routes and event streams (a feature, not a grant: every grant may use every feature listed); \"control\": abort, prompt answers and config; \"session_reply\": sending messages and slash commands; \"attachments\": photos with a message. \"undo\", \"diff\", \"jobs\", \"read_state\": undo and redo, a session's changes, its commands, and the device's read state. \"media_meta\": ?media=meta on the snapshot and messages routes, and GET /v1/sessions/{id}/media/{ref}. \"detail_low\": ?detail=low on the event streams, the snapshot and the messages route; \"tool_output\": GET /v1/sessions/{id}/tools/{call_id}/output; \"snapshot_limit\": ?limit=N on the snapshot. \"compression\": event streams as frames with each event compressed on its own (Accept: application/x-codesmith-events-1), and Accept-Encoding on the two output routes. Later ones include terminal and push.",
+          "description": "What this machine supports; a client hides what isn't listed. \"watch\": the read routes and event streams (a feature, not a grant: every grant may use every feature listed); \"control\": abort, prompt answers and config; \"session_reply\": sending messages and slash commands; \"attachments\": photos with a message. \"undo\", \"diff\", \"jobs\", \"read_state\": undo and redo, a session's changes, its commands, and the device's read state. \"media_meta\": ?media=meta on the snapshot and messages routes, and GET /v1/sessions/{id}/media/{ref}. \"detail_low\": ?detail=low on the event streams, the snapshot and the messages route; \"tool_output\": GET /v1/sessions/{id}/tools/{call_id}/output; \"snapshot_limit\": ?limit=N on the snapshot. \"compression\": event streams as frames with each event compressed on its own (Accept: application/x-telchar-events-1), and Accept-Encoding on the two output routes. Later ones include terminal and push.",
           "type": "array",
           "items": {
             "type": "string"
@@ -1568,6 +1575,10 @@
               ]
             }
           }
+        },
+        "session_granted": {
+          "description": "Only on GET /v1/events, without an SSE id or seq (D81): the device was just granted the envelope's session (/mobile typed in it on the machine). Load it (GET /v1/sessions/{id}); this stream carries its events from now on.",
+          "type": "object"
         }
       }
     }

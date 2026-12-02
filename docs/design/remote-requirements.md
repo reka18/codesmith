@@ -19,7 +19,7 @@ phone or other client. The **gateway** is `telchar __remoted`.
 
 | Id | Requirement |
 |---|---|
-| G1 | Nothing opens a socket, contacts a relay or calls a push endpoint until the user runs `/mobile`, `telchar remote pair` or `telchar remote start`, or sets `remote.enabled: true`. A test checks this with the network blocked. |
+| G1 | Nothing opens a socket, contacts a relay or calls a push endpoint until the user runs `/mobile` or `telchar remote start` (**changed** 2026-12-01, [D81](../../DECISIONLOG.md#d81): there's no `telchar remote pair`), or sets `remote.enabled: true`. A test checks this with the network blocked. |
 | G2 | Remote access is behind the cargo feature `remote`. It's on in release builds, and the workspace builds and passes its tests without it. |
 | G3 | Telchar contains no payment, subscription or licence logic. |
 | G4 | The protocol is public: `docs/remote-protocol.md` describes every route, status, event and signed byte string, and `docs/remote-protocol.schema.json` gives a JSON Schema for every body. |
@@ -35,28 +35,28 @@ phone or other client. The **gateway** is `telchar __remoted`.
 | I2 | The node id is iroh's `Display` of the public key (64 lower-case hex characters). `telchar remote id` prints it. |
 | I3 | The gateway is one per user per machine, with a lock file and a 0700 runtime folder, and takes over from an older version on upgrade. |
 | I4 | The gateway runs while any device is paired and `remote.enabled` is on. `telchar remote stop` ends it, and `telchar remote status` reports it. |
-| I5 | The endpoint accepts the ALPNs `codesmith/pair/1` and `codesmith/remote/1`. Any other ALPN is closed with error code 2. |
-| I6 | On `codesmith/pair/1`, a connection with no pairing code live is closed with error code 3. |
-| I7 | On `codesmith/remote/1`, only a paired, unrevoked device key is accepted; any other is closed with error code 1. Revoking a device closes its open connections at once. |
+| I5 | **Changed** 2026-12-01 ([D79](../../DECISIONLOG.md#d79)): the names are Telchar's from 1.0.0, and the ones before are refused. The endpoint accepts the ALPNs `telchar/pair/1` and `telchar/remote/1`. Any other ALPN is closed with error code 2. |
+| I6 | On `telchar/pair/1`, a connection with no pairing code live is closed with error code 3. |
+| I7 | On `telchar/remote/1`, only a paired, unrevoked device key is accepted; any other is closed with error code 1. Revoking a device closes its open connections at once. |
 | I8 | Each bidirectional stream carries one HTTP/1.1 request and its response. There's no `Authorization` header, `Host` is ignored, and a request with an `Origin` header is refused. |
 | I9 | The TUI, `telchar serve` and ACP register their sessions with the gateway over a Unix socket, authenticated by a token in a 0600 file plus a peer uid check. |
 | I10 | State is in `remote.db`: devices, grants, the audit log, push tokens and unlock keys. |
-| I11 | The direct addresses include a tailnet (`100.x`) address when there is one, with a test. |
+| I11 | The direct addresses include a tailnet (`100.x`) address when there is one, with a test. The link carries one ([D80](../../DECISIONLOG.md#d80)). |
 
 ## P. Pairing
 
 | Id | Requirement |
 |---|---|
-| P1 | **Changed** 2026-11-29 ([D62](../../DECISIONLOG.md#d62)). No `--watch` (it says it's gone and does nothing), and no `/mobile watch`. `/mobile` and `telchar remote pair [--session ID] [--all]` start the gateway if needed, wait up to 5 s for the home relay, and show a QR code with Unicode half-blocks, a quiet zone and error correction level L; where the terminal shows images, as a PNG 24 cells wide instead ([D78](../../DECISIONLOG.md#d78)). The mouse is never captured. |
+| P1 | **Changed** 2026-11-29 ([D62](../../DECISIONLOG.md#d62)), and 2026-12-01 ([D81](../../DECISIONLOG.md#d81), superseding D62's "says it's gone"): a phone pairs only from a session, with `/mobile` (no phone paired yet) or `/mobile pair` (always). `telchar remote pair`, its `--session`, `--all` and `--watch`, and `/mobile all` and `/mobile watch` are removed: unknown commands and arguments. With a phone paired, `/mobile` in a session gives every paired phone a grant on it at once, with no QR code and nothing asked on the phone, and says `This session now shows on "<name>".` (each name, with several). Pairing starts the gateway if needed, wait up to 5 s for the home relay, and show a QR code with Unicode half-blocks, a quiet zone and error correction level L; where the terminal shows images, as a PNG 24 cells wide instead ([D78](../../DECISIONLOG.md#d78)). The mouse is never captured. |
 | P2 | Under the QR: the machine name, the session title, a countdown, and the `telchar://pair?…` link as text under a copy key. |
-| P3 | The link is `telchar://pair?v=1&n=&r=&a=&m=&s=&c=` exactly as in the brief's A4, with every value percent-encoded using RFC 3986 unreserved characters only. Its builder passes the app's published test vectors. |
+| P3 | The link is `telchar://pair?v=1&n=&r=&a=&m=&s=&c=` exactly as in the brief's A4, with every value percent-encoded using RFC 3986 unreserved characters only. Its builder passes the app's published test vectors. **Changed** 2026-12-01 ([D80](../../DECISIONLOG.md#d80)): `a` carries at most three addresses (a LAN IPv4, a Tailscale address, a second LAN interface's), and the claim's answer gives the full list as `machine.addrs`. |
 | P4 | The pairing code is 16 bytes from the OS RNG as base64url without padding, valid 180 s, single use, one live code per gateway, and replaced when it expires until the dialog is closed. |
 | P5 | `POST /v1/pair/claim {code, device: {name, platform}, push?, unlock_key?}`. The device id is the connection's node id, never the body. The name has control characters stripped and is cut to 64 characters. Statuses as in the brief's A5. |
 | P6 | **Changed** (brief: one global limit). The claim rate limit is per device key: more than 5 bad claims in 60 s lock that key out for 5 minutes (429), and a locked key's claims don't burn the live code. |
-| P7 | **Changed** (brief: the code's last four characters). The check code shown on both screens is derived from SHA-256 over `"codesmith-pair-check/1\n" + code + "\n" + machine id + "\n" + device id` (ids lower-case hex). It has 12 digits (Ray, 2026-11-26): the first 8 bytes as a big-endian u64, mod 10^12, zero-padded, shown `ddd ddd ddd ddd`. It must match the app's vectors (P11). |
-| P11 | Telchar's link builder and check code pass the app's `transport/fixtures/pairing.json`: every valid link parses and round-trips, and every check-code vector matches For example:<br>• code `pn00cOpwBxfLmPR62H1EaQ`, machine `aa980150be84faa3788d7d170f02984f084bcaeb6871fe1fe7805ff2505a375c`, device `f8820d751e90d88eca3b848440efc98ae226f1552a6fb5c76c7ad09c96832dc6` gives `779 852 318 371`;<br>• the same code and machine with device `2862abb1…2dc6` give `425 748 398 457`;<br>• code `0123456789abcdef_-xy`, device `65b2276e47` followed by 54 zeros, gives `203 664 825 594`.<br>The full ids are in pairing.json. |
-| P8 | The terminal asks `Allow "<name>" (<platform>, <10-hex short id>) to control "<session>"?`, with the check code, and `[y] yes [a] all sessions [n] no`. **Changed** 2026-11-29 ([D62](../../DECISIONLOG.md#d62)): there's no `[w] watch only`; `w` refuses like any answer but `y`, `yes` or `a`. A paired device's prompt says "(paired device)" and adds only the new grant. |
-| P9 | Only `y` or `yes` allows. Enter alone, `n`, Esc or 90 s without an answer refuses. **Changed:** `a` asks a second time (`Type "all" to confirm`). |
+| P7 | **Changed** (brief: the code's last four characters; 2026-12-01, [D79](../../DECISIONLOG.md#d79): the prefix is Telchar's from 1.0.0, with new vectors). The check code shown on both screens is derived from SHA-256 over `"telchar-pair-check/1\n" + code + "\n" + machine id + "\n" + device id` (ids lower-case hex). It has 12 digits (Ray, 2026-11-26): the first 8 bytes as a big-endian u64, mod 10^12, zero-padded, shown `ddd ddd ddd ddd`. It must match the app's vectors (P11). |
+| P11 | Telchar's link builder and check code pass the app's `transport/fixtures/pairing.json`: every valid link parses and round-trips, and every check-code vector matches For example:<br>• code `pn00cOpwBxfLmPR62H1EaQ`, machine `aa980150be84faa3788d7d170f02984f084bcaeb6871fe1fe7805ff2505a375c`, device `f8820d751e90d88eca3b848440efc98ae226f1552a6fb5c76c7ad09c96832dc6` gives `301 031 044 091`;<br>• the same code and machine with device `2862abb1…2dc6` give `303 186 440 695`;<br>• code `0123456789abcdef_-xy`, device `65b2276e47` followed by 54 zeros, gives `056 876 694 969`.<br>The full ids are in pairing.json. |
+| P8 | The terminal asks `Allow "<name>" (<platform>, <10-hex short id>) to control "<session>"?`, with the check code, and `[y] yes [n] no`. **Changed** 2026-11-29 ([D62](../../DECISIONLOG.md#d62)): there's no `[w] watch only`. **Changed** 2026-12-01 ([D81](../../DECISIONLOG.md#d81)): there's no `[a] all sessions` either; `a`, `all` and `w` refuse like any answer but `y` or `yes`. A paired device's prompt says "(paired device)" and adds only the new grant. |
+| P9 | Only `y` or `yes` allows. Enter alone, `n`, Esc, anything else or 90 s without an answer refuses. (**Superseded** 2026-12-01 by [D81](../../DECISIONLOG.md#d81): `a` asked a second time, `Type "all" to confirm`.) |
 | P10 | The confirmation is read from the controlling terminal, never stdin. With no terminal, or a piped answer, pairing refuses. |
 
 ## S. Sessions, events and mirroring (Phase A)
@@ -64,7 +64,7 @@ phone or other client. The **gateway** is `telchar __remoted`.
 | Id | Requirement |
 |---|---|
 | S1 | The read routes are those in the brief's A6, with payloads following `telchar serve`'s. |
-| S2 | Every route checks the device's grant. A session without a grant answers 404, never 403. `/v1/sessions` lists only granted sessions. |
+| S2 | Every route checks the device's grant. A session without a grant answers 404, never 403. `/v1/sessions` lists only granted sessions. **Changed** 2026-12-01 ([D81](../../DECISIONLOG.md#d81)): a grant is always on one session (no `*`); a session `/mobile` shares shows on `GET /v1/events` as a `session_granted` event. |
 | S3 | A granted session no process holds shows `owner: "closed"`, read-only, with its history from the store. |
 | S4 | **Changed** (brief: no epoch). Every event has the envelope `{v, epoch, seq, session, turn, ts, type}`, where `epoch` is random per owning process. The SSE id is `<epoch>:<seq>`. |
 | S5 | `Last-Event-ID` replays from a per-session buffer of 2,000 events or 4 MiB. A different epoch, or a gap older than the buffer, gets one `reset`. |
@@ -165,7 +165,7 @@ unlock.
 | Id | Requirement |
 |---|---|
 | U1 | Every device action is audited (prompt sent, permission reply, abort, config change, undo, grant change, pairing, terminal events), never content. |
-| U2 | `/mobile devices`, `/mobile log [DEVICE]`, `/mobile revoke DEVICE`, `/mobile off` and `/mobile all`, and the matching `telchar remote` subcommands. |
+| U2 | `/mobile devices`, `/mobile log [DEVICE]`, `/mobile revoke DEVICE`, `/mobile off` (**changed** 2026-12-01, [D81](../../DECISIONLOG.md#d81): no `/mobile all`; `/mobile pair` pairs another phone), and the matching `telchar remote` subcommands. |
 
 ## L. Low data mode
 
@@ -195,7 +195,7 @@ app team confirmed each of L1 to L17, and L20 to L23. The reasons are in
 | L17 | `limit`, `media=meta` and `detail=low` combine in any order. |
 | L18 | Low detail never trims what a person decides on: a permission request, its diff, a question. |
 | L19 | No compression unit holds more than one event, or what one event would carry (D64). |
-| L20 | `Accept: application/x-codesmith-events-1` on an events route gives the stream as frames: a flags byte (bit 0: a zstd frame; bit 1: no id), a 3-byte big-endian length, and the event's JSON, each event compressed on its own at level 3 with the fixed dictionary, its size in the frame's header, sent as it is when that's no smaller. A length of 0 is a ping. The answer's content type says which came. |
+| L20 | `Accept: application/x-telchar-events-1` on an events route gives the stream as frames: a flags byte (bit 0: a zstd frame; bit 1: no id), a 3-byte big-endian length, and the event's JSON, each event compressed on its own at level 3 with the fixed dictionary, its size in the frame's header, sent as it is when that's no smaller. A length of 0 is a ping. The answer's content type says which came. |
 | L21 | The dictionary is a file in the repository, made from the protocol's shapes with nothing from a session, with its SHA-256 and id in the protocol. The media type's version covers the framing and the dictionary together. |
 | L22 | `Accept-Encoding` (zstd, gzip, with `q`) is honoured only on `tools/{call_id}/output` and `jobs/{jid}/output`, for a 200 answer of 1 KiB or more that coding makes smaller. Every other answer comes as it is. A request with `Content-Encoding` is 400. |
 | L23 | A fixture, `remote_frames.json`, has sample events with their frames and frames a client must refuse. Decoding is pinned, not an encoder's bytes. |

@@ -46,18 +46,33 @@ impl<'de> Deserialize<'de> for Control {
 /// The audit detail of a watch grant deleted as remote.db opens.
 pub const WATCH_REMOVED: &str = "watch grants are no longer supported";
 
-/// The session a grant covers: one, or every session on this machine,
-/// now and future.
+/// The session of an all-sessions grant, which earlier builds made and
+/// which is no longer allowed (D81): such a row is deleted as remote.db
+/// opens, is never read, and can't be written.
 pub const ALL_SESSIONS: &str = "*";
+
+/// The audit detail of an all-sessions grant deleted as remote.db opens.
+pub const ALL_REMOVED: &str = "all-sessions grants are no longer supported";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
-    /// A session id, or [`ALL_SESSIONS`].
+    /// A session id (never [`ALL_SESSIONS`], D81).
     pub session: String,
     /// Always `control`; written for older readers.
     #[serde(default)]
     pub scope: Control,
     pub granted: i64,
+}
+
+/// What [`Store::grant`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantResult {
+    /// The device has the session now, and didn't before.
+    Added,
+    /// It already had it: nothing changed.
+    Already,
+    /// It isn't a paired, unrevoked device.
+    NotPaired,
 }
 
 /// A passkey the device registered for unlocking terminals (T4): ES256,
@@ -193,10 +208,12 @@ impl Store {
         })
     }
 
-    /// Delete every grant that isn't `control`, each with a
-    /// `grant_removed` audit entry (D62). Only development builds made
-    /// `watch` grants; one is never turned into control, which would grant
-    /// more than the person allowed. The schema is unchanged, so an older
+    /// Delete every grant that isn't `control` (D62) or is on every
+    /// session (`*`, D81), each with a `grant_removed` audit entry. Only
+    /// development builds made `watch` grants; one is never turned into
+    /// control, which would grant more than the person allowed. An
+    /// all-sessions grant becomes nothing: the device stays paired with
+    /// its grants on single sessions. The schema is unchanged, so an older
     /// Telchar still opens the file.
     fn drop_watch_grants(conn: &Connection) -> Result<()> {
         conn.execute_batch("BEGIN IMMEDIATE;")?;
@@ -204,11 +221,15 @@ impl Store {
             let now = now_ms();
             conn.execute(
                 "INSERT INTO audit (ts, device, action, session, detail)
-                 SELECT ?1, device, 'grant_removed', session, ?2 FROM grants
-                 WHERE scope IS NOT 'control' ORDER BY device, session",
-                params![now, WATCH_REMOVED],
+                 SELECT ?1, device, 'grant_removed', session,
+                   CASE WHEN scope IS NOT 'control' THEN ?2 ELSE ?3 END FROM grants
+                 WHERE scope IS NOT 'control' OR session = ?4 ORDER BY device, session",
+                params![now, WATCH_REMOVED, ALL_REMOVED, ALL_SESSIONS],
             )?;
-            conn.execute("DELETE FROM grants WHERE scope IS NOT 'control'", [])?;
+            conn.execute(
+                "DELETE FROM grants WHERE scope IS NOT 'control' OR session = ?1",
+                [ALL_SESSIONS],
+            )?;
             Ok(())
         })();
         match r {
@@ -224,8 +245,8 @@ impl Store {
     /// Record a pairing the terminal allowed: the device (new, or paired
     /// again after a revoke), and `grant`, which replaces any grant it had
     /// on the same session (`grant` is its session: a grant is always
-    /// control). Its unlock key and push token are replaced
-    /// when the claim carried new ones.
+    /// control, and never on every session, D81). Its unlock key and push
+    /// token are replaced when the claim carried new ones.
     pub fn pair(
         &self,
         id: &str,
@@ -235,6 +256,9 @@ impl Store {
         push: Option<&Push>,
         grant: Option<&str>,
     ) -> Result<()> {
+        if grant == Some(ALL_SESSIONS) {
+            return Err(anyhow!("{ALL_REMOVED}"));
+        }
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let now = now_ms();
@@ -283,6 +307,46 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Give the paired, unrevoked device `id` a grant on `session` (a
+    /// session `/mobile` shares, D81): whether it was added, was already
+    /// there (nothing changes), or the device isn't paired.
+    pub fn grant(&self, id: &str, session: &str) -> Result<GrantResult> {
+        if session == ALL_SESSIONS {
+            return Err(anyhow!("{ALL_REMOVED}"));
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let paired = tx
+            .query_row(
+                "SELECT 1 FROM devices WHERE id = ?1 AND revoked IS NULL",
+                [id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !paired {
+            return Ok(GrantResult::NotPaired);
+        }
+        let had = tx
+            .query_row(
+                "SELECT 1 FROM grants WHERE device = ?1 AND session = ?2 AND scope = 'control'",
+                params![id, session],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if had {
+            return Ok(GrantResult::Already);
+        }
+        tx.execute(
+            "INSERT INTO grants (device, session, scope, granted) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(device, session) DO UPDATE SET scope = ?3, granted = ?4",
+            params![id, session, Control::NAME, now_ms()],
+        )?;
+        tx.commit()?;
+        Ok(GrantResult::Added)
     }
 
     /// Revoke a device: it's no longer paired, and its grants and push
@@ -378,12 +442,12 @@ impl Store {
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
-        // Only control grants: one an older Telchar writes while this one
-        // runs (a `watch` grant) is never read as control. It's deleted the
-        // next time remote.db opens.
+        // Only control grants on one session: one an older Telchar writes
+        // while this one runs (a `watch` grant, or one on `*`) is never
+        // read. It's deleted the next time remote.db opens.
         let mut g = conn.prepare(
             "SELECT session, granted FROM grants WHERE device = ?1 AND scope = 'control'
-             ORDER BY session",
+             AND session != '*' ORDER BY session",
         )?;
         for d in &mut out {
             d.grants = g
@@ -397,6 +461,19 @@ impl Store {
                 .collect::<rusqlite::Result<_>>()?;
         }
         Ok(out)
+    }
+
+    /// Every grant row as it is in the file, `(device, session, scope)`.
+    #[cfg(test)]
+    pub fn grant_rows_all(&self) -> Vec<(String, String, String)> {
+        let conn = self.conn.lock().unwrap();
+        let mut q = conn
+            .prepare("SELECT device, session, scope FROM grants ORDER BY device, session")
+            .unwrap();
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
     }
 
     /// The push token a device registered.
@@ -583,8 +660,15 @@ mod tests {
             alg: "ES256".into(),
             spki: "AAAA".into(),
         };
-        s.pair(&id('a'), "P", "android", Some(&k), Some(&push), Some("*"))
-            .unwrap();
+        s.pair(
+            &id('a'),
+            "P",
+            "android",
+            Some(&k),
+            Some(&push),
+            Some("ses_1"),
+        )
+        .unwrap();
         assert_eq!(s.push(&id('a')).unwrap(), Some(push));
         assert!(s.revoke(&id('a')).unwrap());
         assert!(!s.revoke(&id('a')).unwrap(), "already revoked");
@@ -743,6 +827,111 @@ mod tests {
             )
             .unwrap();
         assert_eq!(left, 0);
+    }
+
+    // D81: an all-sessions grant an earlier build made becomes nothing as
+    // remote.db opens, with a `grant_removed` audit entry: the device stays
+    // paired with its grants on single sessions (or none). Opening again
+    // changes nothing more, and one can't be written any more.
+    #[test]
+    fn all_sessions_grants_are_removed_on_open_and_the_device_stays_paired() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("remote.db");
+        let (a, b) = (id('a'), id('b'));
+        old_db(
+            &p,
+            &[
+                (&a, "*", "control"),
+                (&a, "ses_1", "control"),
+                (&b, "*", "control"),
+            ],
+        );
+        let s = Store::open(&p).unwrap();
+        assert!(s.is_paired(&a).unwrap() && s.is_paired(&b).unwrap());
+        let sessions = |dev: &str| -> Vec<String> {
+            s.device(dev)
+                .unwrap()
+                .unwrap()
+                .grants
+                .into_iter()
+                .map(|g| g.session)
+                .collect()
+        };
+        assert_eq!(sessions(&a), ["ses_1"]);
+        assert!(sessions(&b).is_empty());
+        assert_eq!(
+            s.grant_rows_all(),
+            [(a.clone(), "ses_1".to_string(), "control".to_string())]
+        );
+        let removed = |s: &Store| -> Vec<(Option<String>, Option<String>, Option<String>)> {
+            s.log(None, 100)
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.action == "grant_removed")
+                .map(|e| (e.device, e.session, e.detail))
+                .collect()
+        };
+        let want = vec![
+            (
+                Some(a.clone()),
+                Some("*".into()),
+                Some(ALL_REMOVED.to_string()),
+            ),
+            (
+                Some(b.clone()),
+                Some("*".into()),
+                Some(ALL_REMOVED.to_string()),
+            ),
+        ];
+        assert_eq!(removed(&s), want);
+        assert_eq!(ALL_REMOVED, "all-sessions grants are no longer supported");
+        drop(s);
+        let s = Store::open(&p).unwrap();
+        assert_eq!(removed(&s), want, "nothing more the second time");
+        // Never written again, by pairing or by sharing.
+        assert!(s.pair(&a, "P", "ios", None, None, Some("*")).is_err());
+        assert!(s.grant(&a, "*").is_err());
+        // One an older build writes while the file is open isn't read.
+        Connection::open(&p)
+            .unwrap()
+            .execute(
+                "INSERT INTO grants (device, session, scope, granted) VALUES (?1, '*', 'control', 1)",
+                [&b],
+            )
+            .unwrap();
+        assert!(s.device(&b).unwrap().unwrap().grants.is_empty());
+    }
+
+    // D81: sharing a session (`/mobile` in it) adds a grant to a paired
+    // device, idempotently; a revoked or unknown device gets nothing.
+    #[test]
+    fn sharing_grants_a_paired_device_only() {
+        let s = Store::memory().unwrap();
+        s.pair(&id('a'), "P", "ios", None, None, Some("ses_1"))
+            .unwrap();
+        s.pair(&id('b'), "Q", "ios", None, None, Some("ses_1"))
+            .unwrap();
+        s.revoke(&id('b')).unwrap();
+        assert_eq!(s.grant(&id('a'), "ses_2").unwrap(), GrantResult::Added);
+        assert_eq!(
+            s.grant(&id('a'), "ses_2").unwrap(),
+            GrantResult::Already,
+            "again: nothing changes"
+        );
+        assert_eq!(
+            s.grant(&id('a'), "ses_1").unwrap(),
+            GrantResult::Already,
+            "the session it paired from"
+        );
+        assert_eq!(s.grant(&id('b'), "ses_2").unwrap(), GrantResult::NotPaired);
+        assert_eq!(s.grant(&id('c'), "ses_2").unwrap(), GrantResult::NotPaired);
+        assert_eq!(
+            s.grant_rows_all(),
+            [
+                (id('a'), "ses_1".to_string(), "control".to_string()),
+                (id('a'), "ses_2".to_string(), "control".to_string())
+            ]
+        );
     }
 
     // Older Telchars still open the file: the schema version and the

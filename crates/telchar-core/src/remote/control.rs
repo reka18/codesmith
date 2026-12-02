@@ -58,8 +58,11 @@ pub enum Request {
     },
     /// Revoke a device and close its connections.
     Revoke { device: String },
-    /// Open the pairing dialog.
+    /// Open the pairing dialog, from a session (D81).
     Pair(PairRequest),
+    /// Show a session on every paired device at once, with no pairing
+    /// (`/mobile` in another session, D81): each gets a grant on it.
+    Share { session: String },
     /// An owning process (the TUI, `telchar serve`, ACP) registering
     /// the sessions it holds (I9). After the gateway's `ok`, the
     /// connection carries the owner protocol's JSON lines both ways (see
@@ -69,7 +72,8 @@ pub enum Request {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairRequest {
-    /// The session the dialog offers; none to pair the device alone.
+    /// The session the dialog offers. Required since D81: a dialog
+    /// without one is refused.
     #[serde(default)]
     pub session: Option<String>,
     /// The session's title, shown in the prompt.
@@ -82,9 +86,9 @@ pub struct PairRequest {
 pub struct Answer {
     /// The `confirm` it answers; any other is ignored.
     pub id: u64,
-    /// The grant the terminal allowed, or none for a refusal. A device
-    /// can be allowed with no grant (`allow` with `grant: null`) when the
-    /// dialog offers no session.
+    /// Whether the terminal allowed it, and the grant: the dialog's
+    /// session. An allow with no grant, or one on another session or on
+    /// `*`, refuses (D81).
     pub allow: bool,
     #[serde(default)]
     pub grant: Option<GrantAnswer>,
@@ -92,7 +96,8 @@ pub struct Answer {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrantAnswer {
-    /// The dialog's session, or `*` for every session.
+    /// The dialog's session (`*`, every session, is no longer allowed,
+    /// D81).
     pub session: String,
     /// Always `control` (D62), and sent, so an older gateway still reads
     /// the answer. An older dialog's `watch` doesn't parse, and the gateway
@@ -156,6 +161,11 @@ pub enum Frame {
     },
     /// Another dialog opened elsewhere and took over the pairing.
     Replaced,
+    /// A `share` was done: the names of the devices the session now shows
+    /// on (none when no device is paired).
+    Shared {
+        devices: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

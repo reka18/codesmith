@@ -431,13 +431,14 @@ The [local bus](bus.md) between sessions on this machine.
 
 ## `telchar remote`
 
-[Remote access from a phone](remote.md), in development. Only `pair` and
-`start` start the gateway or touch the network.
+[Remote access from a phone](remote.md), in development. A phone pairs
+only from a session, with `/mobile` ([D81](../DECISIONLOG.md#d81)); there's
+no `telchar remote pair`. Only `start` (and `/mobile`) start the gateway or
+touch the network.
 
 | Command | |
 |---|---|
-| `telchar remote pair [--session ID] [--all]` | Show a QR code for a phone to scan, then ask here before pairing it: control of the session, `--all` for every session, or with neither `--session` nor `--all` no session yet. Needs a terminal; turns `remote.enabled` on. |
-| `telchar remote devices [--all] [--json]` | The paired devices and their grants (`--all`: revoked ones too). |
+| `telchar remote devices [--all] [--json]` | The paired devices and the sessions each has (`--all`: revoked ones too). |
 | `telchar remote revoke DEVICE` | Unpair a device (its id, a prefix of it, or its name) and close its connections. |
 | `telchar remote start` | Start the gateway, turning `remote.enabled` on. |
 | `telchar remote stop` | Stop the gateway. |

@@ -2659,26 +2659,18 @@ fn old_name() -> String {
 const OLD_NAME_HISTORY: &[&str] = &["CHANGELOG.md", "DECISIONLOG.md", "LICENSE"];
 
 /// Not ours: the app team's fixtures, copied byte for byte and pinned.
-const OLD_NAME_THEIRS: &[&str] = &[
-    "crates/telchar-core/src/remote/testdata/pairing.json",
-    "crates/telchar-core/src/remote/testdata/remote_events.json",
-    // Ours, but the apps pin a copy: changed only as agreed with them.
-    "crates/telchar-core/src/remote/testdata/remote_frames.json",
-];
+/// (`pairing.json` and `remote_frames.json` carry the new names since the
+/// wire names' hard cut, D79.)
+const OLD_NAME_THEIRS: &[&str] = &["crates/telchar-core/src/remote/testdata/remote_events.json"];
 
-/// Names others own, kept until they change them: the remote protocol's
-/// wire names (the app team decides) and the default relay's host name.
+/// Names others own, kept until they change them: the default relay's host
+/// name. (The remote protocol's wire names were here until 1.0.0 renamed
+/// them, D79.)
 fn old_names_kept() -> Vec<String> {
     let o = old_name();
     vec![
-        format!("{o}/pair/1"),
-        format!("{o}/remote/1"),
-        format!("application/x-{o}-events"),
-        format!("{o}-pair-check/1"),
         format!("relay-us.{o}.skepticdogsoftware.com"),
         format!("relay-eu.{o}.skepticdogsoftware.com"),
-        // The text of remote_frames.json, whose copy the apps pin.
-        format!("{o}'s framed event stream"),
     ]
 }
 
@@ -2783,8 +2775,20 @@ fn the_old_name_check_finds_it_in_any_case_and_honours_its_exceptions() {
         ("a.rs", format!("let x = \"{upper}_DB\";\n")),
         ("b.md", format!("Code{}\n", &o[4..])),
         ("c.rs", format!("// {o} // {OLD_NAME_MARKER}\n")),
-        ("d.md", format!("ALPN `{o}/pair/1`\n")),
-        ("e.md", format!("ALPN `{o}/pair/1` and {o} itself\n")),
+        (
+            "d.md",
+            format!("relay `relay-us.{o}.skepticdogsoftware.com`\n"),
+        ),
+        (
+            "e.md",
+            format!("relay `relay-us.{o}.skepticdogsoftware.com` and {o} itself\n"),
+        ),
+        // The wire names are no longer kept (D79).
+        ("h.md", format!("ALPN `{o}/pair/1`\n")),
+        (
+            "i.rs",
+            format!("const M: &str = \"application/x-{o}-events-1\";\n"),
+        ),
         ("CHANGELOG.md", format!("{o}\n")),
         (
             "f.rs",
@@ -2813,6 +2817,10 @@ fn the_old_name_check_finds_it_in_any_case_and_honours_its_exceptions() {
         "{hits:?}"
     );
     assert!(named.contains(&format!("{o}.txt").as_str()), "{hits:?}");
+    assert!(
+        named.contains(&"h.md") && named.contains(&"i.rs"),
+        "{hits:?}"
+    );
     for ok in ["c.rs", "d.md", "f.rs", "CHANGELOG.md"] {
         assert!(!named.contains(&ok), "{ok}: {hits:?}");
     }

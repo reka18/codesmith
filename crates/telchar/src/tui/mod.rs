@@ -2022,9 +2022,10 @@ impl Runner {
         }
     }
 
-    /// `/mobile [all|devices|status|id|stop|revoke DEVICE]`: the
-    /// terminal is handed to `telchar remote …`, which shows the QR code
-    /// and asks its confirmation on this terminal (docs/remote.md).
+    /// `/mobile [pair|devices|status|id|stop|revoke DEVICE]`: the
+    /// terminal is handed to `telchar remote …`, which shows this session
+    /// on the paired phones, or the QR code and its confirmation on this
+    /// terminal (docs/remote.md, D81).
     fn mobile_command(&mut self, args: &str) {
         match mobile_args(args, &self.session_id, self.app.header.title.as_deref()) {
             Ok(a) => self.handoff = Some(a),
@@ -3249,32 +3250,33 @@ pub(crate) fn mobile_args(
     }
     let words: Vec<&str> = args.split_whitespace().collect();
     let mut a: Vec<String> = vec!["remote".into()];
-    let pair = |a: &mut Vec<String>| {
-        a.push("pair".into());
-        if !session.is_empty() {
-            a.extend(["--session".into(), session.to_string()]);
-            a.extend([
-                "--title".into(),
-                title.unwrap_or("this session").to_string(),
-            ]);
+    // This session on a phone (D81): pairing only happens from one.
+    let mobile = |a: &mut Vec<String>| -> std::result::Result<(), String> {
+        if session.is_empty() {
+            return Err(
+                "/mobile needs a session: send a message first, then /mobile shows this session on your phone.".into(),
+            );
         }
+        a.extend([
+            "mobile".into(),
+            "--session".into(),
+            session.to_string(),
+            "--title".into(),
+            title.unwrap_or("this session").to_string(),
+        ]);
+        Ok(())
     };
     match words.as_slice() {
-        [] => pair(&mut a),
-        ["watch"] => {
-            return Err(
-                "/mobile watch is gone: a paired phone controls the sessions it's granted. Use /mobile to pair it with this session.".into(),
-            )
-        }
-        ["all"] => {
-            pair(&mut a);
-            a.push("--all".into());
+        [] => mobile(&mut a)?,
+        ["pair"] => {
+            mobile(&mut a)?;
+            a.push("--pair".into());
         }
         [w @ ("devices" | "status" | "id" | "stop" | "start")] => a.push(w.to_string()),
         ["revoke", d] => a.extend(["revoke".into(), d.to_string()]),
         _ => {
             return Err(
-                "/mobile pairs a phone with this session; or /mobile all, devices, status, id, stop, or revoke DEVICE".into(),
+                "/mobile shows this session on your phone; or /mobile pair, devices, status, id, stop, or revoke DEVICE".into(),
             )
         }
     }
@@ -3334,20 +3336,50 @@ mod mobile_tests {
         let a = |args: &str| mobile_args(args, "ses_1", Some("fix it")).unwrap();
         assert_eq!(
             a(""),
-            ["remote", "pair", "--session", "ses_1", "--title", "fix it"]
+            [
+                "remote",
+                "mobile",
+                "--session",
+                "ses_1",
+                "--title",
+                "fix it"
+            ]
         );
-        // D62: watching only is gone, and it says so rather than pairing.
-        let e = mobile_args("watch", "ses_1", None).unwrap_err();
-        assert!(e.contains("/mobile watch is gone"), "{e}");
-        assert_eq!(a("all").last().unwrap(), "--all");
+        // D81: `/mobile pair` always shows a QR code, to pair another phone.
+        assert_eq!(
+            a("pair"),
+            [
+                "remote",
+                "mobile",
+                "--session",
+                "ses_1",
+                "--title",
+                "fix it",
+                "--pair"
+            ]
+        );
         assert_eq!(a("devices"), ["remote", "devices"]);
         assert_eq!(a("revoke ab12"), ["remote", "revoke", "ab12"]);
-        // No session yet: the phone is paired alone.
-        assert_eq!(mobile_args("", "", None).unwrap(), ["remote", "pair"]);
+        // No session yet: nothing to show, so no pairing (D81).
+        for args in ["", "pair"] {
+            let e = mobile_args(args, "", None).unwrap_err();
+            assert!(e.contains("/mobile needs a session"), "{e}");
+        }
         // An untitled session still names itself.
         assert_eq!(mobile_args("", "ses_2", None).unwrap()[5], "this session");
-        for bad in ["revoke", "nonsense", "pair now", "revoke a b"] {
-            assert!(mobile_args(bad, "ses_1", None).is_err(), "{bad}");
+        // D62, D81: `watch` and `all` are gone: unknown arguments, with the
+        // usual usage line.
+        for bad in [
+            "revoke",
+            "nonsense",
+            "pair now",
+            "revoke a b",
+            "watch",
+            "all",
+            "ALL",
+        ] {
+            let e = mobile_args(bad, "ses_1", None).unwrap_err();
+            assert!(e.starts_with("/mobile shows this session"), "{bad}: {e}");
         }
     }
 }

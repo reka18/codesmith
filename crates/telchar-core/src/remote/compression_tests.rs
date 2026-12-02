@@ -164,7 +164,9 @@ async fn accept_decides_frames_and_everyone_else_gets_sse() {
         (None, false),
         (Some("text/event-stream".to_string()), false),
         (Some("*/*".to_string()), false),
-        (Some("application/x-codesmith-events-2".to_string()), false),
+        (Some("application/x-telchar-events-2".to_string()), false),
+        // The old name gets plain Server-Sent Events (D79).
+        (Some(super::old_wire::media_type()), false),
         (Some(format!("{MEDIA_TYPE};q=0")), false),
         (Some(MEDIA_TYPE.to_string()), true),
         (Some(format!("text/event-stream;q=0.9, {MEDIA_TYPE}")), true),
