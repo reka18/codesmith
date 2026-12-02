@@ -5197,6 +5197,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ignore",
+ "image",
  "libc",
  "minisign-verify",
  "nucleo-matcher",
