@@ -39,7 +39,7 @@ fn the_hammer_keeps_its_selector_outside_screen() {
 
 #[test]
 fn inside_screen_the_hammer_is_plain_and_still_one_column() {
-    for colors in [Colors::Auto, Colors::Truecolor, Colors::Indexed] {
+    for colors in [Colors::Truecolor, Colors::Indexed] {
         let mut a = App::new();
         a.output = Output::new(colors, true);
         let buf = frame(&a, 80, 12);
@@ -98,9 +98,13 @@ fn a_frame_in_256_mode_has_no_rgb_colors() {
     assert_eq!(rgb_cells(&frame(&a, 80, 30)), 0);
 }
 
+/// Regression (D83): inside screen the colors stay 24-bit unless the config
+/// says `256`; only the hammer changes.
 #[test]
-fn screen_with_truecolor_on_keeps_24_bit_colors() {
+fn inside_screen_colors_stay_24_bit_by_default() {
     let mut a = colorful();
-    a.output = Output::new(Colors::Truecolor, true);
+    a.output = Output::new(Colors::default(), true);
     assert!(rgb_cells(&frame(&a, 80, 30)) > 0);
+    a.output = Output::new(Colors::Indexed, true);
+    assert_eq!(rgb_cells(&frame(&a, 80, 30)), 0);
 }

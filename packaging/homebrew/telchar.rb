@@ -36,7 +36,8 @@ class Telchar < Formula
   end
 
   # The banner every installer shows (packaging/banner.txt, without the
-  # Enter prompt: Homebrew shows caveats after it has finished).
+  # Enter prompt: Homebrew shows caveats after it has finished), then how
+  # to give GNU screen and tmux full color (packaging/color-tip.txt, D83).
   def caveats
     <<~EOS
       ╔════════════════════════════════════════════════════════════╗
@@ -62,24 +63,11 @@ class Telchar < Formula
       ║                                                            ║
       ║                                                            ║
       ╚════════════════════════════════════════════════════════════╝
+
+      Using GNU screen or tmux? For full color, run once:
+        screen:  echo 'truecolor on' >> ~/.screenrc
+        tmux:    echo "set -as terminal-features ',*:RGB'" >> ~/.tmux.conf
     EOS
-      .then { |box| box + color_fix }
-  end
-
-  # The commands that set GNU screen and tmux up for 24-bit color, when
-  # they need it (D83), from `telchar color-fix`. Caveats are worked out in
-  # brew's own process, not the build sandbox, so it can read your home
-  # folder; it's given your PATH (HOMEBREW_PATH), since brew's own leaves
-  # out where screen and tmux usually are. Nothing when it can't run.
-  def color_fix
-    exe = opt_bin/"telchar"
-    return "" unless exe.executable?
-
-    path = ENV.fetch("HOMEBREW_PATH", ENV.fetch("PATH", ""))
-    out = Utils.popen_read({ "PATH" => path }, exe.to_s, "color-fix", err: File::NULL)
-    $CHILD_STATUS.success? ? out : ""
-  rescue StandardError
-    ""
   end
 
   test do

@@ -143,46 +143,42 @@ fn neither_is_not_screen() {
 
 // --- tui.colors ---
 
+/// Regression (D83): colors come from the config alone. Screen never turns
+/// 256 colors on, since one with `truecolor on` would be stuck with them.
 #[test]
-fn auto_is_256_only_inside_screen() {
-    assert_eq!(
-        Output::new(Colors::Auto, true),
-        Output {
-            screen: true,
-            indexed: true
-        }
-    );
-    assert_eq!(Output::new(Colors::Auto, false), Output::default());
-}
-
-#[test]
-fn truecolor_and_256_override_auto_either_way() {
+fn only_the_config_chooses_256_colors_never_screen() {
     for screen in [true, false] {
         assert!(!Output::new(Colors::Truecolor, screen).indexed);
+        assert!(!Output::new(Colors::default(), screen).indexed);
         assert!(Output::new(Colors::Indexed, screen).indexed);
         // The hammer follows screen alone.
         assert_eq!(Output::new(Colors::Truecolor, screen).screen, screen);
+        assert_eq!(Output::new(Colors::Indexed, screen).screen, screen);
     }
+    assert_eq!(Output::new(Colors::default(), false), Output::default());
 }
 
 #[test]
-fn the_config_reads_auto_truecolor_and_256() {
+fn the_config_reads_truecolor_and_256() {
     use super::super::settings::load;
     use serde_json::json;
     let colors = |v: serde_json::Value| load(&json!({ "colors": v }));
-    assert_eq!(load(&json!({})).0.colors, Colors::Auto);
-    assert_eq!(colors(json!("auto")).0.colors, Colors::Auto);
+    assert_eq!(load(&json!({})).0.colors, Colors::Truecolor, "the default");
     assert_eq!(colors(json!("truecolor")).0.colors, Colors::Truecolor);
     assert_eq!(colors(json!("256")).0.colors, Colors::Indexed);
     assert_eq!(colors(json!(256)).0.colors, Colors::Indexed);
-    for bad in [json!("24bit"), json!(true), json!(16), json!("")] {
+    // `auto` is gone: nothing is guessed.
+    for bad in [
+        json!("auto"),
+        json!("24bit"),
+        json!(true),
+        json!(16),
+        json!(""),
+        json!("TrueColor"),
+    ] {
         let (s, e) = colors(bad.clone());
-        assert_eq!(s.colors, Colors::Auto, "{bad}");
-        assert_eq!(
-            e,
-            ["tui.colors: must be \"auto\", \"truecolor\" or \"256\""],
-            "{bad}"
-        );
+        assert_eq!(s.colors, Colors::Truecolor, "{bad}");
+        assert_eq!(e, ["tui.colors: must be \"truecolor\" or \"256\""], "{bad}");
     }
 }
 
@@ -228,12 +224,12 @@ fn the_selector_goes_only_inside_screen_and_the_width_stays_one() {
     adapt(&mut buf, Output::new(Colors::Indexed, false));
     assert_eq!(buf[(0, 0)].symbol(), hammer);
     assert_eq!(buf[(0, 0)].symbol().width(), 1);
-    adapt(&mut buf, Output::new(Colors::Auto, true));
+    adapt(&mut buf, Output::new(Colors::Truecolor, true));
     assert_eq!(buf[(0, 0)].symbol(), "\u{2692}");
     assert_eq!(buf[(0, 0)].symbol().width(), 1);
     // A lone selector becomes a space, never an empty cell.
     buf[(0, 0)].set_symbol("\u{FE0E}");
-    adapt(&mut buf, Output::new(Colors::Auto, true));
+    adapt(&mut buf, Output::new(Colors::Truecolor, true));
     assert_eq!(buf[(0, 0)].symbol(), " ");
 }
 

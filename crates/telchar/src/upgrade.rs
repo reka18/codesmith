@@ -467,9 +467,6 @@ pub(crate) trait Updater {
     fn method(&mut self) -> Detected;
     async fn latest(&mut self) -> Result<String>;
     async fn upgrade(&mut self, version: &str) -> Result<()>;
-    /// The commands that set screen and tmux up for 24-bit color, printed
-    /// after the banner (D83); empty when none is needed.
-    fn color_fix(&mut self) -> String;
 }
 
 /// `telchar upgrade [TARGET] [--method M] [--check]`.
@@ -545,7 +542,7 @@ pub(crate) async fn command(
             use std::io::IsTerminal;
             let colour = colour_for(std::io::stdout().is_terminal());
             write!(out, "{}", banner(Ending::Ok, colour))?;
-            write!(out, "{}", updater.color_fix())?;
+            write!(out, "\n{COLOR_TIP}")?;
             Ok(())
         }
         Err(e) => {
@@ -559,6 +556,10 @@ pub(crate) async fn command(
 /// Homebrew formula carry the same text).
 pub(crate) const BANNER_OK: &str = include_str!("../../../packaging/banner.txt");
 pub(crate) const BANNER_FAILED: &str = include_str!("../../../packaging/banner-failed.txt");
+/// The lines every installer prints after the success banner: how to give
+/// GNU screen and tmux full color (D83). The same for everyone; nothing
+/// about the user's setup is checked.
+pub(crate) const COLOR_TIP: &str = include_str!("../../../packaging/color-tip.txt");
 
 /// Which way an install ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -754,10 +755,6 @@ async fn download(client: &reqwest::Client, url: &str, max: usize) -> Result<Vec
 impl Updater for Github {
     fn method(&mut self) -> Detected {
         self.detected.clone()
-    }
-
-    fn color_fix(&mut self) -> String {
-        crate::color_fix::detect()
     }
 
     async fn latest(&mut self) -> Result<String> {

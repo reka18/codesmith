@@ -80,8 +80,8 @@ pub struct Settings {
     /// `hover`: report every move of the pointer, not only presses and
     /// drags (`false` helps over slow links).
     pub hover: bool,
-    /// `colors`: `auto` (256 colors inside GNU screen), `truecolor` or
-    /// `256` (D83).
+    /// `colors`: `truecolor` (the default) or `256`, for a terminal that
+    /// can't show 24-bit color (D83).
     pub colors: super::mux::Colors,
 }
 
@@ -159,7 +159,7 @@ impl Default for Settings {
             animations: true,
             mouse: true,
             hover: true,
-            colors: super::mux::Colors::Auto,
+            colors: super::mux::Colors::Truecolor,
         }
     }
 }
@@ -380,7 +380,7 @@ pub fn load(tui: &Value) -> (Settings, Vec<String>) {
         Some(Value::Number(n)) if n.as_u64() == Some(256) => s.colors = super::mux::Colors::Indexed,
         Some(c) => match c.as_str().and_then(super::mux::Colors::parse) {
             Some(c) => s.colors = c,
-            None => errors.push("tui.colors: must be \"auto\", \"truecolor\" or \"256\"".into()),
+            None => errors.push("tui.colors: must be \"truecolor\" or \"256\"".into()),
         },
     }
     match get(&v, &["terminal", "title"]) {

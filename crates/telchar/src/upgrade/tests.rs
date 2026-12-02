@@ -163,8 +163,6 @@ struct Fake {
     install_error: bool,
     /// What `latest` returns, when not the default.
     latest: Option<String>,
-    /// What `color_fix` returns.
-    color_fix: String,
 }
 
 impl Fake {
@@ -175,15 +173,11 @@ impl Fake {
             latest_error: false,
             install_error: false,
             latest: None,
-            color_fix: String::new(),
         }
     }
 }
 
 impl Updater for Fake {
-    fn color_fix(&mut self) -> String {
-        self.color_fix.clone()
-    }
     fn method(&mut self) -> Detected {
         self.events.push("method".into());
         self.detected.clone()
@@ -253,28 +247,38 @@ async fn oc_upgrade_detects_the_installation_method_and_resolves_the_latest_vers
     assert!(out.contains("Telchar Code forged successfully"), "{out}");
 }
 
-/// D83: the screen and tmux fix comes right after the success banner,
-/// and nowhere else.
+/// D83: a successful upgrade ends with the color tip, a blank line after
+/// the banner; a failed one or a check prints none.
 #[tokio::test]
-async fn an_upgrade_prints_the_color_fix_right_after_its_banner() {
-    let fix = "\nGNU screen: …\n  echo 'truecolor on' >> ~/.screenrc\n";
-    let mut fake = Fake::new();
-    fake.color_fix = fix.into();
-    let (out, ok) = cli(&mut fake, &[]).await;
+async fn an_upgrade_ends_with_the_color_tip() {
+    let (out, ok) = cli(&mut Fake::new(), &[]).await;
     assert!(ok, "{out}");
-    let banner_end = out.rfind('╝').expect("the banner") + '╝'.len_utf8();
-    assert_eq!(&out[banner_end..], format!("\n{fix}"), "{out}");
-    // None needed: the banner ends the output.
-    let (out, _) = cli(&mut Fake::new(), &[]).await;
-    assert!(out.ends_with("╝\n"), "{out:?}");
-    // A failed upgrade, or a check, prints none.
+    assert!(out.ends_with(&format!("╝\n\n{COLOR_TIP}")), "{out}");
     for (args, install_error) in [(&[][..], true), (&["--check"][..], false)] {
         let mut fake = Fake::new();
-        fake.color_fix = fix.into();
         fake.install_error = install_error;
         let (out, _) = cli(&mut fake, args).await;
         assert!(!out.contains("truecolor"), "{args:?}: {out}");
     }
+}
+
+/// D83: the tip is the same few lines for everyone, and only ever appends.
+#[test]
+fn the_color_tip_is_short_and_only_appends() {
+    let lines: Vec<&str> = COLOR_TIP.lines().collect();
+    assert_eq!(lines.len(), 3, "{COLOR_TIP}");
+    assert!(COLOR_TIP.ends_with('\n'));
+    for line in &lines[1..] {
+        let command = line.split_once(":  ").expect("name:  command").1.trim();
+        assert!(command.starts_with("echo "), "{line}");
+        assert!(command.contains(" >> ~/."), "{line}");
+        assert_eq!(command.matches('>').count(), 2, "only >>: {line}");
+        assert!(!command.starts_with('!'), "{line}");
+    }
+    assert!(lines.iter().all(|l| l.chars().count() <= 80), "{COLOR_TIP}");
+    // Nothing a Ruby heredoc or sh would read specially.
+    assert!(!COLOR_TIP.contains("#{") && !COLOR_TIP.contains('\\'));
+    assert!(!COLOR_TIP.contains("\nTIP\n"));
 }
 
 #[tokio::test]
@@ -583,27 +587,11 @@ impl Server {
     /// Publish `version` for `target` with a fake binary that reports
     /// `reports`; returns the tarball's name.
     fn publish(&self, version: &str, target: &str, reports: &str, sums: Option<&str>) -> String {
-        self.publish_script(
-            version,
-            target,
-            &format!("#!/bin/sh\necho 'telchar {reports}'\n"),
-            sums,
-        )
-    }
-
-    /// [`Server::publish`] with the binary's whole script given.
-    fn publish_script(
-        &self,
-        version: &str,
-        target: &str,
-        script: &str,
-        sums: Option<&str>,
-    ) -> String {
         let work = tempfile::tempdir().unwrap();
         let name = format!("telchar-{version}-{target}");
         std::fs::create_dir(work.path().join(&name)).unwrap();
         let bin = work.path().join(&name).join("telchar");
-        std::fs::write(&bin, script).unwrap();
+        std::fs::write(&bin, format!("#!/bin/sh\necho 'telchar {reports}'\n")).unwrap();
         std::fs::write(work.path().join(&name).join("LICENSE"), "MIT").unwrap();
         let file = format!("{name}.tar.gz");
         let status = std::process::Command::new("tar")
@@ -1304,6 +1292,11 @@ fn install_sh_checks_the_signature_when_minisign_is_installed() {
         !err.contains("Press Enter"),
         "no prompt without a terminal: {err}"
     );
+    // D83: the color tip ends the output, a blank line after the box.
+    assert!(
+        err.ends_with(&format!("╝\n\n{COLOR_TIP}")),
+        "the color tip after the banner: {err}"
+    );
 
     let (ok, err, dir) = run_install_sh(&server, &key, Some("exit 1"));
     assert!(!ok && !installed(&dir), "{err}");
@@ -1313,6 +1306,7 @@ fn install_sh_checks_the_signature_when_minisign_is_installed() {
         "no success banner on failure: {err}"
     );
     assert!(err.contains("Telchar Code forge failed"), "{err}");
+    assert!(!err.contains("truecolor"), "no color tip on failure: {err}");
 
     let (ok, err, dir) = run_install_sh(
         &server,
@@ -1339,61 +1333,6 @@ fn install_sh_checks_the_signature_when_minisign_is_installed() {
     let (ok, err, dir) = run_install_sh(&server, &key, Some(good));
     assert!(!ok && !installed(&dir), "{err}");
     assert!(err.contains("SHA256SUMS.minisig"), "{err}");
-}
-
-/// D83: install.sh prints what the installed telchar's `color-fix` says,
-/// right after the success banner; the command's errors are dropped, and
-/// one that fails (an older telchar that doesn't know it) never fails the
-/// install.
-#[test]
-fn install_sh_prints_the_color_fix_after_its_banner() {
-    if !Path::new("/usr/bin/curl").exists() || !Path::new("/usr/bin/tar").exists() {
-        return; // install.sh needs curl and tar from the system.
-    }
-    let target = TARGET.unwrap_or(T);
-    let good = "echo 'telchar 2.0.0 SHA256SUMS timestamp:1'";
-    let key = test_key().public_line();
-    let script = |fix: &str| {
-        format!("#!/bin/sh\ncase \"$1\" in color-fix) {fix} ;; *) echo 'telchar 2.0.0' ;; esac\n")
-    };
-
-    let server = Server::start();
-    let line = "  echo 'truecolor on' >> ~/.screenrc";
-    server.publish_script(
-        "2.0.0",
-        target,
-        &script(&format!(
-            "printf '%s\\n' '' 'GNU screen: note' \"{line}\"; echo noise >&2"
-        )),
-        None,
-    );
-    let (ok, err, dir) = run_install_sh(&server, &key, Some(good));
-    assert!(ok && dir.path().join("bin/telchar").exists(), "{err}");
-    let end = err.rfind('╝').expect("the banner") + '╝'.len_utf8();
-    let after = &err[end..];
-    assert_eq!(after, format!("\n\nGNU screen: note\n{line}\n"), "{err}");
-    assert!(err.contains("forged successfully"), "{err}");
-    assert!(!err.contains("noise"), "{err}");
-
-    // An older telchar: an unknown command, an error and no output.
-    let server = Server::start();
-    server.publish_script(
-        "2.0.0",
-        target,
-        &script("echo \"error: unrecognized subcommand 'color-fix'\" >&2; exit 2"),
-        None,
-    );
-    let (ok, err, _dir) = run_install_sh(&server, &key, Some(good));
-    assert!(ok, "{err}");
-    assert!(err.ends_with("╝\n"), "{err}");
-    assert!(!err.contains("unrecognized"), "{err}");
-
-    // A failed install doesn't ask.
-    let server = Server::start();
-    server.publish_script("2.0.0", target, &script("echo ASKED"), None);
-    let (ok, err, _dir) = run_install_sh(&server, &key, Some("exit 1"));
-    assert!(!ok && err.contains("forge failed"), "{err}");
-    assert!(!err.contains("ASKED"), "{err}");
 }
 
 // "method detection identifies ${method} using the V2 package": by path.
@@ -1718,6 +1657,15 @@ fn install_sh_carries_the_same_banners() {
         BANNER_FAILED,
         "copy packaging/banner-failed.txt into install.sh"
     );
+    // D83: and the color tip, as packaging/color-tip.txt has it.
+    let open = "<<'TIP'\n";
+    let start = script.find(open).expect("the color tip's heredoc") + open.len();
+    let end = start + script[start..].find("\nTIP\n").unwrap() + 1;
+    assert_eq!(
+        &script[start..end],
+        COLOR_TIP,
+        "copy packaging/color-tip.txt into install.sh"
+    );
     // The success banner comes last, after the install; the failure one
     // from the exit trap, set before anything can fail.
     let main = script.rfind("\nmain() {").unwrap();
@@ -1743,6 +1691,13 @@ fn the_homebrew_formula_carries_the_banner_without_the_prompt() {
         "copy packaging/banner.txt into the formula's caveats"
     );
     assert!(!formula.contains("Press Enter"));
+    // D83: the color tip follows the box, a blank line after it, and ends
+    // the caveats.
+    let tip: String = COLOR_TIP.lines().map(|l| format!("      {l}\n")).collect();
+    assert!(
+        formula.contains(&format!("{expected}\n{tip}    EOS\n  end\n")),
+        "copy packaging/color-tip.txt into the formula's caveats, after the banner"
+    );
     // Nothing Ruby would interpolate in the heredoc.
     assert!(!expected.contains("#{") && !expected.contains('\\'));
 }

@@ -684,7 +684,7 @@ A compact mode (OpenCode's "mini") is parked as issue #1.
 - **Why:** other work came first.
 
 <a id="d83"></a>
-### D83. Inside GNU screen: a plain hammer and 256 colors; the installers print a fix for screen and tmux (2026-12-02)
+### D83. GNU screen: a plain hammer; full color is the user's one-line setup, never guessed (2026-12-02)
 
 The maintainer's decision, 2026-12-02, after checking GNU screen 5.0.2.
 Screen mishandles the U+FE0E variation selector (a `hardcopy` of `A⚒︎B|`
@@ -693,62 +693,48 @@ right border and shifted the prompt's row. And with its `truecolor`
 setting off, the default, screen drops 24-bit colors entirely, which is
 all Telchar sends, so Telchar had no color at all.
 
-- **Detecting screen:** `STY` set, or `TERM` starting with `screen`
-  while `TMUX` is unset (tmux often uses `TERM=screen…` too). Read once at
-  startup.
-- **The hammer:** inside screen it's drawn without its U+FE0E selector.
+- **The hammer:** inside screen (`STY` set, or `TERM` starting with
+  `screen` while `TMUX` is unset, since tmux often uses `TERM=screen…`
+  too; read once at startup), it's drawn without its U+FE0E selector.
   Everywhere else it keeps it, so fonts don't draw it as a larger emoji.
-- **Colors:** `tui.colors` is `auto` (the default), `truecolor` or `256`.
-  `auto` means 256 inside screen and 24-bit elsewhere; someone with
-  `truecolor on` in their `~/.screenrc` sets `truecolor`. No environment
-  variable overrides it, since no other TUI setting has one.
-- **One place:** each finished frame is adapted just before it's flushed:
-  the selector removed from every cell, and every 24-bit foreground,
-  background and underline color replaced by the nearest xterm color, so
-  the theme, diffs, syntax highlighting and the forge animation are all
-  covered without each knowing. The nearest color is searched in the
-  6x6x6 cube and the 24-step gray ramp (16 to 255) by a weighted
-  ("redmean") distance. 0 to 15 are never used, since terminal themes remap
-  them.
-- **The fix, printed by the installers, never applied.** Right after the
-  "Telchar Code" banner, install.sh, `telchar upgrade` and the Homebrew
-  formula print, for each multiplexer that needs it, a short note and one
-  command to copy that fixes it for good. Nothing shows in the UI.
-  Telchar never edits an rc file; each command appends (`>>`, never `>`),
-  with no leading `!`. It goes by what's installed and configured, not by
-  whether the installer runs inside a multiplexer, since it usually
-  doesn't:
-  - **screen**, when `screen` is on `PATH` and its config (`$SCREENRC`,
-    else `~/.screenrc`) has no `truecolor` line, on or off:
-    `echo 'truecolor on' >> ~/.screenrc` (or the `$SCREENRC` path). The
-    note says it's for screens started later, and that Ctrl-A then
-    `:truecolor on` turns it on in a running one.
-  - **tmux**, when `tmux` is on `PATH` and its config (`~/.tmux.conf`, or
-    `$XDG_CONFIG_HOME/tmux/tmux.conf`, by default
-    `~/.config/tmux/tmux.conf`, when only that one exists) has no
-    `terminal-features` or `terminal-overrides` line granting `RGB` or
-    `Tc`: `echo "set -as terminal-features ',*:RGB'" >> ~/.tmux.conf` (or
-    that file). The note says it takes effect after `tmux source-file` on
-    that file, or in a new server. Files the config sources aren't read.
-  - No other multiplexer gets one until it's verified to drop 24-bit
-    color.
-  - **One place:** the logic is Rust (`color_fix.rs`). `telchar upgrade`
-    calls it, and install.sh and the formula run a hidden
-    `telchar color-fix` from the binary just installed. A binary too old
-    to know the command prints nothing and fails nothing. The formula runs
-    it from its caveats, which Homebrew works out in its own process
-    rather than the build sandbox (a `post_install` couldn't read the home
-    folder). Because brew's own `PATH` leaves out where screen and tmux
-    usually live, the formula passes in the user's (`HOMEBREW_PATH`).
-  - The `colors` setting doesn't change what the installers print: they
-    don't read Telchar's config.
+  This fixes a rendering bug and changes nothing else; confirmed in a real
+  screen 5.0.2.
+- **Colors are never guessed.** Telchar sends 24-bit color everywhere by
+  default, inside screen too: someone who turned screen's `truecolor` on
+  would otherwise be stuck with 256 colors. `tui.colors` is `truecolor`
+  (the default) or `256`, the opt-in for a terminal that can't show 24-bit
+  color. There's no `auto`, and no environment variable overrides it,
+  since no other TUI setting has one.
+- **256 colors in one place:** with `256`, each finished frame is adapted
+  just before it's flushed: every 24-bit foreground, background and
+  underline color is replaced by the nearest xterm color, so the theme,
+  diffs, syntax highlighting and the forge animation are all covered
+  without each knowing. The search covers the 6x6x6 cube and the 24-step
+  gray ramp (16 to 255) with a weighted ("redmean") distance. 0 to 15 are
+  never used, since terminal themes remap them. The same pass removes the
+  hammer's selector inside screen.
+- **The setup, printed for everyone:** after the "Telchar Code" success
+  banner, install.sh, `telchar upgrade` and the Homebrew formula's
+  caveats print the same three lines, from `packaging/color-tip.txt`
+  (a test keeps the copies in install.sh and the formula equal):
 
-- **Why:** screen's defaults left Telchar shifted and colorless. Mapping
-  to 256 colors in one place fixes every color at once, and the setting
-  lets anyone with `truecolor on` keep 24-bit color. The fix is shown
-  rather than applied because Telchar doesn't write files outside its own.
-  It's shown once, at install, where setup belongs, rather than in every
-  new session.
+  ```
+  Using GNU screen or tmux? For full color, run once:
+    screen:  echo 'truecolor on' >> ~/.screenrc
+    tmux:    echo "set -as terminal-features ',*:RGB'" >> ~/.tmux.conf
+  ```
+
+  Nothing about the user's setup is checked: no rc file read, no program
+  looked for. Each command appends (`>>`, never `>`), with no leading
+  `!`, and Telchar never edits those files itself. Nothing shows in the
+  UI.
+
+- **Why:** in the maintainer's words, "Never attempt to detect a user's
+  current settings. The install and upgrade scripts should simply print
+  the recommended command the user can copy and run in order to configure
+  their terminal. That is enough." Earlier drafts of this change guessed
+  256 colors inside screen, showed a hint in new sessions, and had the
+  installers read rc files; none of that shipped.
 
 ## Running headless
 

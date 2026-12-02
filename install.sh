@@ -238,11 +238,17 @@ banner() {
             *) printf '%s%s%s\n' "$frame" "$line" "$reset" ;;
         esac
     done >&2
-    # After a successful install: the commands that set GNU screen and tmux
-    # up for 24-bit color, if they need it (D83), from the telchar just
-    # installed. One too old to know them prints nothing. Never fatal.
-    if [ "$kind" = ok ] && [ -n "${installed:-}" ]; then
-        { "$installed" color-fix 2>/dev/null </dev/null || true; } >&2
+    # After a successful install, how to give GNU screen and tmux full
+    # color (D83): the same text as packaging/color-tip.txt.
+    if [ "$kind" = ok ]; then
+        {
+            printf '\n'
+            cat <<'TIP'
+Using GNU screen or tmux? For full color, run once:
+  screen:  echo 'truecolor on' >> ~/.screenrc
+  tmux:    echo "set -as terminal-features ',*:RGB'" >> ~/.tmux.conf
+TIP
+        } >&2
     fi
     if [ "$prompt" = 1 ]; then
         IFS= read -r _ </dev/tty || true
@@ -345,7 +351,6 @@ main() {
         *":${INSTALL_DIR}:"*) ;;
         *) say "note: ${INSTALL_DIR} is not on your PATH; add it in your shell profile" ;;
     esac
-    installed="${INSTALL_DIR}/telchar"
     banner ok
 }
 

@@ -2972,7 +2972,7 @@ async fn run_in(
     r.app.tps = tui.tps;
     r.app.paste_full = tui.paste_full;
     r.app.still = !tui.animations;
-    // GNU screen and 256 colors, read once (D83).
+    // The plain hammer inside GNU screen (read once) and `tui.colors` (D83).
     r.app.output = mux::Output::new(tui.colors, mux::inside_screen(|k| std::env::var(k).ok()));
     r.app.turn_tokens = tui.turn_tokens;
     r.diffs = tui.diffs;

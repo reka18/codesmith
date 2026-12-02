@@ -1,17 +1,14 @@
-//! Drawing inside a terminal multiplexer that mishandles what Telchar
-//! sends (D83 in DECISIONLOG.md).
+//! Drawing for terminals that can't take everything Telchar sends (D83
+//! in DECISIONLOG.md).
 //!
-//! GNU screen (5.0 at least) drops a U+FE0E variation selector's cell
-//! accounting, so the idle title's hammer shifts the rows after it, and with
-//! its `truecolor` off (the default) it drops 24-bit colors entirely. Inside
-//! screen the hammer is drawn without the selector and, unless
-//! `tui.colors` says `truecolor`, every 24-bit color goes out as the nearest
-//! xterm 256-color index. Both happen in one pass over the finished frame
-//! ([`adapt`]), so no drawing code has to know. The environment is read
-//! once at startup and passed in, so tests never read the real one.
-//!
-//! The installers' fix for screen's and tmux's configs is
-//! [`crate::color_fix`].
+//! GNU screen (5.0 at least) miscounts a U+FE0E variation selector, so the
+//! idle title's hammer shifted the rows after it: inside screen the hammer
+//! is drawn without the selector. And `tui.colors: "256"`, for a terminal
+//! that can't show 24-bit color, sends each one as the nearest xterm
+//! 256-color index. Both happen in one pass over the finished frame
+//! ([`adapt`]), so no drawing code has to know. Colors are never guessed
+//! from the environment. Whether the UI runs in screen is read once at
+//! startup and passed in, so tests never read the real environment.
 
 use ratatui::buffer::Buffer;
 use ratatui::style::Color;
@@ -22,20 +19,18 @@ const VS15: char = '\u{FE0E}';
 /// `tui.colors`: how colors go to the terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Colors {
-    /// 256 colors inside GNU screen, 24-bit elsewhere.
+    /// 24-bit, the default everywhere.
     #[default]
-    Auto,
-    /// Always 24-bit (screen with `truecolor on`).
     Truecolor,
-    /// Always the nearest of the 256 xterm colors.
+    /// The nearest of the 256 xterm colors, for a terminal that can't show
+    /// 24-bit color (GNU screen without `truecolor on`, say).
     Indexed,
 }
 
 impl Colors {
-    /// The config's spelling: `auto`, `truecolor` or `256`.
+    /// The config's spelling: `truecolor` or `256`.
     pub fn parse(s: &str) -> Option<Colors> {
         match s {
-            "auto" => Some(Colors::Auto),
             "truecolor" => Some(Colors::Truecolor),
             "256" => Some(Colors::Indexed),
             _ => None,
@@ -56,7 +51,8 @@ pub fn inside_screen(get: impl Fn(&str) -> Option<String>) -> bool {
 /// What the finished frame is adapted to, read once at startup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Output {
-    /// Inside GNU screen: the hammer loses its selector.
+    /// Inside GNU screen: the hammer loses its selector. It never changes
+    /// the colors.
     pub screen: bool,
     /// Every 24-bit color goes out as a 256-color index.
     pub indexed: bool,
@@ -66,11 +62,7 @@ impl Output {
     pub fn new(colors: Colors, screen: bool) -> Output {
         Output {
             screen,
-            indexed: match colors {
-                Colors::Auto => screen,
-                Colors::Truecolor => false,
-                Colors::Indexed => true,
-            },
+            indexed: colors == Colors::Indexed,
         }
     }
 }
