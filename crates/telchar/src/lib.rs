@@ -61,7 +61,7 @@ pub fn main(plugins: Vec<Arc<dyn plugin::Plugin>>) -> ! {
     #[cfg(unix)]
     telchar_core::bus::child_main_if_requested();
     // And the remote-access gateway (`__remoted`), which `/mobile`,
-    // `telchar remote pair` and `start` start.
+    // and `telchar remote start` start.
     #[cfg(all(unix, feature = "remote"))]
     telchar_core::remote::child_main_if_requested();
     // Before any thread starts: `serve` alone gets the server token, and no

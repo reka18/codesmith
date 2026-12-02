@@ -22,7 +22,7 @@
 
 use super::http::{Request, Response};
 use super::owners::{Granted, Item, Owners, CLOSED_EPOCH};
-use super::store::{Grant, ALL_SESSIONS};
+use super::store::Grant;
 use super::tap::{Answer, Command, Photo};
 use super::uploads::{self, Ticket, Uploads};
 use crate::permission::Reply as PermissionReply;
@@ -59,8 +59,8 @@ pub const MAX_PHOTOS: usize = 3;
 /// The longest `message` a permission's `reject` may carry.
 pub const MAX_REJECT_MESSAGE: usize = 4096;
 
-/// The most sessions `GET /v1/sessions` lists for an all-sessions grant
-/// from the store (the held ones are always listed).
+/// The most closed sessions `GET /v1/sessions` lists from the store (the
+/// held ones are always listed).
 pub const LIST_CLOSED: usize = 200;
 
 /// A page of `GET /v1/sessions/{id}/messages`: the default and the most.
@@ -136,20 +136,15 @@ fn not_found() -> Reply {
     ))
 }
 
-/// Whether the device has a grant on `session` (its own, or every
-/// session's). A grant is control of the session (D62).
+/// Whether the device has a grant on `session`. A grant is control of
+/// the session (D62), and always on one session (D81: there's no
+/// all-sessions grant, and a `*` is no session's id).
 pub fn has_grant(grants: &[Grant], session: &str) -> bool {
-    grants
-        .iter()
-        .any(|g| g.session == session || g.session == ALL_SESSIONS)
+    grants.iter().any(|g| g.session == session)
 }
 
 fn granted(grants: &[Grant]) -> Granted {
-    if grants.iter().any(|g| g.session == ALL_SESSIONS) {
-        Granted::All
-    } else {
-        Granted::Some(grants.iter().map(|g| g.session.clone()).collect())
-    }
+    grants.iter().map(|g| g.session.clone()).collect()
 }
 
 /// The session store, read-only use; `None` when it doesn't exist (the
@@ -187,7 +182,8 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
                 Err(e) => return Reply::Json(e),
             };
             let (tx, rx) = mpsc::channel(super::owners::QUEUE);
-            ctx.owners.subscribe_all(granted(&ctx.grants), tx);
+            ctx.owners
+                .subscribe_all(&ctx.device, granted(&ctx.grants), tx);
             events_reply(detail(rx, low), req)
         }
         ["", "v1", "sessions", id, rest @ ..] => {
@@ -771,7 +767,8 @@ fn stored_info(i: &crate::store::Info) -> Value {
     json!({"title": i.title, "agent": i.agent, "model": i.model, "directory": i.directory})
 }
 
-/// `GET /v1/sessions`: the granted sessions, held ones first (S12).
+/// `GET /v1/sessions`: the sessions the device has grants on, held ones
+/// first (S12).
 async fn list(ctx: Arc<Ctx>) -> Response {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -790,18 +787,11 @@ async fn list(ctx: Arc<Ctx>) -> Response {
         let Some(db) = sessions(&c) else {
             return vec![];
         };
-        let mut infos: Vec<crate::store::Info> =
-            if c.grants.iter().any(|g| g.session == ALL_SESSIONS) {
-                let mut all = db.list(None, false).unwrap_or_default();
-                all.sort_by_key(|i| std::cmp::Reverse(i.updated));
-                all.truncate(LIST_CLOSED + seen.len());
-                all
-            } else {
-                c.grants
-                    .iter()
-                    .filter_map(|g| db.get(&g.session).ok().flatten())
-                    .collect()
-            };
+        let mut infos: Vec<crate::store::Info> = c
+            .grants
+            .iter()
+            .filter_map(|g| db.get(&g.session).ok().flatten())
+            .collect();
         infos.retain(|i| !seen.contains(&i.id));
         infos.truncate(LIST_CLOSED);
         infos

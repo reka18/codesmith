@@ -1,4 +1,5 @@
-//! Remote access through the real binary: `telchar remote pair` in a
+//! Remote access through the real binary: `telchar remote mobile` (what
+//! `/mobile` runs) in a
 //! pseudo-terminal that is its controlling terminal, a fake phone (its own
 //! device key, loopback iroh, relays off) claiming the code from the link
 //! it prints, and every answer the confirmation takes. Also: nothing
@@ -133,7 +134,7 @@ async fn a_piped_yes_with_no_terminal_refuses() {
     let e = Env::new();
     let relay = recorder().await;
     remote_config(&e, false, &relay.url);
-    let mut c = e.command(&["remote", "pair"]);
+    let mut c = e.command(&["remote", "mobile", "--session", "ses_1", "--title", "t"]);
     c.env_clear()
         .envs(vars(&e))
         .stdin(std::process::Stdio::piped());
@@ -160,8 +161,8 @@ async fn a_piped_yes_with_no_terminal_refuses() {
     assert_eq!(cfg["remote"]["enabled"], json!(false));
 }
 
-/// `telchar remote pair` with a pseudo-terminal as its controlling
-/// terminal.
+/// `telchar remote mobile` (what `/mobile` runs) with a pseudo-terminal as
+/// its controlling terminal.
 struct Pairing {
     master: std::fs::File,
     screen: Arc<Mutex<String>>,
@@ -325,11 +326,8 @@ async fn claim_and_answer(
     let claim = tokio::spawn(async move { phone::claim(&conn, &body).await.unwrap() });
     let at = p.until(from, "Check code on the phone: ").await;
     // The confirmation takes keys once it shows "Answer:".
-    let mut at = p.until(at, "Answer: ").await;
-    for (i, a) in answer.iter().enumerate() {
-        if i > 0 {
-            at = p.until(at, "Type \"all\" to confirm").await;
-        }
+    let at = p.until(at, "Answer: ").await;
+    for a in answer {
         p.keys(a);
     }
     let r = tokio::time::timeout(WAIT, claim).await.unwrap().unwrap();
@@ -352,7 +350,7 @@ async fn pairing_at_a_terminal_refuses_everything_but_yes() {
         &e,
         &[
             "remote",
-            "pair",
+            "mobile",
             "--session",
             "ses_test1",
             "--title",
@@ -367,9 +365,17 @@ async fn pairing_at_a_terminal_refuses_everything_but_yes() {
     p.keys("c");
     let at = p.until(at, "Link copied").await;
     let mut at = at;
-    // n, Enter alone, Esc, `a` then anything but "all", and no answer in
-    // time each refuse, and a new code shows.
-    for answer in [&["n\r"][..], &["\r"], &["\x1b"], &["a\r", "yes\r"], &[]] {
+    // n, Enter alone, Esc, `a`, `all` and `w` (D62, D81: anything else),
+    // and no answer in time each refuse, and a new code shows.
+    for answer in [
+        &["n\r"][..],
+        &["\r"],
+        &["\x1b"],
+        &["a\r"],
+        &["all\r"],
+        &["w\r"],
+        &[],
+    ] {
         let l = newest_link(&p);
         let (status, body, next) = claim_and_answer(&mut p, &phone, &l, at, answer).await;
         assert_eq!(status, 403, "{answer:?}: {body}");
@@ -381,9 +387,16 @@ async fn pairing_at_a_terminal_refuses_everything_but_yes() {
         };
         at = p.until(next, why).await;
     }
-    // The prompt showed the device, its short id and the check code.
+    // The prompt showed the device, its short id and the check code, and
+    // only yes or no.
     {
         let s = p.screen.lock().unwrap();
+        assert!(s.contains("[y] yes   [n] no"), "{s}");
+        assert!(
+            !s.contains("all sessions") && !s.contains("No session"),
+            "{s}"
+        );
+        assert!(s.contains("The phone gets this session only"), "{s}");
         let short = &phone.id()[..10];
         assert!(
             s.contains(&format!(
@@ -443,99 +456,123 @@ fn newest_link(p: &Pairing) -> Link {
     Link::parse(rest[..end].trim()).unwrap()
 }
 
-/// D62: `w`, once watch only, refuses like any other answer; `y` then
-/// gives control, and pairing again with `a` + "all" adds every session.
+/// Pair `phone` from session `session` with `/mobile`'s command (the
+/// QR code, then `y`).
+async fn pair_from(e: &Env, phone: &phone::Phone, session: &str, args: &[&str]) {
+    let mut a = vec!["remote", "mobile", "--session", session, "--title", session];
+    a.extend_from_slice(args);
+    let mut p = Pairing::start(e, &a, &[]);
+    let (l, at) = p.link(0).await;
+    assert_eq!(l.session.as_deref(), Some(session));
+    let (status, body, _) = claim_and_answer(&mut p, phone, &l, at, &["y\r"]).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// D81: `/mobile` in another session with phones paired shows that
+/// session on every one at once, with no QR code and nothing asked on the
+/// phones, and says which; `/mobile pair` shows a QR code even then. A
+/// paired phone stays listed by `telchar remote devices` with its
+/// sessions, and sees a shared session in its list.
 #[tokio::test(flavor = "multi_thread")]
-async fn w_grants_nothing_and_all_sessions_needs_its_second_confirmation() {
+async fn mobile_in_another_session_shows_it_on_every_paired_phone() {
     if !have_pty() {
         eprintln!("skipped: no pseudo-terminals");
         return;
     }
     let e = Env::new();
     remote_config(&e, true, "none");
-    let phone = phone::Phone::new().await.unwrap();
-    let args = ["remote", "pair", "--session", "ses_w", "--title", "t"];
-    let mut p = Pairing::start(&e, &args, &[]);
-    let (l, at) = p.link(0).await;
-    let (status, body, next) = claim_and_answer(&mut p, &phone, &l, at, &["w\r"]).await;
-    assert_eq!(status, 403, "{body}");
-    assert_eq!(body["error"]["code"], "pairing_refused");
-    let at = p.until(next, "Not paired: refused at the terminal").await;
-    // The confirmation has been drawn and answered by now.
-    {
-        let screen = p.screen.lock().unwrap();
-        assert!(screen.contains("[a] all sessions"), "the choices showed");
-        assert!(
-            !screen.to_lowercase().contains("watch"),
-            "no watch choice is offered"
-        );
-    }
-    let devs = run(&e, &["remote", "devices", "--json"]).await;
-    assert_eq!(devs.stdout.trim(), "[]", "w paired nothing");
-    let l = newest_link(&p);
-    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["y\r"]).await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(
-        body["grants"],
-        json!([{"session": "ses_w", "scope": "control"}])
-    );
-    tokio::time::timeout(WAIT, p.child.wait())
-        .await
-        .unwrap()
-        .unwrap();
-    // Paired again: it says so, and `a` + "all" adds every session.
+    let one = phone::Phone::new().await.unwrap();
+    let two = phone::Phone::new().await.unwrap();
+    pair_from(&e, &one, "ses_a", &[]).await;
+    // `/mobile pair` in another session: a QR code, though one is paired.
+    pair_from(&e, &two, "ses_b", &["--pair"]).await;
+    // `/mobile` in a third: no QR code, both phones get it.
     let mut p = Pairing::start(
         &e,
-        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &["remote", "mobile", "--session", "ses_c", "--title", "c"],
         &[],
     );
-    let (l, at) = p.link(0).await;
-    let (status, body, at) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
-    assert_eq!(status, 200, "{body}");
-    let _ = at;
-    assert!(p.screen.lock().unwrap().contains("(paired device)"));
-    let grants = body["grants"].as_array().unwrap();
-    assert_eq!(
-        grants,
-        &[
-            json!({"session": "*", "scope": "control"}),
-            json!({"session": "ses_w", "scope": "control"}),
-        ],
-        "{body}"
+    p.until(
+        0,
+        "This session now shows on \"Test Phone\" and \"Test Phone\".",
+    )
+    .await;
+    let out = tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(out.success());
+    assert!(
+        !p.screen.lock().unwrap().contains("Link: "),
+        "no QR code or link"
     );
+    let devs = run(&e, &["remote", "devices", "--json"]).await;
+    let devs: Value = serde_json::from_str(&devs.stdout).unwrap();
+    let mut grants: Vec<(String, Vec<String>)> = devs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            (
+                d["id"].as_str().unwrap().to_string(),
+                d["grants"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|g| g["session"].as_str().unwrap().to_string())
+                    .collect(),
+            )
+        })
+        .collect();
+    grants.sort();
+    let mut want = vec![
+        (one.id(), vec!["ses_a".to_string(), "ses_c".to_string()]),
+        (two.id(), vec!["ses_b".to_string(), "ses_c".to_string()]),
+    ];
+    want.sort();
+    assert_eq!(grants, want);
+    let out = run(&e, &["remote", "devices"]).await;
+    assert!(out.stdout.contains("control: ses_c"), "{}", out.stdout);
+    assert!(!out.stdout.contains("every session"), "{}", out.stdout);
+    // Revoked, a phone is no longer told.
+    let out = run(&e, &["remote", "revoke", &two.id()[..10]]).await;
+    assert_eq!(out.code, Some(0), "{}", out.both());
+    let mut p = Pairing::start(
+        &e,
+        &["remote", "mobile", "--session", "ses_d", "--title", "d"],
+        &[],
+    );
+    p.until(0, "This session now shows on \"Test Phone\".")
+        .await;
     tokio::time::timeout(WAIT, p.child.wait())
         .await
         .unwrap()
         .unwrap();
-    let out = run(&e, &["remote", "devices"]).await;
-    assert!(
-        out.stdout.contains("control: every session"),
-        "{}",
-        out.stdout
-    );
-    assert!(out.stdout.contains("control: ses_w"), "{}", out.stdout);
-    assert!(!out.stdout.contains("watch"), "{}", out.stdout);
     let _ = run(&e, &["remote", "stop"]).await;
 }
 
-/// D62: `--watch` is gone, and says so, before anything starts: no
-/// terminal is needed to hear it, nothing is turned on, no relay is
-/// reached. It's hidden from the help.
+/// D81: `telchar remote pair` is gone, in every form: it's an unknown
+/// command, and nothing starts or turns on. `mobile`, which `/mobile`
+/// runs, isn't in the help.
 #[tokio::test(flavor = "multi_thread")]
-async fn pair_watch_says_it_was_removed_and_starts_nothing() {
+async fn remote_pair_is_gone_and_starts_nothing() {
     let e = Env::new();
     let relay = recorder().await;
     remote_config(&e, false, &relay.url);
     for args in [
-        &["remote", "pair", "--watch"][..],
-        &["remote", "pair", "--session", "ses_1", "--watch"],
-        &["remote", "pair", "--all", "--watch"],
+        &["remote", "pair"][..],
+        &["remote", "pair", "--session", "ses_1"],
+        &["remote", "pair", "--all"],
+        &["remote", "pair", "--watch"],
     ] {
         let out = run(&e, args).await;
-        assert_ne!(out.code, Some(0), "{args:?}");
+        assert_eq!(out.code, Some(2), "{args:?}: {}", out.both());
         assert!(
-            out.stderr.contains("--watch is gone")
-                && out.stderr.contains("controls the sessions it's granted"),
+            out.stderr.contains("unrecognized subcommand 'pair'"),
             "{args:?}: {}",
             out.both()
         );
@@ -545,8 +582,52 @@ async fn pair_watch_says_it_was_removed_and_starts_nothing() {
     let cfg = std::fs::read_to_string(e.config_dir.join("telchar.json")).unwrap();
     let cfg: Value = serde_json::from_str(&cfg).unwrap();
     assert_eq!(cfg["remote"]["enabled"], json!(false));
-    let help = run(&e, &["remote", "pair", "--help"]).await;
-    assert!(!help.stdout.contains("--watch"), "{}", help.stdout);
+    let help = run(&e, &["remote", "--help"]).await;
+    assert!(
+        !help
+            .stdout
+            .lines()
+            .any(|l| l.starts_with("  pair") || l.starts_with("  mobile")),
+        "{}",
+        help.stdout
+    );
+    assert!(help.stdout.contains("/mobile"), "{}", help.stdout);
+}
+
+/// Type `/mobile` in the terminal app `ui`, with a phone already paired:
+/// the app's session shows on it at once (D81), with no QR code. Back in
+/// the app after.
+async fn mobile(ui: &mut Pairing, e: &Env) {
+    // The app holds its session once it registered with the gateway.
+    let dir = e.root.join("rm");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while telchar::core::remote::control::status(&dir)
+        .await
+        .is_none_or(|s| s.owners == 0)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the app never registered"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Drawn, and reading keys: a typed key shows in the prompt.
+    let from = ui.until(0, "Telchar").await;
+    let from = ui.until(from, "\x1b[").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    ui.keys("/mobile");
+    let from = ui.until(from, "/mobile").await;
+    ui.keys("\r");
+    let at = ui
+        .until(from, "This session now shows on \"Test Phone\".")
+        .await;
+    assert!(
+        !ui.screen.lock().unwrap()[from..].contains("Link: "),
+        "no QR code"
+    );
+    ui.until(at, "Press Enter").await;
+    ui.keys("\r");
+    ui.until(at, "done").await;
 }
 
 /// A GET through the phone's connection to the gateway.
@@ -586,15 +667,16 @@ async fn a_prompt_typed_in_the_terminal_reaches_the_phone_as_typed() {
         "---\nname: effect\ndescription: The effect skill\n---\nUse Effect\n",
     )
     .unwrap();
-    // A phone with control of every session.
+    // A phone paired from another session; `/mobile` in the terminal
+    // app shows the app's session on it (D81).
     let phone = phone::Phone::new().await.unwrap();
     let mut p = Pairing::start(
         &e,
-        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &["remote", "mobile", "--session", "ses_x", "--title", "x"],
         &[],
     );
     let (l, at) = p.link(0).await;
-    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["y\r"]).await;
     assert_eq!(status, 200, "{body}");
     tokio::time::timeout(WAIT, p.child.wait())
         .await
@@ -610,8 +692,9 @@ async fn a_prompt_typed_in_the_terminal_reaches_the_phone_as_typed() {
         .unwrap();
     // The terminal app sends the prompt as it opens.
     let typed = "Use @effect here";
-    let ui = Pairing::app(&e, &["--prompt", typed]);
+    let mut ui = Pairing::app(&e, &["--prompt", typed]);
     ui.until(0, "Using").await;
+    mobile(&mut ui, &e).await;
     // Its session is held by the terminal app, and its turn is over.
     let deadline = tokio::time::Instant::now() + WAIT;
     let (sid, snap) = loop {
@@ -706,11 +789,11 @@ async fn a_phone_drives_the_terminal_app() {
     let phone = phone::Phone::new().await.unwrap();
     let mut p = Pairing::start(
         &e,
-        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &["remote", "mobile", "--session", "ses_x", "--title", "x"],
         &[],
     );
     let (l, at) = p.link(0).await;
-    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["y\r"]).await;
     assert_eq!(status, 200, "{body}");
     tokio::time::timeout(WAIT, p.child.wait())
         .await
@@ -724,7 +807,8 @@ async fn a_phone_drives_the_terminal_app() {
         )
         .await
         .unwrap();
-    let ui = Pairing::app(&e, &[]);
+    let mut ui = Pairing::app(&e, &[]);
+    mobile(&mut ui, &e).await;
     // The terminal app's session, once it's held.
     let deadline = tokio::time::Instant::now() + WAIT;
     let sid = loop {
@@ -867,11 +951,11 @@ async fn a_phones_photo_reaches_the_model() {
     let phone = phone::Phone::new().await.unwrap();
     let mut p = Pairing::start(
         &e,
-        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &["remote", "mobile", "--session", "ses_x", "--title", "x"],
         &[],
     );
     let (l, at) = p.link(0).await;
-    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["y\r"]).await;
     assert_eq!(status, 200, "{body}");
     tokio::time::timeout(WAIT, p.child.wait())
         .await
@@ -885,7 +969,8 @@ async fn a_phones_photo_reaches_the_model() {
         )
         .await
         .unwrap();
-    let ui = Pairing::app(&e, &[]);
+    let mut ui = Pairing::app(&e, &[]);
+    mobile(&mut ui, &e).await;
     let deadline = tokio::time::Instant::now() + WAIT;
     let sid = loop {
         let list = phone_get(&c, "/v1/sessions").await;
@@ -995,11 +1080,11 @@ async fn a_phone_undoes_and_redoes_a_turn_in_the_terminal_app() {
     let phone = phone::Phone::new().await.unwrap();
     let mut p = Pairing::start(
         &e,
-        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &["remote", "mobile", "--session", "ses_x", "--title", "x"],
         &[],
     );
     let (l, at) = p.link(0).await;
-    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["y\r"]).await;
     assert_eq!(status, 200, "{body}");
     tokio::time::timeout(WAIT, p.child.wait())
         .await
@@ -1013,7 +1098,8 @@ async fn a_phone_undoes_and_redoes_a_turn_in_the_terminal_app() {
         )
         .await
         .unwrap();
-    let ui = Pairing::app(&e, &[]);
+    let mut ui = Pairing::app(&e, &[]);
+    mobile(&mut ui, &e).await;
     let deadline = tokio::time::Instant::now() + WAIT;
     let sid = loop {
         let list = phone_get(&c, "/v1/sessions").await;
@@ -1129,11 +1215,11 @@ async fn a_phones_photo_without_text_is_loaded_light_and_fetched() {
     let phone = phone::Phone::new().await.unwrap();
     let mut p = Pairing::start(
         &e,
-        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &["remote", "mobile", "--session", "ses_x", "--title", "x"],
         &[],
     );
     let (l, at) = p.link(0).await;
-    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["y\r"]).await;
     assert_eq!(status, 200, "{body}");
     tokio::time::timeout(WAIT, p.child.wait())
         .await
@@ -1147,7 +1233,8 @@ async fn a_phones_photo_without_text_is_loaded_light_and_fetched() {
         )
         .await
         .unwrap();
-    let ui = Pairing::app(&e, &[]);
+    let mut ui = Pairing::app(&e, &[]);
+    mobile(&mut ui, &e).await;
     let deadline = tokio::time::Instant::now() + WAIT;
     let sid = loop {
         let list = phone_get(&c, "/v1/sessions").await;
@@ -1222,7 +1309,7 @@ async fn a_phones_photo_without_text_is_loaded_light_and_fetched() {
     assert_eq!(said["attachments"][0]["name"], "dot.png");
     // `📱 From Test Phone`, then the photo's line on the next row: no
     // empty line for the text it didn't have.
-    let from = ui.until(0, "Test Phone").await;
+    let from = ui.until(0, "From Test Phone").await;
     let at = ui.until(from, "[Photo dot.png,").await;
     {
         let screen = ui.screen.lock().unwrap();
@@ -1326,11 +1413,11 @@ async fn a_phone_follows_in_low_detail_and_fetches_a_calls_output() {
     let phone = phone::Phone::new().await.unwrap();
     let mut p = Pairing::start(
         &e,
-        &["remote", "pair", "--session", "ses_x", "--title", "x"],
+        &["remote", "mobile", "--session", "ses_x", "--title", "x"],
         &[],
     );
     let (l, at) = p.link(0).await;
-    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["a\r", "all\r"]).await;
+    let (status, body, _) = claim_and_answer(&mut p, &phone, &l, at, &["y\r"]).await;
     assert_eq!(status, 200, "{body}");
     tokio::time::timeout(WAIT, p.child.wait())
         .await
@@ -1344,7 +1431,8 @@ async fn a_phone_follows_in_low_detail_and_fetches_a_calls_output() {
         )
         .await
         .unwrap();
-    let ui = Pairing::app(&e, &[]);
+    let mut ui = Pairing::app(&e, &[]);
+    mobile(&mut ui, &e).await;
     let deadline = tokio::time::Instant::now() + WAIT;
     let sid = loop {
         let list = phone_get(&c, "/v1/sessions").await;

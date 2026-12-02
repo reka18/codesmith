@@ -4,7 +4,7 @@
 //! `docs/design/remote.md`.
 //!
 //! Nothing here touches the network until the user opts in (`/mobile`,
-//! `telchar remote pair` or `start`, or `remote.enabled: true`): only
+//! `telchar remote start`, or `remote.enabled: true`): only
 //! [`gateway`] binds a socket, and only a gateway started by one of those
 //! runs.
 //!

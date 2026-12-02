@@ -467,6 +467,8 @@ fn telchar_remote_commands_always_ask_but_id_and_status() {
     for c in [
         "telchar remote pair",
         "telchar remote pair --session ses_1 --all",
+        "telchar remote mobile --session ses_1 --title t",
+        "telchar remote mobile --session ses_1 --pair",
         "telchar remote revoke abc",
         "telchar remote start",
         "telchar remote stop",

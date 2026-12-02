@@ -795,7 +795,9 @@ agreed with the app team. The main decisions:
 - **Pairing:** a QR code, then your `y` at a real terminal, comparing a
   12-digit check code.
 - **What a phone may do:** a paired phone controls the sessions it's
-  granted, with no watch-only grant ([D62](#d62)): it may send messages,
+  granted, with no watch-only grant ([D62](#d62)) and, since [D81](#d81),
+  no all-sessions grant: a phone pairs from a session and gets the
+  sessions you type `/mobile` in. It may send messages,
   answer prompts once or for the session, switch agent, model or effort,
   approve secret reads, and run slash commands.
 - **The remote terminal:** a plain terminal that needs a passkey or
@@ -1007,11 +1009,15 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#light-loading).
 ### D62. A paired phone controls its sessions; there's no watch-only grant (2026-11-29)
 
 There's one kind of grant: a paired phone controls the sessions it's
-granted (one session, or every session with `all`). The pairing prompt is
-`[y] yes  [a] all sessions on this machine  [n] no`, and `w` refuses like
-any other answer. `codesmith remote pair --watch` and `/mobile watch` say
-they're gone and do nothing. No route answers 403 `forbidden_scope` any
-more; a session the device has no grant for is still 404.
+granted. ~~(one session, or every session with `all`). The pairing prompt
+is `[y] yes  [a] all sessions on this machine  [n] no`~~ (superseded by
+[D81](#d81): grants are on single sessions only, and the prompt is
+`[y] yes  [n] no`), and `w` refuses like any other answer. ~~`codesmith
+remote pair --watch` and `/mobile watch` say they're gone and do
+nothing.~~ (Superseded by [D81](#d81): `telchar remote pair` is removed
+with all its flags, and `watch` is an unknown argument to `/mobile`.) No
+route answers 403 `forbidden_scope` any more; a session the device has no
+grant for is still 404.
 
 The watch-only grant came from the app team's brief, through
 [`docs/design/remote.md`](docs/design/remote.md), and was built into
@@ -1238,6 +1244,54 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#the-link).
   internet, before the phone has reached a relay, or with the relay down
   still needs them; the claim, which needs a connection anyway, is where
   the full list can travel.
+
+<a id="d81"></a>
+### D81. A phone pairs from a session and gets only the sessions you show it (2026-12-01)
+
+The maintainer's decision, 2026-12-01. It refines [D30](#d30)'s grants and
+supersedes [D62](#d62)'s all-sessions grant and its "says it's gone"
+commands.
+
+- **Pairing happens only from a session.** `/mobile` in a session with no
+  phone paired shows the QR code; when the phone pairs (the check code and
+  `y` at the terminal, as before), that session is granted to it and shows
+  in the app. `/mobile pair` always shows the QR code, to pair another
+  phone. There's no pairing with no session (the "No session: the phone is
+  paired and gets a session later" state is gone), and the gateway refuses
+  a pairing dialog without one.
+- **Showing another session.** With a phone paired, `/mobile` in another
+  session grants it to every paired phone at once, with no QR code and
+  nothing asked on the phone: typing `/mobile` at that terminal is the
+  consent. It needs the terminal, as pairing does, so the agent's own
+  commands can't do it. It prints `This session now shows on "My
+  iPhone".`, naming each phone. The phone sees it live: a
+  `session_granted` event on `GET /v1/events`, then its events; its next
+  `GET /v1/sessions` lists it.
+- **Nothing else shows.** No all-sessions grant: not your other open
+  sessions, nor one created later, until you type `/mobile` in it. A phone
+  stays paired when every session closes; it shows them closed, and one
+  comes alive when it's opened again.
+- **The confirmation is `[y] yes  [n] no`.** `a`, `all` and `w` are
+  anything else, and refuse. The check code, the settle delay, the timeout
+  and terminal-only input are unchanged.
+- **Removed, not refused:** `telchar remote pair` (with `--session`,
+  `--all` and `--watch`) is gone, so it's an unknown command; `/mobile all`
+  and `/mobile watch` are unknown arguments. `/mobile` runs a hidden
+  `telchar remote mobile`.
+- **remote.db:** a `*` grant an earlier build made is deleted as the file
+  opens, with a `grant_removed` audit entry (`all-sessions grants are no
+  longer supported`); the device stays paired with its grants on single
+  sessions, or none. It's never written again, and one an older build
+  writes meanwhile isn't read. The schema doesn't change.
+- **The wire:** a claim's `grants` and a grant's `session` are never `*`;
+  the link's `s` is always written. Revocation is unchanged.
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#the-claim).
+
+- **Why:** pairing from the session you want on the phone is what people
+  expect; a phone with no session, or one that sees every session, wasn't.
+  Showing a session should take a deliberate act at its terminal, and
+  typing `/mobile` there is one.
 
 ## Planned
 

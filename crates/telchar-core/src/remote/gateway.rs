@@ -10,7 +10,7 @@
 //!
 //! # Pairing
 //!
-//! A dialog (`/mobile`, `telchar remote pair`) asks for a code over the
+//! A dialog (`/mobile` in a session, D81) asks for a code over the
 //! control socket. The code lasts [`Options::code_ttl`] and is replaced
 //! when it runs out, until the dialog closes; one dialog at a time. A
 //! phone's `POST /v1/pair/claim` with the live code burns it and is held
@@ -620,6 +620,10 @@ async fn control_conn(
             Err(e) => Frame::Error { message: e },
         },
         Request::Pair(req) => return dialog(r, w, state, endpoint, req).await,
+        Request::Share { session } => match share(&state, &session) {
+            Ok(devices) => Frame::Shared { devices },
+            Err(e) => Frame::Error { message: e },
+        },
         Request::Owner { kind, .. } => {
             let owners = state.lock().unwrap().owners.clone();
             return owner_conn(r, w, owners, kind).await;
@@ -689,6 +693,33 @@ async fn owner_conn(
     Ok(())
 }
 
+/// Give every paired, unrevoked device a grant on `session` at once
+/// (`/mobile` in another session, D81: typing it at the terminal is the
+/// consent, so nothing is asked on the phone). Each device's event streams
+/// on `GET /v1/events` follow the session from now on and get a
+/// `session_granted`. The names of the devices it now shows on.
+fn share(state: &Shared, session: &str) -> Result<Vec<String>, String> {
+    if !super::owners::valid_id(session) || session == store::ALL_SESSIONS {
+        return Err("a bad session id".into());
+    }
+    let mut st = state.lock().unwrap();
+    let devices = st.store.devices(false).map_err(|e| e.to_string())?;
+    let mut names = Vec::new();
+    for d in devices.iter().filter(|d| d.revoked.is_none()) {
+        if !st.store.grant(&d.id, session).map_err(|e| e.to_string())? {
+            continue;
+        }
+        let detail = format!("{} {session}", store::Control::NAME);
+        let _ = st
+            .store
+            .audit(Some(&d.id), "grant_added", Some(session), Some(&detail));
+        st.owners.granted(&d.id, session);
+        names.push(d.name.clone());
+    }
+    control_grants(&mut st);
+    Ok(names)
+}
+
 /// Revoke the device `query` names and close its connections.
 fn revoke(state: &Shared, query: &str) -> Result<(), String> {
     let mut st = state.lock().unwrap();
@@ -712,12 +743,12 @@ fn control_grants(st: &mut State) {
         .iter()
         .filter(|d| d.revoked.is_none())
         .flat_map(|d| d.grants.iter());
-    let mut all = false;
+    // `all` stays on the owners' wire, always false: there's no
+    // all-sessions grant (D81).
+    let all = false;
     let mut sessions: Vec<String> = Vec::new();
     for g in grants {
-        if g.session == store::ALL_SESSIONS {
-            all = true;
-        } else if !sessions.contains(&g.session) {
+        if !sessions.contains(&g.session) {
             sessions.push(g.session.clone());
         }
     }
@@ -752,21 +783,23 @@ async fn dialog(
     endpoint: Endpoint,
     req: PairRequest,
 ) -> io::Result<()> {
-    if let Some(s) = &req.session {
-        if !s
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            || s.len() > 128
-        {
-            return w
-                .write_all(
-                    control::line(&Frame::Error {
-                        message: "a bad session id".into(),
-                    })
-                    .as_bytes(),
-                )
-                .await;
+    // Pairing happens from a session (D81): the phone gets that session.
+    let bad = match &req.session {
+        None => Some("pairing needs a session: run /mobile in the session you want on the phone"),
+        Some(s) if s == store::ALL_SESSIONS || !super::owners::valid_id(s) => {
+            Some("a bad session id")
         }
+        Some(_) => None,
+    };
+    if let Some(message) = bad {
+        return w
+            .write_all(
+                control::line(&Frame::Error {
+                    message: message.into(),
+                })
+                .as_bytes(),
+            )
+            .await;
     }
     let (tx, mut rx) = mpsc::unbounded_channel::<Frame>();
     let (me, online_wait, relay) = {
@@ -1203,10 +1236,12 @@ async fn claim(state: &Shared, endpoint: &Endpoint, device: &str, body: &[u8]) -
             return refused();
         }
     };
-    // The grant must be one the dialog offered: its session or all.
-    let grant_ok = a.grant.as_ref().is_none_or(|g| {
-        g.session == store::ALL_SESSIONS || Some(&g.session) == request.session.as_ref()
-    });
+    // The grant must be the dialog's session (D81: never all sessions, and
+    // never none).
+    let grant_ok = a
+        .grant
+        .as_ref()
+        .is_some_and(|g| request.session.as_ref() == Some(&g.session));
     if !a.allow || !grant_ok {
         refuse("refused at the terminal");
         new_code(state, endpoint, dialog);

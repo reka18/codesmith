@@ -841,7 +841,7 @@ pub const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "mobile",
-        "pair a phone with this session: a QR code to scan; devices, revoke",
+        "show this session on your phone (a QR code to pair the first); pair, devices, revoke",
     ),
     (
         "login",

@@ -60,7 +60,7 @@
 //!   headless without a rule, and `/context-import` in the UI: the ask
 //!   first, the pickers, the preview, a refusal importing nothing.
 //! - `oc_cli`: OpenCode's CLI tests that need the binary (see PARITY.md).
-//! - `remote`: `telchar remote pair` at a pseudo-terminal with a fake
+//! - `remote`: `/mobile`'s `telchar remote mobile` at a pseudo-terminal with a fake
 //!   phone claiming its code, every answer, and nothing on the network
 //!   until you opt in.
 //! - `session_audit`: reading sessions never creates the database, `debug

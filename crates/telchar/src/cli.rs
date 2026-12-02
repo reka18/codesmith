@@ -208,8 +208,8 @@ enum Command {
         #[command(subcommand)]
         what: crate::busctl::BusCmd,
     },
-    /// Remote access from a phone: pair one, list or revoke devices, and
-    /// start, stop or look at the gateway.
+    /// Remote access from a phone: list or revoke devices, and start, stop
+    /// or look at the gateway. Pair a phone with /mobile in a session.
     #[cfg(all(unix, feature = "remote"))]
     Remote {
         #[command(subcommand)]

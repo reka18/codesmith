@@ -22,7 +22,7 @@
       ],
       "properties": {
         "session": {
-          "description": "A session id, or \"*\" for every session on the machine, now and future.",
+          "description": "A session id. Never \"*\" since 1.0.0 (D81): there's no all-sessions grant; a client from before treats one it still sees as no session.",
           "type": "string",
           "minLength": 1
         },
@@ -1575,6 +1575,10 @@
               ]
             }
           }
+        },
+        "session_granted": {
+          "description": "Only on GET /v1/events, without an SSE id or seq (D81): the device was just granted the envelope's session (/mobile typed in it on the machine). Load it (GET /v1/sessions/{id}); this stream carries its events from now on.",
+          "type": "object"
         }
       }
     }

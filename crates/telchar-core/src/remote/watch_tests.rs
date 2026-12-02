@@ -278,21 +278,141 @@ async fn the_machine_and_the_granted_sessions() {
     w.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_all_sessions_grant_lists_held_and_stored_sessions() {
-    let w = W::start(instant()).await;
-    w.stored("ses_old");
-    let _t = w.tap("ses_new").await;
-    let (_p, c) = w.phone(&["*"]).await;
-    let l = get(&c, "/v1/sessions").await;
-    let ids: Vec<&str> = l
+/// The ids `GET /v1/sessions` lists for `c`.
+async fn listed(c: &iroh::endpoint::Connection) -> Vec<String> {
+    get(c, "/v1/sessions")
+        .await
         .body
         .as_array()
         .unwrap()
         .iter()
-        .map(|i| i["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids, ["ses_new", "ses_old"]);
+        .map(|i| i["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// `/mobile` in session `id` with phones paired (D81): the gateway's
+/// `share`. The names of the devices it now shows on.
+async fn share(w: &W, id: &str) -> Vec<String> {
+    match control::call(
+        &w.dir,
+        Request::Share {
+            session: id.to_string(),
+        },
+    )
+    .await
+    .unwrap()
+    {
+        control::Frame::Shared { devices } => devices,
+        f => panic!("{f:?}"),
+    }
+}
+
+/// D81: a phone sees only the sessions it was paired from or that
+/// `/mobile` shared: not the machine's other running or stored sessions,
+/// nor one created after pairing, until `/mobile` is typed in it. Then it
+/// shows at once, on every paired phone: listed, readable, and on each
+/// `GET /v1/events` as a `session_granted` (no SSE id) followed by its
+/// events. Another device's stream isn't told.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_shared_sessions_show_and_a_share_shows_at_once() {
+    let w = W::start(instant()).await;
+    w.stored("ses_old");
+    let a = w.tap("ses_a").await;
+    let _other = w.tap("ses_other").await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
+    let (_q, c2) = w.phone(&["ses_a"]).await;
+    assert_eq!(listed(&c).await, ["ses_a"]);
+    for id in ["ses_other", "ses_old"] {
+        assert_eq!(get(&c, &format!("/v1/sessions/{id}")).await.status, 404);
+    }
+    let mut ev = stream(&c, "/v1/events", None).await;
+    let mut ev2 = stream(&c2, "/v1/events", None).await;
+    // A session made after pairing: not on the phone.
+    let new = w.tap("ses_new").await;
+    assert!(w.hub.sync().await);
+    new.push(json!({"type": "notice", "message": "unseen"}));
+    a.push(json!({"type": "notice", "message": "a1"}));
+    for e in [&mut ev, &mut ev2] {
+        // The new session's event never came: the next is ses_a's.
+        let (_, x) = next(e).await;
+        assert_eq!(
+            (x["session"].as_str(), x["message"].as_str()),
+            (Some("ses_a"), Some("a1"))
+        );
+    }
+    assert_eq!(listed(&c).await, ["ses_a"]);
+    assert_eq!(get(&c, "/v1/sessions/ses_new").await.status, 404);
+    // `/mobile` in it: both phones get it, without being asked.
+    let mut names = share(&w, "ses_new").await;
+    names.sort();
+    assert_eq!(names, ["Phone", "Phone"]);
+    for e in [&mut ev, &mut ev2] {
+        let (id, g) = next(e).await;
+        assert_eq!(id, None, "no SSE id: it doesn't move a cursor");
+        assert_eq!(g["type"], "session_granted");
+        assert_eq!(g["session"], "ses_new");
+    }
+    new.push(json!({"type": "notice", "message": "seen"}));
+    for e in [&mut ev, &mut ev2] {
+        let (_, x) = next(e).await;
+        assert_eq!(
+            (x["session"].as_str(), x["message"].as_str()),
+            (Some("ses_new"), Some("seen"))
+        );
+    }
+    for conn in [&c, &c2] {
+        let mut l = listed(conn).await;
+        l.sort();
+        assert_eq!(l, ["ses_a", "ses_new"]);
+        assert_eq!(get(conn, "/v1/sessions/ses_new").await.status, 200);
+        assert_eq!(get(conn, "/v1/sessions/ses_other").await.status, 404);
+    }
+    // Sharing again changes nothing and still names the phones.
+    assert_eq!(share(&w, "ses_new").await.len(), 2);
+    // No `*`, and no bad id.
+    for bad in ["*", "a/b", ""] {
+        match control::call(
+            &w.dir,
+            Request::Share {
+                session: bad.into(),
+            },
+        )
+        .await
+        .unwrap()
+        {
+            control::Frame::Error { .. } => {}
+            f => panic!("{bad}: {f:?}"),
+        }
+    }
+    w.stop().await;
+}
+
+/// D81: a paired phone stays paired when every session closes; it sees
+/// its sessions closed, and one of them opening again comes alive on it
+/// (its stream says `reset`, reason `epoch`, and it reloads to a held
+/// session).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_stays_paired_with_every_session_closed() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let t = w.tap("ses_a").await;
+    let (p, c) = w.phone(&["ses_a"]).await;
+    t.release();
+    drop(t);
+    assert!(w.hub.sync().await);
+    assert!(w.store().is_paired(&p.id()).unwrap());
+    let l = get(&c, "/v1/sessions").await.body;
+    assert_eq!(l[0]["id"], "ses_a");
+    assert_eq!(l[0]["owner"], "closed", "{l}");
+    let mut e = stream(&c, "/v1/sessions/ses_a/events", None).await;
+    let _t = w.tap("ses_a").await;
+    let (_, r) = next(&mut e).await;
+    assert_eq!(
+        (r["type"].as_str(), r["reason"].as_str()),
+        (Some("reset"), Some("epoch"))
+    );
+    let l = get(&c, "/v1/sessions").await.body;
+    assert_ne!(l[0]["owner"], "closed", "{l}");
     w.stop().await;
 }
 
@@ -971,7 +1091,7 @@ async fn owner_registration_needs_the_token_and_the_uid() {
         1,
         "only the hub"
     );
-    let (_p, c) = w.phone(&["*"]).await;
+    let (_p, c) = w.phone(&["ses_x"]).await;
     assert_eq!(get(&c, "/v1/sessions").await.body, json!([]));
     w.stop().await;
     // A gateway expecting another uid closes an owner's connection unanswered.

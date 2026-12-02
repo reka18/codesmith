@@ -150,7 +150,7 @@ machines read both too.
 | `r` | optional | Its home relay URL. |
 | `a` | optional | Direct addresses, comma separated (`ip:port`, IPv6 in brackets): at most three (see below). |
 | `m` | required | The machine's name. |
-| `s` | optional | The session the pairing offers. |
+| `s` | optional | The session the pairing offers: the one `/mobile` was typed in. Telchar always writes it since 1.0.0 ([D81](../DECISIONLOG.md#d81)); it's optional for links from before. |
 | `c` | required | The pairing code. |
 
 Every value is percent-encoded, leaving only RFC 3986's unreserved
@@ -244,12 +244,22 @@ place of the link's `a`; a machine from before 1.0.0 doesn't send it, and
 then the client keeps the link's.
 
 `grants` lists every grant the device now has. A grant's `session` is a
-session id, or `*` for every session on the machine, now and future. A
-grant is control of the session: `scope` is always `control`. (There was a
-`watch` scope in development builds; it's gone, and the field stays so
-clients that read it keep working.) A device paired with no session has an
-empty list. A device that was already paired keeps its grants and gets the
-new one (replacing any it had on that session).
+session id: the one the pairing offered, and any it had before. A grant is
+control of the session: `scope` is always `control`. (There was a `watch`
+scope in development builds; it's gone, and the field stays so clients
+that read it keep working.) A device that was already paired keeps its
+grants and gets the new one (replacing any it had on that session).
+
+**Since 1.0.0 ([D81](../DECISIONLOG.md#d81)) a pairing always offers a
+session,** and a grant is always on one session: there's no `*` (every
+session) grant and no pairing with no session. A machine deletes `*` grants
+earlier builds made, leaving the device paired with its other grants. A
+client may drop its handling of `*`; one that still sees it treats it as
+no session. Other sessions reach the device only when the person types
+`/mobile` in them on the machine, which grants each paired device the
+session at once, with nothing asked on the phone: the device's
+`GET /v1/events` streams get a `session_granted` event for it (see
+[Events](#events)), and its next `GET /v1/sessions` lists it.
 
 ## The check code
 
@@ -350,8 +360,7 @@ whether a turn is running. `last_seq` is the seq of the newest record in
 the session's stored history (`null` with none: it rises with each
 message, each turn's start and end, an undo) and `read_seq` the newest one
 this device marked read (`null` before it marked any): see
-[Read state](#read-state). With a grant for every session (`*`), the list
-has the held sessions and the 200 most recently changed closed ones.
+[Read state](#read-state).
 
 `GET /v1/sessions/{id}` adds:
 
@@ -528,6 +537,7 @@ Every event has an envelope:
 | `done` | `error`: `null` when the turn ended cleanly, else why (`aborted`, `interrupted`, `cancelled`, or the failure). |
 | `session_status` | `busy: false`: the session really is idle now. It can come a little after `done`, for example after an abort. |
 | `reset` | `reason`. See [Resuming](#resuming). |
+| `session_granted` | Only on `GET /v1/events`, without an SSE id or seq ([D81](../DECISIONLOG.md#d81)): the device was just granted the envelope's `session` (`/mobile` typed in it). Load it with `GET /v1/sessions/{id}`; from now on this stream carries its events too. A client that isn't on `GET /v1/events` sees the session at its next `GET /v1/sessions`. |
 
 Clients ignore types and fields they don't know. Every boolean is a JSON
 boolean.
@@ -567,7 +577,8 @@ line. The carried-over id is still the right `Last-Event-ID` to resume
 with, since a prompt sent again doesn't move the cursor.
 
 `GET /v1/events` sends every granted session's events from now on, with
-the same ids. It doesn't replay: resume a session with its own stream.
+the same ids, and a `session_granted` when the device is granted another.
+It doesn't replay: resume a session with its own stream.
 
 ## Resuming
 

@@ -7,7 +7,7 @@
 //!
 //! ```jsonc
 //! "remote": {
-//!   "enabled": false,     // set by /mobile, `telchar remote pair` and `start`
+//!   "enabled": false,     // set by /mobile and `telchar remote start`
 //!   "relay": "default",   // "default" (Skeptic Dog's relays) | a relay URL | "none"
 //!   "prompt_timeout": "30m" // how long a prompt a phone may answer waits; 0 for ever
 //! }

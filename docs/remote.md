@@ -23,10 +23,9 @@ Skeptic Dog's Telchar app is the first client; the
 ## Before you start
 
 Nothing about remote access touches the network until you opt in. No
-socket opens and no relay is contacted until you run `/mobile`,
-`telchar remote pair` or `telchar remote start`, or set
-`"remote": {"enabled": true}` yourself. Those first three set it for you,
-and say so.
+socket opens and no relay is contacted until you run `/mobile` or
+`telchar remote start`, or set `"remote": {"enabled": true}` yourself.
+Those first two set it for you, and say so.
 
 Pairing a phone is like handing it your keyboard: a phone with control of a
 session will be able to do nearly anything you can do in it. Pair only
@@ -34,14 +33,12 @@ phones you hold, and compare the check code every time.
 
 ## Pairing a phone
 
-In a session, type `/mobile`. Or, from a shell:
+A phone pairs only from a session, and gets only the sessions you show it
+([D81](../DECISIONLOG.md#d81)). In the session you want on the phone, type
+`/mobile`.
 
-```sh
-telchar remote pair --session SESSION_ID
-```
-
-Telchar starts its gateway if it isn't running, waits up to five seconds
-for its relay, and shows:
+With no phone paired yet, Telchar starts its gateway if it isn't running,
+waits up to five seconds for its relay, and shows:
 
 - a QR code to scan with the app;
 - this machine's name, the session, and the relay;
@@ -50,20 +47,37 @@ for its relay, and shows:
   shows, until you close the dialog with `q` or Esc. `c` copies the link,
   where your terminal allows it.
 
-| Command | Offers the phone |
+Once you confirm it (below), the phone has this session, and the app opens
+on it.
+
+| Command | |
 |---|---|
-| `/mobile` | Control of this session. |
-| `/mobile all` | Every session on this machine, now and future. |
-| `telchar remote pair --session ID` | Control of that session. |
-| `telchar remote pair --all` | Every session on this machine. |
-| `telchar remote pair` | Nothing yet: the phone is paired, and you grant it sessions later. |
+| `/mobile` | No phone paired: the QR code, to pair one with this session. A phone paired: this session shows on it at once. |
+| `/mobile pair` | The QR code, always: to pair another phone, with this session. |
 
-There's no watch-only pairing: a paired phone controls the sessions it's
-granted ([D62](../DECISIONLOG.md#d62)). `/mobile watch` and
-`telchar remote pair --watch` say so and do nothing.
+**Showing another session.** With a phone paired, `/mobile` in another
+session adds that session to it at once, with no QR code and nothing to
+confirm on the phone: typing `/mobile` in that terminal is your consent.
+Telchar says where it went:
 
-Each code works once. Opening `/mobile` somewhere else replaces the code
-showing here: one pairing dialog runs at a time.
+```
+This session now shows on "My iPhone".
+```
+
+With several phones paired, the session goes to all of them, and the line
+names each. The phone sees the new session straight away.
+
+Nothing else shows on the phone: not your other open sessions, and not a
+session you start later, until you type `/mobile` in it. A phone stays
+paired when every session is closed: it shows its sessions as closed, and
+one comes alive on the phone when you open it again.
+
+There's no watch-only pairing and no all-sessions pairing: a paired phone
+controls the sessions you showed it ([D62](../DECISIONLOG.md#d62),
+[D81](../DECISIONLOG.md#d81)).
+
+Each code works once. Opening `/mobile pair` somewhere else replaces the
+code showing here: one pairing dialog runs at a time.
 
 ## The confirmation
 
@@ -72,7 +86,7 @@ When the phone scans the code, the terminal asks:
 ```
 Allow "My iPhone" (ios, f8820d751e) to control "fix-the-login-page"?
 Check code on the phone: 301 031 044 091
-[y] yes   [a] all sessions on this machine   [n] no
+[y] yes   [n] no
 (1:29 left) Answer:
 ```
 
@@ -80,31 +94,30 @@ The phone shows the same 12-digit check code. **Compare them before you
 answer.** If they differ, the phone asking isn't the one in your hand:
 answer `n`.
 
-- `y` or `yes`, then Enter, gives the phone control of the session.
-- `a` gives it every session on this machine, now and future, and asks
-  again: you must type `all`.
-- `n`, Enter alone, Esc, anything else (`w` included: it was "watch
-  only" in development builds), or no answer within 90 seconds refuses.
+- `y` or `yes`, then Enter, gives the phone control of this session.
+- `n`, Enter alone, Esc, anything else, or no answer within 90 seconds
+  refuses.
 
 Keys pressed in the moment the question appears are ignored, so a key
 meant for something else can't answer it. A phone that's already paired is
-marked `(paired device)` and gets only the new grant.
+marked `(paired device)` and gets only this session.
 
-The answer is read from your terminal itself, never from piped input: a
-`y` piped into `telchar remote pair`, or a run with no terminal (as the
-agent's own commands are), refuses before anything starts.
+The answer is read from your terminal itself, never from piped input. Run
+with no terminal (as the agent's own commands are), `/mobile` refuses
+before anything starts, and shows no session on a phone.
 
 ## Devices and revoking
 
 ```sh
-telchar remote devices          # paired devices and their grants
+telchar remote devices          # paired devices and the sessions they have
 telchar remote devices --all    # revoked ones too
 telchar remote revoke DEVICE    # its id, a prefix of it, or its name
 ```
 
 In a session, `/mobile devices` and `/mobile revoke DEVICE` do the same.
-Revoking a device unpairs it and closes its connections at once. To use it
-again, pair it again.
+Revoking a device unpairs it and closes its connections at once, and later
+`/mobile`s don't show it anything. To use it again, pair it again with
+`/mobile pair`.
 
 ## The gateway
 
@@ -137,7 +150,7 @@ relay.
 
 ```jsonc
 "remote": {
-  "enabled": false,       // set by /mobile, `telchar remote pair` and `start`
+  "enabled": false,       // set by /mobile and `telchar remote start`
   "relay": "default",     // "default", a relay URL of your own, or "none"
   "prompt_timeout": "30m" // how long a prompt a phone may answer waits; 0 for ever
 }
@@ -158,8 +171,9 @@ The design's other settings (`notify`, `push_endpoint`, `terminal`,
 
 ## What a phone can and can't do yet
 
-**It can follow sessions.** A paired phone sees the sessions it has a grant for
-(this one, or every one with `/mobile all`) and follows them live: your
+**It can follow sessions.** A paired phone sees the sessions you showed it
+(the one you paired it from, and each one you typed `/mobile` in since) and
+follows them live: your
 prompts, as you type them in the terminal, the model's answer as it
 streams, each tool call and its output, permission requests and questions
 and how they were answered, and when a turn ends. If the phone loses its
@@ -171,8 +185,8 @@ editor over ACP) shows live. One that's open nowhere shows as closed: the
 phone can read its history but nothing new happens in it. The phone sees
 it come alive when you open it again.
 
-**It can drive them.** A grant is control of the session: there's no
-watch-only grant. In a session that's open somewhere, the phone can:
+**It can drive them.** A session on the phone is under its control: there's
+no watch-only grant. In a session that's open somewhere, the phone can:
 
 - **Send a message,** which runs in the session as if you'd typed it
   there, with the same agent, permission rules and sandbox. The terminal

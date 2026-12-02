@@ -23,8 +23,8 @@ a client. Skeptic Dog's phone app is the first one.
 These are settled; the rest of this document follows from them.
 
 1. **Nothing reaches the network until you opt in.** No socket opens and no
-   relay is contacted until you run `/mobile`, `telchar remote pair` or
-   `telchar remote start`, or set `remote.enabled: true`. A test checks
+   relay is contacted until you run `/mobile` or `telchar remote start`,
+   or set `remote.enabled: true`. A test checks
    this with the network blocked.
 2. **The transport is iroh** (QUIC with TLS 1.3, keyed by ed25519 node ids,
    with hole punching and an encrypted relay as the fallback). The phone dials
@@ -70,8 +70,10 @@ handing over the keyboard. What protects you:
   before saying yes.
 - **Each phone has its own key.** You can revoke one at once, which closes
   its connections.
-- **Grants are per session.** Access to every session is a separate,
-  double-confirmed choice.
+- **Grants are per session.** A phone pairs from a session and gets that
+  one; each other session shows on it only when you type `/mobile` in it.
+  There's no all-sessions grant (changed 2026-12-01,
+  [D81](../../DECISIONLOG.md#d81)).
 - **Opening a terminal needs Face ID, Touch ID or your password,** checked on
   the Mac, every time.
 - **Everything is audited.** Each action a phone takes goes in an audit log
@@ -134,8 +136,9 @@ a device or read the keys:
 
 ### The QR code and link
 
-`/mobile` (or `telchar remote pair`) starts the gateway if needed, waits up
-to 5 s for its home relay, and shows:
+`/mobile` in a session with no phone paired (or `/mobile pair`, always)
+starts the gateway if needed, waits up to 5 s for its home relay, and
+shows:
 
 - a QR code drawn with Unicode half-blocks, with a quiet zone and error
   correction level L (the mouse is never captured);
@@ -202,18 +205,28 @@ trillion, which can't be done in that window.
 ```
 Allow "My iPhone" (ios) to control "fix-the-login-page"?
 Check code on the phone: 123 456 789 012
-[y] yes   [a] all sessions on this machine   [n] no
+[y] yes   [n] no
 ```
 
 - `y` grants control of this session. There's no watch-only grant
-  (changed 2026-11-29, [D62](../../DECISIONLOG.md#d62)): a grant is always control, and `w` refuses
-  like any other answer.
-- `a` grants `control` on every session, now and future, and asks a second
-  time: `Type "all" to confirm`.
-- Enter alone, `n`, Esc, or no answer within 90 s refuses. Only `y` or `yes`
-  allows.
+  (changed 2026-11-29, [D62](../../DECISIONLOG.md#d62)): a grant is always control.
+- Enter alone, `n`, Esc, anything else (`a`, `all` and `w` included), or
+  no answer within 90 s refuses. Only `y` or `yes` allows. (Until
+  2026-12-01, `a` granted every session after a typed `all`;
+  [D81](../../DECISIONLOG.md#d81) removed it.)
 - A device that's already paired gets only the new grant, and the prompt
   says "(paired device)".
+
+### Showing another session
+
+With a phone paired, `/mobile` in another session gives every paired,
+unrevoked phone a grant on it at once ([D81](../../DECISIONLOG.md#d81)):
+no QR code and no confirmation on the phone, since typing `/mobile` at that
+terminal is the consent. It needs the terminal, like pairing, so the
+agent's own commands can't do it. The gateway audits a `grant_added` per
+device, and each of the device's `GET /v1/events` streams gets a
+`session_granted` event and follows the session from then on. Nothing else
+reaches the phone: not other open sessions, nor ones started later.
 
 ## Connections and routes
 
@@ -364,8 +377,9 @@ useless to replay.
 ## Order
 
 1. **A1, A2, A4, A5:** the machine key, the gateway, the QR and the claim,
-   with `telchar remote pair`. This lets a phone pair before the TUI
-   adapters exist.
+   with `telchar remote pair` (removed since,
+   [D81](../../DECISIONLOG.md#d81)). This let a phone pair before the TUI
+   adapters existed.
 2. **A6–A8:** the read routes, events, and the owners' adapters (the TUI,
    `serve` and ACP).
 3. **B:** control from the phone.

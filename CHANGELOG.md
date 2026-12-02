@@ -74,6 +74,18 @@ behind it, in
   claim's answer gives the phone the machine's full list as
   `machine.addrs`. Older links with longer lists still parse.
   ([D80](DECISIONLOG.md#d80))
+- **Breaking: a phone pairs from a session and sees only the sessions you
+  show it.** Type `/mobile` in the session you want on the phone; with a
+  phone paired, `/mobile` in another session shows that one on it at once,
+  with no QR code (`This session now shows on "My iPhone".`), and
+  `/mobile pair` pairs another phone. The confirmation is `[y] yes  [n]
+  no`. Removed: `telchar remote pair` (with `--session`, `--all` and
+  `--watch`), `/mobile all`, `/mobile watch` and the all-sessions answer.
+  An all-sessions grant from an earlier build is dropped; the phone stays
+  paired with its other sessions. Older phone apps keep working, but a
+  session shared later shows only after a refresh, until they handle the
+  new `session_granted` event.
+  ([D81](DECISIONLOG.md#d81))
 - **The rename's summary reads in sections.** The one summary of what the
   first run of 1.0 moved is now a heading and short sections (*Moved*,
   *Not moved*, *Change by hand*, *Safe to delete*), only those that apply,

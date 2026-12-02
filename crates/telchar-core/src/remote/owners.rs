@@ -75,6 +75,14 @@ pub fn reset_frame(session: &str, reason: &str) -> Arc<String> {
     )
 }
 
+/// A `session_granted` (D81): the device now has `session`; load it.
+pub fn granted_frame(session: &str) -> Arc<String> {
+    frame(
+        None,
+        &json!({"v": super::mirror::VERSION, "session": session, "type": "session_granted"}),
+    )
+}
+
 /// How a control request to an owner ended.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Controlled {
@@ -99,21 +107,9 @@ pub struct Held {
     pub busy: bool,
 }
 
-/// The sessions a device may follow: every one, or these.
-#[derive(Debug, Clone)]
-pub enum Granted {
-    All,
-    Some(HashSet<String>),
-}
-
-impl Granted {
-    pub fn covers(&self, session: &str) -> bool {
-        match self {
-            Granted::All => true,
-            Granted::Some(s) => s.contains(session),
-        }
-    }
-}
+/// The sessions a device may follow: those it has grants on (D81: there's
+/// no all-sessions grant).
+pub type Granted = HashSet<String>;
 
 struct Sub {
     tx: mpsc::Sender<Item>,
@@ -121,6 +117,8 @@ struct Sub {
 
 struct MachineSub {
     tx: mpsc::Sender<Item>,
+    /// The device following.
+    device: String,
     granted: Granted,
 }
 
@@ -394,7 +392,7 @@ impl Owners {
                     subs.retain(|s| give(&s.tx, &f));
                 }
                 g.machine
-                    .retain(|m| !m.granted.covers(&session) || give(&m.tx, &f));
+                    .retain(|m| !m.granted.contains(&session) || give(&m.tx, &f));
             }
             "sync" => {
                 if let Some(o) = g.owners.get(&owner) {
@@ -542,13 +540,29 @@ impl Owners {
         }
     }
 
-    /// Follow every session `granted` covers, from now on.
-    pub fn subscribe_all(&self, granted: Granted, tx: mpsc::Sender<Item>) {
-        self.inner
-            .lock()
-            .unwrap()
-            .machine
-            .push(MachineSub { tx, granted });
+    /// Follow, for `device`, every session in `granted`, from now on, and
+    /// each one [`Owners::granted`] adds.
+    pub fn subscribe_all(&self, device: &str, granted: Granted, tx: mpsc::Sender<Item>) {
+        self.inner.lock().unwrap().machine.push(MachineSub {
+            tx,
+            device: device.to_string(),
+            granted,
+        });
+    }
+
+    /// `device` was just granted `session` (`/mobile` shared it, D81): its
+    /// `GET /v1/events` streams follow it from now on, and each gets a
+    /// `session_granted` event (no SSE id) to load it.
+    pub fn granted(&self, device: &str, session: &str) {
+        let f = granted_frame(session);
+        let mut g = self.inner.lock().unwrap();
+        g.machine.retain_mut(|m| {
+            if m.device != device {
+                return true;
+            }
+            m.granted.insert(session.to_string());
+            give(&m.tx, &f)
+        });
     }
 }
 

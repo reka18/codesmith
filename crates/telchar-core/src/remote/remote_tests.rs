@@ -293,6 +293,24 @@ async fn an_answer_for_a_grant_not_offered_refuses() {
     let (r, _) = claim_answered(&gw, &p, &mut d, &code, |id| Some(allow(id, "ses_other"))).await;
     assert_eq!(r.status, 403);
     assert!(!gw.store().is_paired(&p.id()).unwrap());
+    // D81: nor every session, nor none (an allow with no grant).
+    for answer in [
+        |id| Some(allow(id, "*")),
+        |id| {
+            Some(Answer {
+                id,
+                allow: true,
+                grant: None,
+            })
+        },
+    ] as [fn(u64) -> Option<Answer>; 2]
+    {
+        let (mut d, code) = gw.dialog(Some("ses_1")).await;
+        let (r, _) = claim_answered(&gw, &p, &mut d, &code, answer).await;
+        assert_eq!(r.status, 403);
+        assert!(!gw.store().is_paired(&p.id()).unwrap());
+        assert!(gw.store().grant_rows_all().is_empty());
+    }
     // An answer to an id that isn't pending is ignored.
     let (mut d, code) = gw.dialog(Some("ses_1")).await;
     let conn = gw.dial(&p, PAIR_ALPN).await;
@@ -369,22 +387,27 @@ async fn a_watch_answer_from_an_older_dialog_refuses_at_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn all_sessions_and_a_paired_device_getting_only_the_new_grant() {
+async fn a_paired_device_pairing_again_gets_only_the_new_session() {
     let gw = Gw::start(|_| {}).await;
     let p = Phone::new().await.unwrap();
     let (mut d, code) = gw.dialog(Some("ses_1")).await;
     let (r, _) = claim_answered(&gw, &p, &mut d, &code, |id| Some(allow(id, "ses_1"))).await;
     assert_eq!(r.status, 200);
+    // `/mobile pair` in another session.
     let (mut d, code) = gw.dialog(Some("ses_2")).await;
-    let (r, confirm) = claim_answered(&gw, &p, &mut d, &code, |id| Some(allow(id, "*"))).await;
+    let (r, confirm) = claim_answered(&gw, &p, &mut d, &code, |id| Some(allow(id, "ses_2"))).await;
     assert_eq!(r.status, 200);
+    assert_eq!(
+        r.body["grants"],
+        json!([{"session": "ses_1", "scope": "control"}, {"session": "ses_2", "scope": "control"}])
+    );
     let Frame::Confirm { device, .. } = confirm else {
         unreachable!()
     };
     assert!(device.paired, "the prompt says (paired device)");
     let grants = gw.store().device(&p.id()).unwrap().unwrap().grants;
     let g: Vec<&str> = grants.iter().map(|g| g.session.as_str()).collect();
-    assert_eq!(g, ["*", "ses_1"]);
+    assert_eq!(g, ["ses_1", "ses_2"]);
     let log = gw.store().log(None, 50).unwrap();
     assert!(log.iter().any(|a| a.action == "grant_added"));
     gw.stop().await;
@@ -400,10 +423,42 @@ fn p256_spki() -> String {
     base64::engine::general_purpose::STANDARD.encode(der)
 }
 
+/// D81: pairing happens from a session. A dialog without one (or on
+/// every session, `*`) is refused before any code is made, and the
+/// gateway has no pairing open after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dialog_needs_a_session() {
+    let gw = Gw::start(|_| {}).await;
+    for session in [None, Some("*"), Some("a/b"), Some("")] {
+        let mut c = control::connect(
+            &gw.dir,
+            Request::Pair(PairRequest {
+                session: session.map(String::from),
+                title: None,
+            }),
+        )
+        .await
+        .unwrap();
+        match next(&mut c).await {
+            Frame::Error { message } => {
+                if session.is_none() {
+                    assert!(message.contains("run /mobile in the session"), "{message}");
+                }
+            }
+            f => panic!("{session:?}: {f:?}"),
+        }
+        assert!(
+            !control::status(&gw.dir).await.unwrap().pairing,
+            "{session:?}"
+        );
+    }
+    gw.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn claims_are_checked_and_cleaned() {
     let gw = Gw::start(|_| {}).await;
-    let (mut d, code) = gw.dialog(None).await;
+    let (mut d, code) = gw.dialog(Some("ses_1")).await;
     let p = Phone::new().await.unwrap();
     let c = gw.dial(&p, PAIR_ALPN).await;
     for bad in [
@@ -437,17 +492,13 @@ async fn claims_are_checked_and_cleaned() {
     assert!(!device.name.contains('\u{1b}') && !device.name.contains('\u{202e}'));
     assert_eq!(device.name.chars().count(), 64);
     assert!(device.name.starts_with("[31mEvil"));
-    // No session offered: the device is paired with no grant.
-    d.send(&Answer {
-        id,
-        allow: true,
-        grant: None,
-    })
-    .await
-    .unwrap();
+    d.send(&allow(id, "ses_1")).await.unwrap();
     let r = claim.await.unwrap();
     assert_eq!(r.status, 200, "{:?}", r.body);
-    assert_eq!(r.body["grants"], json!([]));
+    assert_eq!(
+        r.body["grants"],
+        json!([{"session": "ses_1", "scope": "control"}])
+    );
     let dev = gw.store().device(&p.id()).unwrap().unwrap();
     assert_eq!(dev.unlock_key.unwrap().spki, spki);
     assert_eq!(gw.store().push(&p.id()).unwrap().unwrap().token, "tok");
@@ -501,7 +552,7 @@ async fn the_old_alpns_are_refused() {
     let gw = Gw::start(|_| {}).await;
     let p = Phone::new().await.unwrap();
     paired(&gw, &p, "ses_1").await;
-    let (_d, _code) = gw.dialog(None).await;
+    let (_d, _code) = gw.dialog(Some("ses_1")).await;
     for alpn in [
         super::old_wire::pair_alpn(),
         super::old_wire::remote_alpn(),
@@ -713,7 +764,7 @@ async fn a_second_dialog_replaces_the_first() {
 #[tokio::test(flavor = "multi_thread")]
 async fn other_routes_and_origins_on_the_pairing_alpn() {
     let gw = Gw::start(|_| {}).await;
-    let (_d, code) = gw.dialog(None).await;
+    let (_d, code) = gw.dialog(Some("ses_1")).await;
     let p = Phone::new().await.unwrap();
     let c = gw.dial(&p, PAIR_ALPN).await;
     let r = phone::request(&c, "GET", "/v1/sessions", &[], b"")
@@ -874,7 +925,7 @@ async fn a_tailnet_address_is_among_the_direct_addresses() {
         return;
     };
     let gw = Gw::start(|o| o.loopback = false).await;
-    let (_d, _) = gw.dialog(None).await;
+    let (_d, _) = gw.dialog(Some("ses_1")).await;
     let deadline = tokio::time::Instant::now() + WAIT;
     loop {
         let st = control::status(&gw.dir).await.unwrap();
