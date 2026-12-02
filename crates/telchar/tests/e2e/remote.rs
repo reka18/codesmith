@@ -458,12 +458,31 @@ fn newest_link(p: &Pairing) -> Link {
 
 /// Pair `phone` from session `session` with `/mobile`'s command (the
 /// QR code, then `y`).
+/// The store links the QR screen gives (D84).
+const APP_STORE: &str = "https://apps.apple.com/app/id6841624451";
+const GOOGLE_PLAY: &str =
+    "https://play.google.com/store/apps/details?id=com.skepticdogsoftware.telchar";
+
+/// Whether `screen` says anything about getting the app.
+fn mentions_the_app(screen: &str) -> bool {
+    screen.contains("No Telchar app")
+        || screen.contains("apps.apple.com")
+        || screen.contains("play.google.com")
+}
+
 async fn pair_from(e: &Env, phone: &phone::Phone, session: &str, args: &[&str]) {
     let mut a = vec!["remote", "mobile", "--session", session, "--title", session];
     a.extend_from_slice(args);
     let mut p = Pairing::start(e, &a, &[]);
     let (l, at) = p.link(0).await;
     assert_eq!(l.session.as_deref(), Some(session));
+    // Pairing says where to get the app (D84), above the link.
+    {
+        let screen = p.screen.lock().unwrap();
+        assert!(screen.contains("No Telchar app yet?"), "{screen}");
+        assert!(screen.contains(APP_STORE), "{screen}");
+        assert!(screen.contains(GOOGLE_PLAY), "{screen}");
+    }
     let (status, body, _) = claim_and_answer(&mut p, phone, &l, at, &["y\r"]).await;
     assert_eq!(status, 200, "{body}");
     tokio::time::timeout(WAIT, p.child.wait())
@@ -553,6 +572,10 @@ async fn mobile_in_another_session_shows_it_on_every_paired_phone() {
         !p.screen.lock().unwrap().contains("Link: "),
         "no QR code or link"
     );
+    assert!(
+        !mentions_the_app(&p.screen.lock().unwrap()),
+        "no store links when only showing a session (D84)"
+    );
     let devs = run(&e, &["remote", "devices", "--json"]).await;
     let devs: Value = serde_json::from_str(&devs.stdout).unwrap();
     let mut grants: Vec<(String, Vec<String>)> = devs
@@ -595,6 +618,7 @@ async fn mobile_in_another_session_shows_it_on_every_paired_phone() {
         .await
         .unwrap()
         .unwrap();
+    assert!(!mentions_the_app(&p.screen.lock().unwrap()));
     let _ = run(&e, &["remote", "stop"]).await;
 }
 
@@ -667,6 +691,10 @@ async fn mobile(ui: &mut Pairing, e: &Env) {
     assert!(
         !ui.screen.lock().unwrap()[from..].contains("Link: "),
         "no QR code"
+    );
+    assert!(
+        !mentions_the_app(&ui.screen.lock().unwrap()[from..]),
+        "no store links (D84)"
     );
     ui.until(at, "Press Enter").await;
     ui.keys("\r");

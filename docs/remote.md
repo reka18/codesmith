@@ -42,6 +42,14 @@ waits up to three seconds for its relay (not at all with `remote.relay`
 set to `"none"`), so the link names it, and shows:
 
 - a QR code to scan with the app;
+- where to get the app, for a phone that doesn't have it yet
+  ([D84](../DECISIONLOG.md#d84)): the
+  [App Store](https://apps.apple.com/app/id6841624451)
+  (`https://apps.apple.com/app/id6841624451`) and
+  [Google Play](https://play.google.com/store/apps/details?id=com.skepticdogsoftware.telchar)
+  (`https://play.google.com/store/apps/details?id=com.skepticdogsoftware.telchar`).
+  On a narrow terminal each link gets a line of its own, printed whole so
+  you can copy it;
 - this machine's name, the session, and the relay;
 - the `telchar://pair?…` link as text, for a phone that can't scan;
 - a countdown. The code in the QR lasts three minutes, then a new one

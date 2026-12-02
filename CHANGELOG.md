@@ -108,6 +108,11 @@ behind it, in
   differs, and which one PATH runs. `--version` shows the build
   (`telchar 0.8.0 (1a2b3c4d5e6f)`). `telchar upgrade` says when PATH runs a
   copy it didn't replace. ([D85](DECISIONLOG.md#d85))
+- **The pairing screen says where to get the app.** Under the QR code,
+  `/mobile` (when pairing) gives the App Store and Google Play links for
+  the Telchar app; on a narrow terminal each link gets a line of its own,
+  printed whole so it can be copied. Showing another session on a paired
+  phone doesn't. ([D84](DECISIONLOG.md#d84))
 - **The rename's summary reads in sections.** The one summary of what the
   first run of 1.0 moved is now a heading and short sections (*Moved*,
   *Not moved*, *Change by hand*, *Safe to delete*), only those that apply,
