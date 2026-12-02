@@ -30,7 +30,7 @@ use zstd::zstd_safe::CParameter;
 
 /// The media type of a framed event stream. The `-1` versions the framing
 /// and the dictionary together: a change to either is a new type.
-pub const MEDIA_TYPE: &str = "application/x-codesmith-events-1";
+pub const MEDIA_TYPE: &str = "application/x-telchar-events-1";
 /// The dictionary every event is compressed with (see
 /// `frames_tests.rs` for how it was made).
 pub const DICTIONARY: &[u8] = include_bytes!("events-1.dict");

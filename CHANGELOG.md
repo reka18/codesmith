@@ -60,6 +60,20 @@ behind it, in
   `~/.cache/codesmith` hold nothing you need and can be deleted. Pairing
   links now start `telchar://` (the Telchar app reads both); Telchar 1.0
   still reads `codesmith://` links. ([D76](DECISIONLOG.md#d76))
+- **Breaking for older phone apps: the remote protocol's names are
+  Telchar's.** The ALPNs are `telchar/pair/1` and `telchar/remote/1`, the
+  framed event stream's media type is `application/x-telchar-events-1`, and
+  the check code is computed over `telchar-pair-check/1`, so every check
+  code is new. The old names aren't accepted: update the Telchar app before
+  pairing with, or connecting to, a 1.0 machine. The machine keeps its
+  pairings.
+  ([D79](DECISIONLOG.md#d79))
+- **Smaller pairing QR codes.** The pairing link now carries at most three
+  direct addresses: a LAN one, a Tailscale one, and a second LAN
+  interface's, never public, link-local, Docker or bridge addresses. The
+  claim's answer gives the phone the machine's full list as
+  `machine.addrs`. Older links with longer lists still parse.
+  ([D80](DECISIONLOG.md#d80))
 - **The rename's summary reads in sections.** The one summary of what the
   first run of 1.0 moved is now a heading and short sections (*Moved*,
   *Not moved*, *Change by hand*, *Safe to delete*), only those that apply,

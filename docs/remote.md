@@ -71,7 +71,7 @@ When the phone scans the code, the terminal asks:
 
 ```
 Allow "My iPhone" (ios, f8820d751e) to control "fix-the-login-page"?
-Check code on the phone: 779 852 318 371
+Check code on the phone: 301 031 044 091
 [y] yes   [a] all sessions on this machine   [n] no
 (1:29 left) Answer:
 ```

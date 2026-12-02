@@ -1,4 +1,4 @@
-//! A paired device's routes on `codesmith/remote/1` (Phase A, S1–S3,
+//! A paired device's routes on `telchar/remote/1` (Phase A, S1–S3,
 //! S12–S16, S18, S20, S23): the machine, its sessions, one session's
 //! snapshot and messages, and the event streams. Every route checks the
 //! device's grants: a session it has none for answers 404, never 403, and

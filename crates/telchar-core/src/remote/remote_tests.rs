@@ -81,6 +81,9 @@ impl Gw {
                 assert_eq!(l.node_id, self.id());
                 assert_eq!(l.session.as_deref(), session);
                 assert_eq!(l.machine, "test-mac");
+                // D79, D80: the new scheme, and a capped address list.
+                assert!(link.starts_with("telchar://pair?"), "{link}");
+                assert!(l.addrs.len() <= super::addrs::LINK_ADDRS, "{link}");
                 code
             }
             f => panic!("{f:?}"),
@@ -155,6 +158,10 @@ async fn the_right_code_and_yes_pair_the_device_with_a_grant() {
     let (r, confirm) = claim_answered(&gw, &p, &mut d, &code, |id| Some(allow(id, "ses_1"))).await;
     assert_eq!(r.status, 200, "{:?}", r.body);
     assert_eq!(r.body["machine"]["id"], gw.id());
+    assert_eq!(r.body["machine"]["name"], "test-mac");
+    // D80: the machine's full list of direct addresses, always an array
+    // (bound to loopback alone here, so nothing dialable is in it).
+    assert_eq!(r.body["machine"]["addrs"], json!([]), "{}", r.body);
     assert_eq!(r.body["device"]["id"], p.id());
     assert_eq!(
         r.body["grants"],
@@ -481,6 +488,101 @@ async fn other_alpns_are_refused() {
     // The gateway still serves.
     let c = gw.dial(&p, PAIR_ALPN).await;
     assert_eq!(phone::close_code(&c).await, Some(close::NO_CODE as u64));
+    gw.stop().await;
+}
+
+/// D79: the ALPNs are `telchar/pair/1` and `telchar/remote/1` from 1.0.0,
+/// and the old names are refused like any other: no fallback, whether or
+/// not a code is live and the device is paired.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_old_alpns_are_refused() {
+    assert_eq!(PAIR_ALPN, b"telchar/pair/1");
+    assert_eq!(REMOTE_ALPN, b"telchar/remote/1");
+    let gw = Gw::start(|_| {}).await;
+    let p = Phone::new().await.unwrap();
+    paired(&gw, &p, "ses_1").await;
+    let (_d, _code) = gw.dialog(None).await;
+    for alpn in [
+        super::old_wire::pair_alpn(),
+        super::old_wire::remote_alpn(),
+        b"TELCHAR/pair/1".to_vec(),
+        b"telchar/pair/2".to_vec(),
+        b"telchar/remote".to_vec(),
+    ] {
+        let r = tokio::time::timeout(WAIT, p.connect(gw.id(), &gw.ready.addrs, &alpn))
+            .await
+            .unwrap();
+        assert!(
+            r.is_err(),
+            "connected on {}",
+            String::from_utf8_lossy(&alpn)
+        );
+    }
+    // The new ones serve the same phone.
+    let c = gw.dial(&p, REMOTE_ALPN).await;
+    let r = phone::request(&c, "GET", "/v1/machine", &[], b"")
+        .await
+        .unwrap();
+    assert_eq!(r.status, 200, "{}", r.body);
+    gw.stop().await;
+}
+
+/// D80: bound to every interface, the claim's answer lists the machine's
+/// direct addresses: each one parses, none is loopback or link-local,
+/// there are no repeats, and every address the gateway reports that a
+/// phone could dial is in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_claim_answer_lists_the_direct_addresses() {
+    let gw = Gw::start(|o| o.loopback = false).await;
+    let (mut d, code) = gw.dialog(Some("ses_1")).await;
+    let reported: Vec<std::net::SocketAddr> = control::status(&gw.dir)
+        .await
+        .unwrap()
+        .addrs
+        .iter()
+        .map(|a| a.parse().unwrap())
+        .collect();
+    let before: Vec<std::net::SocketAddr> = super::addrs::candidates(reported)
+        .into_iter()
+        .filter(super::addrs::is_dialable)
+        .map(|c| c.addr)
+        .collect();
+    let p = Phone::new().await.unwrap();
+    let port = gw.ready.addrs.iter().find(|a| a.is_ipv4()).unwrap().port();
+    let conn = tokio::time::timeout(
+        WAIT,
+        p.connect(
+            gw.id(),
+            &[std::net::SocketAddr::from(([127, 0, 0, 1], port))],
+            PAIR_ALPN,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let b = body(&code);
+    let claim = tokio::spawn(async move { phone::claim(&conn, &b).await.unwrap() });
+    let Frame::Confirm { id, .. } = next(&mut d).await else {
+        panic!()
+    };
+    d.send(&allow(id, "ses_1")).await.unwrap();
+    let r = claim.await.unwrap();
+    assert_eq!(r.status, 200, "{}", r.body);
+    let addrs: Vec<std::net::SocketAddr> = r.body["machine"]["addrs"]
+        .as_array()
+        .expect("machine.addrs is an array")
+        .iter()
+        .map(|a| a.as_str().unwrap().parse().unwrap())
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    for a in &addrs {
+        assert!(!super::addrs::is_junk(a.ip()), "{a}");
+        assert!(seen.insert(*a), "{a} twice");
+    }
+    // What the gateway reported before the claim, less the junk, is all
+    // in the answer: uncapped, unlike the link.
+    let missing: Vec<_> = before.iter().filter(|a| !addrs.contains(a)).collect();
+    assert!(missing.is_empty(), "{missing:?} not in {addrs:?}");
     gw.stop().await;
 }
 
@@ -880,6 +982,19 @@ async fn the_bodies_match_the_published_schema() {
     for k in required("claimResponse") {
         assert!(r.body.get(&k).is_some(), "{k}: {}", r.body);
     }
+    // Every field the schema gives the machine is sent (D80's addrs too).
+    for k in defs["claimResponse"]["properties"]["machine"]["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+    {
+        assert!(
+            r.body["machine"].get(k).is_some(),
+            "machine.{k}: {}",
+            r.body
+        );
+    }
+    assert!(r.body["machine"]["addrs"].is_array());
     let node = regex_lite(defs["nodeId"]["pattern"].as_str().unwrap());
     assert!(node(r.body["machine"]["id"].as_str().unwrap()));
     assert!(node(r.body["device"]["id"].as_str().unwrap()));

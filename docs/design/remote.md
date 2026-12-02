@@ -158,7 +158,7 @@ The pairing code:
 
 ### The claim
 
-A phone connects on ALPN `codesmith/pair/1` and sends
+A phone connects on ALPN `telchar/pair/1` and sends
 `POST /v1/pair/claim {code, device: {name, platform}, push?, unlock_key?}`.
 
 - **Device id:** the node id the connection authenticated, never anything
@@ -169,6 +169,14 @@ A phone connects on ALPN `codesmith/pair/1` and sends
   (wrong, used or expired) or 429 `rate_limited`.
 - **Rate limit:** per device key. More than 5 bad claims in 60 s locks that
   key out for 5 minutes, and a locked key's claims don't burn the live code.
+- **Addresses** (2026-12-01, [D80](../../DECISIONLOG.md#d80)): a 200's
+  `machine.addrs` is the machine's full list of direct addresses; the
+  link's `a` carries at most three (a LAN IPv4, a Tailscale address, a
+  second LAN interface's) so the QR code stays small.
+
+The ALPNs, the event media type and the check code's prefix are Telchar's
+from 1.0.0, with no fallback to the names before
+([D79](../../DECISIONLOG.md#d79)).
 
 ### The check code
 
@@ -176,7 +184,7 @@ Both the phone and the terminal show a check code derived from the pairing,
 so you can confirm that the phone asking is the one in your hand:
 
 ```
-SHA-256("codesmith-pair-check/1\n" + code + "\n" + machine_node_id_hex + "\n" + device_node_id_hex)
+SHA-256("telchar-pair-check/1\n" + code + "\n" + machine_node_id_hex + "\n" + device_node_id_hex)
 ```
 
 Node ids are lower-cased. The code shown has 12 digits: the first 8 bytes of
@@ -209,7 +217,7 @@ Check code on the phone: 123 456 789 012
 
 ## Connections and routes
 
-On ALPN `codesmith/remote/1`, only a paired, unrevoked device key is
+On ALPN `telchar/remote/1`, only a paired, unrevoked device key is
 accepted (otherwise the connection closes with code 1). Each bidirectional
 stream carries one HTTP/1.1 request and its response; event streams stay
 open. The connection is the authentication. There's no `Authorization`

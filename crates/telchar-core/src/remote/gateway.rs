@@ -3,7 +3,7 @@
 //! one runs, and makes way for a newer Telchar as the bus broker does.
 //!
 //! It binds one iroh endpoint, keyed by the machine key, that accepts the
-//! ALPNs `codesmith/pair/1` and `codesmith/remote/1`, and opens no
+//! ALPNs `telchar/pair/1` and `telchar/remote/1`, and opens no
 //! listening TCP port. It runs while a device is paired (or a pairing
 //! dialog is open) and `remote.enabled` is on; `telchar remote stop`
 //! ends it.
@@ -19,7 +19,7 @@
 //!
 //! # Connections
 //!
-//! On `codesmith/remote/1` only a paired, unrevoked device is accepted;
+//! On `telchar/remote/1` only a paired, unrevoked device is accepted;
 //! revoking closes its connections at once. Its routes are in
 //! [`super::routes`]: the machine, the sessions it has grants for, their
 //! snapshots and messages, and their event streams.
@@ -520,7 +520,7 @@ fn link_for(endpoint: &Endpoint, st: &State, code: &str) -> (Link, Option<String
         .clone()
         .or_else(|| addr.relay_urls().next().map(|u| u.to_string()))
         .or_else(|| st.opts.relay.urls().into_iter().next());
-    let addrs = link_addrs(addr.ip_addrs().copied().collect());
+    let addrs = super::addrs::link_addrs(&super::addrs::candidates(addr.ip_addrs().copied()));
     let l = Link {
         node_id: st.node_id.clone(),
         relay: relay.clone(),
@@ -530,29 +530,6 @@ fn link_for(endpoint: &Endpoint, st: &State, code: &str) -> (Link, Option<String
         code: code.to_string(),
     };
     (l, relay, connected.is_some())
-}
-
-/// The most direct addresses a link carries, so its QR code stays small.
-pub const LINK_ADDRS: usize = 8;
-
-/// The direct addresses for a link: IPv4 before IPv6, a tailnet address
-/// (`100.64.0.0/10`) first, no repeats, at most [`LINK_ADDRS`].
-pub fn link_addrs(mut addrs: Vec<std::net::SocketAddr>) -> Vec<String> {
-    let rank = |a: &std::net::SocketAddr| match a.ip() {
-        std::net::IpAddr::V4(ip) => {
-            let o = ip.octets();
-            if o[0] == 100 && (64..128).contains(&o[1]) {
-                0
-            } else {
-                1
-            }
-        }
-        std::net::IpAddr::V6(_) => 2,
-    };
-    addrs.sort_by_key(|a| (rank(a), *a));
-    addrs.dedup();
-    addrs.truncate(LINK_ADDRS);
-    addrs.into_iter().map(|a| a.to_string()).collect()
 }
 
 /// Give the dialog `dialog` a new code, if it's still the one open.
@@ -901,7 +878,7 @@ async fn accept(state: Shared, endpoint: Endpoint, incoming: iroh::endpoint::Inc
     state.lock().unwrap().open -= 1;
 }
 
-/// A connection on `codesmith/pair/1`: claims only, and only while a code
+/// A connection on `telchar/pair/1`: claims only, and only while a code
 /// is live.
 async fn pair_conn(state: &Shared, endpoint: &Endpoint, conn: Connection) {
     let live = {
@@ -1283,14 +1260,19 @@ async fn claim(state: &Shared, endpoint: &Endpoint, device: &str, body: &[u8]) -
         // `scope` is always `control` (D62), kept for the apps.
         .map(|g| json!({"session": g.session, "scope": g.scope}))
         .collect();
+    // The full list of direct addresses (D80): the phone keeps it in place
+    // of the link's few.
+    let addrs = super::addrs::direct_addrs(&super::addrs::candidates(
+        endpoint.addr().ip_addrs().copied(),
+    ));
     Response::ok(json!({
-        "machine": {"id": st.node_id, "name": st.opts.machine},
+        "machine": {"id": st.node_id, "name": st.opts.machine, "addrs": addrs},
         "device": {"id": device, "name": name, "platform": platform},
         "grants": grants,
     }))
 }
 
-/// A connection on `codesmith/remote/1`: paired, unrevoked devices only.
+/// A connection on `telchar/remote/1`: paired, unrevoked devices only.
 async fn remote_conn(state: &Shared, conn: Connection) {
     let device = conn.remote_id().to_string();
     {
@@ -1613,25 +1595,6 @@ async fn frames(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn link_addresses_put_the_tailnet_first_and_are_capped() {
-        let a = |s: &str| s.parse::<std::net::SocketAddr>().unwrap();
-        let mut many = vec![
-            a("[2605::1]:5"),
-            a("192.168.1.2:5"),
-            a("100.64.0.7:5"),
-            a("192.168.1.2:5"),
-            a("10.0.0.1:5"),
-        ];
-        for i in 0..20 {
-            many.push(a(&format!("[fd00::{}]:5", i + 1)));
-        }
-        let out = link_addrs(many);
-        assert_eq!(out.len(), LINK_ADDRS);
-        assert_eq!(&out[..3], ["100.64.0.7:5", "10.0.0.1:5", "192.168.1.2:5"]);
-        assert!(out[3].starts_with('['));
-    }
 
     #[test]
     fn only_a_p256_spki_is_an_unlock_key() {

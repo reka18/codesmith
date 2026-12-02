@@ -773,8 +773,10 @@ fn accept_asks_for_frames_and_accept_encoding_for_a_coding() {
         "".to_string(),
         "*/*".to_string(),
         "text/event-stream".to_string(),
-        "application/x-codesmith-events-2".to_string(),
-        "application/x-codesmith-events".to_string(),
+        // The old name is refused (D79), and so are other versions.
+        crate::remote::old_wire::media_type(),
+        "application/x-telchar-events-2".to_string(),
+        "application/x-telchar-events".to_string(),
         format!("{MEDIA_TYPE}x"),
         format!("{MEDIA_TYPE};q=0"),
         format!("{MEDIA_TYPE};q=0.0"),
@@ -1045,7 +1047,7 @@ fn write_the_frames_fixture() {
         {"name": "a small zstd frame that says it decodes to 1 MiB and a byte", "frame": bomb, "error": "too_large"},
     ]);
     let v = json!({
-        "about": "CodeSmith's framed event stream (docs/remote-protocol.md, Compression). Each of frames is one event: flags, a 3-byte big-endian length, the payload. Decoding frame with the dictionary must give exactly event, as bytes. An encoder needn't produce these exact bytes: only decoding is pinned. Each of refused is a frame a client must refuse.",
+        "about": "Telchar's framed event stream (docs/remote-protocol.md, Compression). Each of frames is one event: flags, a 3-byte big-endian length, the payload. Decoding frame with the dictionary must give exactly event, as bytes. An encoder needn't produce these exact bytes: only decoding is pinned. Each of refused is a frame a client must refuse.",
         "media_type": MEDIA_TYPE,
         "dictionary": {"file": "events-1.dict", "bytes": DICTIONARY.len(), "sha256": DICTIONARY_SHA256, "id": dictionary_id()},
         "frames": frames,

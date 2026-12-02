@@ -166,6 +166,8 @@ struct Pairing {
     master: std::fs::File,
     screen: Arc<Mutex<String>>,
     child: tokio::process::Child,
+    /// The gateway's folder.
+    dir: std::path::PathBuf,
 }
 
 impl Pairing {
@@ -248,6 +250,7 @@ impl Pairing {
             master,
             screen,
             child,
+            dir: e.root.join("rm"),
         }
     }
 
@@ -286,15 +289,18 @@ impl Pairing {
     }
 }
 
-fn addrs(l: &Link) -> Vec<SocketAddr> {
-    // The phone is on this machine and bound to loopback, which reaches
-    // the gateway at the port its IPv4 addresses share.
-    let a: SocketAddr = l
+/// Where the phone on this machine dials the gateway whose folder is
+/// `dir`: loopback, at the port its IPv4 addresses share. The port comes
+/// from the gateway's status, not the link, whose capped `a=` (D80) may
+/// carry no address on a machine without a LAN or a tailnet.
+async fn addrs(dir: &std::path::Path) -> Vec<SocketAddr> {
+    let st = telchar::core::remote::control::status(dir).await.unwrap();
+    let a: SocketAddr = st
         .addrs
         .iter()
         .map(|a| a.parse::<SocketAddr>().unwrap())
         .find(|a| a.is_ipv4())
-        .expect("an IPv4 direct address in the link");
+        .expect("an IPv4 direct address");
     vec![SocketAddr::from(([127, 0, 0, 1], a.port()))]
 }
 
@@ -308,7 +314,11 @@ async fn claim_and_answer(
     answer: &[&str],
 ) -> (u16, Value, usize) {
     let conn = phone
-        .connect(&l.node_id, &addrs(l), telchar::core::remote::PAIR_ALPN)
+        .connect(
+            &l.node_id,
+            &addrs(&p.dir).await,
+            telchar::core::remote::PAIR_ALPN,
+        )
         .await
         .unwrap();
     let body = json!({"code": l.code, "device": {"name": "Test Phone", "platform": "ios"}});
@@ -389,6 +399,20 @@ async fn pairing_at_a_terminal_refuses_everything_but_yes() {
     assert_eq!(
         body["grants"],
         json!([{"session": "ses_test1", "scope": "control"}])
+    );
+    // D80: the link carries at most three addresses, and the answer the
+    // machine's full list.
+    assert!(l.addrs.len() <= 3, "{:?}", l.addrs);
+    let full: Vec<&str> = body["machine"]["addrs"]
+        .as_array()
+        .expect("machine.addrs")
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert!(
+        l.addrs.iter().all(|a| full.contains(&a.as_str())),
+        "{:?} in {full:?}",
+        l.addrs
     );
     let check = telchar::core::remote::link::check_code(&l.code, &l.node_id, &phone.id());
     assert!(p.screen.lock().unwrap().contains(&check));
@@ -577,7 +601,11 @@ async fn a_prompt_typed_in_the_terminal_reaches_the_phone_as_typed() {
         .unwrap()
         .unwrap();
     let c = phone
-        .connect(&l.node_id, &addrs(&l), telchar::core::remote::REMOTE_ALPN)
+        .connect(
+            &l.node_id,
+            &addrs(&e.root.join("rm")).await,
+            telchar::core::remote::REMOTE_ALPN,
+        )
         .await
         .unwrap();
     // The terminal app sends the prompt as it opens.
@@ -689,7 +717,11 @@ async fn a_phone_drives_the_terminal_app() {
         .unwrap()
         .unwrap();
     let c = phone
-        .connect(&l.node_id, &addrs(&l), telchar::core::remote::REMOTE_ALPN)
+        .connect(
+            &l.node_id,
+            &addrs(&e.root.join("rm")).await,
+            telchar::core::remote::REMOTE_ALPN,
+        )
         .await
         .unwrap();
     let ui = Pairing::app(&e, &[]);
@@ -846,7 +878,11 @@ async fn a_phones_photo_reaches_the_model() {
         .unwrap()
         .unwrap();
     let c = phone
-        .connect(&l.node_id, &addrs(&l), telchar::core::remote::REMOTE_ALPN)
+        .connect(
+            &l.node_id,
+            &addrs(&e.root.join("rm")).await,
+            telchar::core::remote::REMOTE_ALPN,
+        )
         .await
         .unwrap();
     let ui = Pairing::app(&e, &[]);
@@ -970,7 +1006,11 @@ async fn a_phone_undoes_and_redoes_a_turn_in_the_terminal_app() {
         .unwrap()
         .unwrap();
     let c = phone
-        .connect(&l.node_id, &addrs(&l), telchar::core::remote::REMOTE_ALPN)
+        .connect(
+            &l.node_id,
+            &addrs(&e.root.join("rm")).await,
+            telchar::core::remote::REMOTE_ALPN,
+        )
         .await
         .unwrap();
     let ui = Pairing::app(&e, &[]);
@@ -1100,7 +1140,11 @@ async fn a_phones_photo_without_text_is_loaded_light_and_fetched() {
         .unwrap()
         .unwrap();
     let c = phone
-        .connect(&l.node_id, &addrs(&l), telchar::core::remote::REMOTE_ALPN)
+        .connect(
+            &l.node_id,
+            &addrs(&e.root.join("rm")).await,
+            telchar::core::remote::REMOTE_ALPN,
+        )
         .await
         .unwrap();
     let ui = Pairing::app(&e, &[]);
@@ -1293,7 +1337,11 @@ async fn a_phone_follows_in_low_detail_and_fetches_a_calls_output() {
         .unwrap()
         .unwrap();
     let c = phone
-        .connect(&l.node_id, &addrs(&l), telchar::core::remote::REMOTE_ALPN)
+        .connect(
+            &l.node_id,
+            &addrs(&e.root.join("rm")).await,
+            telchar::core::remote::REMOTE_ALPN,
+        )
         .await
         .unwrap();
     let ui = Pairing::app(&e, &[]);

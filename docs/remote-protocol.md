@@ -11,11 +11,12 @@ This is the wire protocol between a Telchar machine's gateway
 (`telchar __remoted`) and a client such as a phone app. It's public:
 anyone may write a client.
 
-The names on the wire are unchanged from before 1.0.0
-([D76](../DECISIONLOG.md#d76)), so paired phones keep working: the ALPNs
-`codesmith/pair/1` and `codesmith/remote/1`, the media type
-`application/x-codesmith-events-1` and the check code's
-`codesmith-pair-check/1`. Only the pairing link's scheme is moving (see
+The names on the wire are Telchar's from 1.0.0
+([D79](../DECISIONLOG.md#d79)): the ALPNs `telchar/pair/1` and
+`telchar/remote/1`, the media type `application/x-telchar-events-1` and the
+check code's `telchar-pair-check/1`. The names before them are refused, with
+no fallback, so a phone app from before the change can't connect or pair
+until it's updated. The pairing link's scheme is `telchar://` (see
 [The link](#the-link)).
 
 - [Transport](#transport)
@@ -40,22 +41,24 @@ TLS 1.3, authenticated by both keys, direct or through an encrypted relay.
 The machine opens no listening TCP port.
 
 The machine doesn't publish its addresses anywhere (no DNS or pkarr
-lookup): a client keeps the relay URL and direct addresses from the pairing
-link, and dials the node id it pinned from the link, never another.
+lookup): a client keeps the relay URL from the pairing link and the direct
+addresses from the claim's answer (`machine.addrs`, or the link's `a` when
+the answer has none), and dials the node id it pinned from the link, never
+another.
 
 | ALPN | For |
 |---|---|
-| `codesmith/pair/1` | Claiming a pairing code. |
-| `codesmith/remote/1` | Everything a paired device does. |
+| `telchar/pair/1` | Claiming a pairing code. |
+| `telchar/remote/1` | Everything a paired device does. |
 
 The machine closes a connection with these application error codes:
 
 | Code | When |
 |---|---|
-| 0 | The gateway is stopping, too many connections are open, a pairing connection is done, or (on `codesmith/remote/1`) the machine couldn't read its pairings. Try again later. |
-| 1 | On `codesmith/remote/1`: the device key isn't paired, or was just revoked. |
+| 0 | The gateway is stopping, too many connections are open, a pairing connection is done, or (on `telchar/remote/1`) the machine couldn't read its pairings. Try again later. |
+| 1 | On `telchar/remote/1`: the device key isn't paired, or was just revoked. |
 | 2 | A connection whose ALPN the gateway doesn't serve. (In practice the TLS handshake already fails for an ALPN other than the two above, with `no_application_protocol`, so no connection is made.) |
-| 3 | On `codesmith/pair/1`: no pairing code is live (no pairing dialog is open). |
+| 3 | On `telchar/pair/1`: no pairing code is live (no pairing dialog is open). |
 
 ## Requests
 
@@ -69,7 +72,7 @@ then both sides finish the stream. The connection is the authentication:
   most 64 KiB (413 `too_large`), except a photo's upload, which may be 5
   MiB ([Sending photos](#sending-photos)); the head may be at most 16 KiB;
 - a request must arrive within 10 seconds of the stream opening (30 on
-  `codesmith/remote/1`, and 120 for a photo's upload).
+  `telchar/remote/1`, and 120 for a photo's upload).
 
 Responses are `application/json` with a `Content-Length`, except an event
 stream ([Events](#events)) and a media item's bytes ([Light
@@ -145,14 +148,35 @@ machines read both too.
 | `v` | required | `1`. |
 | `n` | required | The machine's node id. |
 | `r` | optional | Its home relay URL. |
-| `a` | optional | Direct addresses, comma separated (`ip:port`, IPv6 in brackets). |
+| `a` | optional | Direct addresses, comma separated (`ip:port`, IPv6 in brackets): at most three (see below). |
 | `m` | required | The machine's name. |
 | `s` | optional | The session the pairing offers. |
 | `c` | required | The pairing code. |
 
 Every value is percent-encoded, leaving only RFC 3986's unreserved
 characters (`A-Z a-z 0-9 - . _ ~`) as they are; `+` is a plus, not a space.
-Telchar's links pass the app team's published `pairing.json` vectors.
+Telchar's links pass the published `pairing.json` vectors.
+
+**Direct addresses in the link** ([D80](../DECISIONLOG.md#d80)). So the QR
+code stays small, `a` carries at most three addresses, best first:
+
+1. one private LAN IPv4 address (RFC 1918: `10/8`, `172.16/12`,
+   `192.168/16`), preferring a wired or Wi-Fi interface, then `192.168/16`,
+   `10/8`, `172.16/12`;
+2. one Tailscale address (`100.64.0.0/10`, or `fd7a:115c:a1e0::/48` when
+   there's no IPv4 one);
+3. a private LAN IPv4 address on a second interface (wired and Wi-Fi,
+   say), if there is one.
+
+Never a public, loopback or link-local address, an IPv6 LAN address (no
+duplicates of an interface's IPv4 one), an address in Docker's
+`172.17.0.0/16`, or one on a container, VM bridge or tunnel interface
+(`docker0`, `br-…`, `bridge…`, `veth…`, `utun…`, `wg…` and the like,
+where the interface's name is known). A machine with none of these leaves
+`a` out. The link is enough to pair over the LAN or the tailnet without the
+internet, before the phone has reached the relay, or with the relay down;
+the claim's answer then gives the full list. A client must still take an
+`a` of any length: links from before 1.0.0 carry more.
 
 The **pairing code** is 16 bytes from the OS RNG as base64url without
 padding (22 characters). It's valid for 180 seconds and for one claim, and
@@ -161,7 +185,7 @@ replaces each one that runs out.
 
 ### The claim
 
-On `codesmith/pair/1`:
+On `telchar/pair/1`:
 
 ```
 POST /v1/pair/claim
@@ -202,10 +226,22 @@ claim.
 A 200's body:
 
 ```json
-{"machine": {"id": "<node id>", "name": "my-mac"},
+{"machine": {"id": "<node id>", "name": "my-mac",
+             "addrs": ["192.168.1.20:61823", "100.64.0.7:61823", "10.0.0.5:61823",
+                       "203.0.113.9:61823", "[2001:db8::20]:61823", "[fd7a:115c:a1e0::7]:61823"]},
  "device": {"id": "<the device's node id>", "name": "My iPhone", "platform": "ios"},
  "grants": [{"session": "ses_1a21547aca5e297de", "scope": "control"}]}
 ```
+
+`machine.addrs` ([D80](../DECISIONLOG.md#d80)) is every direct address of
+the machine a phone could dial (`ip:port`, IPv6 in brackets), uncapped: the
+link's first, in its order, then the rest, IPv4 before IPv6, without
+repeats. Public and IPv6 addresses are in it. Left out are addresses nobody
+can dial (unspecified, loopback, multicast, broadcast and link-local) and
+container, VM bridge and tunnel addresses (as for the link), except
+Tailscale's. It's always an array, and may be empty. A client keeps it in
+place of the link's `a`; a machine from before 1.0.0 doesn't send it, and
+then the client keeps the link's.
 
 `grants` lists every grant the device now has. A grant's `session` is a
 session id, or `*` for every session on the machine, now and future. A
@@ -222,7 +258,7 @@ asking is the one in their hand. It's computed over exactly these bytes
 (UTF-8, `\n` between fields, no trailing newline):
 
 ```
-codesmith-pair-check/1
+telchar-pair-check/1
 <code>
 <machine node id, lower-case hex>
 <device node id, lower-case hex>
@@ -230,16 +266,16 @@ codesmith-pair-check/1
 
 Take SHA-256 of them, read the first 8 bytes as a big-endian unsigned
 integer, take it mod 10^12, zero-pad it to 12 digits and show it in groups
-of three: `779 852 318 371`.
+of three: `301 031 044 091`.
 
 For example, code `pn00cOpwBxfLmPR62H1EaQ`, machine
 `aa980150be84faa3788d7d170f02984f084bcaeb6871fe1fe7805ff2505a375c` and
 device `f8820d751e90d88eca3b848440efc98ae226f1552a6fb5c76c7ad09c96832dc6`
-give `779 852 318 371`.
+give `301 031 044 091`.
 
 ## Paired connections
 
-On `codesmith/remote/1`, only a paired, unrevoked device key is accepted;
+On `telchar/remote/1`, only a paired, unrevoked device key is accepted;
 any other connection closes with code 1. Revoking a device closes its open
 connections with code 1 at once.
 
@@ -744,12 +780,12 @@ are never compressed either: a request with a `Content-Encoding` is 400
 
 ```
 GET /v1/sessions/{id}/events
-Accept: application/x-codesmith-events-1
+Accept: application/x-telchar-events-1
 ```
 
 On either events route, with `detail`, `Last-Event-ID` and everything
 else as before. The answer's `content-type` says what came:
-`application/x-codesmith-events-1`, or `text/event-stream` from a machine
+`application/x-telchar-events-1`, or `text/event-stream` from a machine
 that doesn't frame (or when `Accept` doesn't list the type, or lists it
 with `q=0`).
 
@@ -1264,4 +1300,5 @@ permission rules. There are no routes for them.
 
 The ALPNs and the link's `v` carry the version. A change a client must
 understand gets a new one; new fields, routes, event types and error codes
-don't, and clients ignore what they don't know.
+don't, and clients ignore what they don't know. The names themselves
+changed once, at 1.0.0 ([D79](../DECISIONLOG.md#d79)), with no fallback.

@@ -113,7 +113,7 @@ repository's `.telchar/`, `TELCHAR_*`. The phone app is Telchar too
   `codesmith/remote/1`, the media type `application/x-codesmith-events-1`
   and the check code's `codesmith-pair-check/1`. Renaming them would break
   every paired phone; whether and how is a separate change, pending the
-  maintainer's confirmation.
+  maintainer's confirmation. [D79](#d79) renames them, a hard cut at 1.0.0.
 - **Where the old name stays** (the maintainer, 2026-12-01: "Git and other
   historical documents should keep those references. Everything else
   goes."): history (git, released changelog sections, the entries above
@@ -1173,6 +1173,71 @@ Asked for by the app team, whose page reader already takes leading
 - **Why:** a phone that pages should show what a full load shows. The
   leading messages can't be split, because a page's first seq is where
   the next page starts.
+
+<a id="d79"></a>
+### D79. The remote protocol's wire names are Telchar's from 1.0.0, a hard cut (2026-12-01)
+
+The names [D76](#d76) left on the wire change at 1.0.0, with the phone app
+team:
+- the ALPNs `codesmith/pair/1` and `codesmith/remote/1` become
+  `telchar/pair/1` and `telchar/remote/1`;
+- the framed event stream's media type
+  `application/x-codesmith-events-1` becomes
+  `application/x-telchar-events-1` (the framing and dictionary are
+  unchanged);
+- the check code's prefix `codesmith-pair-check/1` becomes
+  `telchar-pair-check/1`, so every check code changes, with new vectors
+  in `pairing.json`.
+
+- **No fallback.** The old names aren't accepted anywhere: an old ALPN
+  fails the handshake like any unknown one, an old media type gets plain
+  Server-Sent Events, and a phone on the old prefix shows a check code that
+  doesn't match. A phone app from before the change can't connect or pair
+  with 1.0.0 until it's updated, and an app on the new names can't reach
+  an older machine.
+- **The pairing link's scheme stays as D76 has it:** written `telchar://`,
+  and `codesmith://` still read until 1.1. That's the link, not a wire name
+  the connection carries.
+- **The old-name check's exceptions shrink:** the wire names leave its
+  kept list, and `pairing.json` and `remote_frames.json` leave its list of
+  others' files, since they carry the new names.
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md).
+
+- **Why:** the maintainer, confirmed directly on 2026-12-01. 1.0.0 is
+  already a reinstall for everyone, the app is renamed in the same release,
+  and a fallback would keep the old names on the wire indefinitely.
+
+<a id="d80"></a>
+### D80. The pairing link carries a few direct addresses; the claim's answer gives them all (2026-12-01)
+
+The app team's proposal, accepted by the maintainer on 2026-12-01.
+
+- **The link's `a` is capped at three,** best first: one private LAN IPv4
+  address (RFC 1918), one Tailscale address (`100.64.0.0/10`, or
+  `fd7a:115c:a1e0::/48`), and optionally a private LAN address on a second
+  interface (wired and Wi-Fi, say). Never a public, loopback or link-local
+  address, an IPv6 duplicate of an interface, an address in Docker's
+  `172.17.0.0/16`, or one on a container, bridge or tunnel interface
+  (`docker0`, `br-…`, `veth…`, `utun…`, where the interface's name is
+  known). The link's other keys (`v`, `n`, `r`, `m`, `s`, `c`) are as
+  before. A link's parser still takes an `a` of any length, so older links
+  with long lists still pair.
+- **The claim's answer carries the full list:** `POST /v1/pair/claim`'s 200
+  gains `machine.addrs`, every direct address (`ip:port`) a phone could
+  dial, public and IPv6 ones included, uncapped: only the ones nobody can
+  dial (unspecified, loopback, multicast, broadcast, link-local) and
+  container, bridge and tunnel addresses other than Tailscale's are left
+  out. The app keeps it in place of the link's; when
+  it's missing (an older machine), the app keeps the link's `a`.
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#the-link).
+
+- **Why:** a smaller QR code, which scans more easily. Direct addresses
+  stay in the link, because pairing over the LAN or the tailnet without the
+  internet, before the phone has reached a relay, or with the relay down
+  still needs them; the claim, which needs a connection anyway, is where
+  the full list can travel.
 
 ## Planned
 
