@@ -102,7 +102,7 @@ a short `kind = "telchar"` table, which takes its arguments, environment,
 options and usage from tailbus's own defaults for Telchar; the full table
 below spells out what those amount to.
 
-`kind = "telchar"` needs tailbus X or later. Until then, `bridge init`
+`kind = "telchar"` needs tailbus 0.2.5 or later. Until then, `bridge init`
 (which checks `tailbus --version`) writes the kind of Telchar's old name, <!-- REMOVE-IN-1.1 (D76) -->
 `kind = "codesmith"`, beside `command` naming `telchar`: a table's own <!-- REMOVE-IN-1.1 (D76) -->
 `command` overrides its kind's, so tailbus runs Telchar with the old <!-- REMOVE-IN-1.1 (D76) -->
@@ -279,10 +279,11 @@ and a message naming it, so the request fails rather than being done from
 the message alone. Every agent is also told to stop when a brief or
 attachment it was given can't be read.
 
-tailbus can't pass that yet: its argument placeholders are one per run
-(`{ATTACHMENTS_DIR}` is the folder, not each file), and `extra_args` has
-nothing that repeats per attachment, so `-f` for each attachment needs a
-change in tailbus. Until then, for text attachments, give the bridge
+tailbus 0.2.5 and later do this for you: the `telchar` kind passes each
+attachment as `-f` with its copy's path (the kind's `attachment_args`,
+`["-f", "{ATTACHMENT}"]`), and an
+attachment over 20 MiB stays named in the message instead. On an older
+tailbus, for text attachments, give the bridge
 
 ```toml
 attachments = "inline"
