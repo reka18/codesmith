@@ -80,6 +80,9 @@ pub struct Settings {
     /// `hover`: report every move of the pointer, not only presses and
     /// drags (`false` helps over slow links).
     pub hover: bool,
+    /// `colors`: `truecolor` (the default) or `256`, for a terminal that
+    /// can't show 24-bit color (D83).
+    pub colors: super::mux::Colors,
 }
 
 /// The attention sounds, as OpenCode names them.
@@ -156,6 +159,7 @@ impl Default for Settings {
             animations: true,
             mouse: true,
             hover: true,
+            colors: super::mux::Colors::Truecolor,
         }
     }
 }
@@ -369,6 +373,15 @@ pub fn load(tui: &Value) -> (Settings, Vec<String>) {
                 None => errors.push(format!("tui.{key}: must be true or false")),
             },
         }
+    }
+    match v.get("colors") {
+        None => {}
+        // `256` written as a number means the same as the string.
+        Some(Value::Number(n)) if n.as_u64() == Some(256) => s.colors = super::mux::Colors::Indexed,
+        Some(c) => match c.as_str().and_then(super::mux::Colors::parse) {
+            Some(c) => s.colors = c,
+            None => errors.push("tui.colors: must be \"truecolor\" or \"256\"".into()),
+        },
     }
     match get(&v, &["terminal", "title"]) {
         None => {}

@@ -164,6 +164,13 @@
             "name": {
               "type": "string"
             },
+            "relay": {
+              "description": "The machine's home relay URL now, or null until it has one; never an empty string (D85). A client keeps it in place of the pairing link's r=, and when the link had none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "addrs": {
               "description": "Every direct address of the machine a phone could dial (ip:port, IPv6 in brackets): public and IPv6 ones too, but no loopback, link-local, container, bridge or non-Tailscale tunnel address; best first, uncapped (D80). A client keeps it in place of the pairing link's a=, which carries at most three; without it, the link's. May be empty.",
               "type": "array",
@@ -311,6 +318,20 @@
         },
         "features": {
           "description": "What this machine supports; a client hides what isn't listed. \"watch\": the read routes and event streams (a feature, not a grant: every grant may use every feature listed); \"control\": abort, prompt answers and config; \"session_reply\": sending messages and slash commands; \"attachments\": photos with a message. \"undo\", \"diff\", \"jobs\", \"read_state\": undo and redo, a session's changes, its commands, and the device's read state. \"media_meta\": ?media=meta on the snapshot and messages routes, and GET /v1/sessions/{id}/media/{ref}. \"detail_low\": ?detail=low on the event streams, the snapshot and the messages route; \"tool_output\": GET /v1/sessions/{id}/tools/{call_id}/output; \"snapshot_limit\": ?limit=N on the snapshot. \"compression\": event streams as frames with each event compressed on its own (Accept: application/x-telchar-events-1), and Accept-Encoding on the two output routes. Later ones include terminal and push.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "relay": {
+          "description": "The machine's home relay URL now, or null until it has one; never an empty string (D85). The gateway's ports change on every start, so a client refreshes what it kept from pairing with this and addrs each time it connects.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "addrs": {
+          "description": "Every direct address of the machine a phone could dial now: the same list, in the same order, as the claim answer's machine.addrs (D80, D85). May be empty.",
           "type": "array",
           "items": {
             "type": "string"

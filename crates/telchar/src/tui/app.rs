@@ -468,6 +468,9 @@ pub struct App {
     pub tool_cursor: Option<String>,
     /// `tui.animations: false`: glyphs stay on their first frame.
     pub still: bool,
+    /// What each finished frame is adapted to: GNU screen, 256 colors
+    /// (D83).
+    pub output: super::mux::Output,
     /// How much tool activity the transcript shows.
     pub verbosity: super::group::Verbosity,
     /// Whether adjacent reads and searches are one row.
@@ -1021,6 +1024,7 @@ impl App {
         to.show_reasoning = self.show_reasoning;
         to.expand_tools = self.expand_tools;
         to.still = self.still;
+        to.output = self.output;
         to.verbosity = self.verbosity;
         to.grouping = self.grouping;
         to.tps = self.tps;

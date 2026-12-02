@@ -18,6 +18,7 @@
 //! - [`gateway`]: the gateway process and its endpoint.
 //! - [`control`]: the gateway's local socket, which `telchar remote …`
 //!   and `/mobile` use.
+//! - [`watchdog`]: when a session starts a gateway that's gone (D85).
 //! - [`photo`] and [`uploads`]: photos a device uploads for a message,
 //!   checked, cleaned and kept until it's sent.
 //!
@@ -74,6 +75,8 @@ pub mod routes;
 pub mod store;
 #[cfg(feature = "remote")]
 pub mod uploads;
+#[cfg(feature = "remote")]
+pub mod watchdog;
 
 #[cfg(all(test, feature = "remote"))]
 mod addrs_tests;
@@ -152,6 +155,9 @@ pub const SOCKET: &str = "remote.sock";
 pub const REGISTRATION: &str = "remote.json";
 pub const LOCK: &str = "remote.lock";
 pub const START_LOCK: &str = "start.lock";
+/// Left by `telchar remote stop`, so the sessions don't start the gateway
+/// again on their own (D85); `/mobile` and `telchar remote start` remove it.
+pub const STOPPED: &str = "stopped";
 
 /// The machine key's file name, in the data folder.
 pub const KEY_FILE: &str = "remote-key";

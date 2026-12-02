@@ -75,6 +75,8 @@ pub struct Ctx {
     pub node_id: String,
     pub machine: String,
     pub version: String,
+    /// Where the machine can be reached now (D85), read when asked.
+    pub here: Here,
     /// The device's grants.
     pub grants: Vec<Grant>,
     pub owners: Arc<Owners>,
@@ -103,6 +105,12 @@ pub struct Ctx {
     /// The device's read marks, by session.
     pub read_marks: ReadMarks,
 }
+
+/// The machine's home relay (`None` until it has one) and every direct
+/// address, as the claim's `machine.addrs` lists them (D85).
+pub type Reach = (Option<String>, Vec<String>);
+/// Reads [`Reach`] now.
+pub type Here = Arc<dyn Fn() -> Reach + Send + Sync>;
 
 /// Keeps a device's read mark of a session: the mark kept.
 pub type MarkRead = Arc<dyn Fn(&str, i64) -> Option<i64> + Send + Sync>;
@@ -168,13 +176,20 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
     let parts: Vec<&str> = req.path.trim_end_matches('/').split('/').collect();
     let get = req.method == "GET";
     match parts.as_slice() {
-        ["", "v1", "machine"] if get => Reply::Json(Response::ok(json!({
-            "id": ctx.node_id,
-            "name": ctx.machine,
-            "version": ctx.version,
-            "protocol": 1,
-            "features": FEATURES,
-        }))),
+        ["", "v1", "machine"] if get => {
+            let (relay, addrs) = (ctx.here)();
+            Reply::Json(Response::ok(json!({
+                "id": ctx.node_id,
+                "name": ctx.machine,
+                "version": ctx.version,
+                "protocol": 1,
+                "features": FEATURES,
+                // Where to reach the machine now (D85): a phone refreshes what
+                // it kept from pairing, since the ports change on every start.
+                "relay": relay.filter(|u| !u.trim().is_empty()),
+                "addrs": addrs,
+            })))
+        }
         ["", "v1", "sessions"] if get => Reply::Json(list(ctx).await),
         ["", "v1", "events"] if get => {
             let low = match super::low::wants_low(req) {
@@ -1232,6 +1247,7 @@ mod tests {
             node_id: "n".into(),
             machine: "m".into(),
             version: "v".into(),
+            here: Arc::new(|| (None, vec![])),
             grants: vec![Grant {
                 session: "ses_a".into(),
                 scope: Control,
@@ -1262,6 +1278,61 @@ mod tests {
         match r {
             Reply::Json(r) => (r.status, r.body),
             _ => panic!("not JSON"),
+        }
+    }
+
+    // D85: `GET /v1/machine` reads where the machine is at each request,
+    // sends a blank relay as null, never "", and the addresses as given.
+    #[tokio::test]
+    async fn the_machine_says_where_it_is_at_each_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (owners, _sent) = held();
+        let base = ctx(owners, None, Arc::default(), &tmp);
+        let addrs = vec!["192.168.1.20:61823".to_string(), "100.64.0.7:61823".into()];
+        for (relay, want) in [
+            (None, Value::Null),
+            (Some(""), Value::Null),
+            (Some("  "), Value::Null),
+            (
+                Some("https://relay.example.com/"),
+                json!("https://relay.example.com/"),
+            ),
+        ] {
+            let calls = Arc::new(Mutex::new(0));
+            let (r, a, n) = (relay.map(String::from), addrs.clone(), calls.clone());
+            let c = Arc::new(Ctx {
+                here: Arc::new(move || {
+                    *n.lock().unwrap() += 1;
+                    (r.clone(), a.clone())
+                }),
+                snapshots: base.snapshots.clone(),
+                mark_read: base.mark_read.clone(),
+                read_marks: base.read_marks.clone(),
+                uploads: base.uploads.clone(),
+                places: base.places.clone(),
+                node_id: base.node_id.clone(),
+                machine: base.machine.clone(),
+                version: base.version.clone(),
+                grants: base.grants.clone(),
+                owners: base.owners.clone(),
+                sessions_db: None,
+                device: base.device.clone(),
+                device_name: base.device_name.clone(),
+                recheck: base.recheck.clone(),
+                audit: base.audit.clone(),
+                deadline: base.deadline,
+                grace: base.grace,
+            });
+            let mut get = post("/v1/machine", "");
+            get.method = "GET".into();
+            let (s, b) = status(route(c.clone(), &get).await).await;
+            assert_eq!(s, 200, "{b}");
+            assert_eq!(b["relay"], want, "{relay:?}");
+            assert!(b.get("relay").is_some());
+            assert_eq!(b["addrs"], json!(addrs));
+            // Read for the machine only, not for other routes.
+            let _ = route(c.clone(), &post("/v1/sessions/ses_a/abort", "")).await;
+            assert_eq!(*calls.lock().unwrap(), 1);
         }
     }
 

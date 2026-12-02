@@ -458,12 +458,31 @@ fn newest_link(p: &Pairing) -> Link {
 
 /// Pair `phone` from session `session` with `/mobile`'s command (the
 /// QR code, then `y`).
+/// The store links the QR screen gives (D84).
+const APP_STORE: &str = "https://apps.apple.com/app/id6841624451";
+const GOOGLE_PLAY: &str =
+    "https://play.google.com/store/apps/details?id=com.skepticdogsoftware.telchar";
+
+/// Whether `screen` says anything about getting the app.
+fn mentions_the_app(screen: &str) -> bool {
+    screen.contains("No Telchar app")
+        || screen.contains("apps.apple.com")
+        || screen.contains("play.google.com")
+}
+
 async fn pair_from(e: &Env, phone: &phone::Phone, session: &str, args: &[&str]) {
     let mut a = vec!["remote", "mobile", "--session", session, "--title", session];
     a.extend_from_slice(args);
     let mut p = Pairing::start(e, &a, &[]);
     let (l, at) = p.link(0).await;
     assert_eq!(l.session.as_deref(), Some(session));
+    // Pairing says where to get the app (D84), above the link.
+    {
+        let screen = p.screen.lock().unwrap();
+        assert!(screen.contains("No Telchar app yet?"), "{screen}");
+        assert!(screen.contains(APP_STORE), "{screen}");
+        assert!(screen.contains(GOOGLE_PLAY), "{screen}");
+    }
     let (status, body, _) = claim_and_answer(&mut p, phone, &l, at, &["y\r"]).await;
     assert_eq!(status, 200, "{body}");
     tokio::time::timeout(WAIT, p.child.wait())
@@ -553,6 +572,10 @@ async fn mobile_in_another_session_shows_it_on_every_paired_phone() {
         !p.screen.lock().unwrap().contains("Link: "),
         "no QR code or link"
     );
+    assert!(
+        !mentions_the_app(&p.screen.lock().unwrap()),
+        "no store links when only showing a session (D84)"
+    );
     let devs = run(&e, &["remote", "devices", "--json"]).await;
     let devs: Value = serde_json::from_str(&devs.stdout).unwrap();
     let mut grants: Vec<(String, Vec<String>)> = devs
@@ -595,6 +618,7 @@ async fn mobile_in_another_session_shows_it_on_every_paired_phone() {
         .await
         .unwrap()
         .unwrap();
+    assert!(!mentions_the_app(&p.screen.lock().unwrap()));
     let _ = run(&e, &["remote", "stop"]).await;
 }
 
@@ -667,6 +691,10 @@ async fn mobile(ui: &mut Pairing, e: &Env) {
     assert!(
         !ui.screen.lock().unwrap()[from..].contains("Link: "),
         "no QR code"
+    );
+    assert!(
+        !mentions_the_app(&ui.screen.lock().unwrap()[from..]),
+        "no store links (D84)"
     );
     ui.until(at, "Press Enter").await;
     ui.keys("\r");
@@ -1691,4 +1719,326 @@ async fn a_phone_follows_in_low_detail_and_fetches_a_calls_output() {
     assert!(low.to_string().len() * 3 < full.to_string().len());
     drop(ui);
     let _ = run(&e, &["remote", "stop"]).await;
+}
+
+// D85: every /mobile starts the gateway, however the last one ended, and
+// a session brings back one that dies while phones are paired.
+
+/// The gateway's registration in `e`'s world, if it has one.
+fn registration(e: &Env) -> Option<telchar::core::remote::control::Registration> {
+    telchar::core::remote::control::read_registration(&e.root.join("rm")).ok()
+}
+
+/// Kill the running gateway outright, as a crash would: its registration
+/// and socket stay behind. Its pid.
+async fn kill_gateway(e: &Env) -> u32 {
+    let dir = e.root.join("rm");
+    let pid = telchar::core::remote::control::status(&dir)
+        .await
+        .expect("a gateway runs")
+        .pid;
+    // SAFETY: a plain kill of the gateway this test started.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while telchar::core::remote::control::status(&dir).await.is_some() {
+        assert!(tokio::time::Instant::now() < deadline, "it didn't die");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    pid
+}
+
+/// Wait until a gateway other than `old` answers; its pid.
+async fn running_again(e: &Env, old: u32) -> u32 {
+    let dir = e.root.join("rm");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        if let Some(s) = telchar::core::remote::control::status(&dir).await {
+            if s.pid != old {
+                return s.pid;
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no gateway came back"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// `/mobile` in `session` with a phone paired: it shows there at once.
+async fn share(e: &Env, session: &str) {
+    let mut p = Pairing::start(
+        e,
+        &["remote", "mobile", "--session", session, "--title", session],
+        &[],
+    );
+    p.until(0, "This session now shows on").await;
+    let st = tokio::time::timeout(WAIT, p.child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(st.success());
+}
+
+/// D85: a gateway that died and left its registration and socket behind
+/// is started again by `/mobile` on each path: showing a session (a phone
+/// paired) and `/mobile pair`.
+#[tokio::test(flavor = "multi_thread")]
+async fn mobile_starts_a_gateway_that_died_on_every_path() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    let e = Env::new();
+    remote_config(&e, true, "none");
+    let one = phone::Phone::new().await.unwrap();
+    pair_from(&e, &one, "ses_a", &[]).await;
+    let dead = kill_gateway(&e).await;
+    assert!(registration(&e).is_some(), "the registration stays behind");
+    share(&e, "ses_b").await;
+    let pid = running_again(&e, dead).await;
+    let dead = kill_gateway(&e).await;
+    assert_eq!(dead, pid);
+    let two = phone::Phone::new().await.unwrap();
+    pair_from(&e, &two, "ses_c", &["--pair"]).await;
+    running_again(&e, dead).await;
+    let _ = run(&e, &["remote", "stop"]).await;
+}
+
+/// D85: a first pairing starts the gateway past a stale registration (a
+/// pid that's gone), a stale socket and stale lock files; and `/mobile`
+/// replaces an older gateway that's still running.
+#[tokio::test(flavor = "multi_thread")]
+async fn mobile_starts_past_stale_files_and_replaces_an_older_gateway() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    use telchar::core::remote::{control, gateway, settings::Relay};
+    let e = Env::new();
+    remote_config(&e, true, "none");
+    let dir = e.root.join("rm");
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    }
+    let stale = control::Registration {
+        pid: 999_999,
+        protocol: control::PROTOCOL,
+        version: "0.0.1".into(),
+        token: "stale".into(),
+        node_id: "0".repeat(64),
+        started: 0,
+    };
+    telchar::core::paths::write_private(
+        &dir.join("remote.json"),
+        &serde_json::to_vec(&stale).unwrap(),
+    )
+    .unwrap();
+    for f in ["remote.sock", "remote.lock", "start.lock"] {
+        telchar::core::paths::write_private(&dir.join(f), b"").unwrap();
+    }
+    let one = phone::Phone::new().await.unwrap();
+    pair_from(&e, &one, "ses_a", &[]).await;
+    let reg = registration(&e).unwrap();
+    assert_ne!(reg.pid, stale.pid);
+    assert_eq!(reg.version, env!("CARGO_PKG_VERSION"));
+    let _ = run(&e, &["remote", "stop"]).await;
+    // An older gateway, running in this test, on the same files.
+    let mut o = gateway::Options::new(dir.clone(), Relay::None);
+    o.key = e.data.join("telchar/remote-key");
+    o.db = e.data.join("telchar/remote.db");
+    o.config_dir = None;
+    o.sessions_db = None;
+    o.loopback = true;
+    o.version = "0.0.1".into();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let old = tokio::spawn(gateway::serve(o, Some(tx)));
+    tokio::time::timeout(WAIT, rx).await.unwrap().unwrap();
+    assert_eq!(registration(&e).unwrap().version, "0.0.1");
+    share(&e, "ses_b").await;
+    // The old one made way, and this version's runs.
+    tokio::time::timeout(WAIT, old)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let reg = registration(&e).unwrap();
+    assert_eq!(reg.version, env!("CARGO_PKG_VERSION"));
+    assert!(control::status(&dir).await.is_some());
+    let _ = run(&e, &["remote", "stop"]).await;
+}
+
+/// D85: a gateway that can't start is said plainly at the terminal, with
+/// why and what to do, and `/mobile` fails rather than going quiet.
+#[tokio::test(flavor = "multi_thread")]
+async fn mobile_says_why_the_gateway_cant_start() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::new();
+    remote_config(&e, true, "none");
+    // A machine key others can read: the gateway refuses to start.
+    let key = e.data.join("telchar/remote-key");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, [7u8; 32]).unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let p = Pairing::start(
+        &e,
+        &["remote", "mobile", "--session", "ses_a", "--title", "a"],
+        &[],
+    );
+    let out = tokio::time::timeout(WAIT, crate::harness::finish(p.child))
+        .await
+        .unwrap();
+    assert_ne!(out.code, Some(0), "{}", out.both());
+    for want in [
+        "couldn't start the remote-access gateway",
+        "only you can read",
+        "telchar remote start",
+    ] {
+        assert!(out.stderr.contains(want), "{want}: {}", out.both());
+    }
+}
+
+/// Pair a device with `e`'s machine straight in remote.db: no dialog.
+fn paired_in_db(e: &Env, id: &str) {
+    let s = telchar::core::remote::store::Store::open(&e.data.join("telchar/remote.db")).unwrap();
+    s.pair(id, "Test Phone", "ios", None, None, Some("ses_a"))
+        .unwrap();
+}
+
+/// The terminal app, once it registered with the gateway.
+async fn app_registered(e: &Env) -> Pairing {
+    let ui = Pairing::app(e, &[]);
+    registered(e).await;
+    ui
+}
+
+/// Wait until a session is registered with the running gateway.
+async fn registered(e: &Env) {
+    let dir = e.root.join("rm");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while telchar::core::remote::control::status(&dir)
+        .await
+        .is_none_or(|s| s.owners == 0)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the app never registered"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Whether a gateway answers in `e`'s world at any point in `wait`.
+async fn comes_back_within(e: &Env, wait: Duration) -> bool {
+    let dir = e.root.join("rm");
+    let deadline = tokio::time::Instant::now() + wait;
+    while tokio::time::Instant::now() < deadline {
+        if telchar::core::remote::control::status(&dir).await.is_some() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    false
+}
+
+/// Wait for the gateway to stop, then whether one answers again in `wait`.
+async fn comes_back_after_it_stops(e: &Env, wait: Duration) -> bool {
+    let dir = e.root.join("rm");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while telchar::core::remote::control::status(&dir).await.is_some() {
+        assert!(tokio::time::Instant::now() < deadline, "it didn't stop");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    comes_back_within(e, wait).await
+}
+
+/// D85: with remote access on and a phone paired, the terminal app brings
+/// a killed gateway back on its own; after `telchar remote stop` it leaves
+/// it stopped and says so once, and `telchar remote status` says how to
+/// fix it; `telchar remote start` lets it bring the gateway back again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_brings_a_killed_gateway_back() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    let e = Env::new();
+    remote_config(&e, true, "none");
+    let p = phone::Phone::new().await.unwrap();
+    paired_in_db(&e, &p.id());
+    run(&e, &["remote", "start"]).await.ok();
+    let ui = app_registered(&e).await;
+    let dead = kill_gateway(&e).await;
+    let back = running_again(&e, dead).await;
+    assert_ne!(back, dead);
+    registered(&e).await;
+    // Stopped on purpose: it stays stopped, and the app says so once.
+    let from = ui.screen.lock().unwrap().len();
+    run(&e, &["remote", "stop"]).await.ok();
+    assert!(
+        !comes_back_within(&e, Duration::from_secs(6)).await,
+        "started again after telchar remote stop"
+    );
+    // One word: the screen's drawing may skip the spaces between.
+    ui.until(from, "gateway").await;
+    let st = run(&e, &["remote", "status"]).await;
+    assert!(
+        st.stdout
+            .contains("Your paired phone can't reach this machine"),
+        "{}",
+        st.both()
+    );
+    assert!(st.stdout.contains("telchar remote start"), "{}", st.both());
+    // An opt-in clears it: started, then killed (here before the app
+    // reconnected, its files left behind), it comes back again.
+    run(&e, &["remote", "start"]).await.ok();
+    let dead = kill_gateway(&e).await;
+    running_again(&e, dead).await;
+    drop(ui);
+    let _ = run(&e, &["remote", "stop"]).await;
+}
+
+/// D85: with no phone paired, or remote access off, a gateway that's gone
+/// stays gone: nothing would use it.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_gateway_is_brought_back_with_nothing_paired_or_remote_off() {
+    if !have_pty() {
+        eprintln!("skipped: no pseudo-terminals");
+        return;
+    }
+    // Nothing paired.
+    let e = Env::new();
+    remote_config(&e, true, "none");
+    run(&e, &["remote", "start"]).await.ok();
+    let ui = app_registered(&e).await;
+    // Killed, leaving its files, unless it already went idle.
+    if telchar::core::remote::control::status(&e.root.join("rm"))
+        .await
+        .is_some()
+    {
+        kill_gateway(&e).await;
+    }
+    assert!(!comes_back_after_it_stops(&e, Duration::from_secs(6)).await);
+    let st = run(&e, &["remote", "status"]).await;
+    assert!(!st.stdout.contains("can't reach"), "{}", st.both());
+    drop(ui);
+    // Remote access turned off, a phone paired.
+    let e = Env::new();
+    remote_config(&e, true, "none");
+    let p = phone::Phone::new().await.unwrap();
+    paired_in_db(&e, &p.id());
+    run(&e, &["remote", "start"]).await.ok();
+    let ui = app_registered(&e).await;
+    remote_config(&e, false, "none");
+    // The gateway sees it's off and stops; nothing starts it again.
+    assert!(
+        !comes_back_after_it_stops(&e, Duration::from_secs(6)).await,
+        "started with remote access off"
+    );
+    drop(ui);
 }

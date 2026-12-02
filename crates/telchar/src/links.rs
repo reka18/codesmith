@@ -52,6 +52,17 @@ pub fn all() -> Vec<Link> {
         ),
         link(crate::upgrade::RELEASES, "releases (telchar upgrade)"),
     ]);
+    #[cfg(all(unix, feature = "remote"))]
+    out.extend([
+        link(
+            crate::pair_tty::APP_STORE_URL,
+            "the Telchar app on the App Store (/mobile pairing)",
+        ),
+        link(
+            crate::pair_tty::GOOGLE_PLAY_URL,
+            "the Telchar app on Google Play (/mobile pairing)",
+        ),
+    ]);
     out
 }
 

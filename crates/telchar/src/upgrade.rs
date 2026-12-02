@@ -542,6 +542,7 @@ pub(crate) async fn command(
             use std::io::IsTerminal;
             let colour = colour_for(std::io::stdout().is_terminal());
             write!(out, "{}", banner(Ending::Ok, colour))?;
+            write!(out, "\n{COLOR_TIP}")?;
             Ok(())
         }
         Err(e) => {
@@ -555,6 +556,10 @@ pub(crate) async fn command(
 /// Homebrew formula carry the same text).
 pub(crate) const BANNER_OK: &str = include_str!("../../../packaging/banner.txt");
 pub(crate) const BANNER_FAILED: &str = include_str!("../../../packaging/banner-failed.txt");
+/// The lines every installer prints after the success banner: how to give
+/// GNU screen and tmux full color (D83). The same for everyone; nothing
+/// about the user's setup is checked.
+pub(crate) const COLOR_TIP: &str = include_str!("../../../packaging/color-tip.txt");
 
 /// Which way an install ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -773,7 +778,14 @@ impl Updater for Github {
             &exe,
             version,
         )
-        .await
+        .await?;
+        // The running copy was replaced; say if PATH runs another (D85).
+        if let Some(n) =
+            std::env::var_os("PATH").and_then(|p| crate::split::path_runs_other(&exe, &p))
+        {
+            eprintln!("{n}");
+        }
+        Ok(())
     }
 }
 

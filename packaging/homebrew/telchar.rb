@@ -36,7 +36,8 @@ class Telchar < Formula
   end
 
   # The banner every installer shows (packaging/banner.txt, without the
-  # Enter prompt: Homebrew shows caveats after it has finished).
+  # Enter prompt: Homebrew shows caveats after it has finished), then how
+  # to give GNU screen and tmux full color (packaging/color-tip.txt, D83).
   def caveats
     <<~EOS
       ╔════════════════════════════════════════════════════════════╗
@@ -62,6 +63,10 @@ class Telchar < Formula
       ║                                                            ║
       ║                                                            ║
       ╚════════════════════════════════════════════════════════════╝
+
+      Using GNU screen or tmux? For full color, run once:
+        screen:  echo 'truecolor on' >> ~/.screenrc
+        tmux:    echo "set -as terminal-features ',*:RGB'" >> ~/.tmux.conf
     EOS
   end
 

@@ -683,6 +683,59 @@ A compact mode (OpenCode's "mini") is parked as issue #1.
 
 - **Why:** other work came first.
 
+<a id="d83"></a>
+### D83. GNU screen: a plain hammer; full color is the user's one-line setup, never guessed (2026-12-02)
+
+The maintainer's decision, 2026-12-02, after checking GNU screen 5.0.2.
+Screen mishandles the U+FE0E variation selector (a `hardcopy` of `A⚒︎B|`
+reads `AB|`), so the idle title's row came out one cell off, lost its
+right border and shifted the prompt's row. And with its `truecolor`
+setting off, the default, screen drops 24-bit colors entirely, which is
+all Telchar sends, so Telchar had no color at all.
+
+- **The hammer:** inside screen (`STY` set, or `TERM` starting with
+  `screen` while `TMUX` is unset, since tmux often uses `TERM=screen…`
+  too; read once at startup), it's drawn without its U+FE0E selector.
+  Everywhere else it keeps it, so fonts don't draw it as a larger emoji.
+  This fixes a rendering bug and changes nothing else; confirmed in a real
+  screen 5.0.2.
+- **Colors are never guessed.** Telchar sends 24-bit color everywhere by
+  default, inside screen too: someone who turned screen's `truecolor` on
+  would otherwise be stuck with 256 colors. `tui.colors` is `truecolor`
+  (the default) or `256`, the opt-in for a terminal that can't show 24-bit
+  color. There's no `auto`, and no environment variable overrides it,
+  since no other TUI setting has one.
+- **256 colors in one place:** with `256`, each finished frame is adapted
+  just before it's flushed: every 24-bit foreground, background and
+  underline color is replaced by the nearest xterm color, so the theme,
+  diffs, syntax highlighting and the forge animation are all covered
+  without each knowing. The search covers the 6x6x6 cube and the 24-step
+  gray ramp (16 to 255) with a weighted ("redmean") distance. 0 to 15 are
+  never used, since terminal themes remap them. The same pass removes the
+  hammer's selector inside screen.
+- **The setup, printed for everyone:** after the "Telchar Code" success
+  banner, install.sh, `telchar upgrade` and the Homebrew formula's
+  caveats print the same three lines, from `packaging/color-tip.txt`
+  (a test keeps the copies in install.sh and the formula equal):
+
+  ```
+  Using GNU screen or tmux? For full color, run once:
+    screen:  echo 'truecolor on' >> ~/.screenrc
+    tmux:    echo "set -as terminal-features ',*:RGB'" >> ~/.tmux.conf
+  ```
+
+  Nothing about the user's setup is checked: no rc file read, no program
+  looked for. Each command appends (`>>`, never `>`), with no leading
+  `!`, and Telchar never edits those files itself. Nothing shows in the
+  UI.
+
+- **Why:** in the maintainer's words, "Never attempt to detect a user's
+  current settings. The install and upgrade scripts should simply print
+  the recommended command the user can copy and run in order to configure
+  their terminal. That is enough." Earlier drafts of this change guessed
+  256 colors inside screen, showed a hint in new sessions, and had the
+  installers read rc files; none of that shipped.
+
 ## Running headless
 
 <a id="d24"></a>
@@ -1338,6 +1391,108 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#the-claim).
   Showing a session should take a deliberate act at its terminal, and
   typing `/mobile` there is one.
 
+<a id="d84"></a>
+### D84. The pairing screen says where to get the app (2026-12-02)
+
+The maintainer's decision, 2026-12-02. When `/mobile` shows the QR code
+(a first phone, or `/mobile pair`), the screen also gives direct links to
+the Telchar app in the stores:
+- App Store: `https://apps.apple.com/app/id6841624451`
+- Google Play:
+  `https://play.google.com/store/apps/details?id=com.skepticdogsoftware.telchar`
+
+- **Only when pairing.** `/mobile` that only adds a session to a paired
+  phone (`This session now shows on …`) says nothing about the app.
+- **Under "Scan this…", not in the countdown.** The countdown is redrawn
+  in place and must stay one line, so the links go with the static text
+  under the QR code, in the image and the text QR alike.
+- **Short, and never a broken link.** One line,
+  `No Telchar app yet? App Store: <url> · Google Play: <url>`, when it
+  fits in the terminal's width less a column; otherwise a heading and a
+  line per store; otherwise each store's name with its link on the line
+  under it. A link is never cut or broken across lines by Telchar: one
+  wider than the terminal is printed whole on its own line, so the
+  terminal can still copy it.
+- **Plain text, no OSC 8 hyperlinks.** Nothing else in Telchar writes
+  them, and they'd need the same care inside tmux, screen and the like
+  that the QR image takes ([D78](#d78)).
+- **One place.** The links are constants in `pair_tty.rs`; a test checks
+  them and that [`docs/remote.md`](docs/remote.md) gives the same ones.
+
+- **Why:** someone pairing for the first time often doesn't have the app
+  yet, and the QR code is useless without it. The screen they're looking
+  at is the right place to say where to get it.
+
+<a id="d85"></a>
+### D85. The machine says where it is now: its home relay and direct addresses (2026-12-02)
+
+The maintainer's decision, 2026-12-02, with the field names agreed with
+the app team (telchar-mobile #123). It extends [D80](#d80).
+
+- **`GET /v1/machine` gains `relay` and `addrs`.** `relay` is the
+  gateway's home relay URL as a full URL string (the relay it's connected
+  to, else the one it chose), or `null` until it has one; never an empty
+  string. `addrs` is the same list, in the same order, as the claim
+  answer's `machine.addrs` ([D80](#d80)), from the same code. Both are
+  read on every request, so a phone connected before the gateway reached
+  its relay sees it on its next request.
+- **The claim answer's `machine` gains `relay`,** with the same rules,
+  beside `addrs`.
+- **The QR code waits for the home relay,** so the link carries `r=` with
+  it: at most three seconds (it was five), then the code shows as before.
+  The wait is in the gateway, before the dialog's first code, so nothing
+  shows meanwhile. Past the limit the link's `r=` is the first relay
+  `remote.relay` names, unreached, as before; with relays off
+  (`remote.relay` `"none"`) there's no wait and no `r=`.
+- **The gateway's random port on every start stays.**
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#the-machine).
+
+- **Why:** a paired phone kept the relay and direct addresses it had when
+  it paired. The ports change whenever the gateway starts, and a link
+  printed before the gateway had a home relay could lack `r=`, so a phone
+  on cellular could be left with no way to reach the machine. Telling the
+  phone where the machine is now, every time it connects, fixes that
+  without fixing the port.
+
+**Keeping the gateway up** (the maintainer's decision, 2026-12-02, the
+same day): a gateway stopped overnight and the phone found nothing until
+one was started by hand.
+
+- **Every `/mobile` starts the gateway,** on every path (showing a session,
+  `/mobile pair`, a first pairing), past a dead gateway's leftover
+  registration and socket, and replacing an older version's. One that
+  can't start is said at the terminal with why and what to do.
+- **The sessions bring it back.** While `remote.enabled` is on and a
+  device is paired, every process holding sessions (the TUI, `telchar
+  serve`, ACP: any session, not only ones a phone has, since a phone
+  shows closed sessions too) checks the gateway: at once when its owner
+  connection ends or a dead gateway's files stop answering, every 30
+  seconds otherwise, and at once after a sleep (the wall clock ran 60
+  seconds or more ahead of the monotonic one). A gateway that's gone is
+  started with the existing start lock, so one process starts it and the
+  others find it running. A failed start backs off from 15 seconds,
+  doubling, to 10 minutes, and the TUI says once that it failed. Only the
+  `telchar` program starts one, never a test binary or an embedder.
+- **`telchar remote stop` is respected:** it leaves a `stopped` file in the
+  gateway's folder, and the sessions leave it stopped (the TUI says so
+  once) until `/mobile` or `telchar remote start` removes it.
+- **"Not running" is obvious:** `telchar remote status` says the phones
+  can't reach the machine and how to fix it, when remote access is on and
+  a device is paired; otherwise it stays quiet.
+- **The audit log records the relay and why it stopped:**
+  `gateway_started`'s `detail` is the home relay, or `none` until known; a
+  `relay_changed` entry records each later change (not a reconnect to the
+  same relay); `gateway_stopped`'s `detail` says why it stopped.
+
+**Split installs:** another `telchar` on `PATH` that's a different file
+with a different version or build is named, with the one `PATH` runs, once
+as the TUI starts and on stderr by `telchar --version`. `--version` now
+carries a build id (the commit, or `TELCHAR_BUILD_ID` when a release sets
+it) so builds of one version differ. `telchar upgrade` already replaced
+the running copy (its real path), never just `~/.cargo/bin`; it now also
+says when `PATH` runs another copy it didn't change.
+
 ## Planned
 
 <a id="d40"></a>
@@ -1421,6 +1576,64 @@ the UI:
 Design: [`docs/design/context-import.md`](docs/design/context-import.md).
 
 - **Why:** moving between tools shouldn't mean losing the conversation.
+
+<a id="d82"></a>
+### D82. The session terminal from the phone, and a log the model reads (2026-12-01)
+
+The maintainer decided that each session a phone has gets one session
+terminal on the Mac. It refines [D30](#d30)'s remote terminal: still the
+user's own shell, outside the session's permission rules, behind the
+unlock, with the same routes, attach stream, limits and settings.
+- **The phone's UI is small:** a Copy button on every command block in
+  the agent's output, and a tab at the top of the session screen that
+  opens the session terminal when dragged down. The user pastes and
+  presses Enter; nothing types into the terminal for them. The app uses
+  an existing terminal emulator component, with autocorrect and keyboard
+  learning off and the view hidden from app-switcher snapshots.
+- **The model pulls the output.** The Mac keeps a terminal log per
+  session (one record per command: time, terminal, where the input came
+  from, command, output, exit status, found with OSC 133 marks carrying a
+  nonce; full-screen programs noted, not recorded), 0600, capped and
+  rotated. All of a session's terminals write to it: the phone's, the
+  TUI's and `telchar serve`'s session terminals. The model reads records
+  with a read-only `terminal_log` tool, which runs without asking (it
+  reads only its session's records) and redacts secrets as it reads. The
+  raw log stays the user's, and the agent's reads of it through other
+  tools always ask.
+- **The model is told, briefly.** When commands end during a turn, a
+  one-line notice with counts and record ids (no output) is added at the
+  next step boundary, after the step's tool results, never inside a tool
+  call or a streaming response: at most one per boundary, one per 30
+  seconds and 5 per turn. Otherwise the notice goes with the next user
+  message.
+- **Records are deleted** when the session is deleted or 30 days after
+  they ended, whichever comes first; rotation and size caps still apply.
+- **Keystrokes are never recorded or sent to the model.** A password
+  typed where the program turned echo off isn't shown or in the output.
+- **Command text and output reach a device only through the unlock;**
+  others see counts.
+- **It ships in the same release as [D16](#d16),** passwords for the
+  model's own commands. The terminal is for commands the user runs, where
+  `sudo` and `ssh` read the password themselves; D16 is for commands the
+  model runs, which have no terminal. D16's design is unchanged.
+
+On the same day the maintainer narrowed a first draft, dropping a `$`
+command prefix in the composer, a Play button that typed commands into
+the terminal, a masked password field and a "don't record" switch, and
+then answered the design's open questions: all session terminals are
+recorded, `terminal_log` doesn't ask, the notice also comes mid-turn,
+records expire after 30 days, and D16 ships alongside. On 2026-12-02 the
+maintainer chose a 2-minute grace period for reattaching: a device other
+than the one that opened the terminal can reattach to the same session's
+terminals without a new unlock for 2 minutes after its stream ends, so a
+phone coming back from the background isn't asked for Face ID each time.
+
+Design: [`docs/design/remote-terminal.md`](docs/design/remote-terminal.md).
+
+- **Why:** to run what the agent suggests from the phone, with a real
+  terminal where `sudo` and `ssh` can ask for a password, and let the
+  model see the result only when it asks for it. Keeping the phone's
+  part to Copy and a terminal keeps the user's hands on every command.
 
 <a id="d87"></a>
 ### D87. Closing tool gaps with no setup: unreadable pages, images, code lookup, language servers (2026-12-02)

@@ -14,7 +14,7 @@ use telchar_core::store::{self, Store};
 use telchar_core::{agent, command, config, instructions, paths, prompt};
 
 #[derive(Parser)]
-#[command(name = "telchar", version, about = "A terminal coding agent")]
+#[command(name = "telchar", version = crate::split::version(), about = "A terminal coding agent")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -1082,6 +1082,18 @@ pub(crate) fn help(path: &[&str]) -> String {
 
 /// Parse the command line and run it; returns the exit code.
 pub async fn entry() -> i32 {
+    // `--version` alone: the version, then on stderr a note when PATH has
+    // another Telchar that differs (D85).
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if matches!(args.as_slice(), [a] if a == "--version" || a == "-V") {
+            println!("telchar {}", crate::split::version());
+            if let Some(n) = crate::split::check_here() {
+                eprintln!("{n}");
+            }
+            return 0;
+        }
+    }
     let cli = Cli::parse();
     // The first run after CodeSmith: move its folders (D76), before REMOVE-IN-1.1 (D76)
     // anything reads them. The TUI shows what this says on its own screen.
