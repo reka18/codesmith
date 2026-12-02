@@ -1453,10 +1453,15 @@ Answered by the maintainer on 2026-12-02:
   servers it can offer to install when it detects a need, each installed
   by its package manager or as a pinned download checked against a hash
   compiled into Telchar, always with consent.
+- **Images, default model:** Qwen3-VL-2B-Instruct (Apache-2.0), chosen
+  from the design's comparison table, which is built only from published
+  numbers. Its scores were read from a benchmark image on its model card.
+  The files are Qwen's `Qwen3VL-2B-Instruct-Q4_K_M.gguf` and
+  `mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf` (1.6 GB together), pinned in a
+  manifest compiled into Telchar by repository, commit revision, size and
+  SHA-256, and kept only when both match.
 
-**Still open:** the image describer's default model, awaiting the
-maintainer's review of published metrics (the design's comparison
-table, built only from published numbers).
+Nothing in the plan is left open.
 
 Design: [`docs/design/tool-gaps.md`](docs/design/tool-gaps.md).
 
