@@ -1338,6 +1338,38 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#the-claim).
   Showing a session should take a deliberate act at its terminal, and
   typing `/mobile` there is one.
 
+<a id="d84"></a>
+### D84. The pairing screen says where to get the app (2026-12-02)
+
+The maintainer's decision, 2026-12-02. When `/mobile` shows the QR code
+(a first phone, or `/mobile pair`), the screen also gives direct links to
+the Telchar app in the stores:
+- App Store: `https://apps.apple.com/app/id6841624451`
+- Google Play:
+  `https://play.google.com/store/apps/details?id=com.skepticdogsoftware.telchar`
+
+- **Only when pairing.** `/mobile` that only adds a session to a paired
+  phone (`This session now shows on …`) says nothing about the app.
+- **Under "Scan this…", not in the countdown.** The countdown is redrawn
+  in place and must stay one line, so the links go with the static text
+  under the QR code, in the image and the text QR alike.
+- **Short, and never a broken link.** One line,
+  `No Telchar app yet? App Store: <url> · Google Play: <url>`, when it
+  fits in the terminal's width less a column; otherwise a heading and a
+  line per store; otherwise each store's name with its link on the line
+  under it. A link is never cut or broken across lines by Telchar: one
+  wider than the terminal is printed whole on its own line, so the
+  terminal can still copy it.
+- **Plain text, no OSC 8 hyperlinks.** Nothing else in Telchar writes
+  them, and they'd need the same care inside tmux, screen and the like
+  that the QR image takes ([D78](#d78)).
+- **One place.** The links are constants in `pair_tty.rs`; a test checks
+  them and that [`docs/remote.md`](docs/remote.md) gives the same ones.
+
+- **Why:** someone pairing for the first time often doesn't have the app
+  yet, and the QR code is useless without it. The screen they're looking
+  at is the right place to say where to get it.
+
 <a id="d86"></a>
 ### D86. Web search works with no setup: the provider's search, else keyless backends (2026-12-02)
 

@@ -430,6 +430,46 @@ enum Stage {
     },
 }
 
+/// Where to get the Telchar app (D84): the App Store's page for it.
+pub const APP_STORE_URL: &str = "https://apps.apple.com/app/id6841624451";
+/// Where to get the Telchar app (D84): Google Play's page for it.
+pub const GOOGLE_PLAY_URL: &str =
+    "https://play.google.com/store/apps/details?id=com.skepticdogsoftware.telchar";
+
+/// The lines on the code screen saying where to get the app, for a
+/// terminal `cols` wide: one line when it fits in `cols - 1` columns, else
+/// a heading and a line per store, else each store's name with its link
+/// on the line under it. A link is never cut or broken: one wider than
+/// the terminal is printed whole on its own line, since it can still be
+/// copied. Other text that doesn't fit is cut at its end.
+fn app_lines(cols: usize) -> Vec<String> {
+    const HEADING: &str = "No Telchar app yet?";
+    let width = cols.saturating_sub(1).max(1);
+    let fits = |s: &str| UnicodeWidthStr::width(s) <= width;
+    let stores = [
+        ("App Store:", APP_STORE_URL),
+        ("Google Play:", GOOGLE_PLAY_URL),
+    ];
+    let one = format!(
+        "{HEADING} {} {} · {} {}",
+        stores[0].0, stores[0].1, stores[1].0, stores[1].1
+    );
+    if fits(&one) {
+        return vec![one];
+    }
+    let mut lines = vec![clip_end(HEADING, width)];
+    for (name, url) in stores {
+        let line = format!("{name} {url}");
+        if fits(&line) {
+            lines.push(line);
+        } else {
+            lines.push(clip_end(name, width));
+            lines.push(url.to_string());
+        }
+    }
+    lines
+}
+
 fn mmss(d: Duration) -> String {
     let s = d.as_secs();
     format!("{}:{:02}", s / 60, s % 60)
@@ -490,6 +530,9 @@ fn draw_code(
         "Scan this with Telchar to pair it with {}.",
         telchar_core::remote::link::printable(machine)
     )?;
+    for l in app_lines(size.cols) {
+        writeln!(out, "{l}")?;
+    }
     let s = &offer.session;
     match &offer.title {
         Some(t) => writeln!(
@@ -1070,14 +1113,24 @@ mod tests {
             assert_eq!(row(&p, BOX_ROWS as u16).trim(), "");
             assert!(row(&p, BOX_ROWS as u16 + 1)
                 .starts_with("Scan this with Telchar to pair it with mini."));
-            assert_eq!(row(&p, BOX_ROWS as u16 + 2), "Session: fix it (ses_1)");
+            // Where to get the app (D84), a line per store at 100 columns.
+            assert_eq!(row(&p, BOX_ROWS as u16 + 2), "No Telchar app yet?");
             assert_eq!(
                 row(&p, BOX_ROWS as u16 + 3),
+                format!("App Store: {APP_STORE_URL}")
+            );
+            assert_eq!(
+                row(&p, BOX_ROWS as u16 + 4),
+                format!("Google Play: {GOOGLE_PLAY_URL}")
+            );
+            assert_eq!(row(&p, BOX_ROWS as u16 + 5), "Session: fix it (ses_1)");
+            assert_eq!(
+                row(&p, BOX_ROWS as u16 + 6),
                 "The phone gets this session only; /mobile in another session adds that one."
             );
-            assert!(row(&p, BOX_ROWS as u16 + 4).starts_with("Relay: none"));
+            assert!(row(&p, BOX_ROWS as u16 + 7).starts_with("Relay: none"));
             assert_eq!(
-                row(&p, BOX_ROWS as u16 + 5),
+                row(&p, BOX_ROWS as u16 + 8),
                 format!("Link: {LINK}")
                     .chars()
                     .take(100)
@@ -1256,6 +1309,154 @@ mod tests {
 
     fn cells(s: &str) -> usize {
         UnicodeWidthStr::width(s)
+    }
+
+    /// The links are the stores' own pages, written once, and the docs
+    /// give the same ones.
+    #[test]
+    fn the_store_links_are_the_apps_pages_and_the_docs_match() {
+        assert_eq!(APP_STORE_URL, "https://apps.apple.com/app/id6841624451");
+        assert_eq!(
+            GOOGLE_PLAY_URL,
+            "https://play.google.com/store/apps/details?id=com.skepticdogsoftware.telchar"
+        );
+        for url in [APP_STORE_URL, GOOGLE_PLAY_URL] {
+            assert!(url.starts_with("https://"), "{url}");
+            assert!(url.chars().all(|c| c.is_ascii_graphic()), "{url}");
+        }
+        let doc = include_str!("../../../docs/remote.md");
+        assert!(doc.contains(APP_STORE_URL) && doc.contains(GOOGLE_PLAY_URL));
+    }
+
+    #[test]
+    fn the_app_line_is_one_line_when_it_fits() {
+        let one = format!(
+            "No Telchar app yet? App Store: {APP_STORE_URL} · Google Play: {GOOGLE_PLAY_URL}"
+        );
+        let need = cells(&one) + 1;
+        assert_eq!(app_lines(500), app_lines(need));
+        assert_eq!(app_lines(need), [one]);
+        // One column less: a line per store.
+        assert_eq!(
+            app_lines(need - 1),
+            [
+                "No Telchar app yet?".to_string(),
+                format!("App Store: {APP_STORE_URL}"),
+                format!("Google Play: {GOOGLE_PLAY_URL}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_narrow_terminal_gets_each_link_whole_on_its_own_line() {
+        // 80 columns: the App Store's line fits, Google Play's link goes
+        // under its name.
+        assert_eq!(
+            app_lines(80),
+            [
+                "No Telchar app yet?".to_string(),
+                format!("App Store: {APP_STORE_URL}"),
+                "Google Play:".to_string(),
+                GOOGLE_PLAY_URL.to_string(),
+            ]
+        );
+        // 40 columns: both links on their own lines; Google Play's is
+        // wider than the terminal and still printed whole.
+        assert_eq!(
+            app_lines(40),
+            [
+                "No Telchar app yet?".to_string(),
+                "App Store:".to_string(),
+                APP_STORE_URL.to_string(),
+                "Google Play:".to_string(),
+                GOOGLE_PLAY_URL.to_string(),
+            ]
+        );
+        // Narrower than the heading: the words are cut, the links never.
+        let lines = app_lines(8);
+        assert_eq!(lines[0], "No Telc");
+        assert!(lines.contains(&APP_STORE_URL.to_string()));
+        assert!(lines.contains(&GOOGLE_PLAY_URL.to_string()));
+        // Unknown width (0) behaves like the narrowest.
+        assert_eq!(app_lines(0), app_lines(1));
+    }
+
+    /// Bounded property: at every width, each line fits in `cols - 1`
+    /// columns unless it's a link alone, and each link shows exactly once,
+    /// whole, on one line.
+    #[test]
+    fn at_any_width_only_a_whole_link_is_wider_than_the_terminal() {
+        for cols in 0..=400usize {
+            let width = cols.saturating_sub(1).max(1);
+            let lines = app_lines(cols);
+            for l in &lines {
+                assert!(
+                    cells(l) <= width || l == APP_STORE_URL || l == GOOGLE_PLAY_URL,
+                    "{cols}: {l}"
+                );
+                assert!(!l.contains('\n') && !l.contains('\r'), "{cols}: {l:?}");
+            }
+            for url in [APP_STORE_URL, GOOGLE_PLAY_URL] {
+                let on = lines.iter().filter(|l| l.contains(url)).count();
+                assert_eq!(on, 1, "{cols}: {url}");
+                assert_eq!(lines.concat().matches(url).count(), 1, "{cols}");
+            }
+            assert!((1..=5).contains(&lines.len()), "{cols}");
+        }
+    }
+
+    /// On screen, in a terminal of every kind and width: the app lines sit
+    /// right under "Scan this…", none wraps except a link wider than the
+    /// terminal, and each link reads whole (across the rows it wraps onto).
+    #[test]
+    fn the_code_screen_shows_the_links_at_wide_and_narrow_widths() {
+        for g in [Graphics::Text, Graphics::Kitty, Graphics::Iterm] {
+            for cols in [30usize, 40, 60, 80, 90, 100, 162, 163, 200] {
+                let s = drawn(LINK, cols, g);
+                // The raw output: the lines between "Scan this…" and
+                // "Session:" are exactly app_lines, so no link is broken.
+                let raw: Vec<&str> = s.split('\n').collect();
+                let scan = raw
+                    .iter()
+                    .position(|l| l.starts_with("Scan this with Telchar"))
+                    .unwrap();
+                let session = raw.iter().position(|l| l.starts_with("Session:")).unwrap();
+                let want = app_lines(cols);
+                assert_eq!(raw[scan + 1..session], want[..], "{g:?} {cols}");
+                // On screen (tall enough for the half blocks), each app
+                // line starts a row, after the "Scan this…" rows, in order;
+                // it takes more than one row only when it's a link wider
+                // than the terminal, and its rows joined read it whole.
+                let p = {
+                    let mut p = vt100::Parser::new(200, cols as u16, 0);
+                    p.process(s.replace('\n', "\r\n").as_bytes());
+                    p
+                };
+                let mut r = (0..200u16)
+                    .find(|&r| row(&p, r).starts_with("Scan this with Telchar"))
+                    .unwrap();
+                while p.screen().row_wrapped(r) {
+                    r += 1;
+                }
+                r += 1;
+                for l in &want {
+                    let mut whole = row(&p, r);
+                    let mut n = 1;
+                    while p.screen().row_wrapped(r) {
+                        r += 1;
+                        whole.push_str(&row(&p, r));
+                        n += 1;
+                    }
+                    assert_eq!(&whole, l, "{g:?} {cols}");
+                    if n > 1 {
+                        let is_url = l == APP_STORE_URL || l == GOOGLE_PLAY_URL;
+                        assert!(is_url && cells(l) > cols, "{g:?} {cols}: {l} wrapped");
+                    }
+                    r += 1;
+                }
+                assert!(row(&p, r).starts_with("Session:"), "{g:?} {cols}");
+            }
+        }
     }
 
     #[test]
