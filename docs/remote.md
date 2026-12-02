@@ -38,7 +38,8 @@ A phone pairs only from a session, and gets only the sessions you show it
 `/mobile`.
 
 With no phone paired yet, Telchar starts its gateway if it isn't running,
-waits up to five seconds for its relay, and shows:
+waits up to three seconds for its relay (not at all with `remote.relay`
+set to `"none"`), so the link names it, and shows:
 
 - a QR code to scan with the app;
 - this machine's name, the session, and the relay;

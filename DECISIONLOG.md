@@ -1338,6 +1338,38 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#the-claim).
   Showing a session should take a deliberate act at its terminal, and
   typing `/mobile` there is one.
 
+<a id="d85"></a>
+### D85. The machine says where it is now: its home relay and direct addresses (2026-12-02)
+
+The maintainer's decision, 2026-12-02, with the field names agreed with
+the app team (telchar-mobile #123). It extends [D80](#d80).
+
+- **`GET /v1/machine` gains `relay` and `addrs`.** `relay` is the
+  gateway's home relay URL as a full URL string (the relay it's connected
+  to, else the one it chose), or `null` until it has one; never an empty
+  string. `addrs` is the same list, in the same order, as the claim
+  answer's `machine.addrs` ([D80](#d80)), from the same code. Both are
+  read on every request, so a phone connected before the gateway reached
+  its relay sees it on its next request.
+- **The claim answer's `machine` gains `relay`,** with the same rules,
+  beside `addrs`.
+- **The QR code waits for the home relay,** so the link carries `r=` with
+  it: at most three seconds (it was five), then the code shows as before.
+  The wait is in the gateway, before the dialog's first code, so nothing
+  shows meanwhile. Past the limit the link's `r=` is the first relay
+  `remote.relay` names, unreached, as before; with relays off
+  (`remote.relay` `"none"`) there's no wait and no `r=`.
+- **The gateway's random port on every start stays.**
+
+Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#the-machine).
+
+- **Why:** a paired phone kept the relay and direct addresses it had when
+  it paired. The ports change whenever the gateway starts, and a link
+  printed before the gateway had a home relay could lack `r=`, so a phone
+  on cellular could be left with no way to reach the machine. Telling the
+  phone where the machine is now, every time it connects, fixes that
+  without fixing the port.
+
 ## Planned
 
 <a id="d40"></a>

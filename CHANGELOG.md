@@ -86,6 +86,14 @@ behind it, in
   handle the new `session_granted` event sees a shared session at its next
   refresh.
   ([D81](DECISIONLOG.md#d81))
+- **A paired phone finds the machine again after it restarts.** The
+  gateway's ports change on every start, so `GET /v1/machine` now gives
+  the machine's home relay (`relay`, null until it has one) and its full
+  list of direct addresses (`addrs`, as the claim's `machine.addrs`), for
+  the phone to refresh what it kept from pairing. The claim's answer gains
+  `relay` too. `/mobile` waits up to three seconds (was five) for the relay
+  before showing the QR code, and not at all with `remote.relay` set to
+  `"none"`. ([D85](DECISIONLOG.md#d85))
 - **The rename's summary reads in sections.** The one summary of what the
   first run of 1.0 moved is now a heading and short sections (*Moved*,
   *Not moved*, *Change by hand*, *Safe to delete*), only those that apply,

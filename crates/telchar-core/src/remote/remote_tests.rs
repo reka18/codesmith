@@ -1069,3 +1069,316 @@ fn regex_lite(pattern: &str) -> impl Fn(&str) -> bool {
     assert_eq!(pattern, "^[0-9a-f]{64}$");
     |s: &str| super::key::is_node_id(s)
 }
+
+// D85: where to reach the machine now. `GET /v1/machine` and the claim's
+// `machine` carry the home relay (null until there is one) and the full
+// direct address list; a dialog waits briefly for the home relay so the
+// link names it. A stand-in watch channel plays the home relay, so no test
+// needs a relay server.
+
+const RELAY: &str = "https://relay.example.com/";
+
+/// A gateway on every interface whose home relay `tx` sets.
+async fn reach_gw(
+    tweak: impl FnOnce(&mut Options),
+) -> (Gw, tokio::sync::watch::Sender<Option<String>>) {
+    let (tx, rx) = tokio::sync::watch::channel(None);
+    let gw = Gw::start(move |o| {
+        o.loopback = false;
+        o.home_relay_for_tests = Some(rx);
+        tweak(o);
+    })
+    .await;
+    (gw, tx)
+}
+
+/// `p` connected to `gw` on `alpn` at 127.0.0.1, for a gateway bound to
+/// every interface.
+async fn dial_local(gw: &Gw, p: &Phone, alpn: &[u8]) -> iroh::endpoint::Connection {
+    let port = gw.ready.addrs.iter().find(|a| a.is_ipv4()).unwrap().port();
+    tokio::time::timeout(
+        WAIT,
+        p.connect(
+            gw.id(),
+            &[std::net::SocketAddr::from(([127, 0, 0, 1], port))],
+            alpn,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+/// Pair `p` with `session` over 127.0.0.1: the claim's 200 body.
+async fn pair_local(gw: &Gw, p: &Phone, session: &str) -> Value {
+    let (mut d, code) = gw.dialog(Some(session)).await;
+    let conn = dial_local(gw, p, PAIR_ALPN).await;
+    let b = body(&code);
+    let claim = tokio::spawn(async move { phone::claim(&conn, &b).await.unwrap() });
+    let Frame::Confirm { id, .. } = next(&mut d).await else {
+        panic!()
+    };
+    d.send(&allow(id, session)).await.unwrap();
+    let r = tokio::time::timeout(WAIT, claim).await.unwrap().unwrap();
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.body
+}
+
+async fn machine(c: &iroh::endpoint::Connection) -> Value {
+    let r = phone::request(c, "GET", "/v1/machine", &[], b"")
+        .await
+        .unwrap();
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.body
+}
+
+/// No string in `v`, however deep, is empty.
+fn no_empty_strings(v: &Value) -> bool {
+    match v {
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => a.iter().all(no_empty_strings),
+        Value::Object(o) => o.values().all(no_empty_strings),
+        _ => true,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_machine_says_where_it_is_with_no_home_relay_yet() {
+    let (gw, _tx) = reach_gw(|_| {}).await;
+    let p = Phone::new().await.unwrap();
+    let claimed = pair_local(&gw, &p, "ses_1").await;
+    // The claim's relay is null, sent, before there's a home relay.
+    assert!(
+        claimed["machine"].get("relay").is_some_and(Value::is_null),
+        "{claimed}"
+    );
+    let c = dial_local(&gw, &p, REMOTE_ALPN).await;
+    let m = machine(&c).await;
+    assert!(m.get("relay").is_some_and(Value::is_null), "{m}");
+    // The same full, ordered list as the claim's (D80).
+    assert!(m["addrs"].is_array(), "{m}");
+    assert_eq!(m["addrs"], claimed["machine"]["addrs"]);
+    assert!(no_empty_strings(&m), "{m}");
+    assert!(no_empty_strings(&claimed), "{claimed}");
+    gw.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_machine_and_the_claim_name_the_home_relay_once_there_is_one() {
+    let (gw, tx) = reach_gw(|_| {}).await;
+    let p = Phone::new().await.unwrap();
+    pair_local(&gw, &p, "ses_1").await;
+    let c = dial_local(&gw, &p, REMOTE_ALPN).await;
+    assert!(machine(&c).await["relay"].is_null());
+    // On the same connection, the next request sees it: nothing is kept
+    // from when the phone connected.
+    tx.send_replace(Some(RELAY.into()));
+    let m = machine(&c).await;
+    assert_eq!(m["relay"], RELAY, "{m}");
+    // A claim made now names it too.
+    let p2 = Phone::new().await.unwrap();
+    let claimed = pair_local(&gw, &p2, "ses_2").await;
+    assert_eq!(claimed["machine"]["relay"], RELAY, "{claimed}");
+    assert_eq!(m["addrs"], claimed["machine"]["addrs"]);
+    // Gone again (the relay dropped and none was chosen): null again.
+    tx.send_replace(None);
+    assert!(machine(&c).await["relay"].is_null());
+    gw.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_home_relay_is_null_never_an_empty_string() {
+    for blank in ["", " ", "\t"] {
+        let (gw, tx) = reach_gw(|_| {}).await;
+        tx.send_replace(Some(blank.into()));
+        let p = Phone::new().await.unwrap();
+        let claimed = pair_local(&gw, &p, "ses_1").await;
+        assert!(
+            claimed["machine"]["relay"].is_null(),
+            "{blank:?}: {claimed}"
+        );
+        let c = dial_local(&gw, &p, REMOTE_ALPN).await;
+        let m = machine(&c).await;
+        assert!(m["relay"].is_null(), "{blank:?}: {m}");
+        assert!(no_empty_strings(&m) && no_empty_strings(&claimed));
+        gw.stop().await;
+    }
+}
+
+/// The machine's body has every field the schema gives it, the new ones
+/// with the types it says.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_machine_body_has_every_field_of_its_schema() {
+    let schema: Value =
+        serde_json::from_str(include_str!("../../../../docs/remote-protocol.schema.json")).unwrap();
+    let def = &schema["$defs"]["machine"];
+    let (gw, tx) = reach_gw(|_| {}).await;
+    let p = Phone::new().await.unwrap();
+    pair_local(&gw, &p, "ses_1").await;
+    let c = dial_local(&gw, &p, REMOTE_ALPN).await;
+    for relay in [None, Some(RELAY)] {
+        tx.send_replace(relay.map(String::from));
+        let m = machine(&c).await;
+        for k in def["properties"].as_object().unwrap().keys() {
+            assert!(m.get(k).is_some(), "{k}: {m}");
+        }
+        assert!(m["relay"].is_null() || m["relay"].is_string());
+        assert!(m["addrs"].as_array().unwrap().iter().all(Value::is_string));
+    }
+    assert_eq!(
+        def["properties"]["relay"]["type"],
+        json!(["string", "null"])
+    );
+    gw.stop().await;
+}
+
+/// A dialog's first code, and how long it took to come.
+async fn first_code(gw: &Gw) -> (super::link::Link, Frame, Duration) {
+    let t = std::time::Instant::now();
+    let mut c = control::connect(
+        &gw.dir,
+        Request::Pair(PairRequest {
+            session: Some("ses_1".into()),
+            title: None,
+        }),
+    )
+    .await
+    .unwrap();
+    let f = next(&mut c).await;
+    let took = t.elapsed();
+    let Frame::Code { link, .. } = &f else {
+        panic!("{f:?}")
+    };
+    (super::link::Link::parse(link).unwrap(), f, took)
+}
+
+/// A relay of one's own that never answers (nothing listens on port 9 of
+/// loopback), so only the stand-in can be the home relay.
+fn dead_relay() -> Relay {
+    Relay::parse("http://127.0.0.1:9/").unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_qr_waits_for_the_home_relay_and_names_it() {
+    let (gw, tx) = reach_gw(|o| {
+        o.relay = dead_relay();
+        o.online_wait = Duration::from_secs(15);
+    })
+    .await;
+    let set = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tx.send_replace(Some(RELAY.into()));
+        tx
+    });
+    let (l, f, took) = first_code(&gw).await;
+    assert_eq!(l.relay.as_deref(), Some(RELAY), "{f:?}");
+    let Frame::Code {
+        relay,
+        relay_connected,
+        ..
+    } = f
+    else {
+        unreachable!()
+    };
+    assert_eq!(relay.as_deref(), Some(RELAY));
+    assert!(relay_connected);
+    // It came when the relay did, not at the limit.
+    assert!(took >= Duration::from_millis(250), "{took:?}");
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    drop(set.await.unwrap());
+    gw.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn past_the_limit_the_qr_shows_without_the_home_relay() {
+    let (gw, _tx) = reach_gw(|o| {
+        o.relay = dead_relay();
+        o.online_wait = Duration::from_millis(400);
+    })
+    .await;
+    let (l, f, took) = first_code(&gw).await;
+    // No hang: it shows at the limit, and the link falls back on the
+    // relay `remote.relay` names, not reached.
+    assert!(took >= Duration::from_millis(350), "{took:?}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert_eq!(l.relay.as_deref(), Some("http://127.0.0.1:9/"), "{f:?}");
+    let Frame::Code {
+        relay_connected, ..
+    } = f
+    else {
+        unreachable!()
+    };
+    assert!(!relay_connected);
+    gw.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_relays_off_the_qr_doesnt_wait_and_has_no_relay() {
+    // A limit far past WAIT: a wait at all would fail the test.
+    let (gw, _tx) = reach_gw(|o| {
+        o.relay = Relay::None;
+        o.online_wait = Duration::from_secs(600);
+    })
+    .await;
+    let (l, f, took) = first_code(&gw).await;
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert_eq!(l.relay, None, "{f:?}");
+    let Frame::Code { link, relay, .. } = f else {
+        unreachable!()
+    };
+    assert_eq!(relay, None);
+    assert!(!link.contains("r="), "{link}");
+    gw.stop().await;
+}
+
+#[test]
+fn the_dialog_waits_about_three_seconds_at_most() {
+    assert!(gateway::ONLINE_WAIT <= Duration::from_secs(3));
+    assert!(gateway::ONLINE_WAIT > Duration::ZERO);
+    let o = Options::new(PathBuf::from("/nonexistent"), Relay::Default);
+    assert_eq!(o.online_wait, gateway::ONLINE_WAIT);
+    assert!(o.home_relay_for_tests.is_none());
+}
+
+#[test]
+fn the_link_names_the_home_relay_else_the_configured_one_never_empty() {
+    let conf = vec!["https://relay-b.example.com/".to_string()];
+    assert_eq!(
+        gateway::link_relay(Some(RELAY), &conf).as_deref(),
+        Some(RELAY)
+    );
+    assert_eq!(
+        gateway::link_relay(None, &conf).as_deref(),
+        Some("https://relay-b.example.com/")
+    );
+    assert_eq!(gateway::link_relay(Some(""), &conf), Some(conf[0].clone()));
+    // Nothing at all: no `r`.
+    assert_eq!(gateway::link_relay(None, &[]), None);
+    assert_eq!(gateway::link_relay(Some(" "), &["".into()]), None);
+}
+
+/// Bounded property: over random homes and configured lists, the link's
+/// relay is the first non-blank of the home and then the list, and never
+/// blank.
+#[test]
+fn the_link_relay_is_the_first_non_blank_one() {
+    use rand::{Rng, SeedableRng};
+    let mut rng = rand::rngs::StdRng::seed_from_u64(85);
+    let pool = ["", " ", RELAY, "https://relay-b.example.com/", "\t"];
+    for _ in 0..2000 {
+        let home = rng
+            .gen_bool(0.5)
+            .then(|| pool[rng.gen_range(0..pool.len())].to_string());
+        let conf: Vec<String> = (0..rng.gen_range(0..4))
+            .map(|_| pool[rng.gen_range(0..pool.len())].to_string())
+            .collect();
+        let got = gateway::link_relay(home.as_deref(), &conf);
+        let want = home
+            .iter()
+            .chain(conf.iter())
+            .find(|u| !u.trim().is_empty())
+            .cloned();
+        assert_eq!(got, want, "{home:?} {conf:?}");
+        assert!(got.as_deref().is_none_or(|u| !u.trim().is_empty()));
+    }
+}
