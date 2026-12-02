@@ -683,6 +683,60 @@ A compact mode (OpenCode's "mini") is parked as issue #1.
 
 - **Why:** other work came first.
 
+<a id="d83"></a>
+### D83. Inside GNU screen: a plain hammer and 256 colors; a copyable fix for screen and tmux (2026-12-02)
+
+The maintainer's decision, 2026-12-02, after checking GNU screen 5.0.2.
+Screen mishandles the U+FE0E variation selector (a `hardcopy` of `A⚒︎B|`
+reads `AB|`), so the idle title's row came out one cell off, lost its
+right border and shifted the prompt's row. And with its `truecolor`
+setting off, the default, screen drops 24-bit colors entirely, which is
+all Telchar sends, so Telchar had no color at all.
+
+- **Detecting screen:** `STY` set, or `TERM` starting with `screen`
+  while `TMUX` is unset (tmux often uses `TERM=screen…` too). Read once at
+  startup.
+- **The hammer:** inside screen it's drawn without its U+FE0E selector.
+  Everywhere else it keeps it, so fonts don't draw it as a larger emoji.
+- **Colors:** `tui.colors` is `auto` (the default), `truecolor` or `256`.
+  `auto` means 256 inside screen and 24-bit elsewhere; someone with
+  `truecolor on` in their `~/.screenrc` sets `truecolor`. No environment
+  variable overrides it, since no other TUI setting has one.
+- **One place:** each finished frame is adapted just before it's flushed:
+  the selector removed from every cell, and every 24-bit foreground,
+  background and underline color replaced by the nearest xterm color, so
+  the theme, diffs, syntax highlighting and the forge animation are all
+  covered without each knowing. The nearest color is searched in the
+  6x6x6 cube and the 24-step gray ramp (16 to 255) by a weighted
+  ("redmean") distance. 0 to 15 are never used, since terminal themes remap
+  them.
+- **The fix, shown, never applied.** With `colors` at `auto`, a new
+  session starts with two rows at its top: a short note, then one command
+  to copy that fixes the multiplexer for good. Telchar never edits an rc
+  file. The command always appends (`>>`, never `>`), with no leading `!`.
+  - In screen (`STY` set), when the screen config (`$SCREENRC`, else
+    `~/.screenrc`, read once at startup) has no `truecolor` line, on or
+    off: `echo 'truecolor on' >> ~/.screenrc` (or the `$SCREENRC` path).
+    The note says it's for screens started later, and that Ctrl-A then
+    `:truecolor on` turns it on in this one.
+  - In tmux (`TMUX` set), when `tmux display -p '#{client_termfeatures}'`
+    (asked with a 300 ms timeout) doesn't list `RGB`:
+    `echo "set -as terminal-features ',*:RGB'" >> ~/.tmux.conf`, or the
+    config folder's `tmux/tmux.conf` when only that one exists. The note
+    says it takes effect after `tmux source-file` on that file (or in a new
+    server). When tmux fails, times out or gives an empty answer (a tmux
+    older than 3.2), nothing shows.
+  - No other multiplexer gets one until it's verified to drop 24-bit
+    color. `colors` set to `truecolor` or `256` is a choice already made,
+    so it shows nothing. The rows are clipped, never wrapped, and the
+    command is kept whole wherever it fits. Telchar's TUI has no banner, so
+    the rows sit right under its header bar.
+
+- **Why:** screen's defaults left Telchar shifted and colorless. Mapping
+  to 256 colors in one place fixes every color at once, and the setting
+  lets anyone with `truecolor on` keep 24-bit color. The fix is shown
+  rather than applied because Telchar doesn't write files outside its own.
+
 ## Running headless
 
 <a id="d24"></a>

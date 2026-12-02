@@ -51,6 +51,7 @@ mod models;
 mod mouse;
 #[cfg(test)]
 mod mouse_tests;
+mod mux;
 mod navigation;
 mod outside;
 mod panel;
@@ -2971,6 +2972,13 @@ async fn run_in(
     r.app.tps = tui.tps;
     r.app.paste_full = tui.paste_full;
     r.app.still = !tui.animations;
+    // GNU screen and 256 colors, and the fix for a multiplexer that drops
+    // 24-bit color, read once (D83).
+    r.app.output = mux::Output::new(tui.colors, mux::inside_screen(|k| std::env::var(k).ok()));
+    if let Some(h) = mux::detect_hint(tui.colors) {
+        // First, right under the header, above any startup notices.
+        r.app.entries.insert(0, Entry::ColorHint(h));
+    }
     r.app.turn_tokens = tui.turn_tokens;
     r.diffs = tui.diffs;
     r.app.diff_source = tui.diffs.source;
