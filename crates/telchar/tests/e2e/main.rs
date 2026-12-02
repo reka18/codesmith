@@ -70,6 +70,8 @@
 //! - `rename`: the upgrade from the old name (D76): a 0.8 home's folders
 //!   moved on the first run, its variables and a repository's old folder
 //!   read for 1.0 with a notice once. REMOVE-IN-1.1 (D76)
+//! - `omlx`: oMLX from `/provider`: a key asked for, the port dialog,
+//!   the address saved and used the next time.
 //! - `outside`: a headless run whose shell commands name a repository
 //!   beside the project (`git -C`, `rm`, `perl -i`, `cp`): all refused.
 
@@ -90,6 +92,7 @@ mod limits;
 mod mcp;
 mod mouse;
 mod oc_cli;
+mod omlx;
 mod outside;
 mod pty;
 #[cfg(all(unix, feature = "remote"))]

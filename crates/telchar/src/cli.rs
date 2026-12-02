@@ -4708,6 +4708,21 @@ async fn list_provider_models(loaded: &config::Loaded, pid: &str) -> Result<()> 
                 eprintln!("warning: {e:#}; listing the models saved for this key before");
                 saved
             }
+            // A local server that refused: why, with which key, and where
+            // the right one is.
+            Err(e) if telchar_core::providers::local::refused(&e).is_some() => {
+                let s = telchar_core::providers::local::refused(&e).unwrap();
+                return Err(anyhow!(
+                    "{}",
+                    telchar_core::providers::local::refusal(
+                        &loaded.config,
+                        &pid,
+                        &m.provider.base_url,
+                        m.provider.api_key.as_deref().is_some_and(|k| !k.is_empty()),
+                        s.reason.as_deref(),
+                    )
+                ));
+            }
             other => other?,
         };
         for id in ids {

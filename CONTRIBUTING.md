@@ -46,9 +46,9 @@ on your machine, but that's up to you.
 
 ## Providers
 
-Only Anthropic, Claude Code (`claude-agent`) and Fireworks have been tested
-with Telchar. Every other provider is tagged `untested` in `/provider`,
-`/login` and `telchar auth list`.
+Only Anthropic, Claude Code (`claude-agent`), Fireworks and oMLX have been
+tested with Telchar. Every other provider is tagged `untested` in
+`/provider`, `/login` and `telchar auth list`.
 
 **If an untested provider works for you,** please open a
 [Provider verified](https://github.com/reka18/telchar-code/issues/new?template=provider-verified.md)

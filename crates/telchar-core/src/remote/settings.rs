@@ -273,7 +273,7 @@ pub fn set_enabled_text(text: &str, on: bool) -> anyhow::Result<String> {
 }
 
 /// Just enough JSONC scanning to find one member's value.
-mod jsonc {
+pub(crate) mod jsonc {
     use anyhow::{anyhow, Result};
 
     /// Past whitespace and comments from `i`.

@@ -42,6 +42,7 @@ mod form;
 mod group;
 mod history;
 pub(crate) mod keymap;
+mod local_host;
 mod login_view;
 mod markdown;
 mod mcp_view;
@@ -73,6 +74,7 @@ mod parity_prompt;
 mod parity_tabs;
 #[cfg(test)]
 mod parity_ui;
+mod port_view;
 pub(crate) mod provider_pick;
 mod remote_host;
 mod replies;
@@ -178,6 +180,15 @@ struct Runner {
     /// Hand the terminal to `telchar` with these arguments before the
     /// next frame (the sign-in picker's ways to sign in elsewhere).
     handoff: Option<Vec<String>>,
+    /// Addresses typed in the port dialog that answered but wanted a key:
+    /// used in this run, and saved only once a key works there (see
+    /// `local_host`).
+    pending_base: std::collections::HashMap<String, String>,
+    /// Local servers being asked because the user chose one: what's
+    /// pasted meanwhile, with no dialog open, waits for the dialog that
+    /// answer may open (its key entry), not the prompt (see `local_host`).
+    connecting: usize,
+    held_pastes: Vec<String>,
     /// `tui.diffs`, which the diff viewer's remembered layout is kept against.
     diffs: settings::Diffs,
     /// The open session tabs; the fields above from `app` to `jobs` are
@@ -1196,6 +1207,17 @@ impl Runner {
         else {
             return Err(anyhow!("unknown provider {pid:?}; /provider lists them"));
         };
+        // A local server is asked now, with its key: it may have just
+        // started, or want a key, or be on another port.
+        if self.is_local_provider(&p.id) {
+            use provider_pick::Status;
+            let ask = matches!(p.status, Status::NeedsKey | Status::NotThisServer)
+                || (matches!(p.status, Status::Local(_) | Status::Ready(_)) && p.models == 0);
+            if ask {
+                self.connect_local(&p.id);
+                return Ok(());
+            }
+        }
         match p.status {
             provider_pick::Status::SignIn => {
                 self.open_login();
@@ -2282,6 +2304,10 @@ impl Runner {
                         self.export(out);
                         Ok(())
                     }
+                    Some(Action::Port(out)) => {
+                        self.port_action(out);
+                        Ok(())
+                    }
                     Some(Action::Open(t)) => self.open_target(t),
                     Some(Action::MoveSession { session, dir }) => {
                         self.move_session(session, dir);
@@ -2297,6 +2323,12 @@ impl Runner {
                 if let Err(e) = result {
                     self.app.error(format!("{e:#}"));
                 }
+            }
+            // A key pasted while a server the user chose is asked, before
+            // its key entry opens, waits for it rather than landing in
+            // the prompt.
+            Ev::Paste(s) if self.connecting > 0 && self.app.modal.is_none() => {
+                self.held_pastes.push(s)
             }
             Ev::Paste(s) => self.app.on_paste(&s),
             Ev::Wheel { col, row, up } => {
@@ -2328,6 +2360,12 @@ impl Runner {
                     }
                     if done {
                         let provider = self.login_provider.take();
+                        // A local server is asked again, with the key.
+                        if let Some(p) = provider.as_deref().filter(|_| ok) {
+                            if self.is_local_provider(p) {
+                                self.connect_after_login(p);
+                            }
+                        }
                         // Signing in selects the provider, unless a model
                         // was chosen.
                         let adopted = provider.filter(|_| ok).and_then(|p| self.adopt_login(&p));
@@ -2370,6 +2408,7 @@ impl Runner {
                     (swap::Status::Running, _) => {}
                 }
             }
+            Ev::Connected(c) => self.connected(c),
             Ev::LocalModels => {
                 let kind = match &self.app.modal {
                     Some(Modal::Picker(p)) => Some(p.kind),
@@ -2482,7 +2521,9 @@ fn refresh_local_models(cfg: &config::Config, tx: UnboundedSender<Ev>) {
         )
         .await;
         RUNNING.store(false, Ordering::SeqCst);
-        if found.is_ok_and(|ids| !ids.is_empty()) {
+        // Also when none listed models: one may want a key, or be another
+        // kind of server, which the picker shows.
+        if found.is_ok() {
             let _ = tx.send(Ev::LocalModels);
         }
     });
@@ -2878,6 +2919,9 @@ async fn run_in(
         edit: false,
         setup_token: None,
         handoff: None,
+        pending_base: Default::default(),
+        connecting: 0,
+        held_pastes: Vec::new(),
         diffs: settings::Diffs::default(),
         tabs,
         history: history::Store::default(),

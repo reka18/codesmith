@@ -1,7 +1,8 @@
 //! Models served by local servers (after OpenCode's `plugin/provider/local`,
 //! `lmstudio`, `ollama` and `vllm`): LM Studio's `/api/v1/models`, Ollama's
-//! `/api/tags` with `/api/show`, vLLM's `/health` and `/v1/models`, and the
-//! OpenAI-compatible `/v1/models` of llama.cpp, oMLX and other servers.
+//! `/api/tags` with `/api/show`, vLLM's `/health` and `/v1/models`, oMLX's
+//! `/health` and `/v1/models`, and the OpenAI-compatible `/v1/models` of
+//! llama.cpp and other servers.
 //!
 //! A discovered list is kept like any live list (see [`super::live`]), for
 //! the endpoint it came from, so model resolution reads the models' context
@@ -24,7 +25,10 @@ pub enum Kind {
     LmStudio,
     Ollama,
     Vllm,
-    /// OpenAI's `GET /v1/models` (llama.cpp, oMLX and the like).
+    /// oMLX: its `/health` (which says it's oMLX, without a key), then its
+    /// `/v1/models` (its own models, with `max_model_len`).
+    Omlx,
+    /// OpenAI's `GET /v1/models` (llama.cpp and the like).
     OpenAi,
 }
 
@@ -34,17 +38,19 @@ pub const BUILTIN: &[(&str, Kind, &str)] = &[
     ("ollama", Kind::Ollama, "Ollama"),
     ("vllm", Kind::Vllm, "vLLM"),
     ("llamacpp", Kind::OpenAi, "llama.cpp"),
+    ("omlx", Kind::Omlx, "oMLX"),
 ];
 
 /// How a provider's models are discovered: a built-in local provider's own
-/// way, or `settings.discovery` (`lmstudio`, `ollama`, `vllm` or `openai`)
-/// on a configured one.
+/// way, or `settings.discovery` (`lmstudio`, `ollama`, `vllm`, `omlx` or
+/// `openai`) on a configured one.
 pub fn kind(provider_id: &str, settings: &crate::config::ProviderSettings) -> Option<Kind> {
     if let Some(k) = settings.discovery.as_deref() {
         return match k {
             "lmstudio" => Some(Kind::LmStudio),
             "ollama" => Some(Kind::Ollama),
             "vllm" => Some(Kind::Vllm),
+            "omlx" => Some(Kind::Omlx),
             "openai" => Some(Kind::OpenAi),
             _ => None,
         };
@@ -67,7 +73,7 @@ pub fn root(kind: Kind, base_url: &str) -> Option<String> {
     let suffixes: &[&str] = match kind {
         Kind::LmStudio => &["/api/v1", "/v1"],
         Kind::Ollama => &["/v1", "/api"],
-        Kind::Vllm | Kind::OpenAi => &["/v1"],
+        Kind::Vllm | Kind::Omlx | Kind::OpenAi => &["/v1"],
     };
     let prefix = suffixes
         .iter()
@@ -108,9 +114,219 @@ async fn get(client: &reqwest::Client, url: &str, key: Option<&str>) -> Result<r
         .await
         .map_err(|e| anyhow!("{}", telchar_ai::Error::from(e)))?;
     if !r.status().is_success() {
-        anyhow::bail!("{url}: HTTP {}", r.status().as_u16());
+        let code = r.status().as_u16();
+        let body = body_capped(r).await.unwrap_or_default();
+        return Err(Status {
+            url: url.to_string(),
+            code,
+            reason: reason_of(&body),
+        }
+        .into());
     }
     Ok(r)
+}
+
+/// A server's answer that wasn't a success: where it came from, its HTTP
+/// status and the reason it gave, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub url: String,
+    pub code: u16,
+    pub reason: Option<String>,
+}
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: HTTP {}", self.url, self.code)?;
+        match &self.reason {
+            Some(r) => write!(f, ": {r}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Most of a reason kept from an error body.
+const MAX_REASON: usize = 200;
+
+/// The reason in an error body: OpenAI's `error.message`, a string
+/// `error`, FastAPI's `detail` or a `message`; printable and short.
+pub fn reason_of(body: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(body).ok()?;
+    let r = [
+        &v["error"]["message"],
+        &v["error"],
+        &v["detail"],
+        &v["message"],
+    ]
+    .into_iter()
+    .find_map(|r| r.as_str().filter(|s| !s.trim().is_empty()))?;
+    let clean: String = r
+        .chars()
+        .filter(|c| !c.is_control() && !crate::unicode::format_char(*c))
+        .take(MAX_REASON)
+        .collect();
+    Some(clean.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// The refused answer in an error's chain (401 or 403), if that's what
+/// it was.
+pub fn refused(e: &anyhow::Error) -> Option<&Status> {
+    e.chain()
+        .find_map(|c| c.downcast_ref::<Status>())
+        .filter(|s| s.code == 401 || s.code == 403)
+}
+
+/// Where provider `pid`'s key comes from, as said to the user, with its
+/// last four characters: `the saved key (…Hlub)`, `the key in $VAR
+/// (…Hlub)`, `the key in settings.apiKey (…Hlub)`. `None`
+/// when it has none. The key itself is never in it.
+pub fn key_source(config: &crate::config::Config, pid: &str) -> Option<String> {
+    let p = config.provider(pid)?;
+    let tail = |k: &str| {
+        let c: Vec<char> = k.chars().collect();
+        if c.len() >= 8 {
+            format!("…{}", c[c.len() - 4..].iter().collect::<String>())
+        } else {
+            "…".into()
+        }
+    };
+    if let Some(k) = p.settings.api_key.as_deref().filter(|k| !k.is_empty()) {
+        return Some(format!("the key in settings.apiKey ({})", tail(k)));
+    }
+    for v in &p.env {
+        if let Some(k) = std::env::var(v).ok().filter(|k| !k.is_empty()) {
+            return Some(format!("the key in ${v} ({})", tail(&k)));
+        }
+    }
+    crate::auth::key(pid).map(|k| format!("the saved key ({})", tail(&k)))
+}
+
+/// Why provider `pid`'s server at `base` refused: where it is, what key
+/// went (and from where), the server's reason, and where the right key
+/// lives. For oMLX: its settings on the machine running it.
+pub fn refusal(
+    config: &crate::config::Config,
+    pid: &str,
+    base: &str,
+    keyed: bool,
+    reason: Option<&str>,
+) -> String {
+    let name = config
+        .provider(pid)
+        .and_then(|p| p.name)
+        .unwrap_or_else(|| pid.to_string());
+    let at = reqwest::Url::parse(base)
+        .ok()
+        .and_then(|u| {
+            let h = u.host_str()?.to_string();
+            Some(match u.port_or_known_default() {
+                Some(p) => format!("{h}:{p}"),
+                None => h,
+            })
+        })
+        .unwrap_or_else(|| base.to_string());
+    let source = keyed.then(|| key_source(config, pid)).flatten();
+    let what = match &source {
+        Some(s) => format!("{name} at {at} rejected {s}"),
+        None => format!("{name} at {at} wants an API key"),
+    };
+    let why = reason.map(|r| format!(": {r}")).unwrap_or_default();
+    let here = reqwest::Url::parse(base)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .is_some_and(|h| crate::config::is_loopback_url(&format!("http://{h}/")));
+    let hint = match (pid, here) {
+        ("omlx", true) => "Use the API key from this machine's oMLX settings (oMLX app → Settings, or ~/.omlx/settings.json auth.api_key); a key from another machine's oMLX won't work here.".to_string(),
+        ("omlx", false) => format!("Use the API key from the oMLX settings on {at}'s machine (oMLX app → Settings, or ~/.omlx/settings.json auth.api_key, on the machine running it)."),
+        _ => "Use the API key that server was started with.".to_string(),
+    };
+    let wins = match &source {
+        Some(s) if !s.starts_with("the saved key") => {
+            " That key wins over one saved with /login: change it or remove it.".to_string()
+        }
+        _ => String::new(),
+    };
+    format!("{what}{why}. {hint}{wins}")
+}
+
+impl std::error::Error for Status {}
+
+/// What answers on a provider's address is another kind of server (vLLM
+/// where oMLX was looked for, say).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotThisServer(pub String);
+
+impl std::fmt::Display for NotThisServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for NotThisServer {}
+
+/// How a local server answered when last asked for its models.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe {
+    /// It listed this many models.
+    Listed(usize),
+    /// It wants a key (HTTP 401 or 403): none was sent, or the one sent
+    /// was refused.
+    NeedsKey,
+    /// Something else answers there.
+    NotThisServer,
+    /// Nothing answered, or not in time.
+    NotAnswering,
+    /// It answered, but not with a model list (busy, loading, an error).
+    Failed(String),
+}
+
+impl Probe {
+    /// What a discovery's result says about the server.
+    pub fn of(r: &Result<Vec<String>>) -> Probe {
+        let e = match r {
+            Ok(ids) => return Probe::Listed(ids.len()),
+            Err(e) => e,
+        };
+        for c in e.chain() {
+            if let Some(s) = c.downcast_ref::<Status>() {
+                return match s.code {
+                    401 | 403 => Probe::NeedsKey,
+                    _ => Probe::Failed(format!("{e:#}")),
+                };
+            }
+            if c.downcast_ref::<NotThisServer>().is_some() {
+                return Probe::NotThisServer;
+            }
+        }
+        let text = format!("{e:#}");
+        if text.contains("not JSON") || text.contains("has no") || text.contains("larger than") {
+            Probe::Failed(text)
+        } else {
+            Probe::NotAnswering
+        }
+    }
+}
+
+static PROBES: std::sync::Mutex<Option<std::collections::HashMap<String, Probe>>> =
+    std::sync::Mutex::new(None);
+
+/// How provider `id`'s server answered the last time it was asked in this
+/// process, if it was.
+pub fn probe(id: &str) -> Option<Probe> {
+    PROBES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(id).cloned())
+}
+
+/// Record how provider `id`'s server answered.
+pub fn set_probe(id: &str, p: Probe) {
+    PROBES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Default::default)
+        .insert(id.to_string(), p);
 }
 
 /// The most of a model list or model details read from a server.
@@ -176,13 +392,118 @@ pub async fn discover(
         }
         Kind::Ollama => ollama(client, root, key, previous).await?,
         Kind::Vllm => {
-            get(client, &format!("{root}/health"), key).await?;
+            // oMLX answers `/health` too, with a body that says it's oMLX.
+            let health = get(client, &format!("{root}/health"), key).await?;
+            if is_omlx_health(&body_capped(health).await.unwrap_or_default()) {
+                return Err(NotThisServer(format!("{root} is an oMLX server, not vLLM")).into());
+            }
             vllm(&get_json(client, &format!("{root}/v1/models"), key).await?)?
+        }
+        Kind::Omlx => {
+            // Only once it's known to be oMLX does the key go out.
+            omlx_health(client, root).await?;
+            omlx(&get_json(client, &format!("{root}/v1/models"), key).await?)
+                .map_err(|e| anyhow::Error::new(NotThisServer(format!("{root}: {e}"))))?
         }
         Kind::OpenAi => openai(&get_json(client, &format!("{root}/v1/models"), key).await?)?,
     };
     out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     Ok(out.into_iter().map(Value::Object).collect())
+}
+
+/// A response's body, read up to [`MAX_ANSWER`] bytes.
+async fn body_capped(mut r: reqwest::Response) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = r.chunk().await.ok()? {
+        if body.len() + chunk.len() > MAX_ANSWER {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
+}
+
+/// Whether a `/health` body is oMLX's: `{"status": …, "engine_pool": …}`,
+/// which it gives without a key.
+pub fn is_omlx_health(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .is_ok_and(|v| v["status"].is_string() && v.get("engine_pool").is_some())
+}
+
+/// Check that oMLX answers at `root`: its `/health` says so, and oMLX
+/// answers it without a key. It's asked without one, so nothing that
+/// isn't oMLX ever gets the key; any other answer (a 401 included) is
+/// another server's.
+async fn omlx_health(client: &reqwest::Client, root: &str) -> Result<()> {
+    let url = format!("{root}/health");
+    let r = client
+        .get(&url)
+        .header("accept", "application/json")
+        .timeout(TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| anyhow!("{}", telchar_ai::Error::from(e)))?;
+    // A 503 while it loads its models still carries oMLX's body.
+    let body = body_capped(r).await.unwrap_or_default();
+    if is_omlx_health(&body) {
+        return Ok(());
+    }
+    Err(NotThisServer(format!("what answers at {root} is not oMLX")).into())
+}
+
+/// The kinds of model oMLX serves that don't chat: embeddings, rerankers,
+/// speech and its document converter.
+const OMLX_NOT_CHAT: &[&str] = &[
+    "embedding",
+    "embeddings",
+    "reranker",
+    "rerank",
+    "audio_tts",
+    "audio_stt",
+    "tts",
+    "stt",
+    "markitdown",
+];
+
+/// oMLX: its own models (`owned_by: "omlx"`), with `max_model_len` as the
+/// context and images for a vision model (`model_type: "vlm"`), leaving
+/// out the ones that don't chat. A list with models but none of oMLX's is
+/// another server's.
+pub fn omlx(v: &Value) -> Result<Vec<Map<String, Value>>> {
+    let all = list(v, "data")?;
+    let mine: Vec<&Value> = all.iter().filter(|m| m["owned_by"] == "omlx").collect();
+    if mine.is_empty() && !all.is_empty() {
+        anyhow::bail!("the models listed there are not oMLX's");
+    }
+    Ok(mine
+        .into_iter()
+        .filter(|m| {
+            !m["model_type"]
+                .as_str()
+                .is_some_and(|t| OMLX_NOT_CHAT.contains(&t.to_ascii_lowercase().as_str()))
+        })
+        .filter_map(|m| {
+            let id = m["id"].as_str().filter(|i| !i.is_empty())?;
+            let mut e = model(id, m["display_name"].as_str(), None);
+            if let Some(c) = whole_positive(&m["max_model_len"]) {
+                e.insert("context".into(), json!(c));
+            }
+            if m["model_type"].as_str() == Some("vlm") {
+                e.insert("vision".into(), json!(true));
+            }
+            Some(e)
+        })
+        .collect())
+}
+
+/// A positive whole number, written as an integer or as a float with
+/// nothing after the point (`32768.0`).
+fn whole_positive(v: &Value) -> Option<i64> {
+    if let Some(n) = v.as_i64() {
+        return (n > 0).then_some(n);
+    }
+    let f = v.as_f64()?;
+    (f.is_finite() && f >= 1.0 && f.fract() == 0.0 && f <= i64::MAX as f64).then_some(f as i64)
 }
 
 fn list<'a>(v: &'a Value, field: &str) -> Result<&'a Vec<Value>> {
@@ -463,6 +784,123 @@ pub fn unprompted_key(
     config.provider_key(id, p).filter(|_| configured)
 }
 
+/// Ask local provider `id`'s server at `base_url` for its models because
+/// the user asked (choosing it in the picker, giving its port or key), so
+/// with `key` wherever the address is; keep the list and record how it
+/// answered.
+pub async fn connect(
+    config: &crate::config::Config,
+    path: &Path,
+    id: &str,
+    base_url: &str,
+    key: Option<&str>,
+) -> Probe {
+    connect_with_reason(config, path, id, base_url, key).await.0
+}
+
+/// [`connect`], with the reason the server gave when it refused (the
+/// message of its 401 or 403).
+pub async fn connect_with_reason(
+    config: &crate::config::Config,
+    path: &Path,
+    id: &str,
+    base_url: &str,
+    key: Option<&str>,
+) -> (Probe, Option<String>) {
+    let Some(kind) = config.provider(id).and_then(|p| kind(id, &p.settings)) else {
+        return (Probe::Failed(format!("{id} is not a local provider")), None);
+    };
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_millis(500))
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap_or_default();
+    let (p, reason) = match tokio::time::timeout(
+        Duration::from_secs(6),
+        refresh(&client, path, id, kind, base_url, key),
+    )
+    .await
+    {
+        Ok(r) => {
+            let reason = r
+                .as_ref()
+                .err()
+                .and_then(refused)
+                .and_then(|s| s.reason.clone());
+            (Probe::of(&r), reason)
+        }
+        Err(_) => (Probe::NotAnswering, None),
+    };
+    set_probe(id, p.clone());
+    (p, reason)
+}
+
+/// A port, or `host:port`, as typed for a server's address: the base URL
+/// with `/v1`, or why it isn't one. A port alone is on this machine
+/// (`127.0.0.1`); an IPv6 address goes in brackets (`[::1]:8000`).
+pub fn base_from_port(typed: &str) -> std::result::Result<String, String> {
+    let t = typed.trim();
+    if t.is_empty() {
+        return Err("type the port the server listens on, such as 8000".into());
+    }
+    let (host, port) = if let Some(rest) = t.strip_prefix('[') {
+        let Some((h, after)) = rest.split_once(']') else {
+            return Err(format!(
+                "{t:?}: close the IPv6 address with ], as in [::1]:8000"
+            ));
+        };
+        let Some(p) = after.strip_prefix(':') else {
+            return Err(format!(
+                "{t:?}: add the port after the address, as in [::1]:8000"
+            ));
+        };
+        (format!("[{h}]"), p)
+    } else {
+        match t.rsplit_once(':') {
+            Some((h, _)) if h.contains(':') => {
+                return Err(format!(
+                    "{t:?}: put an IPv6 address in brackets, as in [::1]:8000"
+                ))
+            }
+            Some((h, p)) => (h.to_string(), p),
+            None => ("127.0.0.1".to_string(), t),
+        }
+    };
+    let n: u32 = port
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| port.parse().ok())
+        .flatten()
+        .filter(|_| !port.is_empty())
+        .ok_or_else(|| format!("{port:?} isn't a port number (1-65535)"))?;
+    if !(1..=65535).contains(&n) {
+        return Err(format!("{n} isn't a port number (1-65535)"));
+    }
+    let bad_host = || format!("{host:?} isn't a host name or IP address");
+    match url::Host::parse(&host).map_err(|_| bad_host())? {
+        url::Host::Domain(d) if !valid_domain(&d) || d != host.to_ascii_lowercase() => {
+            return Err(bad_host())
+        }
+        _ => {}
+    }
+    let url = format!("http://{host}:{n}/v1");
+    url::Url::parse(&url).map_err(|e| format!("{t}: {e}"))?;
+    Ok(url)
+}
+
+/// A DNS name: dot-separated labels of letters, digits and inner hyphens,
+/// each 1 to 63 long, 253 in all.
+fn valid_domain(d: &str) -> bool {
+    d.len() <= 253
+        && d.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+        })
+}
+
 /// Discover the models of the providers `ids` whose endpoint (the
 /// configured base URL, or the built-in default) is on this machine, or
 /// that `local: true` vouches for, at once and briefly: a server that is
@@ -489,10 +927,9 @@ pub async fn discover_providers(
         let key = unprompted_key(config, id, &p);
         let client = client.clone();
         Some(async move {
-            refresh(&client, path, id, kind, &base, key.as_deref())
-                .await
-                .ok()
-                .map(|_| id.clone())
+            let r = refresh(&client, path, id, kind, &base, key.as_deref()).await;
+            set_probe(id, Probe::of(&r));
+            r.ok().map(|_| id.clone())
         })
     });
     futures_util::future::join_all(jobs)
@@ -500,4 +937,132 @@ pub async fn discover_providers(
         .into_iter()
         .flatten()
         .collect()
+}
+
+/// Save `url` as provider `id`'s `settings.baseURL` in the global config
+/// file in `dir` (telchar.json, or the telchar.jsonc there), keeping
+/// everything else, comments included; never a project's config. A base
+/// URL saved this way vouches for the address: the provider's key is then
+/// sent there when its models are listed unprompted. The file written.
+pub fn save_base_url(dir: &Path, id: &str, url: &str) -> Result<std::path::PathBuf> {
+    if crate::config::global_disabled() {
+        anyhow::bail!("the global config is turned off (TELCHAR_DISABLE_GLOBAL_CONFIG)");
+    }
+    let path = crate::remote::settings::global_files(dir)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| dir.join(crate::config::NAMES[0]));
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(anyhow!("reading {}: {e}", path.display())),
+    };
+    let next = set_base_url_text(&text, id, url).map_err(|e| anyhow!("{}: {e}", path.display()))?;
+    if next == text {
+        return Ok(path);
+    }
+    crate::paths::private_dir(dir)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("telchar.json")
+        .to_string();
+    let tmp = dir.join(format!(".{name}.{}.tmp", crate::paths::random_token(6)));
+    std::fs::write(&tmp, &next)?;
+    match std::fs::metadata(&path) {
+        Ok(meta) => {
+            let _ = std::fs::set_permissions(&tmp, meta.permissions());
+        }
+        Err(_) => {
+            let _ = crate::paths::tighten(&tmp);
+        }
+    }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(path)
+}
+
+/// `text` (a JSON or JSONC config, possibly empty) with
+/// `providers.<id>.settings.baseURL` set to `url`, keeping everything
+/// else, comments included. A `baseUrl` or `base_url` spelling already
+/// there is the one changed.
+pub fn set_base_url_text(text: &str, id: &str, url: &str) -> Result<String> {
+    let value = serde_json::to_string(url)?;
+    if text.trim().is_empty() {
+        let id_json = serde_json::to_string(id)?;
+        return Ok(format!(
+            "{{\n  \"providers\": {{{id_json}: {{\"settings\": {{\"baseURL\": {value}}}}}}}\n}}\n"
+        ));
+    }
+    use crate::remote::settings::jsonc;
+    let b = text.as_bytes();
+    let top = jsonc::skip(b, 0);
+    if b.get(top) != Some(&b'{') {
+        anyhow::bail!("the config is not a JSON object");
+    }
+    let settings = ["baseURL", "baseUrl", "base_url"];
+    let mut open = top;
+    let path = ["providers", id, "settings"];
+    let mut out = None;
+    for (depth, key) in path.iter().enumerate() {
+        match jsonc::member(text, open, key)? {
+            Some((vs, _)) if b[vs] == b'{' => open = vs,
+            Some(_) => anyhow::bail!("{:?} is not an object", path[..=depth].join(".")),
+            None => {
+                // The rest of the path, as one new member.
+                let mut inner = format!("{{\"baseURL\": {value}}}");
+                for k in path[depth + 1..].iter().rev() {
+                    inner = format!("{{{}: {inner}}}", serde_json::to_string(k)?);
+                }
+                let member = format!("{}: {inner}", serde_json::to_string(key)?);
+                out = Some(insert_member(text, open, &member));
+                break;
+            }
+        }
+    }
+    let out = match out {
+        Some(o) => o,
+        None => {
+            let found = settings
+                .iter()
+                .map(|k| jsonc::member(text, open, k))
+                .collect::<Result<Vec<_>>>()?
+                .into_iter()
+                .flatten()
+                .next();
+            match found {
+                Some((vs, ve)) => format!("{}{value}{}", &text[..vs], &text[ve..]),
+                None => insert_member(text, open, &format!("\"baseURL\": {value}")),
+            }
+        }
+    };
+    // Only a change that reads back as intended is written.
+    let back: Value = serde_json::from_str(&crate::config::strip_jsonc(&out))
+        .map_err(|e| anyhow!("the edit would not parse: {e}"))?;
+    let s = &back["providers"][id]["settings"];
+    let got = settings.iter().find_map(|k| s[*k].as_str());
+    if got != Some(url) {
+        anyhow::bail!("the edit did not take");
+    }
+    Ok(out)
+}
+
+/// `text` with `member` added first in the object whose `{` is at `open`.
+fn insert_member(text: &str, open: usize, member: &str) -> String {
+    use crate::remote::settings::jsonc;
+    let b = text.as_bytes();
+    let empty = b.get(jsonc::skip(b, open + 1)) == Some(&b'}');
+    let sep = if empty { "" } else { "," };
+    let lead = if open == jsonc::skip(b, 0) {
+        "\n  "
+    } else {
+        ""
+    };
+    format!(
+        "{}{lead}{member}{sep}{}",
+        &text[..open + 1],
+        &text[open + 1..]
+    )
 }

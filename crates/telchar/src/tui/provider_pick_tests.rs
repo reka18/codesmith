@@ -291,3 +291,70 @@ fn a_provider_with_thousands_of_models_lists_quickly() {
 }
 
 use serde_json::Value;
+
+// ------------------------------------------------------------ local servers
+
+#[test]
+fn a_local_server_that_wants_a_key_or_is_another_server_says_so() {
+    let list = vec![
+        prov("off", "Ollama", Status::Local(0), 0),
+        prov("omlx", "oMLX (local)", Status::NeedsKey, 0),
+        prov("vllm", "vLLM (local)", Status::NotThisServer, 0),
+        prov("lm", "LM Studio", Status::Local(3), 3),
+        prov("needs", "Needs Key", Status::SignIn, 0),
+    ];
+    let items = provider_items(&list, "");
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    // One that answered (models or a key wanted), then the rest.
+    assert_eq!(ids, ["lm", "omlx", "off", "vllm", "needs"]);
+    let detail = |id: &str| items.iter().find(|i| i.id == id).unwrap().detail.clone();
+    assert_eq!(detail("omlx"), "local · needs a key");
+    assert_eq!(detail("vllm"), "local · not this server · untested");
+    // oMLX is supported: no untested tag in any state.
+    for s in [
+        Status::Local(0),
+        Status::Local(2),
+        Status::Ready("saved key".into()),
+    ] {
+        let items = provider_items(&[prov("omlx", "oMLX (local)", s, 2)], "");
+        assert!(!items[0].detail.contains("untested"), "{}", items[0].detail);
+    }
+}
+
+#[test]
+fn omlx_is_listed_as_a_local_server_with_or_without_a_key() {
+    use telchar_core::providers::local::{set_probe, Probe};
+    let c: Config = serde_json::from_value(json!({})).unwrap();
+    // Its sign-in entry (its key is entered in Telchar) doesn't make it a
+    // sign-in row.
+    let choices = vec![choice("omlx", "oMLX (local)", State::None)];
+    let row = |c: &Config, ch: &[Choice]| {
+        providers(c, ch)
+            .into_iter()
+            .find(|p| p.id == "omlx")
+            .expect("listed")
+    };
+    let r = row(&c, &choices);
+    assert_eq!(r.name, "oMLX (local)");
+    assert!(
+        matches!(r.status, Status::Local(_) | Status::Ready(_)),
+        "{r:?}"
+    );
+    set_probe("omlx", Probe::NeedsKey);
+    assert_eq!(row(&c, &choices).status, Status::NeedsKey);
+    set_probe("omlx", Probe::NotThisServer);
+    assert_eq!(row(&c, &choices).status, Status::NotThisServer);
+    set_probe("omlx", Probe::NotAnswering);
+    let saved = vec![choice(
+        "omlx",
+        "oMLX (local)",
+        State::Saved("saved key".into()),
+    )];
+    assert!(
+        matches!(row(&c, &saved).status, Status::Local(_) | Status::Ready(_)),
+        "a key alone doesn't make a server that isn't answering ready"
+    );
+    // Disabled: not listed.
+    let off: Config = serde_json::from_value(json!({"disabled_providers": ["omlx"]})).unwrap();
+    assert!(!providers(&off, &choices).iter().any(|p| p.id == "omlx"));
+}

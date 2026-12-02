@@ -1182,7 +1182,9 @@ impl Error {
     pub fn retryable(&self) -> bool {
         match self {
             Error::Status { status, .. } => {
-                *status == 408 || *status == 409 || *status == 429 || *status >= 500
+                // 507: the server can't hold the model; asking again won't help.
+                (*status == 408 || *status == 409 || *status == 429 || *status >= 500)
+                    && *status != 507
             }
             Error::Transport(_) => true,
             Error::Decode(_) | Error::Invalid(_) => false,
@@ -2240,7 +2242,7 @@ mod tests {
                 "{s}"
             );
         }
-        for s in [400, 401, 403, 404, 422] {
+        for s in [400, 401, 403, 404, 422, 507] {
             assert!(
                 !Error::Status {
                     status: s,

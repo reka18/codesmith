@@ -207,6 +207,11 @@ pub fn classify_failure(status: Option<u16>, body: &str) -> Class {
     let server_text = re(
         r"\b(?:try again|(?:please |you can )?retry (?:the |this |your )?request|try (?:the |this |your )?request again|(?:currently |temporarily )?at capacity|overloaded|temporarily unavailable|service[-_\s]?unavailable|(?:server|internal)[-_\s]?error|server (?:is )?busy|provider returned (?:an )?error|resource[-_\s]?exhausted|upstream (?:connect|connection|request)|request buffer limit while retrying upstream)\b",
     );
+    // Insufficient storage: the server can't hold the model (oMLX's
+    // memory ceiling). Asking again won't make room.
+    if status == Some(507) {
+        return Class::InvalidRequest;
+    }
     if matches!(status, Some(408 | 409))
         || status.is_some_and(|s| s >= 500)
         || (status.is_none_or(|s| s < 400)
@@ -295,8 +300,34 @@ pub fn message(e: &Error) -> String {
                 host.as_deref().unwrap_or("the provider")
             )
         }
+        // The server's own words, not its JSON.
+        Error::Status { status, body } => match server_message(body) {
+            Some(m) => format!("HTTP {status}: {m}"),
+            None => e.to_string(),
+        },
         _ => e.to_string(),
     }
+}
+
+/// The message in an OpenAI-style error body (`error.message`, a string
+/// `error`, `detail` or `message`), printable; `None` when the body isn't
+/// one.
+pub fn server_message(body: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    let m = [
+        &v["error"]["message"],
+        &v["error"],
+        &v["detail"],
+        &v["message"],
+    ]
+    .into_iter()
+    .find_map(|m| m.as_str().filter(|s| !s.trim().is_empty()))?;
+    let clean: String = m
+        .chars()
+        .filter(|c| !c.is_control() && !crate::unicode::format_char(*c))
+        .take(2000)
+        .collect();
+    Some(clean.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 /// Where a failed request went, for naming the step that fixes it.
@@ -441,6 +472,11 @@ pub fn advice(e: &Error, t: &Target) -> Option<String> {
             .unwrap_or_else(|| "its configured URL".into());
         return Some(format!(
             "The {name} server isn't running at {url}; start it, or {switch}."
+        ));
+    }
+    if let Error::Status { status: 507, .. } = e {
+        return Some(format!(
+            "{name} can't load this model: it doesn't have the memory for it. Close other apps or choose a smaller model (ctrl+x m)."
         ));
     }
     let (status, body) = match e {
@@ -624,6 +660,63 @@ mod tests {
         Error::Status {
             status: s,
             body: body.into(),
+        }
+    }
+
+    const NO_ROOM: &str = r#"{"error":{"message":"Model 'test-model' (42.30GB) does not fit under the dynamic memory ceiling (12.51GB). Close other apps and retry.","type":"server_error","param":null,"code":null}}"#;
+
+    /// Regression (maintainer's first oMLX run): a 507 was retried, each
+    /// line showing the raw JSON. It isn't retried, and the server's words
+    /// are shown.
+    #[test]
+    fn a_507_is_not_retried_and_says_the_servers_message() {
+        let e = status(507, NO_ROOM);
+        assert!(!classify(&e).retryable());
+        assert!(!e.retryable());
+        assert_eq!(Policy::default().next(&e, Instant::now()), None);
+        let m = message(&e);
+        assert_eq!(
+            m,
+            "HTTP 507: Model 'test-model' (42.30GB) does not fit under the dynamic memory ceiling (12.51GB). Close other apps and retry."
+        );
+        let t = Target {
+            provider_id: "omlx".into(),
+            provider_name: "oMLX (local)".into(),
+            base_url: "http://127.0.0.1:8000/v1".into(),
+            local: true,
+            ..Default::default()
+        };
+        let x = explain(&e, &t);
+        assert!(x.starts_with("oMLX (local) can't load this model"), "{x}");
+        assert!(x.ends_with(&m), "{x}");
+        assert!(!x.contains("{\""), "{x}");
+    }
+
+    #[test]
+    fn error_bodies_show_their_message_not_their_json() {
+        for (body, want) in [
+            (
+                r#"{"error":{"message":"bad things"}}"#,
+                "HTTP 500: bad things",
+            ),
+            (r#"{"error":"Unauthorized"}"#, "HTTP 500: Unauthorized"),
+            (r#"{"detail":"Not Found"}"#, "HTTP 500: Not Found"),
+            (r#"{"message":"m"}"#, "HTTP 500: m"),
+            ("plain text", "HTTP 500: plain text"),
+            (
+                r#"{"error":{"code":5}}"#,
+                r#"HTTP 500: {"error":{"code":5}}"#,
+            ),
+            ("", "HTTP 500: "),
+        ] {
+            assert_eq!(message(&status(500, body)), want, "{body}");
+        }
+        // Control characters never reach the screen from a server message.
+        let m = message(&status(500, "{\"error\":{\"message\":\"a\\u001b[2Jb\"}}"));
+        assert_eq!(m, "HTTP 500: a[2Jb");
+        // Other 5xx are still retried.
+        for s in [500, 502, 503, 504] {
+            assert!(classify(&status(s, NO_ROOM)).retryable(), "{s}");
         }
     }
 
@@ -920,11 +1013,14 @@ mod advice_tests {
             advice(&e, &t).as_deref(),
             Some("No Anthropic API key. You're signed into Claude Code — switch to claude-agent/opus, or run `telchar auth login anthropic`.")
         );
-        // The summary leads; the raw error follows.
+        // The summary leads; the server's own words follow, not its JSON.
         let full = explain(&e, &t);
         let mut lines = full.lines();
         assert!(lines.next().unwrap().starts_with("No Anthropic API key."));
-        assert_eq!(lines.next().unwrap(), e.to_string());
+        assert_eq!(
+            lines.next().unwrap(),
+            "HTTP 401: x-api-key header is required"
+        );
     }
 
     #[test]

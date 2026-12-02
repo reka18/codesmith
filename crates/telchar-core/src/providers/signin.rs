@@ -344,6 +344,8 @@ fn needs_nothing(id: &str, p: &ProviderConfig) -> bool {
 fn methods_known(id: &str) -> Option<()> {
     [
         "anthropic",
+        // A local server, but its key is entered here: always offered.
+        "omlx",
         claude_agent::ID,
         chatgpt::ID,
         xai::ID,
@@ -382,7 +384,9 @@ pub fn choices(config: &Config, file: &Path, env: &Env) -> Vec<Choice> {
         .filter_map(|id| {
             let p = config.provider(&id).unwrap_or_default();
             let st = state(&id, &p, file, env);
-            if needs_nothing(&id, &p) && !st.saved() {
+            // A local server that asked for a key gets a way to give one.
+            let wants_key = super::local::probe(&id) == Some(super::local::Probe::NeedsKey);
+            if needs_nothing(&id, &p) && !st.saved() && !wants_key {
                 return None;
             }
             let name = match id.as_str() {

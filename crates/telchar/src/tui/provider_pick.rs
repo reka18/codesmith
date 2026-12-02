@@ -143,6 +143,10 @@ pub enum Status {
     Ready(String),
     /// A local server, with the models it listed when last asked.
     Local(usize),
+    /// A local server that wants a key (HTTP 401 or 403).
+    NeedsKey,
+    /// Another kind of server answers at a local provider's address.
+    NotThisServer,
     /// Needs a sign-in or key first.
     SignIn,
 }
@@ -169,9 +173,12 @@ fn how(state: &State) -> String {
 /// Every provider: the ones the sign-in picker knows (with their state)
 /// and the local servers, never a disabled one.
 pub fn providers(cfg: &Config, choices: &[Choice]) -> Vec<Provider> {
+    use telchar_core::providers::local::{self, Probe};
+    let locals = local::providers(cfg);
     let mut out: Vec<Provider> = Vec::new();
     for c in choices {
-        if cfg.provider_disabled(&c.id) {
+        // A local server's row says how it answered (below).
+        if cfg.provider_disabled(&c.id) || locals.contains(&c.id) {
             continue;
         }
         let ready = c.state.signed_in();
@@ -210,10 +217,14 @@ pub fn providers(cfg: &Config, choices: &[Choice]) -> Vec<Provider> {
             models: cfg.list_models(pid, &["chat"]).len(),
         });
     }
-    for pid in telchar_core::providers::local::providers(cfg) {
+    for pid in locals {
         if cfg.provider_disabled(&pid) || out.iter().any(|p| p.id == pid) {
             continue;
         }
+        let key = choices
+            .iter()
+            .find(|c| c.id == pid && c.state.signed_in())
+            .map(|c| how(&c.state));
         let name = cfg
             .provider(&pid)
             .and_then(|p| p.name)
@@ -228,10 +239,19 @@ pub fn providers(cfg: &Config, choices: &[Choice]) -> Vec<Provider> {
                     .count()
             })
             .unwrap_or(0);
+        let status = match local::probe(&pid) {
+            Some(Probe::NeedsKey) => Status::NeedsKey,
+            Some(Probe::NotThisServer) => Status::NotThisServer,
+            // With a key, a server that listed models is ready.
+            _ => match key {
+                Some(how) if n > 0 => Status::Ready(how),
+                _ => Status::Local(n),
+            },
+        };
         out.push(Provider {
             id: pid,
             name,
-            status: Status::Local(n),
+            status,
             models: n,
         });
     }
@@ -244,7 +264,8 @@ pub fn provider_items(list: &[Provider], current: &str) -> Vec<PickItem> {
     let rank = |p: &Provider| match &p.status {
         Status::Ready(_) => 0,
         Status::Local(n) if *n > 0 => 1,
-        Status::Local(_) => 2,
+        Status::NeedsKey => 1,
+        Status::Local(_) | Status::NotThisServer => 2,
         Status::SignIn => 3,
     };
     let mut sorted: Vec<&Provider> = list.iter().collect();
@@ -262,6 +283,8 @@ pub fn provider_items(list: &[Provider], current: &str) -> Vec<PickItem> {
                 Status::Ready(how) => format!("ready · {how}{}", count(p.models)),
                 Status::Local(0) => "local · not answering".into(),
                 Status::Local(n) => format!("local{}", count(*n)),
+                Status::NeedsKey => "local · needs a key".into(),
+                Status::NotThisServer => "local · not this server".into(),
                 Status::SignIn => "sign in".into(),
             };
             let detail = if telchar_core::providers::verified::verified(&p.id) {
