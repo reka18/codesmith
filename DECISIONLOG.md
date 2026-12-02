@@ -1257,3 +1257,39 @@ the UI:
 Design: [`docs/design/context-import.md`](docs/design/context-import.md).
 
 - **Why:** moving between tools shouldn't mean losing the conversation.
+
+<a id="d82"></a>
+### D82. The session terminal from the phone, and a log the model reads (2026-12-01)
+
+The maintainer decided that each session a phone has gets a terminal on
+the Mac that's part of the session. It refines [D30](#d30)'s remote
+terminal: still the user's own shell, outside the session's permission
+rules, behind the unlock on every open, with the same limits and
+settings.
+- **`$` in the app's composer** runs a command in the session terminal,
+  which slides down; a terminal button opens it full-screen.
+- **Copy and ▶ Play** on every command the agent suggests. Play puts the
+  command at the prompt without running it: the user presses Enter. The
+  Mac enforces this (control characters removed, no newline outside
+  bracketed paste), and the app warns on `sudo`, a download piped to a
+  shell, `rm -rf` and the like.
+- **The model pulls, never gets pushed.** The Mac keeps a terminal log
+  per session (one record per command: time, device, command, output,
+  exit status, found with shell-integration marks; full-screen programs
+  noted, not recorded), 0600, capped and rotated, deleted with the
+  session. The model's next turn gets one line with counts, and it reads
+  records with a read-only `terminal_log` tool, which redacts secrets as
+  it reads. The raw log stays the user's, and the agent's reads of it
+  through other tools always ask.
+- **Keystrokes are never recorded or sent to the model.** When a program
+  turns echo off (`sudo`, `ssh`, `read -s`), the app shows a masked field;
+  that input goes only to the terminal and isn't in the output.
+- **"Don't record this command"** in the app, before or after it runs.
+- Separate from [D16](#d16), which covers passwords for commands the
+  model runs and is still planned.
+
+Design: [`docs/design/remote-terminal.md`](docs/design/remote-terminal.md).
+
+- **Why:** to run what the agent suggests from the phone, with a real
+  terminal where `sudo` and `ssh` can ask for a password, and let the
+  model see the result only when it asks for it.
