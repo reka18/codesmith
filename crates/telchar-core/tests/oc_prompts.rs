@@ -43,9 +43,18 @@ fn render(t: &str) -> String {
     guided(plain(t), &TOOLS)
 }
 
-fn appended() -> String {
+/// The general prompt for the model named `name`.
+fn system(name: &str) -> String {
+    SYSTEM.replace("{{MODEL_NAME}}", name)
+}
+
+fn appended(name: &str) -> String {
     guided(
-        format!("{}\n\n{}", plain(SYSTEM), plain(ANTHROPIC).trim_end()),
+        format!(
+            "{}\n\n{}",
+            plain(&system(name)),
+            plain(ANTHROPIC).trim_end()
+        ),
         &TOOLS,
     )
 }
@@ -58,17 +67,17 @@ fn oc_prompt_selects_model_lab_prompts_by_model_id() {
     let cases: [(&str, String); 13] = [
         ("gpt-5", render(GPT)),
         ("gpt-4.1", render(GPT)),
-        ("o3", render(SYSTEM)),
+        ("o3", render(&system("o3"))),
         ("gpt-5-codex", render(GPT)),
         ("gpt-6", render(GPT)),
         ("gpt-6-astra", render(ASTRA)),
         ("gpt-5-astra", render(ASTRA)),
-        ("gemini-2.5-pro", render(SYSTEM)),
-        ("claude-sonnet-4", appended()),
+        ("gemini-2.5-pro", render(&system("gemini-2.5-pro"))),
+        ("claude-sonnet-4", appended("claude-sonnet-4")),
         ("kimi-k2", render(KIMI)),
         ("trinity", render(TRINITY)),
         ("meta/muse-spark-1.1", meta),
-        ("llama-3.3", render(SYSTEM)),
+        ("llama-3.3", render(&system("llama-3.3"))),
     ];
     for (id, want) in cases {
         let name = if id.contains("muse") {
@@ -96,8 +105,52 @@ fn oc_prompt_renders_the_openai_prompt_with_tool_guidance() {
 #[test]
 fn oc_prompt_appends_the_anthropic_prompt_to_the_baseline() {
     let p = prompt::base_named("claude-sonnet-4", "Claude Sonnet 4", &TOOLS);
-    assert!(p.starts_with(&plain(SYSTEM)));
-    assert_eq!(p, appended());
+    assert!(p.starts_with(&plain(&system("Claude Sonnet 4"))));
+    assert_eq!(p, appended("Claude Sonnet 4"));
+}
+
+/// Regression (a Qwen fine-tune said it was Claude): the general prompt
+/// names the model, by its configured or catalog name, else its id; the
+/// family prompts that name it already (Meta's) don't get it twice, and
+/// no placeholder is left anywhere.
+#[test]
+fn the_general_prompt_says_which_model_it_is() {
+    let c: Config = serde_json::from_value(json!({
+        "providers": {"test": {"protocol": "openai-chat", "settings": {"baseURL": "http://127.0.0.1:9/v1"},
+            "models": {"qwen-ft": {"name": "Qwen Fine-tune"}}}}
+    }))
+    .unwrap();
+    let named = prompt::model_name(&c, "test/qwen-ft#none");
+    assert_eq!(named, "Qwen Fine-tune");
+    let p = prompt::base_named("qwen-ft", &named, &TOOLS);
+    assert!(
+        p.lines()
+            .next()
+            .unwrap()
+            .ends_with("You are powered by Qwen Fine-tune."),
+        "{p}"
+    );
+    assert_eq!(prompt::model_name(&c, "test/other"), "other");
+    assert!(prompt::base_named("other", "other", &TOOLS).contains("You are powered by other."));
+    for id in [
+        "gpt-5",
+        "gpt-6-astra",
+        "kimi-k2",
+        "trinity",
+        "muse-spark",
+        "claude-x",
+        "qwen",
+        "",
+    ] {
+        let p = prompt::base_named(id, "Some Name", &TOOLS);
+        assert!(!p.contains("{{"), "{id}: {p}");
+        assert!(p.matches("You are powered by").count() <= 1, "{id}");
+    }
+    // The same name gives the same prompt: the prefix stays put.
+    assert_eq!(
+        prompt::base_named("qwen", "Qwen", &TOOLS),
+        prompt::base_named("qwen", "Qwen", &TOOLS)
+    );
 }
 
 /// "uses catalog names in Meta prompts for Muse model IDs": the model's
@@ -214,20 +267,21 @@ fn a_custom_agent_with_its_own_prompt_gets_the_checkout_guidance() {
 #[test]
 fn oc_prompt_selects_by_the_configured_model_id_not_the_api_model() {
     // The prompt each id gets, rendered for the session's own tools.
-    let gpt = |t: &[&str]| guided(prompt::render(GPT, t), t);
-    let astra = |t: &[&str]| guided(prompt::render(ASTRA, t), t);
-    let default = |t: &[&str]| guided(prompt::render(SYSTEM, t), t);
-    let claude = |t: &[&str]| {
+    // The general prompt names the model: here by its id (no name set).
+    let gpt = |t: &[&str], _: &str| guided(prompt::render(GPT, t), t);
+    let astra = |t: &[&str], _: &str| guided(prompt::render(ASTRA, t), t);
+    let default = |t: &[&str], id: &str| guided(prompt::render(&system(id), t), t);
+    let claude = |t: &[&str], id: &str| {
         guided(
             format!(
                 "{}\n\n{}",
-                prompt::render(SYSTEM, t),
+                prompt::render(&system(id), t),
                 prompt::render(ANTHROPIC, t).trim_end()
             ),
             t,
         )
     };
-    type Pick<'a> = &'a dyn Fn(&[&str]) -> String;
+    type Pick<'a> = &'a dyn Fn(&[&str], &str) -> String;
     // OpenCode's family cases set a catalog family Telchar does not read;
     // the id alone picks the default prompt, as there.
     let cases: [(&str, &str, Pick); 10] = [
@@ -251,7 +305,7 @@ fn oc_prompt_selects_by_the_configured_model_id_not_the_api_model() {
             None,
         );
         let names: Vec<&str> = s.tools.iter().map(|t| t.name()).collect();
-        assert!(s.system.starts_with(&want(&names)), "{id}");
+        assert!(s.system.starts_with(&want(&names, id)), "{id}");
         assert_eq!(
             s.model.model_id, api,
             "{id}: requests still name the API model"

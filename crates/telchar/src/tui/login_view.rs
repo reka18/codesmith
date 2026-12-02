@@ -819,13 +819,6 @@ impl LoginView {
                     out.push(Line::from(Span::styled(safe(n), fg(p.warning))));
                     out.push(Line::default());
                 }
-                if let Some(w) = verified::warning(&c.id, &c.name) {
-                    out.push(Line::from(Span::styled(
-                        format!("⚠︎ {}", safe(&w)),
-                        fg(p.warning),
-                    )));
-                    out.push(Line::default());
-                }
                 for (i, r) in self.rows(*choice).into_iter().enumerate() {
                     let label = format!(" {} ", safe(&self.row_label(*choice, r)));
                     out.push(Line::from(Span::styled(
@@ -1144,7 +1137,7 @@ mod tests {
     }
 
     #[test]
-    fn untested_providers_are_tagged_and_warned_about_and_tested_ones_are_not() {
+    fn untested_providers_are_tagged_but_not_warned_about() {
         let (mut a, _d) = picker();
         for (filter, name) in [("groq", "Groq"), ("poe", "Poe")] {
             assert!(row(&mut a, filter, name).contains("· untested"), "{name}");
@@ -1156,20 +1149,20 @@ mod tests {
         ] {
             assert!(!row(&mut a, filter, name).contains("untested"), "{name}");
         }
-        // Choosing an untested provider shows the warning with the links.
-        view_mut(&mut a).filter.clear();
-        type_text(&mut a, "groq");
-        a.on_key(key(KeyCode::Enter));
-        let f: String = frame(&a).split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(f.contains("hasn't been tested with Telchar"), "{f}");
-        // A tested one doesn't.
-        a.on_key(key(KeyCode::Esc));
-        view_mut(&mut a).filter.clear();
-        type_text(&mut a, "fireworks");
-        a.on_key(key(KeyCode::Enter));
-        let f = frame(&a);
-        assert!(f.contains("Paste an API key"), "{f}");
-        assert!(!f.contains("hasn't been tested"), "{f}");
+        // Regression: choosing an untested provider went to a warning
+        // asking for an issue; it now goes straight to signing in, as a
+        // tested one does.
+        for p in ["groq", "fireworks"] {
+            view_mut(&mut a).filter.clear();
+            type_text(&mut a, p);
+            a.on_key(key(KeyCode::Enter));
+            let f: String = frame(&a).split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(f.contains("Paste an API key"), "{p}: {f}");
+            assert!(!f.contains("hasn't been tested"), "{p}: {f}");
+            assert!(!f.contains("CONTRIBUTING"), "{p}: {f}");
+            assert!(!f.contains("⚠"), "{p}: {f}");
+            a.on_key(key(KeyCode::Esc));
+        }
     }
 
     const PASTED: &str = "sk-pasted-secret-7f3a9c";

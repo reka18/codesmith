@@ -1462,6 +1462,25 @@ fn reasoning_lines(t: &str, source: bool, w: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
+/// The rename's summary as notices are drawn: the heading in the notice
+/// colour and bold, section titles in the notice colour, the rest dim.
+/// REMOVE-IN-1.1 (D76)
+fn rename_lines(s: &telchar_core::legacy::Summary, w: usize) -> Vec<Line<'static>> {
+    use telchar_core::legacy::Part;
+    let p = theme::current();
+    s.lines(w)
+        .into_iter()
+        .map(|(part, l)| {
+            let style = match part {
+                Part::Heading => fg(p.warning).add_modifier(Modifier::BOLD),
+                Part::Title => fg(p.warning),
+                Part::Detail | Part::Blank => dim(),
+            };
+            Line::from(Span::styled(l, style))
+        })
+        .collect()
+}
+
 /// Append the display lines of one transcript entry.
 fn entry_lines(app: &App, e: &Entry, w: usize, out: &mut Vec<Line<'static>>) {
     let p = theme::current();
@@ -1492,6 +1511,8 @@ fn entry_lines(app: &App, e: &Entry, w: usize, out: &mut Vec<Line<'static>>) {
             &app.keymap.hint("session.toggle.tool_output"),
         )),
         Entry::Notice(t) => out.extend(styled(wrap(t, w), "", fg(p.warning))),
+        // REMOVE-IN-1.1 (D76)
+        Entry::Rename(s) => out.extend(rename_lines(s, w)),
         Entry::Media(label) => out.push(media_line(label, w)),
         Entry::Instructions(paths) => {
             for p in paths {
@@ -2040,12 +2061,11 @@ const EMBER_HEAT: &[f32] = &[0.15, 0.3, 0.5, 0.7, 0.85, 1.0, 0.85, 0.7, 0.5, 0.3
 /// How long each ember step shows. The event loop ticks at this rate while
 /// busy, so the ember breathes even when nothing else is coming in.
 pub(crate) const FORGE_FRAME: std::time::Duration = std::time::Duration::from_millis(120);
-/// Smithing verbs for the busy indicator. One shows at a time, changing
+/// Forge verbs for the busy indicator. One shows at a time, changing
 /// every [`FORGE_VERB_MS`].
 const FORGE_VERBS: &[&str] = &[
     "Forging",
     "Hammering",
-    "Smithing",
     "Smelting",
     "Tempering",
     "Quenching",
@@ -2125,7 +2145,7 @@ impl ForgeLook {
     }
 }
 
-/// The busy input-box title: a breathing ember, a smithing verb with a hot
+/// The busy input-box title: a breathing ember, a forge verb with a hot
 /// band running along it, and how to stop the turn. Pure in `elapsed`, so it
 /// is deterministic to test; `elapsed` is zero (the first step) when the
 /// turn's start time is not yet known.
@@ -3285,6 +3305,34 @@ mod tests {
         assert_eq!((pos.x, pos.y), (6, row), "end of 'hello'");
     }
 
+    fn type_keys(a: &mut App, s: &str) {
+        for c in s.chars() {
+            a.on_key(ratatui::crossterm::event::KeyEvent::from(
+                ratatui::crossterm::event::KeyCode::Char(c),
+            ));
+        }
+    }
+
+    /// Regression: typing the last letter of `/provider` hid its hint.
+    #[test]
+    fn a_command_typed_in_full_keeps_its_hint() {
+        let mut a = App::new();
+        type_keys(&mut a, "/provide");
+        let row = |a: &App| {
+            screen(a, 80, 16)
+                .into_iter()
+                .find(|r| r.contains("switch provider, signing in if needed"))
+        };
+        assert!(row(&a).is_some());
+        type_keys(&mut a, "r");
+        let r = row(&a).unwrap_or_else(|| panic!("{:#?}", screen(&a, 80, 16)));
+        assert!(r.contains("/provider"), "{r}");
+        assert_eq!(a.popup.as_ref().unwrap().sel, 0, "highlighted");
+        // A space starts the arguments: the popup goes, as before.
+        type_keys(&mut a, " ");
+        assert!(row(&a).is_none(), "{:#?}", screen(&a, 80, 16));
+    }
+
     #[test]
     fn autocomplete_popup_is_drawn_above_the_input() {
         let mut a = App::new();
@@ -3881,3 +3929,8 @@ mod tests {
         let _ = forge_title(Duration::MAX, "esc", FORGE_DARK);
     }
 }
+
+// REMOVE-IN-1.1 (D76)
+#[cfg(test)]
+#[path = "view_rename_tests.rs"]
+mod rename_tests;

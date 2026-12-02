@@ -436,7 +436,7 @@ async fn bridge_init_sets_up_a_headless_bridge_tries_it_and_installs_it_after_a_
     let t = &doc["bridges"]["coder"];
     // Until tailbus ships the `telchar` kind, the old one, which runs the
     // table's command (Telchar). REMOVE-IN-1.1 (D76)
-    let kind = ["code", "smith"].concat();
+    let kind = ["code", "sm", "ith"].concat();
     assert_eq!(t["kind"].as_str(), Some(kind.as_str()));
     assert!(text.contains("# kind = \"telchar\" once it does"), "{text}");
     assert_eq!(t["model"].as_str(), Some("fireworks/kimi#high"));

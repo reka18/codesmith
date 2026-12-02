@@ -5288,6 +5288,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "unicode-width 0.2.3",
  "url",
  "zstd",
 ]

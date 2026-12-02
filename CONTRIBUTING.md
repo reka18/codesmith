@@ -46,15 +46,15 @@ on your machine, but that's up to you.
 
 ## Providers
 
-Only Anthropic, Claude Code (`claude-agent`), Fireworks and oMLX have been tested
-with Telchar. Every other provider is marked `untested`, and Telchar
-warns when one is used.
+Only Anthropic, Claude Code (`claude-agent`), Fireworks and oMLX have been
+tested with Telchar. Every other provider is tagged `untested` in
+`/provider`, `/login` and `telchar auth list`.
 
 **If an untested provider works for you,** please open a
 [Provider verified](https://github.com/reka18/telchar-code/issues/new?template=provider-verified.md)
 issue saying what you tried. Once it's confirmed, the provider moves to
 `VERIFIED` in `crates/telchar-core/src/providers/verified.rs` and the
-warning goes away.
+tag goes away.
 
 **If it doesn't work,** a pull request that fixes it is welcome. Where
 things live:

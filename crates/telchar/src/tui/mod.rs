@@ -77,6 +77,7 @@ mod parity_ui;
 mod port_view;
 pub(crate) mod provider_pick;
 mod remote_host;
+mod replies;
 pub(crate) mod settings;
 mod stash;
 mod swap;
@@ -188,8 +189,6 @@ struct Runner {
     /// answer may open (its key entry), not the prompt (see `local_host`).
     connecting: usize,
     held_pastes: Vec<String>,
-    /// The untested providers warned about in this run: each once.
-    warned: std::collections::HashSet<String>,
     /// `tui.diffs`, which the diff viewer's remembered layout is kept against.
     diffs: settings::Diffs,
     /// The open session tabs; the fields above from `app` to `jobs` are
@@ -354,28 +353,9 @@ impl Runner {
         if replay {
             self.app.set_entries(app::replay(&s.messages));
         }
-        self.warn_untested(&s.model.provider_id);
         self.learn_mentions();
         self.session_id = s.id.clone();
         self.session = Some(s);
-    }
-
-    /// Say once per run, on first using it, that a provider hasn't been
-    /// tested with Telchar (see `providers::verified`).
-    fn warn_untested(&mut self, pid: &str) {
-        if self.warned.contains(pid) {
-            return;
-        }
-        let name = self
-            .loaded
-            .config
-            .provider(pid)
-            .and_then(|p| p.name)
-            .unwrap_or_else(|| pid.to_string());
-        if let Some(w) = telchar_core::providers::verified::warning(pid, &name) {
-            self.warned.insert(pid.to_string());
-            self.app.notice(format!("⚠︎ {w}"));
-        }
     }
 
     /// Look up the titles of the sessions the transcript mentions that
@@ -2714,41 +2694,58 @@ fn spawn_input(tx: UnboundedSender<Ev>) {
     if INPUT_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
-    std::thread::spawn(move || loop {
-        if INPUT_PAUSED.load(Ordering::SeqCst) {
-            INPUT_IDLE.store(true, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(20));
-            continue;
-        }
-        INPUT_IDLE.store(false, Ordering::SeqCst);
-        // Polled, so a pause is seen within one wait.
-        match event::poll(Duration::from_millis(50)) {
-            Ok(true) => {}
-            Ok(false) => continue,
-            Err(_) => break,
-        }
-        if INPUT_PAUSED.load(Ordering::SeqCst) {
-            continue;
-        }
-        let ev = match event::read() {
-            Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => Ev::Key(k),
-            Ok(Event::Paste(s)) => Ev::Paste(s),
-            // Only the wheel does something yet; presses, drags and moves
-            // are dropped here, so a moving pointer costs no frames.
-            Ok(Event::Mouse(m)) => match wheel(&m) {
-                Some(w) => w,
-                None => continue,
-            },
-            Ok(Event::Resize(..)) => Ev::Resize,
-            Ok(Event::FocusGained) => Ev::Focus(true),
-            Ok(Event::FocusLost) => Ev::Focus(false),
-            Ok(_) => continue,
-            Err(_) => break,
+    std::thread::spawn(move || {
+        // Late terminal replies (a color answer after the query stopped
+        // waiting) are dropped here, never typed into the prompt.
+        let mut replies = replies::Filter::default();
+        let send = |events: Vec<Event>| {
+            for e in events {
+                let ev = match e {
+                    Event::Key(k) if k.kind != KeyEventKind::Release => Ev::Key(k),
+                    Event::Paste(s) => Ev::Paste(s),
+                    // Only the wheel does something yet; presses, drags and
+                    // moves are dropped here, so a moving pointer costs no
+                    // frames.
+                    Event::Mouse(m) => match wheel(&m) {
+                        Some(w) => w,
+                        None => continue,
+                    },
+                    Event::Resize(..) => Ev::Resize,
+                    Event::FocusGained => Ev::Focus(true),
+                    Event::FocusLost => Ev::Focus(false),
+                    _ => continue,
+                };
+                let tx = INPUT_TX.lock().unwrap().clone();
+                // Between two UIs (or after the last) a key goes nowhere.
+                if let Some(tx) = tx {
+                    let _ = tx.send(ev);
+                }
+            }
         };
-        let tx = INPUT_TX.lock().unwrap().clone();
-        // Between two UIs (or after the last) a key goes nowhere.
-        if let Some(tx) = tx {
-            let _ = tx.send(ev);
+        loop {
+            if INPUT_PAUSED.load(Ordering::SeqCst) {
+                INPUT_IDLE.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            INPUT_IDLE.store(false, Ordering::SeqCst);
+            // Polled, so a pause is seen within one wait, and what the
+            // reply filter holds is let go once nothing more comes.
+            match event::poll(replies::GAP) {
+                Ok(true) => {}
+                Ok(false) => {
+                    send(replies.expire(std::time::Instant::now()));
+                    continue;
+                }
+                Err(_) => break,
+            }
+            if INPUT_PAUSED.load(Ordering::SeqCst) {
+                continue;
+            }
+            match event::read() {
+                Ok(e) => send(replies.push(e, std::time::Instant::now())),
+                Err(_) => break,
+            }
         }
     });
 }
@@ -2925,7 +2922,6 @@ async fn run_in(
         pending_base: Default::default(),
         connecting: 0,
         held_pastes: Vec::new(),
-        warned: Default::default(),
         diffs: settings::Diffs::default(),
         tabs,
         history: history::Store::default(),
@@ -2961,7 +2957,10 @@ async fn run_in(
     // The rename's notices: what moved, and old names still read.
     // REMOVE-IN-1.1 (D76)
     for n in telchar_core::legacy::take() {
-        r.app.notice(n);
+        match n {
+            telchar_core::legacy::Notice::Text(t) => r.app.notice(t),
+            telchar_core::legacy::Notice::Summary(s) => r.app.entries.push(Entry::Rename(s)),
+        }
     }
     r.app.keymap = Arc::new(keymap);
     r.app.show_reasoning = tui.thinking.unwrap_or(false);
@@ -3006,10 +3005,6 @@ async fn run_in(
         });
     }
     let first = r.make(opts.resume.clone())?;
-    // The untested-provider warning waits for the welcome line, which a
-    // new session shows only while its transcript is empty.
-    let pid = first.model.provider_id.clone();
-    let quiet = r.warned.insert(pid.clone());
     r.install(first, opts.resume.is_some());
     r.join_bus();
     r.start_tabs(first_tab, opts.resume.is_some());
@@ -3021,10 +3016,6 @@ async fn run_in(
             r.cwd.display()
         ));
     }
-    if quiet {
-        r.warned.remove(&pid);
-    }
-    r.warn_untested(&pid);
     for f in mcp_failures {
         r.app.notice(f);
     }
@@ -3056,7 +3047,10 @@ async fn run_in(
     if reading {
         pause_input(true);
     }
-    let colors = theme::system::query(Duration::from_millis(200));
+    // Up to a second: a terminal answers the closing device attributes
+    // query at once, so this waits only as long as the colors take
+    // (iTerm2 can take longer than 200 ms for all 18).
+    let colors = theme::system::query(Duration::from_secs(1));
     if reading {
         pause_input(false);
     }

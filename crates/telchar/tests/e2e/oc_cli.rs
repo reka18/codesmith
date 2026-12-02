@@ -551,7 +551,7 @@ async fn a_failed_upgrade_ends_with_the_failure_banner() {
     assert_eq!(out.code, Some(1), "{}", out.both());
     let err = &out.stderr;
     let error = err.find("Invalid version").expect("the error");
-    let banner = err.find("Telchar forge failed").expect("the banner");
+    let banner = err.find("Telchar Code forge failed").expect("the banner");
     assert!(error < banner, "{err}");
     assert!(err.contains("The anvil cracked"), "{err}");
     assert!(!err.contains("Press Enter"), "nothing waits: {err}");
@@ -648,42 +648,22 @@ async fn a_bad_claude_code_token_is_refused() {
     );
 }
 
-/// Signing in to an untested provider warns, with the links; a tested one
-/// doesn't; `auth list` tags only the untested ones.
+/// Signing in to an untested provider is not warned about (the notice was
+/// removed); `auth list` still tags only the untested ones.
 #[tokio::test(flavor = "multi_thread")]
-async fn untested_providers_are_warned_about_and_tagged() {
+async fn untested_providers_are_tagged_without_a_warning() {
     let e = Env::new();
-    let out = run_env(
-        &e,
-        &["auth", "login", "groq"],
-        &[],
-        Some("gsk-e2e-0123456789\n"),
-    )
-    .await;
-    out.ok();
-    assert!(
-        out.stderr
-            .contains("warning: groq hasn't been tested with Telchar"),
-        "{}",
-        out.both()
-    );
-    assert!(
-        out.stderr.contains(
-            "issues/new?template=provider-verified.md&title=Provider%20verified%3A%20groq"
-        ),
-        "{}",
-        out.both()
-    );
-    assert!(out.stderr.contains("CONTRIBUTING.md"), "{}", out.both());
-    let out = run_env(
-        &e,
-        &["auth", "login", "fireworks"],
-        &[],
-        Some("fw-e2e-0123456789\n"),
-    )
-    .await;
-    out.ok();
-    assert!(!out.both().contains("hasn't been tested"), "{}", out.both());
+    for (p, key) in [
+        ("groq", "gsk-e2e-0123456789\n"),
+        ("fireworks", "fw-e2e-0123456789\n"),
+    ] {
+        let out = run_env(&e, &["auth", "login", p], &[], Some(key)).await;
+        out.ok();
+        let both = out.both();
+        assert!(!both.contains("hasn't been tested"), "{p}: {both}");
+        assert!(!both.contains("provider-verified"), "{p}: {both}");
+        assert!(!both.contains("CONTRIBUTING"), "{p}: {both}");
+    }
     let out = e.run(&["auth", "list"]).await;
     out.ok();
     let line = |id: &str| {

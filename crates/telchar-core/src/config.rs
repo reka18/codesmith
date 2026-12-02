@@ -3545,7 +3545,7 @@ mod tests {
     fn rules_naming_the_old_tool_keep_applying_with_a_warning() {
         let (_d, t) = tmp();
         let (global, project) = (t.join("global"), project(&t));
-        let old = ["code", "smith"].concat();
+        let old = ["code", "sm", "ith"].concat();
         write(
             &global.join("telchar.json"),
             &format!(

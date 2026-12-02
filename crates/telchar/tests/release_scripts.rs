@@ -2652,7 +2652,7 @@ const OLD_NAME_MARKER: &str = "REMOVE-IN-1.1 (D76)";
 
 /// The project's name until 1.0.0, spelled so this file doesn't hold it.
 fn old_name() -> String {
-    ["code", "smith"].concat()
+    ["code", "sm", "ith"].concat()
 }
 
 /// History, which keeps the name it was written with.
@@ -2722,6 +2722,41 @@ fn old_name_hits(root: &Path) -> Vec<String> {
         }
     }
     hits
+}
+
+/// The old name's second half, outside history and the old name itself
+/// (which [`old_name_hits`] covers): UI words like the busy indicator's
+/// old verb, left over from the rename.
+fn half_name_hits(root: &Path) -> Vec<String> {
+    let old = old_name();
+    let half = ["sm", "ith"].concat();
+    let mut hits = vec![];
+    for path in files_to_check(root) {
+        if OLD_NAME_HISTORY.contains(&path.as_str()) || OLD_NAME_THEIRS.contains(&path.as_str()) {
+            continue;
+        }
+        let Ok(text) = fs::read(root.join(&path)) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&text);
+        for (i, line) in text.lines().enumerate() {
+            let l = line.to_lowercase().replace(&old, "");
+            if l.contains(&half) {
+                hits.push(format!("{path}:{}: {}", i + 1, line.trim()));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn no_half_of_the_old_name_is_left_outside_history() {
+    let hits = half_name_hits(&repo_root());
+    assert!(
+        hits.is_empty(),
+        "a leftover of the old name (the UI forges now):\n{}",
+        hits.join("\n")
+    );
 }
 
 /// The project is Telchar: the old name is only in history, in others'

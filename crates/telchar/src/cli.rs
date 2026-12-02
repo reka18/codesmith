@@ -3129,9 +3129,6 @@ async fn login_picker(cwd: &std::path::Path, target: &Target) -> Result<()> {
     let c = pick_index(&answer, &ids)
         .map(|i| &choices[i])
         .ok_or_else(|| anyhow!("no provider {:?}", printable(&answer)))?;
-    if let Some(w) = telchar_core::providers::verified::warning(&c.id, &printable(&c.name)) {
-        eprintln!("warning: {w}");
-    }
     if c.methods.is_empty() {
         return Err(anyhow!(
             "{}",
@@ -3317,14 +3314,6 @@ fn adopt_after_login(cwd: &std::path::Path, provider: &str) {
     }
 }
 
-/// Say on stderr that `provider` hasn't been tested with Telchar, when
-/// it hasn't (see `providers::verified`).
-fn warn_untested(provider: &str) {
-    if let Some(w) = telchar_core::providers::verified::warning(provider, provider) {
-        eprintln!("warning: {w}");
-    }
-}
-
 async fn auth_cmd(cwd: &std::path::Path, what: AuthCmd) -> Result<()> {
     use telchar_core::auth;
     let file = paths::auth_file();
@@ -3391,7 +3380,6 @@ async fn auth_cmd(cwd: &std::path::Path, what: AuthCmd) -> Result<()> {
                         "--to-file takes a key or a Claude Code token; for a login with OAuth or other answers, use --home DIR"
                     ));
                 }
-                warn_untested(&provider);
                 println!("{}", file_login(cwd, &provider, path, token)?);
                 return Ok(());
             }
@@ -3400,7 +3388,6 @@ async fn auth_cmd(cwd: &std::path::Path, what: AuthCmd) -> Result<()> {
             if let Some(h) = &elsewhere {
                 paths::private_dir(&telchar_core::home::data_dir(h))?;
             }
-            warn_untested(&provider);
             // Another home can't use your Claude Code login: only a token.
             let token = token
                 || (elsewhere.is_some() && provider == telchar_core::providers::claude_agent::ID);

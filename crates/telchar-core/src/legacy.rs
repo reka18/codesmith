@@ -69,17 +69,39 @@ const PARTIAL: &str = ".telchar-migrating-";
 // ---------------------------------------------------------------------------
 // Notices.
 
-static NOTICES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// A notice of this module: a line or a few, or the migration's summary,
+/// which the TUI draws in sections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    Text(String),
+    Summary(Summary),
+}
+
+static NOTICES: Mutex<Vec<Notice>> = Mutex::new(Vec::new());
 static HELD: AtomicBool = AtomicBool::new(false);
 
 /// Show `text`: on stderr, or kept for the TUI while it holds the screen
 /// ([`hold`]).
 pub fn notice(text: String) {
     if HELD.load(Ordering::SeqCst) {
-        NOTICES.lock().unwrap_or_else(|e| e.into_inner()).push(text);
+        push(Notice::Text(text));
     } else {
         eprintln!("{text}");
     }
+}
+
+/// Show the migration's summary: on stderr, wrapped at the terminal's
+/// width, or kept for the TUI while it holds the screen.
+pub fn notice_summary(s: Summary) {
+    if HELD.load(Ordering::SeqCst) {
+        push(Notice::Summary(s));
+    } else {
+        eprintln!("{}", s.text(stderr_width()));
+    }
+}
+
+fn push(n: Notice) {
+    NOTICES.lock().unwrap_or_else(|e| e.into_inner()).push(n);
 }
 
 /// From now on, keep notices for the TUI ([`take`]) instead of printing
@@ -89,7 +111,7 @@ pub fn hold() {
 }
 
 /// The notices kept since [`hold`].
-pub fn take() -> Vec<String> {
+pub fn take() -> Vec<Notice> {
     std::mem::take(&mut *NOTICES.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
@@ -735,48 +757,222 @@ impl Lock {
     }
 }
 
-/// The one summary of a migration: what moved and what is left to change
-/// by hand. `None` when nothing happened.
-pub fn summary(report: &Report) -> Option<String> {
+/// The one summary of a migration: what moved, what didn't and what is
+/// left to change by hand, in sections. Shown on stderr as
+/// [`Summary::text`], and drawn by the TUI from [`Summary::lines`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    pub heading: String,
+    /// Only the sections that apply.
+    pub sections: Vec<Section>,
+}
+
+/// One part of a [`Summary`]: a title, an optional line about all of it,
+/// and its items, each shown as a bullet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    pub title: String,
+    pub note: Option<String>,
+    pub items: Vec<String>,
+}
+
+/// What a line of [`Summary::lines`] is, for styling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Heading,
+    Blank,
+    Title,
+    /// A section's note, or a bullet and its wrapped continuation.
+    Detail,
+}
+
+/// The widest a summary's lines get, however wide the terminal: short
+/// lines read better.
+pub const MAX_WIDTH: usize = 100;
+
+impl Summary {
+    /// The summary as lines no wider than `width` (at most [`MAX_WIDTH`];
+    /// at least 20): the heading, then each section after a blank line,
+    /// its title, its note indented by two and its items as `  - `
+    /// bullets, wrapped under their own text.
+    pub fn lines(&self, width: usize) -> Vec<(Part, String)> {
+        self.lines_at(width.clamp(20, MAX_WIDTH))
+    }
+
+    /// The summary with each item on one line, however long: what the
+    /// record of notices shown keeps, so the width never changes it.
+    pub fn plain(&self) -> String {
+        self.lines_at(usize::MAX)
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn lines_at(&self, w: usize) -> Vec<(Part, String)> {
+        let mut out = Vec::new();
+        for l in wrap_hanging(&self.heading, w, "", "") {
+            out.push((Part::Heading, l));
+        }
+        for sec in &self.sections {
+            out.push((Part::Blank, String::new()));
+            for l in wrap_hanging(&sec.title, w, "", "  ") {
+                out.push((Part::Title, l));
+            }
+            if let Some(n) = &sec.note {
+                for l in wrap_hanging(n, w, "  ", "  ") {
+                    out.push((Part::Detail, l));
+                }
+            }
+            for item in &sec.items {
+                for l in wrap_hanging(item, w, "  - ", "    ") {
+                    out.push((Part::Detail, l));
+                }
+            }
+        }
+        out
+    }
+
+    /// The summary as text for a terminal `width` columns wide.
+    pub fn text(&self, width: usize) -> String {
+        self.lines(width)
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// `text` wrapped at `width` columns at spaces, the first line after
+/// `first` and the rest after `rest`; a word too long for a line (a long
+/// path) is split.
+fn wrap_hanging(text: &str, width: usize, first: &str, rest: &str) -> Vec<String> {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    let mut out = Vec::new();
+    let mut line = first.to_string();
+    let mut pad = first.width();
+    for word in text.split_whitespace() {
+        let started = line.width() > pad;
+        if started && line.width() + 1 + word.width() > width {
+            out.push(std::mem::replace(&mut line, rest.to_string()));
+            pad = rest.width();
+        } else if started {
+            line.push(' ');
+        }
+        for c in word.chars() {
+            let cw = c.width().unwrap_or(0);
+            if line.width() > pad && line.width() + cw > width {
+                out.push(std::mem::replace(&mut line, rest.to_string()));
+                pad = rest.width();
+            }
+            line.push(c);
+        }
+    }
+    out.push(line.trim_end().to_string());
+    out
+}
+
+/// `s` with its first letter capitalised, as a bullet starts.
+fn capitalised(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// The summary of `report`: `None` when nothing happened.
+pub fn summary(report: &Report) -> Option<Summary> {
     if report.is_empty() {
         return None;
     }
-    let mut s = String::from("CodeSmith is now Telchar.");
+    let mut sections = Vec::new();
     if !report.moved.is_empty() {
-        s.push_str(" Moved:");
-        for (from, to) in &report.moved {
-            s.push_str(&format!("\n  {} -> {}", show(from), show(to)));
-        }
+        sections.push(Section {
+            title: "Moved".into(),
+            note: None,
+            items: report
+                .moved
+                .iter()
+                .map(|(from, to)| format!("{} → {}", show(from), show(to)))
+                .collect(),
+        });
     }
+    let mut not_moved = Vec::new();
     for (old, new) in &report.both {
-        s.push_str(&format!(
-            "\n  {} is not used: {} is. Remove the old one when you no longer need it.",
+        not_moved.push(format!(
+            "{} is not used: {} is. Remove the old one when you no longer need it.",
             show(old),
             show(new)
         ));
     }
     for link in &report.links {
-        s.push_str(&format!(
-            "\n  {} is a symlink, so it is read where it points, under its old names, for this release only: point a telchar link at that folder yourself, and rename codesmith.json[c] and codesmith.db in it.",
+        not_moved.push(format!(
+            "{} is a symlink, so it is read where it points, under its old names, for this release only. Point a telchar link at that folder yourself, and rename codesmith.json[c] and codesmith.db in it.",
             show(link)
         ));
     }
     for f in &report.failed {
-        s.push_str(&format!("\n  {f}"));
+        not_moved.push(capitalised(f));
     }
-    for m in &report.mentions {
-        s.push_str(&format!("\n  {m} says codesmith: check the paths there."));
+    if !not_moved.is_empty() {
+        sections.push(Section {
+            title: "Not moved".into(),
+            note: None,
+            items: not_moved,
+        });
     }
-    s.push_str(&format!(
-        "\nChange by hand (the old names work in this release only, until {REMOVED_IN}):\
-         \n  - shell profiles and scripts that set CODESMITH_* variables: TELCHAR_*\
-         \n  - scripts, aliases and editor settings that run `codesmith`: `telchar` (there is no codesmith command any more)\
-         \n  - tailbus bridges of kind \"codesmith\": set command to telchar now, and kind \"telchar\" once your tailbus has it (see docs/tailbus.md)\
-         \n  - config rules and settings that name codesmith (each load names the line)\
-         \n  - a repository's .codesmith/ folder: git mv .codesmith .telchar\
-         \n~/.local/state/codesmith and ~/.cache/codesmith hold nothing you need: delete them when CodeSmith isn't running."
-    ));
-    Some(s)
+    let mut by_hand: Vec<String> = report
+        .mentions
+        .iter()
+        .map(|m| format!("{m} says codesmith: check the paths there."))
+        .collect();
+    by_hand.extend(
+        [
+            "Shell profiles and scripts that set CODESMITH_* variables: use TELCHAR_*.",
+            "Scripts, aliases and editor settings that run `codesmith`: use `telchar` (there is no codesmith command any more).",
+            "Tailbus bridges of kind \"codesmith\": set command to telchar now, and kind \"telchar\" once your tailbus has it (see docs/tailbus.md).",
+            "Config rules and settings that name codesmith (each load names the line).",
+            "A repository's .codesmith/ folder: git mv .codesmith .telchar",
+        ]
+        .map(String::from),
+    );
+    sections.push(Section {
+        title: "Change by hand".into(),
+        note: Some(format!(
+            "The old names work in this release only, until {REMOVED_IN}."
+        )),
+        items: by_hand,
+    });
+    sections.push(Section {
+        title: "Safe to delete".into(),
+        note: Some("They hold nothing you need: delete them when CodeSmith isn't running.".into()),
+        items: vec![
+            "~/.local/state/codesmith".into(),
+            "~/.cache/codesmith".into(),
+        ],
+    });
+    Some(Summary {
+        heading: "CodeSmith is now Telchar".into(),
+        sections,
+    })
+}
+
+/// The width of the terminal on stderr: `$COLUMNS`, else 80.
+fn stderr_width() -> usize {
+    #[cfg(unix)]
+    {
+        // SAFETY: TIOCGWINSZ fills a winsize; fd 2 is only read.
+        let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+        if unsafe { libc::ioctl(2, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0 {
+            return ws.ws_col as usize;
+        }
+    }
+    std::env::var("COLUMNS")
+        .ok()
+        .and_then(|c| c.trim().parse().ok())
+        .filter(|&c: &usize| c > 0)
+        .unwrap_or(80)
 }
 
 /// Migrate this process's folders, and show the summary and the
@@ -797,13 +993,14 @@ pub fn run_with(plan: &Plan, rename: &Rename) -> InPlace {
     if let Some(s) = summary(&report) {
         // Moves happen once; what failed, and a folder read through a
         // link, are shown every run until fixed; old folders left beside
-        // new ones are mentioned once.
+        // new ones are mentioned once. The record's key is the text
+        // unwrapped, so the terminal's width doesn't change it.
         if !report.moved.is_empty()
             || !report.failed.is_empty()
             || !report.links.is_empty()
-            || first_time(&data, &format!("left:{s}"))
+            || first_time(&data, &format!("left:{}", s.plain()))
         {
-            notice(s);
+            notice_summary(s);
         }
     }
     if let Some(db) = &plan.db {
