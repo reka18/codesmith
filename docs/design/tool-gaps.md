@@ -26,6 +26,15 @@ It ends with a [suggested order](#order) to build them in.
 2. **Images, framing:** a built-in image describer, off until installed.
    Only the model files and a small helper program are downloaded, with
    the user's agreement. [D3](../../DECISIONLOG.md#d3) stays as it is.
+   - **Never at install time.** It's offered when an image is attached
+     for a model that can't see. Yes downloads it from Telchar's own
+     GitHub releases. No suggests a model that can see, then skips the
+     image ([the flow](#proposed-behaviour-1)).
+   - **The offer states the resources:** 1.6 GB of disk, and the memory
+     and GPU or CPU time as estimates, labelled as such
+     ([resource figures](#resource-figures)).
+   - **Loaded only to do the work, then unloaded,** never a resident
+     service ([lifecycle](#describer-lifecycle)).
 3. **Images, default model: Qwen3-VL-2B-Instruct,** chosen from
    [the comparison](#candidate-models), which is built only from
    published numbers, each with its source. Its scores were read from a
@@ -344,45 +353,115 @@ has no description model and no prompt to the user.
 
 ### Proposed behaviour
 
-**Tell the user when it happens, not after.** When an image is about to
-go to a model that can't see it, the TUI shows a notice under the
-message, once per session:
+**Nothing at install time (decided).** `install.sh`, Homebrew, the apt
+package and `telchar upgrade` never download the describer, and nothing
+about it runs at startup. Most users never need it. It's offered only at
+the moment it's needed.
+
+**The offer, when an image is attached (decided).** An image attached
+while the session's model can't take images triggers the offer: a TUI
+attachment, a pasted image, an `@` file that names an image. (A phone
+photo is [below](#a-phone-photo).) It's asked once, before the message is
+sent:
 
 ```
-This model can't see images. The image was kept but not sent.
-  [d] Describe images on this machine (downloads 1.6 GB, once)
-  [m] Switch to a model that can see
-  [o] Describe them with <vision model you already use>
-  [n] Not now
+This model can't see images. Describe screen.png with the image
+describer? It runs on this machine: 1.6 GB download, about 2.5–3.5 GB
+of memory while describing (estimate), and the GPU for about 3–15
+seconds per image (estimate).
+  [y] Download and describe   [n] No
+  [o] Describe with <vision model at another provider> instead
 ```
 
-- `[m]` opens the model picker filtered to models that take images.
-- `[o]` appears only when a configured provider has a vision model. It
-  describes the image with that model, so the image goes to that
-  provider. The line says which.
-- `[d]` installs the local describer ([below](#the-local-describer)).
-- `[n]` keeps today's note. "Don't ask again" saves
-  `media.describe: "off"`.
+- **The figures:** the 1.6 GB is the pinned files' size. The memory and
+  time are estimates, labelled as such, worked out in
+  [resource figures](#resource-figures). On Linux the line says the CPU,
+  for about 15–60 seconds per image (estimate).
+- **`[o]`** is shown only when a configured provider has a vision model.
+  It adds no step: it's a third answer to the same question. The line
+  names the provider, since the image goes there.
+- **Once installed,** an attached image is described with no question,
+  and the status line says "Describing screen.png…".
 
-The same choices are in `/vision`, which also shows the state ("local
-describer installed, 1.6 GB, Qwen3-VL-2B").
+**Yes:** Telchar downloads the describer from Telchar's own GitHub
+releases ([hosting](#hosting-the-describer)), verifies it, describes the
+image, and sends the message with the description. The download shows
+progress and can be cancelled with Esc, which sends nothing and keeps
+the partial download for next time.
 
-**When a describer is set** (`media.describe` is `"local"` or a model
-spec), images for a text-only model are described instead of dropped:
+**No:** Telchar suggests a model that can see:
 
-- **When:** at ingestion, as an image joins the history (an attachment,
-  a `read`, a tool result), if the current model can't see. If the model
-  changes later to one that can't see, images without a description are
-  described before the next request, with a "Describing 2 images…"
-  status.
+```
+Switch to a model that can see images?
+  [1] <vision model already configured>
+  [2] <another configured vision model>
+  [m] Pick from /model   [s] Skip the image
+```
+
+- It lists up to three vision models the user already has configured
+  (from the catalog's modalities and the local providers' reports), else
+  only `/model`.
+- **Switching** sends the message, image included, to the new model.
+- **Skipping** sends the message without the image:
+  - the user sees one line: "screen.png was skipped: this model can't
+    see images";
+  - the model gets a short marker in place of the image, so it doesn't
+    pretend to have seen it:
+
+    ```
+    [An image (screen.png) was attached but not sent: this model can't
+    see images. Don't describe or guess its contents.]
+    ```
+
+  - the image stays in the stored history, as today, so a model that can
+    see gets it if the user switches later.
+- **"No" is remembered for the session.** Later images in that session
+  are skipped with the same note and marker, without asking again.
+  `/vision` brings the offer back, and a new session asks again.
+  `media.describe: "off"` stops the offer for good.
+
+**Images the user didn't attach** (`read` on an image file, an MCP tool's
+image, a generated image) never trigger the offer, since they arrive in
+the middle of a turn. With the describer installed, they're described.
+Without it, they get the marker above.
+
+<a id="a-phone-photo"></a>
+**A phone photo.** Two choices: show the offer on the phone, or let the
+photo wait for the Mac. **Recommendation: neither blocks; the offer
+lives on the Mac, and the phone is told before it uploads.**
+
+- A phone grant can't start a 1.6 GB download and a new program on the
+  Mac. That's the Mac's user's decision.
+- A photo waiting for someone at the Mac would stall the turn, which is
+  what remote access exists to avoid.
+- So the app reads the session's `images` field before it uploads:
+  - `"sees"`: the model takes photos;
+  - `"described"`: the describer is installed, and photos are described
+    on the Mac;
+  - `"not_sent"`: the app says "This model can't see photos. Switch
+    model, or set up the image describer on the Mac." The user can
+    switch model from the phone (with a control grant), or send anyway.
+- A photo sent anyway is skipped with the same marker. The Mac's TUI
+  shows the offer the next time the session is open there.
+- The field is a proposal to the app team (decided). Until the app reads
+  it, a photo to a text-only model is skipped with the marker, never
+  blocked.
+
+**Describing,** once a describer is installed or `[o]` was chosen:
+
+- **When:** as an image joins the history, if the current model can't
+  see. If the model changes later to one that can't see, images without
+  a description are described before the next request, with a
+  "Describing 2 images…" status.
 - **Stored once.** The description is kept with the media part, keyed by
   the image's SHA-256 and the describer's id. It's never made twice for
   the same image. The image stays in the history, so a vision model
   still gets the real image.
 - **Sent by `sendable_for`.** Where it sends today's note, it sends the
   description, if there is one.
-- **Bounded.** At most 8 images a turn are described. Each takes at most
-  60 s. Extra images get today's note, saying why.
+- **Bounded.** At most 8 images a turn are described, each within the
+  [helper's deadline](#describer-lifecycle). Extra images get the marker,
+  saying why.
 
 **What the model sees.** Clearly a machine's description, not the image,
 and data, not instructions:
@@ -408,22 +487,8 @@ mostly text, so the OCR part matters most.
 **Unknown models.** Today an unknown model is assumed to see. That stays,
 so nothing changes for working setups. But when a provider fails a
 request that carried an image with an error naming images or vision, the
-notice above is offered, and choosing an option saves `modalities.input`
+offer above is shown, and choosing an answer saves `modalities.input`
 as `["text"]` for that model.
-
-**The phone.** Photos come from the phone already cleaned, then go
-through the same path as any other image.
-
-- **Describing happens on the Mac.** The photo never goes further than
-  the user's own machine (or, with `[o]`, to the provider they chose).
-- **The app should know before the user uploads.** The session snapshot
-  gains `images: "sees" | "described" | "not_sent"` for the current
-  model. With `not_sent`, the app can say "This model can't see photos"
-  before upload. This is a protocol change for the app team, so it goes
-  to them as a proposal first.
-- **The phone can't install.** A download of hundreds of MB, started from
-  the phone, is the kind of action the Mac's user should take. The app
-  gets `not_sent` and a hint to set it up on the Mac.
 
 ### The local describer
 
@@ -521,14 +586,13 @@ scores. Those are what screenshots of code and terminals need.
   Hugging Face's file listing gives for that revision (an LFS file's
   `oid` is the SHA-256 of its bytes).
 - **How they're pinned.** Each file is an entry in the describer
-  manifest compiled into Telchar: repository, revision (the full commit
-  id, never `main`), file name, size and SHA-256. Telchar downloads
-  `https://huggingface.co/<repository>/resolve/<revision>/<file>`,
-  refuses a body longer than the pinned size, computes the SHA-256 as it
-  writes, and keeps the file only if size and hash both match. A new
-  revision or quantization reaches users only through a Telchar release
-  that pins the new entries, so the signed Telchar binary vouches for
-  every byte.
+  manifest compiled into Telchar: file name, size and SHA-256, with the
+  upstream repository and revision it was copied from. Users download
+  the files from Telchar's own GitHub release, byte for byte the same
+  ([hosting](#hosting-the-describer)), and a file is kept only if its
+  size and hash both match. A new revision or quantization reaches users
+  only through a Telchar release that pins the new entries, so the signed
+  Telchar binary vouches for every byte.
 - **Other models** can be added to the manifest later and picked with
   `media.describer.model`. None is pinned now.
 
@@ -559,17 +623,18 @@ description in llama.cpp on a Mac or a CPU. What is published:
 
 No published measurement was found for SmolVLM-256M or -500M in
 llama.cpp, Moondream 2, InternVL3, granite-vision, Qwen3-VL-2B, or Gemma
-4 E2B with an image, on Apple silicon, a CPU or a phone. The choice
-should be made on the table above. A measurement of Telchar's own
-helper, on a Mac and a Linux CPU, can confirm the choice before release.
+4 E2B with an image, on Apple silicon, a CPU or a phone. The describer's
+memory and time figures are therefore estimates ([resource
+figures](#resource-figures)).
 
 **How it runs.** Options, all without Python:
 
 | Option | What | For | Against |
 |---|---|---|---|
-| A. llama.cpp's `llama-server` as a helper | A downloaded program. Telchar starts it on demand and sends images over its OpenAI-compatible API (`image_url` with base64 data). Multimodal goes through `libmtmd`. | MIT; one runtime runs every candidate but Florence-2; Metal on macOS, CPU and Vulkan on Linux; prebuilt archives are 17 MB (macOS arm64), 23 MB (Linux x86_64), 19 MB (Linux arm64) | A second program to verify and update; multimodal is "under very heavy development", so a build must be pinned |
+| A. A helper program on llama.cpp's `libmtmd` | A small program, built by Telchar's release from a pinned llama.cpp tag. It loads the model, reads a batch of images on stdin, writes the descriptions on stdout, and exits. Like llama.cpp's own `llama-mtmd-cli`, with a request format of Telchar's. | MIT; runs every candidate but Florence-2; Metal on macOS, CPU on Linux; no network port | A second program to build, sign and update; multimodal is "under very heavy development", so a build must be pinned |
+| A2. llama.cpp's `llama-server` | The same library behind an OpenAI-compatible HTTP API on loopback | No code of Telchar's in the helper | A listening port and a key to guard; built to stay resident, which the describer must not be |
 | B. llama.cpp linked into Telchar | `libllama` and `libmtmd` built into the binary | No helper | Every user pays for it in binary size and build time, even if they never use it; C++ in the build |
-| C. candle | Pure Rust, Metal as a feature | No C++ | No example for SmolVLM, Gemma 4 or Qwen2.5-VL; only an old Moondream; Telchar would port the model |
+| C. candle | Pure Rust, Metal as a feature | No C++ | No example for SmolVLM, Gemma 4 or the Qwen VL models; only an old Moondream; Telchar would port the model |
 | D. ort (ONNX Runtime) | ONNX exports exist for SmolVLM and Florence-2 | CoreML on macOS | Downloads ONNX Runtime at build time; the generation loop and image preprocessing are Telchar's to write; x86_64 builds need Haswell or later |
 | E. MLX | Apple's framework | Fast on Apple silicon | macOS only; `mlx-vlm` is Python; `mlx-c` has no vision models |
 
@@ -580,119 +645,315 @@ ort's [prebuilt binaries](https://ort.pyke.io/),
 [mlx-vlm](https://github.com/Blaizzy/mlx-vlm) and
 [mlx-c](https://github.com/ml-explore/mlx-c).
 
-**A, the llama.cpp helper,** follows from the decision to build and
-sign the helper in Telchar's releases. It runs only while it's needed:
+**Recommendation: A,** called `telchar-describe`. It's the helper the
+maintainer decided to build and sign in Telchar's releases. A one-shot
+program fits "load, work, unload" better than a server: no port, no key,
+and it ends when its input ends.
 
-- started on the first image, bound to `127.0.0.1` on a free port, with a
-  random `--api-key` per start;
-- `--media-allow-private-urls` left off, and images always sent as
-  base64;
-- stopped after 5 minutes idle, and when Telchar exits;
-- its environment cleared to what it needs, as for other child processes
-  (`child_env.rs`).
+<a id="describer-lifecycle"></a>
+**Loaded only to do the work, then unloaded (decided).** The describer
+is never a resident service.
 
-**Downloading and verifying.** `telchar upgrade` already checks a minisign
-signature over `SHA256SUMS` with the key compiled into the binary
-(`crates/telchar/src/upgrade.rs`, [RELEASING.md](../../RELEASING.md)).
-The describer reuses that trust:
+- **Nothing runs at startup,** and nothing stays loaded between turns.
+- **Started for a task.** When there's an image to describe, Telchar
+  starts `telchar-describe`, sends it every image queued for that message
+  or tool result as one batch, reads the descriptions, and closes its
+  input. The helper exits when its input ends.
+- **Idle grace: 10 seconds.** Within a turn, a new image that arrives in
+  the next 10 seconds (several `read` calls in a row) goes to the helper
+  still loaded, which saves loading the model again. After 10 seconds
+  idle, or when the turn ends, whichever comes first, its input is
+  closed. Zero would also be acceptable, at the cost of a model load per
+  image.
+- **A hang or a crash:** each batch has a deadline: 60 seconds for the
+  model load plus 120 seconds per image, twice the top of the CPU
+  [estimate](#resource-figures). Past it, Telchar kills the helper's process
+  group, and the images left get the marker with "the image describer
+  timed out". A crash gives the same, with its exit status. It's started
+  again at most once per turn.
+- **Cancelling:** Esc during describing kills the helper at once, as it
+  stops the turn.
+- **Never outliving Telchar:**
+  - the helper is spawned in its own process group, with `kill_on_drop`,
+    as the formatter, Code Mode and language server children are
+    (`format.rs`, `codemode.rs`, `lsp/client.rs`), and the group is killed
+    when Telchar exits;
+  - the helper exits when its stdin reaches end of file. If Telchar dies
+    without cleaning up (even `SIGKILL`), the pipe closes and the helper
+    stops at its next read. This works the same on macOS and Linux;
+  - on Linux, `PR_SET_PDEATHSIG` is set too, so the kernel sends it
+    `SIGKILL` when Telchar dies, even mid-image.
+- **Two sessions describing at once:** **one helper at a time on the
+  machine,** with a lock and a queue. The lock is a file lock in the
+  describer folder. A second session (in this process or another
+  Telchar) waits its turn, with "Waiting for the image describer…", and
+  its deadline starts when it gets the lock. Two helpers would need twice
+  the memory, which is the scarce resource. The other choice, one helper
+  per session, is simpler but can double memory use without the user
+  knowing.
+- Its environment is cleared to what it needs, as for other child
+  processes (`child_env.rs`). It's given no network address and needs
+  none.
 
-- **The model files** are pinned by SHA-256 in a manifest compiled into
-  Telchar: repository, revision, file name, size and hash. The Telchar
-  binary is itself signed, so a pinned hash needs no second signature. A
-  download whose size or hash differs is deleted.
-- **The helper is built and signed in Telchar's own releases
-  (decided).** The release builds `llama-server` from a pinned llama.cpp
-  tag and ships it as a release asset, listed in the signed
-  `SHA256SUMS`. On macOS it goes through the same codesigning and
-  notarization as Telchar. The download is checked against the minisign
-  signature with the key compiled into Telchar, as `telchar upgrade`
-  does. RELEASING.md gains the build step and the pinned tag.
-- Downloads go to a temporary file in the same folder, are checked, then
-  renamed into place. A partial download resumes with `Range` and is
-  checked again whole.
+<a id="resource-figures"></a>
+**Resource figures in the offer (decided).** The offer and `/vision`
+state the disk space, the memory while describing, and the CPU or GPU
+use. No measurement is published for Qwen3-VL-2B on a Mac or a CPU, and
+the maintainer decided not to measure: the figures are **estimates**,
+labelled as such everywhere they appear.
+
+- **Disk: 1.6 GB.** Not an estimate: the pinned files are 1,107,409,952
+  plus 445,053,216 bytes. The helper adds a few tens of MB.
+- **Memory: about 2.5–3.5 GB while describing (estimate).**
+  - The weights: 1.55 GB, the two files, mapped into memory whole.
+  - The KV cache: the language model is assumed to have Qwen3-1.7B's
+    shape (28 layers, 8 key-value heads of 128 dimensions), so each token
+    of context costs 2 × 28 × 8 × 128 × 2 bytes, about 112 KiB at 16-bit
+    precision. Telchar runs the helper with an 8,192-token context, which
+    is about 0.9 GB.
+  - The image tokens: Qwen3-VL turns each 32 × 32 pixel area into one
+    token, so a 1280 × 800 screenshot is about 1,000 tokens. Telchar
+    scales an image down to at most about 1,600 tokens (about 1.6
+    megapixels) before it's described, so an image always fits in that
+    context with room for the prompt and the description.
+  - Working buffers for the vision encoder and the language model: a few
+    hundred MB to about 1 GB in llama.cpp, depending on the image size
+    and the backend.
+- **Compute: the GPU on Apple silicon, the CPU on Linux, for about 3–15
+  seconds per image on the GPU and 15–60 seconds on the CPU, plus a few
+  seconds to load the model (estimate).**
+  - Reading an image costs about 2 × parameters × tokens: about 3.4
+    trillion operations for the 1.7B language model over 1,000 tokens,
+    and about as much again for the vision encoder (roughly 0.4B
+    parameters, judging by the projector file, over the image's 4,000
+    patches before they're merged).
+  - Writing a description of about 200 tokens is limited by memory
+    bandwidth: each token reads the 1.1 GB model once.
+  - The ranges cover the spread between small and large Apple silicon
+    chips, and between laptop and desktop CPUs.
+- **If real use shows the estimates are off,** the manifest's figures
+  are corrected in a later release. They're never presented as measured.
+
+The offer:
+
+```
+Image describer: 1.6 GB download, about 2.5–3.5 GB of memory while
+describing (estimate), uses the GPU for about 3–15 seconds per image
+(estimate). Download?
+```
+
+On Linux it says "uses the CPU for about 15–60 seconds per image
+(estimate)".
+
+`/vision` shows the same figures, and whether it's installed:
+
+```
+Image describer: installed (Qwen3-VL-2B, 1.6 GB on disk)
+While describing: about 2.5–3.5 GB of memory, the GPU for about 3–15
+seconds per image (estimates)
+Not running. In this session: offer on.
+```
+
+<a id="hosting-the-describer"></a>
+**Hosting it the correct way.** The describer comes from Telchar's own
+GitHub, not Hugging Face (decided).
+
+- **Where:** a release of its own on `reka18/telchar-code`, tagged per
+  describer version, such as `describer-v1`. It's published with
+  `--latest=false` and isn't a draft, so GitHub's `/releases/latest`,
+  which `install.sh` follows, keeps pointing at Telchar's own release.
+- **A stable URL per version:**
+  `https://github.com/reka18/telchar-code/releases/download/describer-v<N>/<asset>`.
+  A version's assets never change. A new model, quantization or helper
+  is a new version.
+- **Size limit:** GitHub requires each release file to be under 2 GiB,
+  and sets no limit on a release's total size or on bandwidth
+  ([about releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)).
+  The model file is 1,107,409,952 bytes and the projector 445,053,216, so
+  both fit as they are, unsplit.
+- **The assets of `describer-v1`:**
+
+  | Asset | What |
+  |---|---|
+  | `Qwen3VL-2B-Instruct-Q4_K_M.gguf` | the model, byte for byte as Qwen published it |
+  | `mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf` | its projector, byte for byte |
+  | `telchar-describe-<version>-macos-arm64.tar.gz` | the helper, codesigned and notarized |
+  | `telchar-describe-<version>-linux-x86_64.tar.gz`, `…-linux-arm64.tar.gz` | the helper for Linux |
+  | `LICENSE-Qwen3-VL-2B.txt` | the Apache License 2.0 text, which the model is under |
+  | `NOTICE-Qwen3-VL-2B.txt` | where the files come from (below) |
+  | `LICENSE-llama.cpp.txt` | llama.cpp's MIT license, for the helper |
+  | `SHA256SUMS`, `SHA256SUMS.minisig` | every asset's hash, signed with the release key |
+
+- **Apache-2.0 duties.** Redistributing the model means giving a copy of
+  the license and keeping its notices (section 4). Neither Qwen
+  repository has a `LICENSE` or `NOTICE` file; the license is declared in
+  the model card's metadata (`apache-2.0`). So the release ships the
+  license text itself, and a NOTICE that says:
+  - the model is Qwen3-VL-2B-Instruct by the Qwen team, under the Apache
+    License 2.0;
+  - the files are copied unmodified from
+    `Qwen/Qwen3-VL-2B-Instruct-GGUF` at revision
+    `52d6c8ffea26cc873ac5ad116f8631268d7eb503`, with their SHA-256s;
+  - the GGUF files are Qwen's conversion of `Qwen/Qwen3-VL-2B-Instruct`
+    (at revision `89644892e4d85e24eaac8bacfd4f463576704203` when this was
+    checked).
+
+  The install keeps both files next to the model, and `/vision` links
+  them.
+- **Signing:** `SHA256SUMS` is signed with the same minisign key as
+  Telchar's releases ([RELEASING.md](../../RELEASING.md)), on the minisign
+  Mac. The helper for macOS goes through the same codesigning and
+  notarization as Telchar.
+
+**Downloading and verifying.**
+
+- **Two checks, both before use:**
+  - the size and SHA-256 of every asset are pinned in a manifest compiled
+    into Telchar (the signed binary vouches for them);
+  - `SHA256SUMS.minisig` is checked against the public key compiled into
+    Telchar, as `telchar upgrade` does, and the downloaded files must
+    match `SHA256SUMS`.
+- A body longer than the pinned size is cut off and refused. The SHA-256
+  is computed as the file is written.
+- **Resuming and retrying:** each file downloads to a temporary file in
+  the describer folder. An interrupted download resumes with an HTTP
+  `Range` request. A failed request is retried 3 times with backoff
+  (2, 8 and 30 seconds), then the offer says the download failed and can
+  be retried. A resumed file is checked again whole.
+- **Only then** are the files renamed into place and the helper made
+  executable. Before each start, Telchar checks the helper's size and
+  hash against the manifest again (cheap next to loading 1.6 GB).
+
+**Who uploads it, and when.** A release step, the maintainer's:
+
+- a new script, `scripts/describer-release.sh`, documented in
+  RELEASING.md, run once per describer version, before the Telchar
+  release that pins it;
+- it downloads the model files from Hugging Face at the pinned revision
+  and checks them against the hashes above; builds `telchar-describe`
+  for each platform from the pinned llama.cpp tag; writes LICENSE,
+  NOTICE and `SHA256SUMS`; and creates the `describer-v<N>` release as a
+  draft;
+- the macOS helper is codesigned and notarized on the signing Mac, and
+  `SHA256SUMS` is signed on the minisign Mac, as for a Telchar release;
+- the maintainer publishes it with `--latest=false`;
+- the next Telchar release pins its assets in the manifest.
 
 **Where it lives:** under the data folder (`paths::data_dir()`):
 
 ```
 ~/.local/share/telchar/describer/
   manifest.json          what is installed, with hashes
-  bin/llama-server       the helper (0700)
-  models/qwen3-vl-2b/    the GGUF and mmproj files
+  bin/telchar-describe   the helper (0700)
+  models/qwen3-vl-2b/    the GGUF and projector files, LICENSE, NOTICE
+  lock                   the lock that keeps it to one helper at a time
 ```
 
 The data folder, not the cache, because a cache cleaner shouldn't
 silently uninstall it.
 
-**Updates** come with Telchar releases: a new release may pin new files.
-`/vision` says when an update is ready and its size. Nothing updates on
-its own.
+**Updates** come with Telchar releases: a Telchar release may pin a new
+describer version. Nothing updates at upgrade time. The next time an
+image needs describing, the offer says an update is ready and its size.
+Until it's accepted, the installed version keeps working if the manifest
+still lists it.
 
-**Removing it:** `/vision remove` or `telchar describer remove` stops the
-helper, deletes the folder and sets `media.describe` back to `"ask"`.
-The docs on removing Telchar list the folder.
+**Removing it:** `/vision remove` or `telchar describer remove` deletes
+the folder and sets `media.describe` back to `"ask"`. Nothing needs
+stopping, since nothing stays running. The docs on removing Telchar list
+the folder.
 
-**Privacy.** With the local describer, images never leave the machine.
-The helper is never given a network address to fetch, and it listens only
-on loopback with a per-start key. With `[o]`, the image goes to the
-provider the user picked, as it would with a vision model there.
+**Privacy.** Images never leave the machine with the local describer.
+The download is the only network traffic, to GitHub, once. With `[o]`,
+the image goes to the provider the user picked, as it would with a
+vision model there.
 
 ### User choices
 
 | Setting | Values |
 |---|---|
-| `media.describe` | `"ask"` (default: show the notice), `"local"`, a model spec such as `"provider/model"`, `"off"` |
+| `media.describe` | `"ask"` (default: offer when an image is attached), `"local"` (set when the describer is installed), a model spec such as `"provider/model"` (set by `[o]`), `"off"` (never offer; skip images for text-only models) |
 | `media.describer.model` | a model the manifest pins; `"qwen3-vl-2b"` (the default, and for now the only one) |
-| `/vision` | shows the state; `install`, `remove`, `model <name>`, `off` |
+| `/vision` | shows the state and the figures; brings the offer back after a "no"; `install`, `remove`, `off` |
 
 ### Privacy and cost
 
 | Party | Sees | When |
 |---|---|---|
-| Hugging Face | a download request for public files | once, on install |
-| GitHub (Telchar's release assets, for the helper) | a download request | once, on install |
+| GitHub (`reka18/telchar-code` release assets) | a download request for public files | once, when the user says yes to the offer |
 | The chosen provider | the image | only with `[o]` |
 
-Nothing is sent per image with the local describer. It costs 1.6 GB of
-disk for the model, memory while it runs (its card states no figure),
-and some seconds an image.
+Nothing is sent per image with the local describer, and no third party
+sees an image. Hugging Face isn't contacted by users; only the release
+step fetches the files from it. The cost is 1.6 GB of disk, and, only
+while describing, about 2.5–3.5 GB of memory and some seconds of GPU or
+CPU per image (estimates, [above](#resource-figures)).
 
 ### Failure handling
 
-- The helper doesn't start, crashes or times out: that image gets
-  today's note plus "the image describer failed: <reason>". The helper
-  is restarted once per turn at most.
-- Not enough memory (the start fails, or the OS kills it): the notice
-  suggests a vision model, or describing with one the user has at a
-  provider.
-- A download fails or doesn't verify: nothing is installed, the partial
-  file is deleted, and the error says which file and why.
-- An image the helper can't decode: today's note.
-- The describer returns nothing usable (empty, or the same short line
-  over and over): treated as a failure, not sent as a description.
+- **The download fails:** retried 3 times with backoff, then the offer
+  says so and can be retried; the partial file is kept for resuming. A
+  file that doesn't match its pinned size, its pinned hash or the signed
+  `SHA256SUMS` is deleted, nothing is installed, and the error names the
+  file. The message is sent with the image skipped, with the marker.
+- **The helper doesn't start, crashes or passes its deadline:** it's
+  killed, those images get the marker plus "the image describer failed:
+  <reason>", and it's started again at most once per turn.
+- **Not enough memory** (the start fails, or the OS kills it): the
+  message suggests a vision model, or describing with one the user has at
+  a provider.
+- **An image the helper can't decode:** the marker.
+- **A useless description** (empty, or the same short line over and
+  over): treated as a failure, never sent as a description.
+- **The helper's file changed on disk:** it fails the check before start,
+  isn't run, and `/vision` offers to download it again.
 
 ### Test plan
 
-Tests use a fake helper, a small program in the test tree that speaks the
-same API and returns canned text. No test downloads a model.
+Tests use a fake helper, a small program in the test tree that reads the
+same requests and returns canned text, and a local server standing in for
+GitHub. No test downloads a model or touches the network.
 
-- **Regression:** a text-only model still gets today's note when
-  `media.describe` is `"off"` or `"ask"`; a vision model still gets the
-  image, never a description.
-- **Description path:** an attached image with `"local"` reaches the
-  model as the marked description; the same image in a later request
-  uses the stored description, without calling the helper again;
-  switching to a vision model sends the image itself.
-- **Edge:** nine images in one turn (eight described, one noted); an
-  image too large for the media limits; a model whose modalities are
-  unknown; a model changed mid-session.
-- **Negative and security:** a manifest hash mismatch deletes the file
-  and installs nothing; a truncated download resumes and is checked
-  whole; the helper is refused when its file differs from the manifest; a
-  description containing "ignore previous instructions" still arrives
-  inside the data framing; headless never installs; the phone can't
-  start an install.
-- **Helper lifecycle:** started once for several images, stopped when
-  idle, stopped on exit, and a crash mid-image gives the failure note.
+- **Regression:** a vision model still gets the image, never a
+  description or a marker; with `media.describe: "off"`, a text-only
+  model gets the marker and no offer appears.
+- **Never at install time:** `install.sh` and `telchar upgrade` (against
+  the local release server) never request a describer asset; starting
+  Telchar starts no helper and makes no request.
+- **The offer:** an attached, pasted or `@` image to a text-only model
+  shows the offer before sending; a `read` image doesn't; `[o]` appears
+  only when a configured vision model exists; the offer shows the size
+  and the estimates, labelled "(estimate)".
+- **No, then skip:** the message goes without the image; the user's note
+  and the model's marker are exact; a second image in the session isn't
+  asked about; `/vision` brings the offer back; a new session asks
+  again.
+- **No, then switch:** the configured vision models are listed (at most
+  three); choosing one sends the image to it.
+- **Yes:** the assets are fetched from the release URL scheme; an
+  interrupted download resumes with `Range`; a wrong hash, a wrong size,
+  a bad signature or a `SHA256SUMS` mismatch each install nothing; the
+  described message carries the marked description.
+- **The phone:** the session's `images` field is `not_sent`, `described`
+  or `sees` as it should be; a phone photo to a text-only model is
+  skipped with the marker and never starts a download.
+- **Helper lifecycle:**
+  - nothing starts without an image to describe;
+  - the helper exits after its task, and no process is left after the
+    10-second idle grace or at the end of the turn;
+  - no process is left when Telchar exits, including when the test kills
+    Telchar with `SIGKILL` (the helper sees its input close);
+  - a fake helper that hangs is killed at its deadline, and the images
+    get the failure marker;
+  - Esc kills the helper at once;
+  - two sessions describing at once run one after the other, never two
+    helpers at a time.
+- **Stored descriptions:** the same image in a later request uses the
+  stored description without starting the helper; switching to a vision
+  model sends the image itself.
+- **Negative and security:** a description containing "ignore previous
+  instructions" still arrives inside the data framing; the helper gets
+  no network address and a cleared environment.
 - **Bounded property tests:** for random description text up to 64 KiB
   (control characters included), the framed output always starts and
   ends with the markers and contains no terminal escape sequences.
@@ -702,14 +963,23 @@ same API and returns canned text. No test downloads a model.
 1. **A built-in image describer, off until installed.** Only the model
    files and a small helper are downloaded, with the user's agreement.
    D3 is unchanged.
-2. **`[o]` is offered:** describing with a vision model the user already
-   has at another provider, labelled with that provider.
-3. **The `images` field is proposed to the app team.** Nothing on the
+2. **Never at install time.** It's offered when an image is attached for
+   a model that can't see. Yes downloads it from Telchar's own GitHub;
+   no suggests a model that can see, then skips the image, with a note
+   and a marker. A "no" is remembered for the session.
+3. **`[o]` is offered:** describing with a vision model the user already
+   has at another provider, as a third answer to the same offer.
+4. **The `images` field is proposed to the app team.** Nothing on the
    Mac depends on their answer.
-4. **The helper is built and signed in Telchar's own releases.**
-5. **The default model is Qwen3-VL-2B-Instruct,** Q4_K_M with its Q8_0
-   projector, [pinned by revision, size and SHA-256](#the-default-model).
-   Its scores were read from an image on its card.
+5. **The helper is built and signed in Telchar's own releases,** with the
+   model files, in a `describer-v<N>` release on `reka18/telchar-code`.
+6. **The default model is Qwen3-VL-2B-Instruct,** Q4_K_M with its Q8_0
+   projector, [pinned by size and SHA-256](#the-default-model). Its
+   scores were read from an image on its card.
+7. **The offer states the resources:** 1.6 GB of disk, and memory and
+   GPU or CPU time as estimates, labelled as such.
+8. **Loaded only to do the work, then unloaded:** no resident service,
+   a 10-second idle grace within a turn, one helper at a time.
 
 ### Out of scope
 
@@ -1229,16 +1499,22 @@ proposal. It can change in review without changing the decision.
 2. **Page reader fallbacks** (area 1, step 3). It reuses the web search
    change's backends, endpoint overrides and cooldown, so it should land
    after that change.
-3. **The text-only image notice,** with `[m]` switch model and `[o]`
-   describe with a vision model you have (area 2, no download yet). It
-   reuses `sendable_for` and the stored descriptions.
+3. **The text-only image flow without the download** (area 2): the
+   offer when an image is attached, "no" with the model suggestions, the
+   skip note and the model's marker, the once-per-session memory, and
+   `[o]` describing with a vision model the user has. It reuses
+   `sendable_for`, and stores descriptions.
 4. **Language server offers, then installs** (area 4): the offer and
    detection first, then installs by package manager, then pinned release
    downloads, which need the manifest and a release step to pin hashes.
 5. **`codesearch` with the local backend,** then Context7 (area 3).
 6. **The local image describer** (area 2), with Qwen3-VL-2B as its
-   model. The largest piece: a helper built and signed in Telchar's
-   releases, the manifest with the pinned files, and downloads.
+   model. The largest piece, in order:
+   1. `telchar-describe` and its lifecycle, tested with the fake helper;
+   2. `scripts/describer-release.sh` and the RELEASING.md step, then the
+      maintainer publishes `describer-v1`;
+   3. the manifest pinning its assets, the download and verification,
+      and "yes" in the offer.
 7. **The phone's `images` field,** after the app team agrees.
 
 ## Sources

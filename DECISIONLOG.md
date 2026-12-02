@@ -1441,10 +1441,37 @@ Answered by the maintainer on 2026-12-02:
   Only the model files and a small helper program are downloaded, with
   the user's agreement. [D3](#d3) stays as it is. The model gets a marked
   machine description, never presented as the image.
+- **Images, the flow:** the describer is never downloaded at install
+  time (not by `install.sh`, Homebrew, apt or `telchar upgrade`). It's
+  offered when an image is attached while the session's model can't take
+  images. Yes downloads it from Telchar's own GitHub (a `describer-v<N>`
+  release on `reka18/telchar-code`, published as not latest, with the
+  model's Apache-2.0 license and a NOTICE of its source and revision,
+  `SHA256SUMS` signed with the release minisign key, and sizes and hashes
+  pinned in Telchar). No suggests switching to a vision model the user
+  has; otherwise the image is skipped, with a one-line note to the user
+  and a marker telling the model an image was attached but not sent. A
+  "no" is remembered for the session; `/vision` brings the offer back. A
+  phone can't start the download: the app learns from the session's
+  `images` field and warns before upload.
+- **Images, resources:** the offer and `/vision` state the disk space
+  (1.6 GB) and the memory and GPU or CPU time while describing, as
+  estimates, labelled as such (about 2.5–3.5 GB of memory; about 3–15
+  seconds per image on an Apple silicon GPU, 15–60 on a CPU). Nothing is
+  measured before release.
+- **Images, loading:** the describer is never a resident service.
+  Telchar starts the helper when there's an image to describe, sends the
+  queued images as a batch, and lets it exit, after at most a 10-second
+  idle grace within a turn. Nothing runs at startup or between turns. A
+  deadline kills a hung helper, Esc kills it, it can't outlive Telchar
+  (its own process group, exit at end of input, and parent-death on
+  Linux), and one helper runs at a time on the machine, with a lock and
+  a queue.
 - **Images, extras:** Telchar offers describing with a vision model the
   user already has at another provider; an `images` field is proposed to
-  the app team; the helper (llama.cpp's server) is built and signed in
-  Telchar's own releases.
+  the app team; the helper, a one-shot program on llama.cpp's `libmtmd`,
+  is built and signed in Telchar's own releases. The release step that
+  uploads the describer is the maintainer's.
 - **Code search:** a `codesearch` tool, the project's dependency sources
   on this machine first, then Context7. grep.app isn't included for now.
   OpenCode's Exa code search was removed upstream and isn't copied.
@@ -1458,8 +1485,9 @@ Answered by the maintainer on 2026-12-02:
   numbers. Its scores were read from a benchmark image on its model card.
   The files are Qwen's `Qwen3VL-2B-Instruct-Q4_K_M.gguf` and
   `mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf` (1.6 GB together), pinned in a
-  manifest compiled into Telchar by repository, commit revision, size and
-  SHA-256, and kept only when both match.
+  manifest compiled into Telchar by size and SHA-256 (with the upstream
+  repository and revision they were copied from), and kept only when
+  both match.
 
 Nothing in the plan is left open.
 
