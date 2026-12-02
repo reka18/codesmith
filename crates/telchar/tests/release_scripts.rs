@@ -2659,9 +2659,12 @@ fn old_name() -> String {
 const OLD_NAME_HISTORY: &[&str] = &["CHANGELOG.md", "DECISIONLOG.md", "LICENSE"];
 
 /// Not ours: the app team's fixtures, copied byte for byte and pinned.
-/// (`pairing.json` and `remote_frames.json` carry the new names since the
-/// wire names' hard cut, D79.)
-const OLD_NAME_THEIRS: &[&str] = &["crates/telchar-core/src/remote/testdata/remote_events.json"];
+/// (`pairing.json` carries the old scheme only in the link the apps refuse
+/// as an old machine's; `remote_frames.json` is ours and has the new names.)
+const OLD_NAME_THEIRS: &[&str] = &[
+    "crates/telchar-core/src/remote/testdata/remote_events.json",
+    "crates/telchar-core/src/remote/testdata/pairing.json",
+];
 
 /// Names others own, kept until they change them: the default relay's host
 /// name. (The remote protocol's wire names were here until 1.0.0 renamed

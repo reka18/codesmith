@@ -138,6 +138,10 @@
     {
       "url": "telchar://pair?v=1&n=aa980150be84faa3788d7d170f02984f084bcaeb6871fe1fe7805ff2505a375c&m=m&c=pn00cOpwBxfLmPR62H1EaQ&c=pn00cOpwBxfLmPR62H1EaQ",
       "error": "invalid"
+    },
+    {
+      "url": "codesmith://pair?v=1&n=aa980150be84faa3788d7d170f02984f084bcaeb6871fe1fe7805ff2505a375c&m=m&c=pn00cOpwBxfLmPR62H1EaQ",
+      "error": "oldMachine"
     }
   ],
   "checkCodes": [
@@ -165,5 +169,106 @@
       "device": "F8820D751E90D88ECA3B848440EFC98AE226F1552A6FB5C76C7AD09C96832DC6",
       "expect": "301 031 044 091"
     }
-  ]
+  ],
+  "machineNames": {
+    "about": "display_machine_name: the machine's name as the apps show it (Ray, 2026-12-01: 'Skeptic-Mac.lan' read like a Wi-Fi name). Local DNS suffixes and a trailing dot go; a name that is only a suffix stays.",
+    "cases": [
+      {
+        "name": "Skeptic-Mac.lan",
+        "shown": "Skeptic-Mac"
+      },
+      {
+        "name": "Skeptic Mac",
+        "shown": "Skeptic Mac"
+      },
+      {
+        "name": "skeptic-mac.local",
+        "shown": "skeptic-mac"
+      },
+      {
+        "name": "build.LOCAL",
+        "shown": "build"
+      },
+      {
+        "name": "box.home",
+        "shown": "box"
+      },
+      {
+        "name": "box.localdomain",
+        "shown": "box"
+      },
+      {
+        "name": "box.internal",
+        "shown": "box"
+      },
+      {
+        "name": "box.home.arpa",
+        "shown": "box"
+      },
+      {
+        "name": "box.lan.",
+        "shown": "box"
+      },
+      {
+        "name": "  Skeptic-Mac.lan  ",
+        "shown": "Skeptic-Mac"
+      },
+      {
+        "name": "build.example.com",
+        "shown": "build.example.com"
+      },
+      {
+        "name": "plan",
+        "shown": "plan"
+      },
+      {
+        "name": "my.planet",
+        "shown": "my.planet"
+      },
+      {
+        "name": ".lan",
+        "shown": ".lan"
+      },
+      {
+        "name": "",
+        "shown": ""
+      },
+      {
+        "name": "   ",
+        "shown": ""
+      },
+      {
+        "name": ".",
+        "shown": "."
+      },
+      {
+        "name": "Ünïcode-Mac.lan",
+        "shown": "Ünïcode-Mac"
+      },
+      {
+        "name": "a.lan.local",
+        "shown": "a.lan"
+      },
+      {
+        "name": "box..lan",
+        "shown": "box"
+      },
+      {
+        "name": "box.lan..",
+        "shown": "box"
+      },
+      {
+        "name": "Box.Lan",
+        "shown": "Box"
+      },
+      {
+        "name": "box.home.lan",
+        "shown": "box.home"
+      },
+      {
+        "name": "..lan",
+        "shown": "..lan"
+      }
+    ]
+  }
 }
