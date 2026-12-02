@@ -122,6 +122,10 @@ behind it, in
   machine. The audit log records the home relay (`gateway_started`,
   `relay_changed`) and why the gateway stopped (`gateway_stopped`).
   ([D85](DECISIONLOG.md#d85))
+- **`telchar remote start` right after `telchar remote stop` works.** The
+  old gateway could still hold its lock while it shut down, so the new one
+  exited at once and `start` failed; `start` (and every `/mobile`) now
+  waits for the lock to be free. ([D85](DECISIONLOG.md#d85))
 - **Two Telchars installed are named.** The TUI, once as it starts, and
   `telchar --version`, on stderr, name another `telchar` on your PATH that
   differs, and which one PATH runs. `--version` shows the build
