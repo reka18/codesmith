@@ -6,8 +6,8 @@
 //! run with no terminal (the agent's own commands have none) refuses
 //! before anything starts (P10, X3). The mouse is never captured.
 
-pub use crate::pair_image::Graphics;
-use crate::pair_image::{self, BOX_ROWS};
+use crate::pair_image;
+pub use crate::pair_image::{Graphics, Size};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::time::{Duration, Instant};
@@ -385,16 +385,22 @@ pub fn qr_lines(text: &str, quiet: usize) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// The terminal's width, when it says.
-fn width(fd: RawFd) -> usize {
+/// The terminal's size, when it says; 80 columns and nothing else when it
+/// doesn't.
+fn size(fd: RawFd) -> Size {
     // SAFETY: TIOCGWINSZ fills a winsize.
     unsafe {
         let mut ws: libc::winsize = std::mem::zeroed();
         if libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 0 {
-            return ws.ws_col as usize;
+            return Size {
+                cols: ws.ws_col as usize,
+                rows: ws.ws_row as usize,
+                xpixel: ws.ws_xpixel as usize,
+                ypixel: ws.ws_ypixel as usize,
+            };
         }
     }
-    80
+    Size::cols(80)
 }
 
 /// How the dialog ended.
@@ -471,13 +477,13 @@ fn mmss(d: Duration) -> String {
 }
 
 /// Draw the code screen: the QR code as an image where `graphics` can show
-/// one and it fits in `cols`, as half blocks otherwise, then the lines
+/// one and it fits in `size`, as half blocks otherwise, then the lines
 /// under it. The countdown goes on the line after.
 fn draw_code(
     out: &mut dyn Write,
     offer: &Offer,
     stage: &Stage,
-    cols: usize,
+    size: Size,
     graphics: Graphics,
 ) -> io::Result<()> {
     let Stage::Waiting {
@@ -493,26 +499,31 @@ fn draw_code(
     // The last code's image first: clearing the screen leaves kitty's.
     write!(out, "{}\x1b[2J\x1b[H", graphics.delete())?;
     let png = graphics
-        .image_fits(cols)
+        .image_fits(size.cols)
         .then(|| pair_image::qr_png(link))
         .flatten();
-    let quiet = if cols >= 90 { 4 } else { 2 };
-    match (png, qr_lines(link, quiet)) {
-        (Some(png), _) => {
-            // The image starts at the top left of the cleared screen; the
-            // text goes on the row under its box, wherever the terminal
-            // left the cursor.
-            write!(out, "{}\x1b[{};1H", graphics.show(&png), BOX_ROWS + 1)?;
-        }
-        (None, Some(lines)) => {
-            for l in lines {
-                writeln!(out, "{l}")?;
-            }
-        }
-        (None, None) => writeln!(
+    if let Some(png) = png {
+        // The image starts at the top left of the cleared screen; the text
+        // goes on the row under it, wherever the terminal left the cursor.
+        write!(
             out,
-            "(The link is too long for a QR code; copy it instead.)"
-        )?,
+            "{}\x1b[{};1H",
+            graphics.show(&png),
+            graphics.rows(size) + 1
+        )?;
+    } else {
+        let quiet = if size.cols >= 90 { 4 } else { 2 };
+        match qr_lines(link, quiet) {
+            Some(lines) => {
+                for l in lines {
+                    writeln!(out, "{l}")?;
+                }
+            }
+            None => writeln!(
+                out,
+                "(The link is too long for a QR code; copy it instead.)"
+            )?,
+        }
     }
     writeln!(out)?;
     writeln!(
@@ -611,24 +622,37 @@ fn copy(out: &mut dyn Write, text: &str) -> io::Result<()> {
 }
 
 /// Run the dialog on `conn` (a `pair` connection), reading `keys` and
-/// drawing on `out` (a terminal `cols` wide that can show `graphics`),
-/// until a phone is paired or the dialog closes. However it ends, the QR
-/// code's image is taken off the screen.
+/// drawing on `out` (a terminal of `size` that can show `graphics`),
+/// until a phone is paired or the dialog closes. However it ends (an
+/// error, a panic, or the future dropped), the QR code's image is taken
+/// off the screen.
 pub async fn run(
     conn: &mut control::Conn,
     offer: &Offer,
     keys: &mut mpsc::UnboundedReceiver<Pressed>,
     out: &mut (dyn Write + Send),
-    cols: usize,
+    size: Size,
     graphics: Graphics,
 ) -> anyhow::Result<Outcome> {
-    let r = dialog(conn, offer, keys, out, cols, graphics).await;
-    let gone = graphics.delete();
-    if !gone.is_empty() {
-        let _ = write!(out, "{gone}");
-        let _ = out.flush();
+    let guard = Unshow { out, graphics };
+    dialog(conn, offer, keys, &mut *guard.out, size, graphics).await
+}
+
+/// Takes the QR code's image off the screen when dropped, so it goes on
+/// every way out of the dialog, a panic included.
+struct Unshow<'a> {
+    out: &'a mut (dyn Write + Send),
+    graphics: Graphics,
+}
+
+impl Drop for Unshow<'_> {
+    fn drop(&mut self) {
+        let gone = self.graphics.delete();
+        if !gone.is_empty() {
+            let _ = write!(self.out, "{gone}");
+            let _ = self.out.flush();
+        }
     }
-    r
 }
 
 async fn dialog(
@@ -636,7 +660,7 @@ async fn dialog(
     offer: &Offer,
     keys: &mut mpsc::UnboundedReceiver<Pressed>,
     out: &mut (dyn Write + Send),
-    cols: usize,
+    size: Size,
     graphics: Graphics,
 ) -> anyhow::Result<Outcome> {
     let mut stage: Option<Stage> = None;
@@ -667,7 +691,7 @@ async fn dialog(
                             relay,
                             relay_connected,
                         };
-                        draw_code(out, offer, &s, cols, graphics)?;
+                        draw_code(out, offer, &s, size, graphics)?;
                         if let Some(n) = note.take() {
                             writeln!(out, "{n}")?;
                         }
@@ -801,14 +825,15 @@ async fn dialog(
     }
 }
 
-/// The terminal's width.
-pub fn tty_width(t: &std::fs::File) -> usize {
-    width(t.as_raw_fd())
+/// The terminal's size.
+pub fn tty_size(t: &std::fs::File) -> Size {
+    size(t.as_raw_fd())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pair_image::BOX_ROWS;
 
     fn keys(bytes: &[u8]) -> Vec<Key> {
         let mut b = bytes.to_vec();
@@ -1027,7 +1052,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = Vec::new();
-        draw_code(&mut out, &offer, &waiting(link), cols, g).unwrap();
+        draw_code(&mut out, &offer, &waiting(link), Size::cols(cols), g).unwrap();
         draw_countdown(&mut out, &waiting(link)).unwrap();
         String::from_utf8(out).unwrap()
     }
@@ -1166,6 +1191,81 @@ mod tests {
         draw_asking(&mut out, &stage, Graphics::Iterm).unwrap();
         assert!(String::from_utf8(out).unwrap().starts_with("\x1b[2J\x1b[H"));
     }
+
+    /// kitty is sent only the width; the text goes under as many rows as
+    /// the square image covers for the terminal's cell shape.
+    #[test]
+    fn the_text_goes_under_kittys_image_by_the_cell_shape() {
+        let offer = Offer::default();
+        for (size, rows) in [
+            // 10x20 cells: 12 rows.
+            (
+                Size {
+                    cols: 100,
+                    rows: 40,
+                    xpixel: 1000,
+                    ypixel: 800,
+                },
+                12,
+            ),
+            // 8x20 cells: 10 rows.
+            (
+                Size {
+                    cols: 100,
+                    rows: 40,
+                    xpixel: 800,
+                    ypixel: 800,
+                },
+                10,
+            ),
+            // No pixels reported: 12.
+            (Size::cols(100), 12),
+        ] {
+            let mut out = Vec::new();
+            draw_code(&mut out, &offer, &waiting(LINK), size, Graphics::Kitty).unwrap();
+            let s = String::from_utf8(out).unwrap();
+            assert!(!s.contains(",r="), "never a row count");
+            assert!(s.contains(&format!("\x1b\\\x1b[{};1H", rows + 1)), "{rows}");
+            let p = screen(&s, 100);
+            assert!(row(&p, rows as u16 + 1).starts_with("Scan this with Telchar"));
+        }
+        // iTerm2 keeps its 12-row box whatever the cells.
+        let size = Size {
+            cols: 100,
+            rows: 40,
+            xpixel: 800,
+            ypixel: 800,
+        };
+        let mut out = Vec::new();
+        draw_code(&mut out, &offer, &waiting(LINK), size, Graphics::Iterm).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("\x07\x1b[13;1H"));
+    }
+
+    /// The guard deletes kitty's image when dropped by a panic too.
+    #[test]
+    fn a_panic_still_deletes_kittys_image() {
+        let mut out: Vec<u8> = Vec::new();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let g = Unshow {
+                out: &mut out,
+                graphics: Graphics::Kitty,
+            };
+            write!(g.out, "drawn").unwrap();
+            panic!("mid-dialog");
+        }));
+        assert!(r.is_err());
+        let s = String::from_utf8(out).unwrap();
+        assert_eq!(s, format!("drawn{}", Graphics::Kitty.delete()));
+        // Other protocols write nothing.
+        for g in [Graphics::Iterm, Graphics::Text] {
+            let mut out: Vec<u8> = Vec::new();
+            drop(Unshow {
+                out: &mut out,
+                graphics: g,
+            });
+            assert!(out.is_empty());
+        }
+    }
 }
 
 /// The dialog against a real gateway (in process, loopback, relays off)
@@ -1271,7 +1371,15 @@ mod dialog_tests {
         let mut out = screen.clone();
         let code = Arc::new(Mutex::new(None));
         let dialog = tokio::spawn(async move {
-            run(&mut conn, &offer, &mut rx, &mut out, 100, Graphics::Text).await
+            run(
+                &mut conn,
+                &offer,
+                &mut rx,
+                &mut out,
+                Size::cols(100),
+                Graphics::Text,
+            )
+            .await
         });
         World {
             _tmp: tmp,
@@ -1380,7 +1488,15 @@ mod dialog_tests {
         let mut out = screen.clone();
         let offer = offer();
         let dialog = tokio::spawn(async move {
-            run(&mut conn, &offer, &mut rx, &mut out, 100, Graphics::Text).await
+            run(
+                &mut conn,
+                &offer,
+                &mut rx,
+                &mut out,
+                Size::cols(100),
+                Graphics::Text,
+            )
+            .await
         });
         let (gr, mut gw) = theirs.into_split();
         let mut gr = BufReader::new(gr);
@@ -1469,7 +1585,15 @@ mod dialog_tests {
         let mut out = screen.clone();
         let offer = offer();
         let dialog = tokio::spawn(async move {
-            run(&mut conn, &offer, &mut rx, &mut out, 100, Graphics::Kitty).await
+            run(
+                &mut conn,
+                &offer,
+                &mut rx,
+                &mut out,
+                Size::cols(100),
+                Graphics::Kitty,
+            )
+            .await
         });
         let (_gr, mut gw) = theirs.into_split();
         let send = |f: Frame| format!("{}\n", serde_json::to_string(&f).unwrap());
@@ -1541,6 +1665,90 @@ mod dialog_tests {
         let clear = all[..ask].rfind("\x1b[2J").unwrap();
         assert!(all[..clear].ends_with(&del));
         assert!(!all[clear..ask].contains("a=T,"));
+    }
+
+    /// A dialog with kitty's protocol over a scripted connection, showing
+    /// one code: the gateway's writer, the screen and the dialog.
+    async fn kitty_dialog_showing_a_code() -> (
+        tokio::net::unix::OwnedWriteHalf,
+        tokio::net::unix::OwnedReadHalf,
+        mpsc::UnboundedSender<Pressed>,
+        Screen,
+        tokio::task::JoinHandle<anyhow::Result<Outcome>>,
+    ) {
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let (ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+        let (r, w) = ours.into_split();
+        let mut conn = control::Conn {
+            reader: BufReader::new(r),
+            writer: w,
+            registration: control::Registration {
+                pid: 1,
+                protocol: control::PROTOCOL,
+                version: "0".into(),
+                token: "t".into(),
+                node_id: "n".into(),
+                started: 0,
+            },
+        };
+        let (keys, mut rx) = mpsc::unbounded_channel::<Pressed>();
+        let screen = Screen::default();
+        let mut out = screen.clone();
+        let offer = offer();
+        let dialog = tokio::spawn(async move {
+            run(
+                &mut conn,
+                &offer,
+                &mut rx,
+                &mut out,
+                Size::cols(100),
+                Graphics::Kitty,
+            )
+            .await
+        });
+        let (gr, mut gw) = theirs.into_split();
+        let f = Frame::Code {
+            link: "telchar://pair?v=1".into(),
+            code: "c".into(),
+            expires_in_ms: 60_000,
+            machine: "m".into(),
+            relay: None,
+            relay_connected: false,
+        };
+        gw.write_all(format!("{}\n", serde_json::to_string(&f).unwrap()).as_bytes())
+            .await
+            .unwrap();
+        screen.until("Link: telchar://pair?v=1").await;
+        (gw, gr, keys, screen, dialog)
+    }
+
+    /// The gateway going away is an error out of the dialog, and the image
+    /// still goes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_gateway_dropping_the_connection_still_deletes_kittys_image() {
+        let (gw, gr, _keys, screen, dialog) = kitty_dialog_showing_a_code().await;
+        drop(gw);
+        drop(gr);
+        let r = tokio::time::timeout(WAIT, dialog).await.unwrap().unwrap();
+        assert!(r.is_err());
+        let all = screen.0.lock().unwrap().0.clone();
+        assert_eq!(all.matches("a=T,").count(), 1);
+        assert!(all.ends_with(&Graphics::Kitty.delete()));
+    }
+
+    /// The dialog's future dropped part way (its task aborted) runs the
+    /// guard too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dropped_dialog_still_deletes_kittys_image() {
+        let (_gw, _gr, _keys, screen, dialog) = kitty_dialog_showing_a_code().await;
+        dialog.abort();
+        assert!(tokio::time::timeout(WAIT, dialog)
+            .await
+            .unwrap()
+            .unwrap_err()
+            .is_cancelled());
+        let all = screen.0.lock().unwrap().0.clone();
+        assert!(all.ends_with(&Graphics::Kitty.delete()));
     }
 
     #[tokio::test(flavor = "multi_thread")]

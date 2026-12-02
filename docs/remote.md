@@ -51,11 +51,14 @@ for its relay, and shows:
   where your terminal allows it.
 
 In iTerm2, WezTerm, kitty and Ghostty the QR code is an image, 24 columns
-wide by 12 rows. Everywhere else it's drawn with text, about 65 columns by
-33 lines, so make the window that big: inside tmux or screen (which don't
-pass images through), in Apple's Terminal, in a window narrower than 24
-columns, and in any terminal Telchar doesn't recognise from its `TERM` and
-`TERM_PROGRAM` variables ([D78](../DECISIONLOG.md#d78)).
+wide and about 12 rows high. Everywhere else it's drawn with text, about
+65 columns by 33 lines, so make the window that big: inside tmux, screen,
+zellij or an editor's terminal (Neovim, Vim, Emacs), which don't pass
+images through well; in Apple's Terminal; in a window narrower than 24
+columns; and in any terminal Telchar doesn't recognise from its `TERM` and
+`TERM_PROGRAM` variables ([D78](../DECISIONLOG.md#d78)). Over ssh, kitty
+and Ghostty still get an image, because `TERM` crosses ssh, while iTerm2
+and WezTerm get text, because `TERM_PROGRAM` doesn't.
 
 | Command | Offers the phone |
 |---|---|

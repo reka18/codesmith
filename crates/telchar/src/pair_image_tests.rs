@@ -213,7 +213,7 @@ fn the_kitty_sequence_for_a_small_image_is_one_chunk() {
     let s = Graphics::Kitty.show(b"\x89PNG small");
     let chunks = kitty_chunks(&s);
     assert_eq!(chunks.len(), 1);
-    assert_eq!(chunks[0].0, "a=T,f=100,t=d,i=7247,c=24,r=12,C=1,q=2,m=0");
+    assert_eq!(chunks[0].0, "a=T,f=100,t=d,i=7247,c=24,C=1,q=2,m=0");
     assert_eq!(b64(&chunks[0].1), b"\x89PNG small");
 }
 
@@ -225,11 +225,11 @@ fn the_kitty_sequence_is_chunked_at_4096() {
     let chunks = kitty_chunks(&s);
     let b64_len = data.len().div_ceil(3) * 4;
     assert_eq!(chunks.len(), b64_len.div_ceil(KITTY_CHUNK));
-    assert_eq!(chunks[0].0, "a=T,f=100,t=d,i=7247,c=24,r=12,C=1,q=2,m=1");
+    assert_eq!(chunks[0].0, "a=T,f=100,t=d,i=7247,c=24,C=1,q=2,m=1");
     for (i, (keys, payload)) in chunks.iter().enumerate() {
         let last = i == chunks.len() - 1;
         if i > 0 {
-            assert_eq!(keys, if last { "m=0" } else { "m=1" });
+            assert_eq!(keys, if last { "m=0,q=2" } else { "m=1,q=2" });
         }
         if !last {
             assert_eq!(payload.len(), KITTY_CHUNK);
@@ -253,7 +253,7 @@ fn the_kitty_sequence_at_exactly_one_chunk() {
     let chunks = kitty_chunks(&Graphics::Kitty.show(&data));
     assert_eq!(chunks.len(), 2);
     assert!(chunks[0].0.ends_with("m=1"));
-    assert_eq!(chunks[1].0, "m=0");
+    assert_eq!(chunks[1].0, "m=0,q=2");
 }
 
 #[test]
@@ -385,5 +385,126 @@ fn the_biggest_code_goes_through_whole() {
         assert!(chunks.len() >= 2);
         let joined: String = chunks.into_iter().map(|c| c.1).collect();
         assert_eq!(b64(&joined), png);
+    }
+}
+
+/// Every chunk asks for no reply: a reply to any of them would arrive in
+/// the dialog as typed keys.
+#[test]
+fn every_kitty_chunk_carries_q2() {
+    for len in [0usize, 10, 3072, 3073, 10_000, 40_000] {
+        let data = vec![0xa5u8; len];
+        let chunks = kitty_chunks(&Graphics::Kitty.show(&data));
+        for (keys, _) in &chunks {
+            assert!(keys.split(',').any(|k| k == "q=2"), "{len}: {keys}");
+            // Width only: never a row count, which would stretch it.
+            assert!(!keys.split(',').any(|k| k.starts_with("r=")), "{keys}");
+        }
+    }
+    let png = qr_png(LINK).unwrap();
+    for (keys, _) in kitty_chunks(&Graphics::Kitty.show(&png)) {
+        assert!(keys.split(',').any(|k| k == "q=2"), "{keys}");
+    }
+}
+
+/// A terminal running inside another (zellij, or Neovim's, Vim's or
+/// Emacs's terminal) passes images badly or not at all: text, whatever
+/// the outer terminal is and whatever the variable's value.
+#[test]
+fn a_terminal_inside_another_gets_text() {
+    let nested = [
+        "ZELLIJ",
+        "NVIM",
+        "INSIDE_EMACS",
+        "VIM_TERMINAL",
+        "TMUX",
+        "STY",
+    ];
+    let terminals: &[&[(&str, &str)]] = &[
+        &[("TERM_PROGRAM", "iTerm.app"), ("TERM", "xterm-256color")],
+        &[("TERM_PROGRAM", "WezTerm"), ("TERM", "xterm-256color")],
+        &[("WEZTERM_PANE", "0"), ("TERM", "xterm-256color")],
+        &[("TERM", "xterm-kitty"), ("KITTY_WINDOW_ID", "1")],
+        &[("KITTY_WINDOW_ID", "1"), ("TERM", "xterm-256color")],
+        &[("TERM", "xterm-ghostty"), ("TERM_PROGRAM", "ghostty")],
+        &[("GHOSTTY_RESOURCES_DIR", "/x"), ("TERM", "xterm-256color")],
+    ];
+    for var in nested {
+        assert_eq!(
+            env(&[(var, "1"), ("TERM", "xterm-256color")]),
+            Graphics::Text
+        );
+        for value in ["0", "", "/tmp/nvim.sock", "29.1,comint"] {
+            for t in terminals {
+                assert_ne!(env(t), Graphics::Text, "{t:?}");
+                let mut v = t.to_vec();
+                v.push((var, value));
+                assert_eq!(env(&v), Graphics::Text, "{v:?}");
+            }
+        }
+    }
+}
+
+fn sized(cols: usize, rows: usize, xpixel: usize, ypixel: usize) -> Size {
+    Size {
+        cols,
+        rows,
+        xpixel,
+        ypixel,
+    }
+}
+
+#[test]
+fn kittys_rows_follow_the_cell_shape() {
+    // Cells twice as tall as wide (10x20): 24 columns are 12 rows.
+    assert_eq!(kitty_rows(sized(100, 40, 1000, 800)), 12);
+    assert_eq!(Graphics::Kitty.rows(sized(100, 40, 1000, 800)), 12);
+    // Narrower cells (8x20): 24*8/20 = 9.6, rounded up.
+    assert_eq!(kitty_rows(sized(100, 40, 800, 800)), 10);
+    // Retina: twice the pixels, same shape.
+    assert_eq!(kitty_rows(sized(100, 40, 2000, 1600)), 12);
+    // An odd shape (7x17): 24*7/17 = 9.88, rounded up.
+    assert_eq!(kitty_rows(sized(80, 24, 560, 408)), 10);
+    // Exactly 12 needs no extra row (9x18).
+    assert_eq!(kitty_rows(sized(80, 24, 720, 432)), 12);
+    // iTerm2 fits its box, so always BOX_ROWS.
+    assert_eq!(Graphics::Iterm.rows(sized(100, 40, 800, 800)), BOX_ROWS);
+    assert_eq!(Graphics::Text.rows(sized(100, 40, 800, 800)), BOX_ROWS);
+}
+
+#[test]
+fn kittys_rows_default_when_the_terminal_reports_no_pixels() {
+    assert_eq!(kitty_rows(Size::cols(100)), BOX_ROWS);
+    assert_eq!(kitty_rows(sized(100, 40, 0, 800)), BOX_ROWS);
+    assert_eq!(kitty_rows(sized(100, 40, 1000, 0)), BOX_ROWS);
+    assert_eq!(kitty_rows(sized(100, 0, 1000, 800)), BOX_ROWS);
+    assert_eq!(kitty_rows(sized(0, 40, 1000, 800)), BOX_ROWS);
+    assert_eq!(kitty_rows(sized(0, 0, 0, 0)), BOX_ROWS);
+}
+
+#[test]
+fn kittys_rows_are_clamped() {
+    // Square cells would make 24 rows; wider-than-tall even more.
+    assert_eq!(kitty_rows(sized(100, 100, 1000, 1000)), MAX_ROWS);
+    assert_eq!(kitty_rows(sized(10, 100, 10_000, 100)), MAX_ROWS);
+    // Very tall cells: never fewer than MIN_ROWS.
+    assert_eq!(kitty_rows(sized(100, 10, 100, 10_000)), MIN_ROWS);
+    // Absurd sizes don't overflow.
+    let m = u16::MAX as usize;
+    assert!((MIN_ROWS..=MAX_ROWS).contains(&kitty_rows(sized(m, m, m, m))));
+    assert_eq!(kitty_rows(sized(1, m, m, 1)), MAX_ROWS);
+    // Bounded sweep: always within the clamp.
+    for cols in [1, 23, 24, 80, 200, 500] {
+        for rows in [1, 10, 24, 60, 200] {
+            for xp in [1, 7, 640, 2560, 65535] {
+                for yp in [1, 9, 480, 1600, 65535] {
+                    let r = kitty_rows(sized(cols, rows, xp, yp));
+                    assert!(
+                        (MIN_ROWS..=MAX_ROWS).contains(&r),
+                        "{cols} {rows} {xp} {yp}: {r}"
+                    );
+                }
+            }
+        }
     }
 }

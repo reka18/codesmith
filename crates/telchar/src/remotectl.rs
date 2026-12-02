@@ -326,7 +326,7 @@ async fn pair(session: Option<String>, title: Option<String>, all: bool) -> Resu
     )
     .await?;
     let mut out = tty.writer()?;
-    let cols = pair_tty::tty_width(&out);
+    let size = pair_tty::tty_size(&out);
     tty.raw()?;
     tty.flush_input();
     let stop = Arc::new(AtomicBool::new(false));
@@ -337,7 +337,7 @@ async fn pair(session: Option<String>, title: Option<String>, all: bool) -> Resu
         all,
     };
     let graphics = pair_tty::Graphics::detect();
-    let r = pair_tty::run(&mut conn, &offer, &mut keys, &mut out, cols, graphics).await;
+    let r = pair_tty::run(&mut conn, &offer, &mut keys, &mut out, size, graphics).await;
     stop.store(true, Ordering::SeqCst);
     drop(keys);
     use std::io::Write;

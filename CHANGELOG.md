@@ -277,8 +277,9 @@ behind it, in
   [summary mode](docs/sessions.md#summary-mode). ([D40](DECISIONLOG.md#d40))
 - **The pairing QR code is a small image in terminals that show images.**
   In iTerm2, WezTerm, kitty and Ghostty, `/mobile` and `telchar remote
-  pair` draw the code as an image 24 columns by 12 rows, instead of text
-  about 65 columns by 33 lines. Inside tmux or screen, in Apple's
+  pair` draw the code as an image 24 columns wide and about 12 rows high,
+  instead of text about 65 columns by 33 lines. Inside tmux, screen,
+  zellij or an editor's terminal (Neovim, Vim, Emacs), in Apple's
   Terminal, in a window narrower than 24 columns and in every other
   terminal, it's drawn with text as before. See
   [pairing a phone](docs/remote.md#pairing-a-phone). ([D78](DECISIONLOG.md#d78))

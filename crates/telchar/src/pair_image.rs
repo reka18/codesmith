@@ -2,23 +2,64 @@
 //! (D78 in DECISIONLOG.md).
 //!
 //! Drawn with half blocks, the pairing link's QR code takes about 65
-//! columns by 33 lines. A terminal that shows inline images gets a PNG in a
-//! fixed box of [`BOX_COLS`] by [`BOX_ROWS`] cells instead, its modules
+//! columns by 33 lines. A terminal that shows inline images gets a PNG
+//! [`BOX_COLS`] cells wide (about [`BOX_ROWS`] high) instead, its modules
 //! drawn at a whole number of pixels each so they stay sharp. Everywhere
 //! else, and whenever it isn't sure, the dialog keeps the half blocks.
 //!
 //! Two protocols: iTerm2's inline images (iTerm2, WezTerm) and kitty's
 //! graphics protocol (kitty, Ghostty). WezTerm reads both, but its kitty
-//! support is off unless configured, so it gets iTerm2's. Inside tmux or
-//! screen neither is passed through reliably, so the text stays.
+//! support is off unless configured, so it gets iTerm2's. Inside tmux,
+//! screen, zellij or an editor's terminal (Neovim, Vim, Emacs) neither is
+//! passed through reliably, so the text stays.
 
 use base64::Engine;
 
 /// The image's box on screen, in cells. Cells are about twice as tall as
 /// wide, so 24 by 12 is close to square; the terminal keeps the image's
-/// aspect ratio inside it.
+/// aspect ratio inside it. With kitty's protocol only the width is sent,
+/// and the rows it takes come from the cell size ([`Graphics::rows`]).
 pub const BOX_COLS: usize = 24;
 pub const BOX_ROWS: usize = 12;
+
+/// The fewest and most rows the image is taken to cover, whatever cell
+/// size the terminal reports.
+pub const MIN_ROWS: usize = BOX_ROWS / 2;
+pub const MAX_ROWS: usize = BOX_COLS;
+
+/// Variables set inside a terminal that runs in another one (a
+/// multiplexer or an editor's terminal), which passes images through
+/// badly or not at all: any value means text.
+const NESTED: &[&str] = &[
+    "TMUX",
+    "STY",
+    "ZELLIJ",
+    "NVIM",
+    "INSIDE_EMACS",
+    "VIM_TERMINAL",
+];
+
+/// The terminal's size, as `TIOCGWINSZ` reports it. Pixels are 0 when the
+/// terminal doesn't say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    pub cols: usize,
+    pub rows: usize,
+    pub xpixel: usize,
+    pub ypixel: usize,
+}
+
+impl Size {
+    /// A terminal `cols` wide that reports nothing else.
+    pub fn cols(cols: usize) -> Size {
+        Size {
+            cols,
+            rows: 0,
+            xpixel: 0,
+            ypixel: 0,
+        }
+    }
+}
 
 /// The quiet zone around the image's code, in modules (the standard's 4).
 pub const QUIET: usize = 4;
@@ -53,8 +94,10 @@ impl Graphics {
     /// What a terminal with these environment variables can show. Text
     /// unless the variables clearly name a terminal with a protocol:
     ///
-    /// - a multiplexer (`TMUX`, `STY`, a `screen*` or `tmux*` `TERM`), no
-    ///   `TERM` or a `dumb` one: text;
+    /// - a terminal inside another (tmux, screen, zellij, or Neovim's, Vim's
+    ///   or Emacs's terminal: `TMUX`, `STY`, `ZELLIJ`, `NVIM`,
+    ///   `VIM_TERMINAL`, `INSIDE_EMACS` set to anything, or a `screen*` or
+    ///   `tmux*` `TERM`), no `TERM` or a `dumb` one: text;
     /// - `TERM` set by kitty or Ghostty themselves (`xterm-kitty`,
     ///   `xterm-ghostty`): kitty's protocol;
     /// - `TERM_PROGRAM`, which each terminal sets for itself: `iTerm.app`
@@ -71,8 +114,8 @@ impl Graphics {
     pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Graphics {
         let var = |k: &str| get(k).filter(|v| !v.is_empty());
         let term = var("TERM").unwrap_or_default();
-        if var("TMUX").is_some()
-            || var("STY").is_some()
+        // Set at all, even empty: inside another terminal.
+        if NESTED.iter().any(|k| get(k).is_some())
             || term.starts_with("screen")
             || term.starts_with("tmux")
         {
@@ -106,6 +149,20 @@ impl Graphics {
         }
     }
 
+    /// How many rows the image covers in a terminal of `size`, so the text
+    /// can go under it. iTerm2 fits the image in its [`BOX_ROWS`] high
+    /// box. kitty is sent only the width, keeping the square image square,
+    /// so its height in rows is [`BOX_COLS`] cells' width over a cell's
+    /// height, from the window's pixel size: [`BOX_ROWS`] when the
+    /// terminal doesn't report pixels, and never outside
+    /// [`MIN_ROWS`]..=[`MAX_ROWS`].
+    pub fn rows(self, size: Size) -> usize {
+        match self {
+            Graphics::Kitty => kitty_rows(size),
+            Graphics::Iterm | Graphics::Text => BOX_ROWS,
+        }
+    }
+
     /// Whether the code can be an image in a terminal `cols` wide.
     pub fn image_fits(self, cols: usize) -> bool {
         self != Graphics::Text && cols >= BOX_COLS
@@ -122,8 +179,9 @@ impl Graphics {
         }
     }
 
-    /// The escape sequence that shows `png` in a [`BOX_COLS`] by
-    /// [`BOX_ROWS`] box at the cursor; empty for [`Graphics::Text`].
+    /// The escape sequence that shows `png` [`BOX_COLS`] cells wide at the
+    /// cursor (in a [`BOX_COLS`] by [`BOX_ROWS`] box with iTerm2's);
+    /// empty for [`Graphics::Text`].
     pub fn show(self, png: &[u8]) -> String {
         let b64 = base64::engine::general_purpose::STANDARD.encode(png);
         match self {
@@ -133,9 +191,10 @@ impl Graphics {
                 png.len()
             ),
             Graphics::Kitty => {
-                // Transmit and show a PNG, sized in cells, without moving
-                // the cursor (C=1) and with no replies (q=2: a reply would
-                // arrive as typed keys).
+                // Transmit and show a PNG, BOX_COLS cells wide (no rows,
+                // so the terminal keeps it square), without moving the
+                // cursor (C=1) and with no replies on any chunk (q=2: a
+                // reply would arrive as typed keys).
                 let mut out = String::new();
                 let chunks: Vec<&str> = b64
                     .as_bytes()
@@ -147,16 +206,30 @@ impl Graphics {
                     let m = u8::from(i < last);
                     if i == 0 {
                         out.push_str(&format!(
-                            "\x1b_Ga=T,f=100,t=d,i={KITTY_ID},c={BOX_COLS},r={BOX_ROWS},C=1,q=2,m={m};{c}\x1b\\"
+                            "\x1b_Ga=T,f=100,t=d,i={KITTY_ID},c={BOX_COLS},C=1,q=2,m={m};{c}\x1b\\"
                         ));
                     } else {
-                        out.push_str(&format!("\x1b_Gm={m};{c}\x1b\\"));
+                        out.push_str(&format!("\x1b_Gm={m},q=2;{c}\x1b\\"));
                     }
                 }
                 out
             }
         }
     }
+}
+
+/// The rows a square image [`BOX_COLS`] cells wide covers, from the
+/// window's pixel size (see [`Graphics::rows`]).
+pub fn kitty_rows(size: Size) -> usize {
+    if size.cols == 0 || size.rows == 0 || size.xpixel == 0 || size.ypixel == 0 {
+        return BOX_ROWS;
+    }
+    // BOX_COLS * (xpixel / cols) / (ypixel / rows), rounded up, in whole
+    // numbers (u128: no overflow whatever the terminal reports).
+    let num = (BOX_COLS * size.xpixel) as u128 * size.rows as u128;
+    let den = size.cols as u128 * size.ypixel as u128;
+    let rows = num.div_ceil(den).min(MAX_ROWS as u128) as usize;
+    rows.clamp(MIN_ROWS, MAX_ROWS)
 }
 
 /// The QR code for `text` (error correction L, as the half blocks) as a
