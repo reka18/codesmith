@@ -259,10 +259,43 @@ mod tests {
 
     const MACHINE: &str = "aa980150be84faa3788d7d170f02984f084bcaeb6871fe1fe7805ff2505a375c";
 
-    /// The app team's `transport/fixtures/pairing.json` (link vectors), as
-    /// published with the 12-digit check codes of P11.
+    const FIXTURE: &[u8] = include_bytes!("testdata/pairing.json");
+
+    /// The app team's `transport/fixtures/pairing.json` (link vectors),
+    /// pinned in `testdata/README.md`.
     fn fixture() -> Value {
-        serde_json::from_str(include_str!("testdata/pairing.json")).unwrap()
+        serde_json::from_slice(FIXTURE).unwrap()
+    }
+
+    #[test]
+    fn the_pairing_copy_is_the_pinned_one() {
+        let hash: String = Sha256::digest(FIXTURE)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let row = include_str!("testdata/README.md")
+            .lines()
+            .find(|l| l.contains("`pairing.json` |"))
+            .expect("pairing.json is pinned");
+        assert!(row.contains(&hash), "{hash} isn't pinned in: {row}");
+    }
+
+    /// The apps refuse a link with the old scheme; Telchar never writes
+    /// one, so every link the fixture calls valid is `telchar://`.
+    #[test]
+    fn the_old_scheme_is_only_in_a_refused_link() {
+        let f = fixture();
+        let old = f["invalid"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["error"] == "oldMachine")
+            .count();
+        assert_eq!(old, 1);
+        for v in f["valid"].as_array().unwrap() {
+            let url = v["url"].as_str().unwrap().trim().to_ascii_lowercase();
+            assert!(url.starts_with("telchar://"), "{url}");
+        }
     }
 
     #[test]
@@ -376,6 +409,13 @@ mod tests {
         let f = fixture();
         for v in f["invalid"].as_array().unwrap() {
             let url = v["url"].as_str().unwrap();
+            if v["error"] == "oldMachine" {
+                // The apps' own refusal: a machine before 1.0.0 speaks the
+                // old wire names (D79). Telchar's reader still takes the
+                // old scheme until 1.1 (D76). REMOVE-IN-1.1 (D76)
+                assert!(Link::parse(url).is_ok(), "{url}");
+                continue;
+            }
             let got = Link::parse(url).map(|_| ()).map_err(LinkError::name);
             assert_eq!(got, Err(v["error"].as_str().unwrap()), "{url}");
         }
