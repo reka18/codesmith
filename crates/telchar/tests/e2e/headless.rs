@@ -64,7 +64,7 @@ impl Bus {
     fn request(&self, id: &str, body: &str) {
         std::fs::write(
             &self.inbox,
-            json!([{"id": id, "kind": "request", "from": "crucible@m", "to": "api@m",
+            json!([{"id": id, "kind": "request", "from": "helper@m", "to": "api@m",
                     "body": body, "expects_reply": true, "created_at": 1, "owner": null}])
             .to_string(),
         )
@@ -126,7 +126,7 @@ async fn headless_answers_requests_stops_on_sigterm_and_continues_after_a_restar
     let sent = b.until_sent(1).await;
     assert_eq!(
         sent[0],
-        json!({"to": "crucible@m", "body": "All green.", "reply_to": "01A"})
+        json!({"to": "helper@m", "body": "All green.", "reply_to": "01A"})
     );
     // Started as tailbus's server for the name, with the model.
     let st = &b.started()[0];
