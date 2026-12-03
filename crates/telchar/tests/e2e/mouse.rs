@@ -13,7 +13,7 @@ const ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 /// Every move too.
 const HOVER: &str = "\x1b[?1003h";
 const OFF: &str = "\x1b[?1003l\x1b[?1006l\x1b[?1002l\x1b[?1000l";
-const NOTE: &str = "The mouse is on. Shift-drag selects natively";
+const NOTE: &str = "The mouse is on: drag to select and copy";
 
 /// Whether the last mouse modes written (from byte `from` on) turned the
 /// mouse on.
@@ -117,7 +117,7 @@ async fn the_mouse_is_on_with_hover_at_start_and_off_at_exit() {
     ui.wait_for_raw(ON).await;
     ui.quit_reading().await;
     assert!(
-        !ui.screen.contains("Shift-drag selects natively"),
+        !ui.screen.contains("drag to select and copy"),
         "{:?}",
         ui.screen
     );

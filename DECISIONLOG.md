@@ -1516,6 +1516,23 @@ The maintainer's decisions, 2026-12-03.
 - **Why:** quitting shouldn't need a slash, shouldn't lose running work
   without a word, and upgrading shouldn't mean finding the session again.
 
+### D95. Dragging selects text with the mouse on (2026-12-03)
+
+The maintainer's decisions, 2026-12-03: the mouse stays on by default
+([D22](#d22)), and dragging to select text works by default too.
+
+- **Telchar selects transcript text itself:** a drag highlights it and
+  letting go copies it, with a `Copied N characters` toast; a
+  double-click copies a word, a triple-click a line; dragging past the
+  top or bottom scrolls and grows the selection. Esc, a click or a key
+  clears it.
+- **Copying:** OSC 52 through the terminal, plus `pbcopy` on a Mac
+  unless over SSH (Terminal.app ignores OSC 52).
+- **Positions are rows from the bottom of the transcript,** so a
+  selection stays on its text while the transcript scrolls.
+- **Why:** with the mouse on, the terminal can't select a plain drag;
+  selecting should still be what a drag does.
+
 ### D86. Web search works with no setup: the provider's search, else keyless backends (2026-12-02)
 
 The maintainer's decision, 2026-12-02. A local model asked to find

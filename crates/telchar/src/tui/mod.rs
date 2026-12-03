@@ -31,6 +31,7 @@ mod dirs;
 mod editor;
 pub(crate) mod effort;
 mod leave;
+mod select;
 mod tailbus_host;
 
 /// The model spec `--effort LEVEL` runs `base` at, from its variants.
@@ -2105,7 +2106,7 @@ impl Runner {
         self.app.toast(toast::Toast::new(
             toast::Variant::Info,
             if on {
-                "Mouse on: the wheel scrolls. Shift-drag selects natively; /mouse turns it off."
+                "Mouse on: the wheel scrolls, and a drag selects and copies. /mouse turns it off."
             } else {
                 "Mouse off: the terminal selects and scrolls on its own. /mouse turns it back on."
             },
@@ -2187,6 +2188,7 @@ impl Runner {
     /// write what changed.
     fn attend(&mut self) {
         if let Some(text) = self.app.clipboard.take() {
+            copy_locally(&text);
             let seq = term::copy(&text);
             self.outside
                 .out
@@ -2398,6 +2400,10 @@ impl Runner {
             }
             Ev::Hangup => self.app.quit = true,
             Ev::Leave(why) => self.leave_now(why),
+            Ev::Select { kind, col, row } => {
+                self.app
+                    .select_event(kind, col, row, std::time::Instant::now())
+            }
             Ev::UpgradeChecked(m, r) => self.upgrade_checked(m, r),
             Ev::Files(f) => {
                 self.app.set_files(f);
@@ -2760,10 +2766,10 @@ fn spawn_input(tx: UnboundedSender<Ev>) {
                 let ev = match e {
                     Event::Key(k) if k.kind != KeyEventKind::Release => Ev::Key(k),
                     Event::Paste(s) => Ev::Paste(s),
-                    // Only the wheel does something yet; presses, drags and
-                    // moves are dropped here, so a moving pointer costs no
-                    // frames.
-                    Event::Mouse(m) => match wheel(&m) {
+                    // The wheel, and the left button for selecting (D95);
+                    // moves without a button are dropped here, so a moving
+                    // pointer costs no frames.
+                    Event::Mouse(m) => match wheel(&m).or_else(|| press(&m)) {
                         Some(w) => w,
                         None => continue,
                     },
@@ -2820,6 +2826,50 @@ fn wheel(m: &ratatui::crossterm::event::MouseEvent) -> Option<Ev> {
         col: m.column,
         row: m.row,
         up,
+    })
+}
+
+/// Put `text` on this machine's clipboard where the terminal may not
+/// (OSC 52 is sent too): `pbcopy` on a Mac, unless over SSH (the
+/// clipboard to fill is then the other end's, which OSC 52 reaches).
+/// `TELCHAR_COPY_FILE` (tests) writes it to that file instead.
+fn copy_locally(text: &str) {
+    if let Some(f) = std::env::var_os("TELCHAR_COPY_FILE") {
+        let _ = std::fs::write(f, text);
+        return;
+    }
+    let remote =
+        std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
+    if cfg!(target_os = "macos") && !remote {
+        use std::io::Write;
+        if let Ok(mut c) = std::process::Command::new("/usr/bin/pbcopy")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            if let Some(mut i) = c.stdin.take() {
+                let _ = i.write_all(text.as_bytes());
+            }
+            let _ = c.wait();
+        }
+    }
+}
+
+/// A left-button press, drag or release; `None` for everything else.
+fn press(m: &ratatui::crossterm::event::MouseEvent) -> Option<Ev> {
+    use ratatui::crossterm::event::{MouseButton as B, MouseEventKind as K};
+    use select::Press;
+    let kind = match m.kind {
+        K::Down(B::Left) => Press::Down,
+        K::Drag(B::Left) => Press::Drag,
+        K::Up(B::Left) => Press::Up,
+        _ => return None,
+    };
+    Some(Ev::Select {
+        kind,
+        col: m.column,
+        row: m.row,
     })
 }
 
@@ -3182,6 +3232,17 @@ async fn run_in(
                 r.app.busy_since = None;
             }
             terminal.draw(|f| view::draw(f, &r.app))?;
+            // A selection just ended: copy what the draw found (D95).
+            let copied = r.app.select_text.borrow_mut().take();
+            if let Some(text) = copied.filter(|t| !t.is_empty()) {
+                let n = text.chars().count();
+                r.app.clipboard = Some(text);
+                r.app.toast(toast::Toast::new(
+                    toast::Variant::Success,
+                    format!("Copied {n} character{}", if n == 1 { "" } else { "s" }),
+                ));
+                continue;
+            }
             // The forge hammer swings while a turn runs, even when no events
             // arrive; the shell poll and toasts tick alongside it.
             let anim = r.app.animating().then_some(view::FORGE_FRAME);

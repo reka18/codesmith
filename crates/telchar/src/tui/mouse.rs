@@ -10,7 +10,7 @@ use serde_json::Value;
 pub const NOTCH: usize = 3;
 
 /// The note shown the first time the UI starts with the mouse on.
-pub const FIRST_TOAST: &str = "The mouse is on. Shift-drag selects natively; /mouse turns it off.";
+pub const FIRST_TOAST: &str = "The mouse is on: drag to select and copy. /mouse turns it off.";
 
 /// Where the parts the wheel scrolls were drawn last, in screen cells.
 /// Recorded while drawing (the frame is the only place that knows), read
