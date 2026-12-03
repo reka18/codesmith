@@ -198,6 +198,10 @@ impl World {
             fs::create_dir_all(stage.join(&name)).unwrap();
             fs::write(stage.join(&name).join("telchar"), format!("binary {t}\n")).unwrap();
             fs::write(stage.join(&name).join("LICENSE"), "MIT\n").unwrap();
+            // Telchar's own tmux (D92), where a release ships it.
+            let libexec = stage.join(&name).join("libexec/telchar");
+            fs::create_dir_all(&libexec).unwrap();
+            fs::write(libexec.join("tmux"), format!("tmux {t}\n")).unwrap();
             let ok = Command::new("/usr/bin/tar")
                 .env("COPYFILE_DISABLE", "1")
                 .arg("-C")
@@ -777,8 +781,10 @@ fn sign_release_signs_the_final_sums_and_uploads_only_the_signature() {
         .collect();
     assert_eq!(verify.len(), 1, "{log}");
     assert!(verify[0].contains("-P RWTFKe6qhvSs57s1pw5x6aJRK0jdZr42tg1NgNp3a9rAJ3HersFsRoMV"));
-    // The macOS binaries were checked for a Developer ID signature.
-    assert_eq!(log.matches("codesign --verify").count(), 2, "{log}");
+    // The macOS binaries and their tmux (D92) were checked for a
+    // Developer ID signature.
+    assert_eq!(log.matches("codesign --verify").count(), 4, "{log}");
+    assert_eq!(log.matches("libexec/telchar/tmux").count(), 4, "{log}");
     let uploads = w.uploads();
     assert_eq!(uploads.len(), 1, "{uploads:?}");
     assert!(
@@ -1078,17 +1084,55 @@ fn sign_release_refuses_macos_tarballs_with_other_contents() {
         assert!(!ok && out.contains(expect), "{members:?} {top:?}: {out}");
         assert!(!w.signed() && w.uploads().is_empty(), "{members:?}");
     }
-    // Only the binary may differ from the build: a re-signed binary passes.
+    // Only the binaries may differ from the build: the re-signed binary
+    // and its re-signed tmux (D92) pass.
     let w = World::new("sign-release.sh");
     w.retar(
         "x86_64-apple-darwin",
-        &[("telchar", "signed by the mini\n"), ("LICENSE", "MIT\n")],
+        &[
+            ("telchar", "signed by the mini\n"),
+            ("LICENSE", "MIT\n"),
+            ("libexec/telchar/tmux", "tmux signed by the mini\n"),
+        ],
         &[],
     );
     w.resum();
     let (ok, out) = w.run("sign-release.sh", &[TAG], &[]);
     assert!(ok, "{out}");
     assert!(w.signed());
+    // Both are checked for the Developer ID signature.
+    let log = w.log();
+    assert!(
+        log.contains("codesign --verify --strict") && log.contains("libexec/telchar/tmux"),
+        "{log}"
+    );
+    // A tarball that lost its tmux holds other files than were built.
+    let w = World::new("sign-release.sh");
+    w.retar(
+        "x86_64-apple-darwin",
+        &[("telchar", "signed\n"), ("LICENSE", "MIT\n")],
+        &[],
+    );
+    w.resum();
+    let (ok, out) = w.run("sign-release.sh", &[TAG], &[]);
+    assert!(
+        !ok && out.contains("holds other files than release.sh built"),
+        "{out}"
+    );
+    // An unsigned tmux is refused, naming it.
+    let w = World::new("sign-release.sh");
+    w.retar(
+        "x86_64-apple-darwin",
+        &[
+            ("telchar", "signed\n"),
+            ("LICENSE", "MIT\n"),
+            ("libexec/telchar/tmux", "unsigned\n"),
+        ],
+        &[],
+    );
+    w.resum();
+    let (ok, out) = w.run("sign-release.sh", &[TAG], &[("STUB_CODESIGN_VERIFY", "1")]);
+    assert!(!ok && out.contains("is not code-signed"), "{out}");
 }
 
 #[test]
@@ -1403,10 +1447,23 @@ fn sign_macos_signs_only_the_binary_and_takes_linux_lines_from_the_manifest() {
         .filter(|l| l.starts_with("codesign --force"))
         .map(|l| l.rsplit(' ').next().unwrap())
         .collect();
-    assert_eq!(signs.len(), 2);
-    for s in signs {
-        assert!(s.ends_with("/telchar") && s.contains("/bin-"), "{s}");
+    // Each Mac's binary and its own tmux (D92).
+    assert_eq!(signs.len(), 4, "{signs:?}");
+    for s in &signs {
+        assert!(
+            (s.ends_with("/telchar") || s.ends_with("/libexec/telchar/tmux"))
+                && s.contains("/bin-"),
+            "{s}"
+        );
     }
+    assert_eq!(signs.iter().filter(|s| s.ends_with("/tmux")).count(), 2);
+    assert!(
+        log.contains("--identifier com.skepticdogsoftware.telchar.tmux")
+            || log
+                .lines()
+                .any(|l| l.contains(".tmux ") && l.starts_with("codesign --force")),
+        "{log}"
+    );
     // The re-tarred tarball keeps the other members as built.
     let tarball = w.path("cwd/telchar-signed-2.0.0/telchar-2.0.0-aarch64-apple-darwin.tar.gz");
     let out = Command::new("/usr/bin/tar")
@@ -1424,6 +1481,9 @@ fn sign_macos_signs_only_the_binary_and_takes_linux_lines_from_the_manifest() {
         [
             "telchar-2.0.0-aarch64-apple-darwin/",
             "telchar-2.0.0-aarch64-apple-darwin/LICENSE",
+            "telchar-2.0.0-aarch64-apple-darwin/libexec/",
+            "telchar-2.0.0-aarch64-apple-darwin/libexec/telchar/",
+            "telchar-2.0.0-aarch64-apple-darwin/libexec/telchar/tmux",
             "telchar-2.0.0-aarch64-apple-darwin/telchar",
         ]
     );
@@ -1835,9 +1895,11 @@ case "$target" in x86_64-*) arch=amd64 ;; aarch64-*) arch=arm64 ;; *) exit 1 ;; 
 dir=${CARGO_TARGET_DIR:-$(dirname "$manifest")/../../target}
 s=$(mktemp -d)
 trap 'rm -rf "$s"' EXIT
-mkdir -p "$s/data/usr/bin"
+mkdir -p "$s/data/usr/bin" "$s/data/usr/libexec/telchar"
 if [ -n "${STUB_DEB_SWAP:-}" ]; then echo swapped > "$s/data/usr/bin/telchar"
 else cp "$dir/$target/release/telchar" "$s/data/usr/bin/telchar" || exit 1; fi
+if [ -n "${STUB_DEB_SWAP_TMUX:-}" ]; then echo swapped > "$s/data/usr/libexec/telchar/tmux"
+else cp "$dir/$target/release/tmux" "$s/data/usr/libexec/telchar/tmux" || exit 1; fi
 v=${STUB_DEB_VERSION:-2.0.0-1}
 printf 'Package: telchar\nVersion: %s\nArchitecture: %s\n' "$v" "$arch" > "$s/control"
 cd "$s"
@@ -2171,6 +2233,34 @@ done
         let Some(w) = world(true) else { return };
         let r = run(&w, &[("STUB_DEB_SWAP", "1")]);
         refused(&w, r, "doesn't hold the released binary");
+    }
+
+    /// Telchar's own tmux (D92) is packaged from the release, and checked.
+    #[test]
+    fn refuses_a_package_whose_tmux_is_not_the_released_one() {
+        let Some(w) = world(true) else { return };
+        let r = run(&w, &[("STUB_DEB_SWAP_TMUX", "1")]);
+        refused(&w, r, "doesn't hold the released tmux");
+    }
+
+    #[test]
+    fn refuses_a_release_without_tmux() {
+        let Some(w) = world(true) else { return };
+        w.retar(
+            "x86_64-unknown-linux-musl",
+            &[
+                ("telchar", "binary x86_64-unknown-linux-musl\n"),
+                ("LICENSE", "MIT\n"),
+            ],
+            &[],
+        );
+        w.resum();
+        let r = run(&w, &[]);
+        refused(
+            &w,
+            r,
+            "has no telchar-2.0.0-x86_64-unknown-linux-musl/libexec/telchar/tmux",
+        );
     }
 
     #[test]
@@ -2791,5 +2881,91 @@ fn the_old_name_check_finds_it_in_any_case_and_honours_its_exceptions() {
     );
     for ok in ["c.rs", "d.md", "f.rs", "CHANGELOG.md"] {
         assert!(!named.contains(&ok), "{ok}: {hits:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// install.sh and Telchar's own tmux (D92)
+
+/// install.sh puts the release's tmux in `../libexec/telchar/tmux` beside
+/// the binary (where Telchar looks for it), and installs a release from
+/// before it, which has none, as before.
+#[test]
+fn install_sh_puts_the_releases_tmux_beside_the_binary() {
+    if !have_system_tools() {
+        return;
+    }
+    let target = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "aarch64-apple-darwin",
+        ("macos", "x86_64") => "x86_64-apple-darwin",
+        ("linux", "x86_64") => "x86_64-unknown-linux-musl",
+        ("linux", "aarch64") => "aarch64-unknown-linux-musl",
+        _ => return,
+    };
+    for with_tmux in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let rel = dir.path().join("release");
+        let name = format!("telchar-2.0.0-{target}");
+        let stage = dir.path().join("stage").join(&name);
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("telchar"), "#!/bin/sh\necho 'telchar 2.0.0'\n").unwrap();
+        if with_tmux {
+            fs::create_dir_all(stage.join("libexec/telchar")).unwrap();
+            fs::write(
+                stage.join("libexec/telchar/tmux"),
+                "#!/bin/sh\necho 'tmux 3.8'\n",
+            )
+            .unwrap();
+        }
+        fs::create_dir_all(&rel).unwrap();
+        let ok = Command::new("/usr/bin/tar")
+            .env("COPYFILE_DISABLE", "1")
+            .arg("-C")
+            .arg(dir.path().join("stage"))
+            .arg("-czf")
+            .arg(rel.join(format!("{name}.tar.gz")))
+            .arg(&name)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let sum = sha256(&rel.join(format!("{name}.tar.gz")));
+        fs::write(rel.join("SHA256SUMS"), format!("{sum}  {name}.tar.gz\n")).unwrap();
+        let bin = dir.path().join("home/.local/bin");
+        // No minisign on PATH: install.sh checks SHA256SUMS only.
+        let out = Command::new("/bin/sh")
+            .arg(repo_root().join("install.sh"))
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("HOME", dir.path().join("home"))
+            .env("TELCHAR_VERSION", "2.0.0")
+            .env("TELCHAR_BASE_URL", format!("file://{}", rel.display()))
+            .env("TELCHAR_INSTALL_DIR", &bin)
+            .env("TELCHAR_NO_PROMPT", "1")
+            .env("TMPDIR", dir.path())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        assert!(bin.join("telchar").is_file(), "{err}");
+        let tmux = dir.path().join("home/.local/libexec/telchar/tmux");
+        if with_tmux {
+            assert_eq!(
+                fs::read_to_string(&tmux).unwrap(),
+                "#!/bin/sh\necho 'tmux 3.8'\n"
+            );
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&tmux).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
+            let left: Vec<_> = fs::read_dir(tmux.parent().unwrap())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert_eq!(left.len(), 1, "{left:?}");
+        } else {
+            assert!(!dir.path().join("home/.local/libexec").exists(), "{err}");
+        }
     }
 }

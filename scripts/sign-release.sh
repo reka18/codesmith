@@ -166,14 +166,15 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
     tar -xzf "$tarball" -C "$tree" || die "cannot unpack ${name}.tar.gz"
     LC_ALL=C sort "$work/names" | while IFS= read -r m; do
         case "$m" in
-            "${name}/telchar") h=binary ;;
+            "${name}/telchar"|"${name}/libexec/telchar/tmux") h=binary ;;
             */) h="$dashes" ;;
             *) h=$(shasum -a 256 "$tree/$m" | cut -c1-64) ;;
         esac
         printf '%s  %s.tar.gz//%s\n' "$h" "$name" "$m"
     done > "$work/members"
     grep "  ${name}\.tar\.gz//" "$built" | LC_ALL=C sort -k 2 \
-        | sed "s|^[0-9a-f]\{64\}  \(${name}\.tar\.gz//${name}/telchar\)\$|binary  \1|" \
+        | sed -e "s|^[0-9a-f]\{64\}  \(${name}\.tar\.gz//${name}/telchar\)\$|binary  \1|" \
+            -e "s|^[0-9a-f]\{64\}  \(${name}\.tar\.gz//${name}/libexec/telchar/tmux\)\$|binary  \1|" \
         > "$work/members.built"
     grep -q "^binary  ${name}\.tar\.gz//${name}/telchar\$" "$work/members.built" \
         || die "BUILT-SHA256SUMS lists no binary for ${name}.tar.gz"
@@ -183,14 +184,22 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
     if [ ! -f "$bin" ] || [ -L "$bin" ]; then
         die "${name}.tar.gz has no telchar binary"
     fi
-    codesign --verify --strict "$bin" 2>/dev/null \
-        || die "the binary in ${name}.tar.gz is not code-signed; run scripts/sign-macos.sh $tag on the mini first"
-    info=$(codesign -dv --verbose=2 "$bin" 2>&1) \
-        || die "cannot read the signature of the binary in ${name}.tar.gz"
-    printf '%s\n' "$info" | grep -q '^Authority=Developer ID Application' \
-        || die "the binary in ${name}.tar.gz is not signed with a Developer ID; run scripts/sign-macos.sh $tag on the mini first"
-    [ "$(printf '%s\n' "$info" | sed -n 's/^TeamIdentifier=//p')" = "$team" ] \
-        || die "the binary in ${name}.tar.gz is signed by team $(printf '%s\n' "$info" | sed -n 's/^TeamIdentifier=//p'), not $team"
+    bins="$bin"
+    # Telchar's own tmux (D92), when the release has it: signed the same way.
+    if grep -qx "${name}/libexec/telchar/tmux" "$work/names"; then
+        bins="$bins $tree/${name}/libexec/telchar/tmux"
+    fi
+    for b in $bins; do
+        what="the $(basename "$b") binary in ${name}.tar.gz"
+        codesign --verify --strict "$b" 2>/dev/null \
+            || die "$what is not code-signed; run scripts/sign-macos.sh $tag on the mini first"
+        info=$(codesign -dv --verbose=2 "$b" 2>&1) \
+            || die "cannot read the signature of $what"
+        printf '%s\n' "$info" | grep -q '^Authority=Developer ID Application' \
+            || die "$what is not signed with a Developer ID; run scripts/sign-macos.sh $tag on the mini first"
+        [ "$(printf '%s\n' "$info" | sed -n 's/^TeamIdentifier=//p')" = "$team" ] \
+            || die "$what is signed by team $(printf '%s\n' "$info" | sed -n 's/^TeamIdentifier=//p'), not $team"
+    done
 done
 say "SHA256SUMS matches the draft's tarballs, which are the ones built (but the signed binaries), and the macOS binaries are signed by team $team"
 

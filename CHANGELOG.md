@@ -8,6 +8,12 @@ behind it, in
 
 ## Unreleased
 
+- **Releases include Telchar's own tmux,** for the background sessions
+  coming next ([D92](DECISIONLOG.md#d92)): `libexec/telchar/tmux` beside
+  the binary, installed there by `install.sh`, `telchar upgrade`,
+  Homebrew and apt, signed and notarized on macOS. It never touches a
+  tmux you have. Its licences are in `THIRD-PARTY-NOTICES.md`.
+
 - **`exit` and `upgrade` work without the slash.** Typed alone at the
   prompt, `exit` quits and `upgrade` upgrades. Quitting asks first only
   when a turn or background commands are running. The new `/upgrade`

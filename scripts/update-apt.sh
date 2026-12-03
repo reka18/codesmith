@@ -128,6 +128,12 @@ for t in $targets; do
         die "$tarball has no telchar-${version}-${t}/telchar"
     fi
     chmod 755 "$bin/telchar"
+    # Telchar's own tmux (D92), packaged at /usr/libexec/telchar/tmux.
+    if ! tar -xzOf "$work/dl/$tarball" "telchar-${version}-${t}/libexec/telchar/tmux" > "$bin/tmux" 2>/dev/null \
+        || [ ! -s "$bin/tmux" ]; then
+        die "$tarball has no telchar-${version}-${t}/libexec/telchar/tmux"
+    fi
+    chmod 755 "$bin/tmux"
     out="$work/deb-$t"
     mkdir "$out"
     cargo deb --manifest-path "$manifest" --target "$t" --no-build --no-strip \
@@ -143,6 +149,9 @@ for t in $targets; do
     inside=$(ar -p "$deb" data.tar.xz | tar -xJOf - ./usr/bin/telchar | shasum -a 256 | awk '{print $1}')
     [ "$inside" = "$(shasum -a 256 "$bin/telchar" | awk '{print $1}')" ] \
         || die "${deb##*/} doesn't hold the released binary"
+    inside=$(ar -p "$deb" data.tar.xz | tar -xJOf - ./usr/libexec/telchar/tmux | shasum -a 256 | awk '{print $1}')
+    [ "$inside" = "$(shasum -a 256 "$bin/tmux" | awk '{print $1}')" ] \
+        || die "${deb##*/} doesn't hold the released tmux"
     mv "$deb" "$work/debs/"
     say "built ${deb##*/}"
 done

@@ -2000,8 +2000,12 @@ same day.
   phone-started sessions, and the limit (default 5); it lists the running
   background sessions with attach and stop.
 - **Hosting uses Telchar's own tmux,** built in the release with libevent
-  linked in, signed and notarized on macOS, installed in Telchar's data
-  folder, run on a private socket with Telchar's own config. The user
+  linked in, signed and notarized on macOS, run on a private socket with
+  Telchar's own config. As built (stage 1): installed beside the binary at
+  `../libexec/telchar/tmux` for every kind of install (not the data
+  folder), and trusted because it came in the install's verified tarball,
+  checked at run time only to be Telchar's own file; a compiled-in hash
+  can't work, since signing on the mini changes its bytes. The user
   never sees it; `telchar attach` lists background sessions or goes
   straight into one, and detaching leaves it running.
 - **The phone** can start a session in an allowed folder (with an

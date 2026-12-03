@@ -101,14 +101,24 @@ program, and making it one is a much bigger change.
 ### Telchar's own tmux
 
 - **Built in Telchar's release** for each platform (macOS arm64 and
-  x86_64, Linux x86_64 and arm64), from a pinned tmux release with
-  libevent linked in statically (ncurses from the system on macOS,
-  statically on Linux). Licences: tmux ISC, libevent BSD-3, both listed in
-  the third-party notices.
-- **Installed beside Telchar,** at `<data>/bin/tmux`
-  (`~/.local/share/telchar/bin/tmux`), by `install.sh`, `telchar upgrade`
-  and the tap. On macOS it's signed and notarized with Telchar.
-  `SHA256SUMS` covers it, and the host checks its hash before running it.
+  x86_64, Linux x86_64 and arm64) by `scripts/build-tmux.sh`, from pinned
+  sources checked by SHA-256: tmux 3.8 with libevent linked in statically;
+  on macOS jemalloc too (tmux recommends it there) and the system's
+  ncurses; on Linux ncurses too, fully static. Licences (ISC, BSD-3,
+  BSD-2, MIT-style) are in `THIRD-PARTY-NOTICES.md`, which ships in every
+  tarball.
+- **Installed beside Telchar,** at `../libexec/telchar/tmux` relative to
+  the binary, the same place for every install: `~/.local/libexec/telchar/
+  tmux` (`install.sh`, `telchar upgrade`), the keg's `libexec/telchar`
+  (Homebrew), `/usr/libexec/telchar/tmux` (apt). On macOS it's signed and
+  notarized with Telchar (`sign-macos.sh`), and `sign-release.sh` checks
+  its Developer ID signature as it does the binary's.
+- **Trusted because the install was:** it comes in the same tarball as the
+  binary, which the install checked (`SHA256SUMS`, minisign). (A hash
+  compiled into Telchar was the plan, but signing on the mini changes the
+  bytes after the build.) Before running it, Telchar checks it's its own
+  file: a regular file, owned by you or root, writable by nobody else.
+  `TELCHAR_TMUX` names another tmux, for development.
 - **Never on `PATH`, never the user's tmux:** the private socket means a
   tmux the user runs can't see these sessions, and these never touch
   theirs. No Homebrew.
