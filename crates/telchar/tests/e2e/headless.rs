@@ -445,21 +445,25 @@ async fn a_cancelled_request_stops_its_turn_without_an_answer() {
     let mut c = headless(&e, &b, "api");
     // Long enough that only the cancel can end the wait.
     c.env("TELCHAR_TAILBUS_ASK_MS", "60000");
+    // Its log goes to a file, read as it's written: the test stops it only
+    // once the cancel has been handled (a fixed wait raced it on slow CI).
+    let log = e.root.join("headless.log");
+    c.stderr(std::fs::File::create(&log).unwrap());
     let child = c.spawn().unwrap();
     let start = Instant::now();
-    while b.calls("ask_send").is_empty() {
-        assert!(start.elapsed() < Duration::from_secs(30), "no ask");
+    let said = || std::fs::read_to_string(&log).unwrap_or_default();
+    while !said().contains("01A was cancelled by its sender") {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "never cancelled:\n{}",
+            said()
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!b.calls("ask_send").is_empty(), "it was waiting on an ask");
     terminate(&child);
     let out = finish(child).await;
-    assert_eq!(out.code, Some(0), "{}", out.both());
-    assert!(
-        out.stderr.contains("01A was cancelled by its sender"),
-        "{}",
-        out.stderr
-    );
+    assert_eq!(out.code, Some(0), "{}\n{}", out.both(), said());
     assert!(
         b.calls("msg_send").is_empty(),
         "no answer: {:?}",
