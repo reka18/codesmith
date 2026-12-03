@@ -3,12 +3,26 @@ and the environment it started with logged as JSON lines to
 $FAKE_TAILBUS_LOG. msg_wait and msg_recv hand out the messages in
 $FAKE_TAILBUS_INBOX (a JSON list) once, as structuredContent beside the
 text, then none (an empty msg_wait waits 0.2 s); with $FAKE_TAILBUS_TEXT_ONLY set they send text only, as
-an older tailbus does."""
+an older tailbus does.
+
+An ask_send answers "Ask id: 01ASK<n>". Then, by $FAKE_TAILBUS_ON_ASK:
+a JSON answer is delivered as an "answer" message on the next msg_wait;
+"cancel" delivers a cancel of the request the ask was about instead;
+unset, nothing comes back.
+
+$FAKE_TAILBUS_LATER (a JSON list) is handed out once, on a wait at least
+two seconds after the inbox was."""
 import json, os, sys, time
 
 LOG = os.environ.get("FAKE_TAILBUS_LOG")
 INBOX = os.environ.get("FAKE_TAILBUS_INBOX")
 TEXT_ONLY = bool(os.environ.get("FAKE_TAILBUS_TEXT_ONLY"))
+ON_ASK = os.environ.get("FAKE_TAILBUS_ON_ASK")
+LATER = os.environ.get("FAKE_TAILBUS_LATER")
+taken_at = None
+later_taken = False
+queued = []
+asks = 0
 
 def log(entry):
     if LOG:
@@ -25,12 +39,18 @@ TOOLS = ["msg_send", "peer_list", "msg_inbox", "msg_thread", "msg_ack", "msg_can
 taken = False
 
 def take():
-    global taken
+    global taken, queued, taken_at, later_taken
+    out, queued = queued, []
+    if taken and LATER and not later_taken and time.time() - taken_at >= 2 and os.path.exists(LATER):
+        later_taken = True
+        with open(LATER) as f:
+            return json.load(f) + out
     if taken or not INBOX or not os.path.exists(INBOX):
-        return []
+        return out
     taken = True
+    taken_at = time.time()
     with open(INBOX) as f:
-        return json.load(f)
+        return json.load(f) + out
 
 for line in sys.stdin:
     m = json.loads(line)
@@ -53,6 +73,18 @@ for line in sys.stdin:
             if not TEXT_ONLY:
                 result["structuredContent"] = {"messages": msgs, "paused": None}
             send({"jsonrpc": "2.0", "id": mid, "result": result})
+        elif name == "ask_send":
+            asks += 1
+            ask_id = "01ASK%d" % asks
+            if ON_ASK == "cancel":
+                queued.append({"id": "01CANCEL%d" % asks, "kind": "cancel", "from": "helper@m", "to": "api@m",
+                               "body": "", "reply_to": args.get("reply_to"), "expects_reply": False,
+                               "ext": {"cancel": args.get("reply_to")}, "owner": None})
+            elif ON_ASK:
+                queued.append({"id": "01ANS%d" % asks, "kind": "answer", "from": "helper@m", "to": "api@m",
+                               "body": "", "reply_to": ask_id, "expects_reply": False,
+                               "ext": {"answer": json.loads(ON_ASK)}, "owner": None})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "Sent to helper@m: stored. Ask id: %s. The answer comes back as a message of kind \"answer\"." % ask_id}]}})
         else:
             send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "ok " + name}]}})
     elif mid is not None:

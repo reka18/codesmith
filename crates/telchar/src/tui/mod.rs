@@ -252,6 +252,8 @@ struct Runner {
     tailbus_queue: std::collections::VecDeque<telchar_core::tailbus_peer::Incoming>,
     /// The tailbus message the running turn answers.
     tailbus_running: Option<telchar_core::tailbus_peer::Incoming>,
+    /// The running turn's session's cancelled-request set.
+    tailbus_cancels: Option<std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>>,
     /// The `/context-import` in progress.
     context_flow: context_host::Flow,
     /// The session, title, agent and model the bus last heard about.
@@ -2514,7 +2516,7 @@ impl Runner {
             }
             Ev::Remote(r) => self.on_remote(*r).await,
             Ev::Bus(m) => self.on_bus(*m),
-            Ev::Tailbus(m) => self.on_tailbus(*m),
+            Ev::Tailbus(m) => self.on_tailbus(*m).await,
             Ev::TailbusRefused(s) => self.tailbus_refused(*s),
             Ev::Context(l) => self.on_context(*l),
             Ev::BusStatus(st) => self.on_bus_status(st),
@@ -3013,6 +3015,7 @@ async fn run_in(
         tailbus_seen: Default::default(),
         tailbus_queue: Default::default(),
         tailbus_running: None,
+        tailbus_cancels: None,
         context_flow: Default::default(),
         bus_seen: None,
         outside: outside::Outside::new(tui.terminal_title, tui.attention.clone(), &|k| {
