@@ -23,6 +23,11 @@ behind it, in
   the binary, installed there by `install.sh`, `telchar upgrade`,
   Homebrew and apt, signed and notarized on macOS. It never touches a
   tmux you have. Its licences are in `THIRD-PARTY-NOTICES.md`.
+- **Drag to select and copy, with the mouse on.** Dragging over the
+  transcript selects text and copies it when you let go; double-click
+  copies a word, triple-click a line, and dragging past the edge
+  scrolls. Copies also go through `pbcopy` on a Mac, so Terminal.app
+  gets them. ([D95](DECISIONLOG.md#d95))
 
 - **`exit` and `upgrade` work without the slash.** Typed alone at the
   prompt, `exit` quits and `upgrade` upgrades. Quitting asks first only

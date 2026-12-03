@@ -105,6 +105,7 @@ mod repo_config;
 mod run_bridge;
 mod run_cli;
 mod sandbox;
+mod select;
 mod serve;
 mod session_audit;
 mod split;

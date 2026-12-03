@@ -1806,7 +1806,11 @@ fn draw_main(f: &mut Frame, app: &App, area: Rect) {
         .and_then(|k| tool_groups(app).into_iter().find(|g| &g.key == k))
         .map(|g| g.first);
     let mut selected_below = None;
-    let wanted = visible.saturating_add(app.scroll.saturating_sub(app.nav_slack));
+    let mut wanted = visible.saturating_add(app.scroll.saturating_sub(app.nav_slack));
+    // Enough rows for the whole selection, even the part scrolled away.
+    if let Some(sel) = &app.select {
+        wanted = wanted.max(sel.top() + 1);
+    }
     let mut lines = layout_tail(app, body.width, wanted, &mut |i, below, _| {
         if Some(i) == selected {
             selected_below = Some(below);
@@ -1830,13 +1834,30 @@ fn draw_main(f: &mut Frame, app: &App, area: Rect) {
         a.prompt = Some(input);
     });
     let start = lines.len().saturating_sub(visible + scroll);
-    let shown: Vec<Line> = lines.into_iter().skip(start).take(visible).collect();
     let text_area = Rect {
         x: body.x + 1,
         width: body.width.saturating_sub(2),
         ..body
     };
+    let geom = super::select::Geom {
+        area: text_area,
+        start,
+        len: lines.len(),
+    };
+    app.select_geom.set(geom);
+    // The selection's rows as text, for its highlight and its copy (D95).
+    let sel_rows: Option<Vec<String>> = app
+        .select
+        .as_ref()
+        .map(|_| lines.iter().map(super::select::line_text).collect());
+    let shown: Vec<Line> = lines.into_iter().skip(start).take(visible).collect();
     f.render_widget(Paragraph::new(shown), text_area);
+    if let (Some(sel), Some(rows)) = (&app.select, &sel_rows) {
+        super::select::highlight(f.buffer_mut(), &geom, rows, sel);
+        if app.select_copy.replace(false) {
+            *app.select_text.borrow_mut() = Some(super::select::text(rows, sel));
+        }
+    }
     // The selected group's bar, in the margin left of its line.
     if let Some(row) = selected_row {
         if row >= start && row < start + visible && body.width > 0 {

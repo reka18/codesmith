@@ -134,12 +134,26 @@ whatever is under the pointer:
 The wheel never answers anything: over a permission or question dialog it
 only scrolls, and with the pointer outside the dialog it scrolls the
 transcript behind it. The tab strip, the header, the status line and the
-completion list ignore it. Clicks, hover and selecting text inside
-Telchar are not built yet: the terminal still selects, copies and pastes
-as it does anywhere else (a paste arrives as typed text).
+completion list ignore it.
 
-**Selecting text with the terminal.** While Telchar has the mouse, the
-terminal passes plain drags to it. Hold a key to select natively instead:
+**Selecting text** ([D95](../DECISIONLOG.md#d95)). With the mouse on,
+Telchar selects transcript text itself:
+
+- **drag** over it, and letting go copies it (`Copied 42 characters`);
+- **double-click** copies a word (a path such as `src/main.rs:42` counts
+  as one), **triple-click** a line;
+- **dragging past the top or bottom** scrolls the transcript, and the
+  selection grows with it;
+- the selection stays highlighted until **Esc**, a click, or a key.
+
+It copies through the terminal (OSC 52), and on a Mac also with
+`pbcopy` (Terminal.app doesn't take OSC 52; over SSH only OSC 52 is
+used, so it lands on your own machine's clipboard). Text in dialogs and
+the prompt isn't selected this way.
+
+**Selecting with the terminal instead.** While Telchar has the mouse, the
+terminal passes plain drags to it. Hold a key to select natively, across
+the whole screen:
 
 | Terminal | Select natively with |
 |---|---|
