@@ -88,37 +88,47 @@ run() { "$@" >>"$log" 2>&1 || { tail -40 "$log" >&2; die "failed: $*"; }; }
 if [ "$os" = mac ]; then
     export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
     export CC=clang CFLAGS="-O2 -arch $arch"
-    cross="--host=$host"
+    build_triple=""
 else
     command -v zig >/dev/null || die "zig is needed for the Linux targets (brew install zig)"
     export CC="zig cc -target $host" AR="zig ar" RANLIB="zig ranlib" CFLAGS="-O2"
-    cross="--host=$host --build=$(uname -m | sed 's/arm64/aarch64/')-apple-darwin"
+    build_triple="$(uname -m | sed 's/arm64/aarch64/')-apple-darwin"
 fi
+
+# ./configure for this target (cross-compiling: --host, and --build when
+# zig compiles for Linux from this Mac).
+conf() {
+    if [ -n "$build_triple" ]; then
+        run ./configure --host="$host" --build="$build_triple" "$@"
+    else
+        run ./configure --host="$host" "$@"
+    fi
+}
 
 say "libevent $LIBEVENT_VERSION ($target)"
 tar xzf "$src/libevent-$LIBEVENT_VERSION.tar.gz"
 (cd "libevent-$LIBEVENT_VERSION" &&
-    run ./configure $cross --prefix="$prefix" --disable-shared --enable-static \
+    conf --prefix="$prefix" --disable-shared --enable-static \
         --disable-openssl --disable-samples --disable-libevent-regress &&
     run make -j"$jobs" && run make install)
 
-tmux_extra=""
+jemalloc=no
 if [ "$os" = mac ]; then
     # tmux recommends jemalloc on macOS (calloc doesn't always zero).
     say "jemalloc $JEMALLOC_VERSION ($target)"
     tar xjf "$src/jemalloc-$JEMALLOC_VERSION.tar.bz2"
     (cd "jemalloc-$JEMALLOC_VERSION" &&
-        run ./configure $cross --prefix="$prefix" --disable-shared --enable-static \
+        conf --prefix="$prefix" --disable-shared --enable-static \
             --disable-cxx --disable-doc &&
         run make -j"$jobs" build_lib_static &&
         run make install_lib_static install_include)
-    tmux_extra="--enable-jemalloc"
+    jemalloc=yes
     export JEMALLOC_CFLAGS="-I$prefix/include" JEMALLOC_LIBS="$prefix/lib/libjemalloc.a"
 else
     say "ncurses $NCURSES_VERSION ($target)"
     tar xzf "$src/ncurses-$NCURSES_VERSION.tar.gz"
     (cd "ncurses-$NCURSES_VERSION" &&
-        run ./configure $cross BUILD_CC=cc --prefix="$prefix" \
+        conf BUILD_CC=cc --prefix="$prefix" \
             --without-cxx --without-cxx-binding --without-ada --without-progs \
             --without-tests --without-manpages --without-debug \
             --disable-shared --enable-static --enable-widec --disable-db-install \
@@ -135,7 +145,7 @@ fi
 say "tmux $TMUX_VERSION ($target)"
 tar xzf "$src/tmux-$TMUX_VERSION.tar.gz"
 (cd "tmux-$TMUX_VERSION" &&
-    run ./configure $cross --prefix="$build/out" --disable-utf8proc $tmux_extra \
+    conf --prefix="$build/out" --disable-utf8proc --enable-jemalloc="$jemalloc" \
         LIBEVENT_CFLAGS="-I$prefix/include" LIBEVENT_LIBS="$prefix/lib/libevent_core.a" &&
     run make -j"$jobs")
 
