@@ -1883,8 +1883,8 @@ conversations, waits for answers, keeps context for hours), and
 Worked out with tailbus-dev against tailbus 0.2.6.
 
 - **A native tailbus client through `tailbus mcp`,** tailbus's stable
-  surface, the way Claude Code joins. `TAILBUS_AGENT` (or `--tailbus
-  NAME`) adds it for one run without touching the user's config, and
+  surface, the way Claude Code joins. `TAILBUS_AGENT`, set by tailbus's
+  launcher, adds it for one run without touching the user's config, and
   `clientInfo.name` is `telchar`.
 - **The runtime waits, not the model:** a background `msg_wait` loop
   starts a turn when a message arrives, or queues it, as local bus
