@@ -52,6 +52,9 @@ pub const RUNTIME_TOOLS: [&str; 5] = [
     "ask_answer",
 ];
 
+/// The answer a request gets when the session's user stopped its turn.
+pub const STOPPED: &str = "The session's user stopped this request before it finished.";
+
 /// How long one `msg_wait` waits, in seconds: tailbus's most.
 pub const WAIT_SECS: u64 = 600;
 

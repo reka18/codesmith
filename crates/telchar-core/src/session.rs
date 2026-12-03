@@ -1076,9 +1076,7 @@ impl Session {
         self.tailbus_turn = None;
         if m.kind == crate::tailbus_peer::Kind::Request && !self.tailbus_answered.contains(&m.id) {
             let body = match &r {
-                Ok(()) if self.stopped().is_some() => {
-                    "The session's user stopped this request before it finished.".to_string()
-                }
+                Ok(()) if self.stopped().is_some() => crate::tailbus_peer::STOPPED.to_string(),
                 Ok(()) => {
                     let a = self.last_answer();
                     if a.trim().is_empty() {

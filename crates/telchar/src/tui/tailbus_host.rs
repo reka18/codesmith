@@ -173,12 +173,25 @@ impl Runner {
         self.tailbus_next();
     }
 
-    /// The user stopped a turn. The request it answered was told so by the
-    /// turn itself; waiting messages hold until `/bus resume`, as local
+    /// The user stopped a turn. The request it answered is told so; waiting messages hold until `/bus resume`, as local
     /// bus messages do, so the user has the session back.
     pub(super) fn tailbus_interrupted(&mut self) {
-        if self.tailbus_running.take().is_some() {
+        if let Some(m) = self.tailbus_running.take() {
             self.app.bus_origin = None;
+            // The turn was aborted, so it can't answer: the sender is told
+            // here. (If the model had answered already, tailbus refuses
+            // this second answer.)
+            let client = self
+                .tailbus_server
+                .as_deref()
+                .and_then(|n| self.mcp.client(n));
+            if let (Kind::Request, Some(c)) = (&m.kind, client) {
+                tokio::spawn(async move {
+                    let _ = c
+                        .call_raw("msg_send", peer::answer_args(&m, peer::STOPPED))
+                        .await;
+                });
+            }
         }
         if !self.tailbus_queue.is_empty() {
             self.bus_paused = true;
