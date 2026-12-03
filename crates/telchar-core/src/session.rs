@@ -2517,6 +2517,8 @@ impl Session {
         let mut idle_continued = 0u32;
         // Responses in a row cut off by the output token limit.
         let mut truncated = 0u32;
+        // The no-reply nudge was sent this turn: at most once ([D90]).
+        let mut nudged = false;
         loop {
             // A deferred title finishes before this session's next request.
             self.settle_title().await;
@@ -2631,6 +2633,9 @@ impl Session {
                     _ => None,
                 })
                 .collect();
+            // A paused Anthropic turn isn't silence: the provider resumes
+            // it from the assistant message, which must stay last.
+            let no_reply = runner::no_reply(&parts) && reason.raw.as_deref() != Some("pause_turn");
             self.push(Message {
                 role: Role::Assistant,
                 parts,
@@ -2665,6 +2670,14 @@ impl Session {
                 if self.jobs_pending() > 0 {
                     // A background command finished meanwhile: report it
                     // (at the top of the loop) and let the model carry on.
+                    continue;
+                }
+                // The turn would end with no reply: ask for one, once, as
+                // a note the user doesn't see as theirs ([D90]). A forced
+                // final step, a stop and an error never get here.
+                if no_reply && !nudged && self.turn.stopped.is_none() {
+                    nudged = true;
+                    self.push(Message::user(runner::NO_REPLY_NUDGE))?;
                     continue;
                 }
                 if self.jobs.running() == 0 {

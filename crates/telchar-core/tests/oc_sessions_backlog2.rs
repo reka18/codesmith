@@ -435,6 +435,8 @@ async fn oc_runner_message_restores_openai_encrypted_reasoning_metadata() {
         json!({"type": "response.completed", "response": {"id": "resp_1", "status": "completed"}}),
     ]), sse(&[
         json!({"type": "response.created", "response": {"id": "resp_2"}}),
+        json!({"type": "response.output_item.added", "item": {"type": "message", "id": "msg_2"}}),
+        json!({"type": "response.output_text.delta", "item_id": "msg_2", "delta": "ok"}),
         json!({"type": "response.completed", "response": {"id": "resp_2", "status": "completed"}}),
     ])]);
     t.prompt("Think first").await.unwrap();

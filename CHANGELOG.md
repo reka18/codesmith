@@ -8,6 +8,13 @@ behind it, in
 
 ## Unreleased
 
+- **A turn no longer ends with no reply.** When the model would end a
+  turn without saying anything (as a local model did after its fetches
+  failed), Telchar asks it once, out of sight, to tell you what it found
+  or why it couldn't finish. It never asks twice in a turn, nor after
+  you stop the turn or on an error. Every built-in system prompt also
+  says to always end with a reply, even when tools fail.
+  ([D90](DECISIONLOG.md#d90))
 - **A repository's own credential helper no longer hides yours.** When a
   repository set `credential.<url>.helper`, Telchar's git (snapshots,
   worktrees, the reference cache) overrode it in a way that also dropped

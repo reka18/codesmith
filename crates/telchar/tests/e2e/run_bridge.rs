@@ -450,6 +450,7 @@ async fn output_final_falls_back_to_the_last_step_with_text() {
     e.write("notes.txt", "hello\n");
     // The last step says nothing: the answer is the last text there was.
     let script = Script::new()
+        .titled("Look")
         .then(
             "read",
             M::prompt("look").and(M::step(0)),
@@ -458,7 +459,15 @@ async fn output_final_falls_back_to_the_last_step_with_text() {
                 .and_call("read", json!({"path": "notes.txt"}))
                 .finish("tool_calls"),
         )
-        .then("quiet", M::prompt("look").and(M::step(1)), Reply::empty());
+        .then("quiet", M::prompt("look").and(M::step(1)), Reply::empty())
+        // Asked once for a reply (D90), it still says nothing.
+        .then(
+            "nudged",
+            M::prompt("look")
+                .and(M::step(1))
+                .and(M::last(telchar::core::runner::NO_REPLY_NUDGE)),
+            Reply::empty(),
+        );
     let m = Model::start(script).await;
     e.config(&m.url, json!({}));
     let out = e.run(&["run", "--output", "final", "look"]).await;
@@ -469,6 +478,40 @@ async fn output_final_falls_back_to_the_last_step_with_text() {
         "{}",
         out.both()
     );
+    m.assert_done();
+}
+
+/// A run whose model ends with no reply is asked once (D90), and the
+/// answer it then gives is the run's output; the request never shows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_ends_with_no_reply_is_asked_once_for_one() {
+    let e = Env::new();
+    let script = Script::new()
+        .titled("Look")
+        .then("quiet", M::prompt("look").and(M::step(0)), Reply::empty())
+        .then(
+            "nudged",
+            M::prompt("look")
+                .and(M::step(0))
+                .and(M::last(telchar::core::runner::NO_REPLY_NUDGE)),
+            Reply::text("I couldn't find anything."),
+        );
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({}));
+    let out = e.run(&["run", "--output", "final", "look"]).await;
+    out.ok();
+    assert_eq!(
+        out.stdout.trim_end(),
+        "I couldn't find anything.",
+        "{}",
+        out.both()
+    );
+    assert!(
+        !out.both().contains("You ended your turn"),
+        "{}",
+        out.both()
+    );
+    m.assert_done();
 }
 
 #[tokio::test(flavor = "multi_thread")]

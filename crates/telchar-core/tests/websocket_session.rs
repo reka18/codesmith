@@ -184,6 +184,7 @@ async fn a_session_falls_back_to_http_when_the_upgrade_fails() {
                         .to_string()
                 } else {
                     let body = [
+                        json!({"type": "response.output_item.added", "item": {"type": "message", "id": "m"}}),
                         json!({"type": "response.output_text.delta", "item_id": "m", "delta": "ok"}),
                         json!({"type": "response.completed", "response": {}}),
                     ]

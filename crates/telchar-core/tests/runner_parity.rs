@@ -68,12 +68,20 @@ async fn model(script: Shared) -> String {
                     sc.log.push(body);
                     sc.replies.pop_front().unwrap_or_else(|| text("ok"))
                 };
+                if resp == HANG {
+                    // Never answer, as a model still thinking; the socket
+                    // stays open until the test ends.
+                    std::future::pending::<()>().await;
+                }
                 let _ = s.write_all(resp.as_bytes()).await;
             });
         }
     });
     format!("http://{addr}/v1")
 }
+
+/// A reply the scripted model never sends.
+const HANG: &str = "HANG";
 
 fn http(status: u16, content_type: &str, body: &str) -> String {
     format!("HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
@@ -741,10 +749,153 @@ async fn oc_session_projects_content_filter_finishes_as_visible_terminal_failure
 #[tokio::test(flavor = "multi_thread")]
 async fn oc_session_message_omits_empty_assistant_turns() {
     let mut t = plain().await;
-    t.push([text(""), text("second")]);
+    // The first turn's empty response gets the no-reply nudge (D90), and
+    // its empty answer ends the turn.
+    t.push([text(""), text(""), text("second")]);
     t.prompt("First").await.unwrap();
     t.prompt("Second").await.unwrap();
-    assert_eq!(roles(&t.requests()[1])[1..], ["user", "user"]);
+    assert_eq!(roles(&t.requests()[2])[1..], ["user", "user", "user"]);
+}
+
+// --- No reply (D90) ---
+
+/// How many no-reply nudges the session holds.
+fn nudges(s: &Session) -> usize {
+    s.messages
+        .iter()
+        .filter(|m| m.parts == [Part::Text(runner::NO_REPLY_NUDGE.into())])
+        .count()
+}
+
+/// A local model's failed fetches ended the turn with no text at all; the
+/// user saw nothing. The model is asked once, hidden, and its answer ends
+/// the turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_ending_with_no_reply_is_nudged_once() {
+    let mut t = start(Setup {
+        store: true,
+        ..Default::default()
+    })
+    .await;
+    t.push([
+        call("call-1", "glob", json!({"pattern": "*.nothing"})),
+        text(""),
+        text("I found no matching files."),
+    ]);
+    t.prompt("Find the files").await.unwrap();
+    let reqs = t.requests();
+    assert_eq!(reqs.len(), 3);
+    let last = last_message(&reqs[2]);
+    assert_eq!(last["role"], "user");
+    assert_eq!(last["content"], runner::NO_REPLY_NUDGE);
+    assert_eq!(texts(&t.s).last().unwrap(), "I found no matching files.");
+    assert!(t
+        .seen
+        .lock()
+        .unwrap()
+        .text
+        .contains("I found no matching files."));
+    // Stored, but as the engine's: never shown or counted as a prompt.
+    assert_eq!(nudges(&t.s), 1);
+    let nudge =
+        t.s.messages
+            .iter()
+            .find(|m| m.parts == [Part::Text(runner::NO_REPLY_NUDGE.into())])
+            .unwrap();
+    assert!(runner::is_engine(nudge));
+    assert!(t.s.stopped().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_no_reply_nudge_is_never_sent_twice_in_a_turn() {
+    let mut t = plain().await;
+    // Whitespace is no reply either.
+    t.push([text(""), text("  \n\t ")]);
+    t.prompt("Hello").await.unwrap();
+    assert_eq!(t.requests().len(), 2, "one nudge, then the turn ends");
+    assert_eq!(nudges(&t.s), 1);
+    // Each turn gets its own.
+    t.push([text(""), text("Here it is.")]);
+    t.prompt("Again").await.unwrap();
+    assert_eq!(t.requests().len(), 4);
+    assert_eq!(nudges(&t.s), 2);
+    assert_eq!(texts(&t.s).last().unwrap(), "Here it is.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_with_a_reply_is_not_nudged() {
+    let mut t = plain().await;
+    t.push([
+        call("call-1", "glob", json!({"pattern": "*"})),
+        text("Done."),
+    ]);
+    t.prompt("Go").await.unwrap();
+    assert_eq!(t.requests().len(), 2);
+    // Text before the calls and none after is still no reply at the end.
+    t.push([
+        sse(&[
+            json!({"choices": [{"delta": {"content": "Let me look."}}]}),
+            json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call-2", "type": "function", "function": {"name": "glob", "arguments": "{\"pattern\":\"*\"}"}}]}, "finish_reason": "tool_calls"}]}),
+        ]),
+        text(""),
+        text("Nothing there."),
+    ]);
+    t.prompt("Look").await.unwrap();
+    assert_eq!(t.requests().len(), 5);
+    assert_eq!(nudges(&t.s), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_turn_is_not_nudged() {
+    let mut t = plain().await;
+    // The user stops the turn while the model is still responding.
+    t.push([HANG.to_string()]);
+    let stopped = tokio::time::timeout(Duration::from_millis(300), t.prompt("Go")).await;
+    assert!(stopped.is_err(), "the turn was stopped, not finished");
+    assert_eq!(t.requests().len(), 1);
+    assert_eq!(nudges(&t.s), 0);
+    // A declined call stops the turn too: nothing more is sent.
+    let mut t = start(Setup {
+        extra: json!({"permissions": [{"action": "glob", "resource": "*", "effect": "ask"}]}),
+        reply: Reply::Reject(None),
+        ..Default::default()
+    })
+    .await;
+    t.push([call("call-1", "glob", json!({"pattern": "*"}))]);
+    t.prompt("Go").await.unwrap();
+    assert!(t.s.stopped().is_some());
+    assert_eq!(t.requests().len(), 1);
+    assert_eq!(nudges(&t.s), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forced_final_step_or_an_error_is_not_nudged() {
+    // The final step is forced to text: an empty one still ends the turn.
+    let mut t = start(Setup {
+        extra: json!({"agents": {"build": {"steps": 2}}}),
+        ..Default::default()
+    })
+    .await;
+    t.push([call("call-1", "glob", json!({"pattern": "*"})), text("")]);
+    t.prompt("Go").await.unwrap();
+    assert_eq!(t.requests().len(), 2);
+    assert_eq!(nudges(&t.s), 0);
+    // A response the provider's filter stopped is an error, not silence.
+    let mut t = plain().await;
+    t.push([finish("content_filter", "")]);
+    t.prompt("Go").await.unwrap_err();
+    assert_eq!(t.requests().len(), 1);
+    assert_eq!(nudges(&t.s), 0);
+    // A response cut off by the output limit gets its own continuation.
+    let mut t = plain().await;
+    t.push([finish("length", ""), text("The rest.")]);
+    t.prompt("Go").await.unwrap();
+    assert_eq!(t.requests().len(), 2);
+    assert_eq!(
+        last_message(&t.requests()[1])["content"],
+        runner::CONTINUE_AFTER_OUTPUT_LIMIT
+    );
+    assert_eq!(nudges(&t.s), 0);
 }
 
 // --- Retries ---
@@ -984,6 +1135,8 @@ async fn hosted_tool_calls_settle_without_running_or_continuing() {
         "text/event-stream",
         &[
             json!({"type": "message_start", "message": {"usage": {"input_tokens": 1}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "ok"}}),
+            json!({"type": "content_block_stop", "index": 0}),
             json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
             json!({"type": "message_stop"}),
         ]
@@ -1015,6 +1168,8 @@ async fn hosted_tool_calls_settle_without_running_or_continuing() {
 async fn web_search_offers_one_search_tool_per_request() {
     let done: String = [
         json!({"type": "message_start", "message": {"usage": {"input_tokens": 1}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "ok"}}),
+        json!({"type": "content_block_stop", "index": 0}),
         json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
         json!({"type": "message_stop"}),
     ]
@@ -1089,7 +1244,7 @@ async fn web_search_offers_one_search_tool_per_request() {
     }
 }
 
-/// A finished, empty answer in `protocol`'s stream format.
+/// A finished answer, "ok", in `protocol`'s stream format.
 fn done_stream(protocol: &str) -> String {
     let sse = |evs: Vec<Value>, named: bool| -> String {
         evs.into_iter()
@@ -1106,6 +1261,8 @@ fn done_stream(protocol: &str) -> String {
         "anthropic-messages" => sse(
             vec![
                 json!({"type": "message_start", "message": {"usage": {"input_tokens": 1}}}),
+                json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "ok"}}),
+                json!({"type": "content_block_stop", "index": 0}),
                 json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
                 json!({"type": "message_stop"}),
             ],
