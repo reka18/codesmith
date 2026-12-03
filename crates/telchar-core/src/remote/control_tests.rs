@@ -62,6 +62,8 @@ pub(super) struct Owner {
     config: Mutex<Value>,
     /// Hold the next command until this says go.
     pub(super) gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    /// Told the deadline of the command the gate holds, once it holds one.
+    pub(super) held: Mutex<Option<tokio::sync::oneshot::Sender<std::time::Instant>>>,
     /// The photos each message brought, in order.
     pub(super) photos: Mutex<Vec<Vec<super::tap::Photo>>>,
     /// Refuse the next message with this, as an owner would.
@@ -110,6 +112,9 @@ impl Controller for Owner {
         deadline: std::time::Instant,
     ) -> Controlled {
         if let Some(gate) = self.gate.lock().unwrap().take() {
+            if let Some(held) = self.held.lock().unwrap().take() {
+                let _ = held.send(deadline);
+            }
             // Held up, as a busy UI loop would be (without blocking a
             // runtime thread), then checked as owners check it: refused
             // when it's past the deadline by then.
@@ -985,6 +990,8 @@ async fn a_command_taken_after_its_deadline_never_runs() {
     let (owner, mut turns) = Owner::new(&[&tap]);
     let (go, gate) = tokio::sync::oneshot::channel();
     *owner.gate.lock().unwrap() = Some(gate);
+    let (held, holding) = tokio::sync::oneshot::channel();
+    *owner.held.lock().unwrap() = Some(held);
     w.hub.set_controller(owner.clone());
     let (_p, c) = w.phone(&["ses_a"]).await;
     let sending = {
@@ -993,8 +1000,13 @@ async fn a_command_taken_after_its_deadline_never_runs() {
             post(&c, "/v1/sessions/ses_a/messages", json!({"text": "late"})).await
         })
     };
-    // Past the deadline, then the owner's loop gets to it.
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The owner holds the command until past its deadline, then its loop
+    // gets to it.
+    let deadline = tokio::time::timeout(Duration::from_secs(10), holding)
+        .await
+        .expect("the owner never got the command")
+        .unwrap();
+    tokio::time::sleep_until(deadline.into()).await;
     go.send(()).unwrap();
     let r = sending.await.unwrap();
     assert_eq!(code(&r), (503, Some("unavailable")), "{:?}", r.body);
