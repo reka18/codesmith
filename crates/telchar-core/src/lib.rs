@@ -64,6 +64,7 @@ pub mod skill_remote;
 pub mod snapshot;
 pub mod stats;
 pub mod store;
+pub mod tailbus_asks;
 pub mod tailbus_peer;
 pub mod tailbus_store;
 pub mod title;

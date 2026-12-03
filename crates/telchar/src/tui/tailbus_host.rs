@@ -8,6 +8,8 @@
 use super::app::Entry;
 use super::bridge::Ev;
 use super::Runner;
+use telchar_core::permission::Reply;
+use telchar_core::tailbus_asks as asks;
 use telchar_core::tailbus_peer::{self as peer, Incoming, Kind};
 
 impl Runner {
@@ -90,7 +92,7 @@ impl Runner {
     }
 
     /// A message from another agent over tailbus.
-    pub(super) fn on_tailbus(&mut self, m: Incoming) {
+    pub(super) async fn on_tailbus(&mut self, m: Incoming) {
         // Delivered at least once: a message already taken isn't run again.
         if !self.tailbus_seen.insert(m.id.clone()) {
             return;
@@ -103,11 +105,90 @@ impl Runner {
         let first = m.body.lines().next().unwrap_or("").to_string();
         match m.kind {
             Kind::Progress => self.app.notice(format!("⇄ {} (progress): {first}", m.from)),
+            Kind::Ask => self.show_ask(m),
+            Kind::Cancel => self.tailbus_cancelled(m).await,
             _ => self.app.notice(format!(
                 "⇄ {} from {} isn't handled yet: {first}",
                 m.kind.as_str(),
                 m.from
             )),
+        }
+    }
+
+    /// An agent working on a request this session sent asks this
+    /// session's user something (D91): shown with the UI's own permission
+    /// prompt or question carousel, and the answer sent back with
+    /// `ask_answer`. Nothing is saved as a rule here.
+    fn show_ask(&mut self, m: Incoming) {
+        let Some(c) = self
+            .tailbus_server
+            .as_deref()
+            .and_then(|n| self.mcp.client(n))
+        else {
+            return;
+        };
+        let Some(r) = asks::received(&m) else {
+            self.app.notice(format!(
+                "⇄ {} asked something this Telchar can't show",
+                m.from
+            ));
+            return;
+        };
+        self.app.notice(format!(
+            "⇄ {} asks you something about your request",
+            m.from
+        ));
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let args = match r {
+                asks::Received::Permission { request, offer } => {
+                    let (otx, orx) = tokio::sync::oneshot::channel();
+                    if tx.send(Ev::Permission(request, otx)).is_err() {
+                        return;
+                    }
+                    let reply = orx.await.unwrap_or(Reply::Reject(None));
+                    asks::permission_answer(&m.id, &reply, &offer)
+                }
+                asks::Received::Questions(prompts) => {
+                    let (otx, orx) = tokio::sync::oneshot::channel();
+                    if tx.send(Ev::Question(prompts, otx)).is_err() {
+                        return;
+                    }
+                    asks::questions_answer(&m.id, orx.await.ok().flatten())
+                }
+            };
+            if let Err(e) = c.call_raw("ask_answer", args).await {
+                let _ = tx.send(Ev::Notice(format!("⇄ couldn't send your answer: {e:#}")));
+            }
+        });
+    }
+
+    /// The sender of a request cancelled it: a turn serving it stops, and
+    /// one still waiting is dropped. No answer goes back (tailbus refuses
+    /// one now).
+    async fn tailbus_cancelled(&mut self, m: Incoming) {
+        let Some(id) = m.reply_to.clone() else { return };
+        let before = self.tailbus_queue.len();
+        self.tailbus_queue.retain(|q| q.id != id);
+        if self.tailbus_queue.len() != before {
+            self.app.notice(format!(
+                "⇄ {} cancelled its request before it started",
+                m.from
+            ));
+            return;
+        }
+        if self.tailbus_running.as_ref().is_some_and(|r| r.id == id) {
+            // The turn may still finish before it's stopped: it won't answer.
+            if let Some(c) = &self.tailbus_cancels {
+                c.lock().unwrap().insert(id.clone());
+            }
+            self.app.notice(format!(
+                "⇄ {} cancelled its request; stopping its turn",
+                m.from
+            ));
+            // Not told it was stopped: the sender cancelled it.
+            self.tailbus_running = None;
+            self.interrupt().await;
         }
     }
 
@@ -153,6 +234,7 @@ impl Runner {
         self.app.start_turn();
         self.app.bus_origin = Some(m.from.clone());
         self.tailbus_running = Some(m.clone());
+        self.tailbus_cancels = Some(s.tailbus_cancelled());
         let tap = self.remote_start(
             telchar_core::remote::tap::Origin::bus(&m.from),
             Some(&m.body),
