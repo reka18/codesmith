@@ -88,6 +88,7 @@ mod context;
 mod context_claude;
 mod delegation;
 mod folder;
+mod headless;
 mod limits;
 mod mcp;
 mod mouse;

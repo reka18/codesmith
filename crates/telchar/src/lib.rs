@@ -27,6 +27,7 @@ mod busctl;
 mod claude_token;
 mod cli;
 mod contextctl;
+mod headless;
 mod links;
 #[cfg(all(unix, feature = "remote"))]
 mod pair_image;

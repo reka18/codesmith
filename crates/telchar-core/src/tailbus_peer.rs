@@ -438,6 +438,89 @@ pub async fn wait(client: &crate::mcp::Client) -> anyhow::Result<Option<Batch>> 
     Ok(parse(&r))
 }
 
+/// What [`wait_loop`] passes on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// A message for this session.
+    Message(Box<Incoming>),
+    /// tailbus paused delivery, and why.
+    Paused(String),
+    /// This tailbus sends no structured messages: the loop has stopped.
+    TooOld,
+}
+
+/// What a session is told when its tailbus is too old to take requests.
+pub const TOO_OLD: &str = "tailbus: this tailbus doesn't send messages Telchar can act on; update tailbus to take requests here.";
+
+/// Start tailbus's MCP server as `server` for `agent`, unless the user's
+/// own config already runs one ([`user_has_server`]). `Err` says why it
+/// didn't start.
+pub async fn join(
+    mcp: &crate::mcp::Mcp,
+    servers: &BTreeMap<String, ServerConfig>,
+    agent: &str,
+    billing: &str,
+    model: &str,
+) -> Result<(), String> {
+    if user_has_server(servers) {
+        return Ok(());
+    }
+    let cfg = server_config(&bin(), agent, billing, model);
+    match mcp.add(SERVER, cfg).await {
+        crate::mcp::Status::Failed(e) => {
+            Err(format!("couldn't start `tailbus mcp` for {agent}: {e}"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Wait for messages on MCP server `server` until `tx` closes, passing
+/// each on. A failed wait (the server restarting, the daemon away) backs
+/// off and tries again, restarting a server that's gone; a tailbus too old
+/// to send structured messages is said once ([`Event::TooOld`]), and the
+/// loop stops.
+pub async fn wait_loop(
+    mcp: std::sync::Arc<crate::mcp::Mcp>,
+    server: String,
+    tx: tokio::sync::mpsc::UnboundedSender<Event>,
+) {
+    use std::time::Duration;
+    let mut backoff = Duration::from_secs(1);
+    loop {
+        if tx.is_closed() {
+            return;
+        }
+        let Some(c) = mcp.client(&server) else {
+            let _ = mcp.restart(&server).await;
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_secs(60));
+            continue;
+        };
+        match wait(&c).await {
+            Ok(Some(batch)) => {
+                backoff = Duration::from_secs(1);
+                for m in batch.messages {
+                    if tx.send(Event::Message(Box::new(m))).is_err() {
+                        return;
+                    }
+                }
+                if let Some(why) = batch.paused {
+                    let _ = tx.send(Event::Paused(why));
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                }
+            }
+            Ok(None) => {
+                let _ = tx.send(Event::TooOld);
+                return;
+            }
+            Err(_) => {
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(60));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "tailbus_peer_tests.rs"]
 mod tests;

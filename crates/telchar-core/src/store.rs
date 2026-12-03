@@ -758,6 +758,25 @@ impl Store {
 
     /// The most recently updated top-level session in `directory` that is
     /// not archived.
+    /// The most recently updated top-level session that
+    /// [`Store::set_meta`] kept `value` with under `key`, such as the
+    /// session a headless agent last ran as (D91).
+    pub fn latest_with_meta(&self, key: &str, value: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        if !has_table(&conn, "session_meta")? {
+            return Ok(None);
+        }
+        Ok(conn
+            .query_row(
+                "SELECT s.id FROM session s JOIN session_meta m ON m.session_id = s.id
+                 WHERE m.key = ?1 AND m.value = ?2 AND s.parent_id IS NULL
+                 ORDER BY s.updated DESC LIMIT 1",
+                params![key, value],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn latest(&self, directory: &str) -> Result<Option<Info>> {
         Ok(self
             .list_archived(Some(directory), false, Some(false))?
