@@ -152,6 +152,12 @@ impl Env {
             // the split-install tests turn it back on with a PATH of
             // their own.
             ("TELCHAR_NO_SPLIT_CHECK".into(), "1".into()),
+            // A copy (a selection, the export view) goes to this file, never
+            // the real clipboard.
+            (
+                "TELCHAR_COPY_FILE".into(),
+                p(&self.root.join("clipboard.txt")),
+            ),
             // Tests answer a prompt as soon as it's drawn; the 300 ms key
             // guard has tests of its own.
             ("TELCHAR_PROMPT_GUARD_MS".into(), "0".into()),
