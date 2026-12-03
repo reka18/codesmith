@@ -1494,6 +1494,28 @@ the running copy (its real path), never just `~/.cargo/bin`; it now also
 says when `PATH` runs another copy it didn't change.
 
 <a id="d86"></a>
+### D93. `exit` and `upgrade` are reserved words; leaving asks only when it would cut something off (2026-12-03)
+
+The maintainer's decisions, 2026-12-03.
+
+- **`exit` and `upgrade` alone at the prompt** (any case, spaces around
+  ignored) are `/exit` and `/upgrade`, so nobody needs the `/`. With
+  anything else they're a message.
+- **Leaving asks only when something would be cut off:** a turn running
+  (with its subagents) or background commands, in any tab. Then a question
+  asks Quit or Stay; otherwise it quits at once. `/exit`, `/quit`, `:q`
+  and `exit` all work this way.
+- **In an attached background session** ([D92](#d92)), `exit` stops the
+  session.
+- **`/upgrade` upgrades and comes back:** it checks for a newer release
+  first, then closes the UI, runs the upgrade the way this copy was
+  installed (its own update, `brew upgrade reka18/tap/telchar`, or `cargo
+  install`) in the plain terminal, and starts the new Telchar on the same
+  session (`--session`, keeping `--any-folder` and `--auto`). A copy built
+  from source or owned by a system package manager says how instead.
+- **Why:** quitting shouldn't need a slash, shouldn't lose running work
+  without a word, and upgrading shouldn't mean finding the session again.
+
 ### D94. The gateway keeps its port, and logs its connections (2026-12-03)
 
 The maintainer's decision, 2026-12-03, after a phone couldn't reconnect:
@@ -1997,3 +2019,47 @@ Design: [docs/design/tailbus-peer.md](docs/design/tailbus-peer.md).
 - **Why:** a bridge answers one message per process. An agent that
   coordinates needs a session that lasts, which is what Claude Code peers
   already are.
+
+### D92. Background sessions the phone can start and reopen (2026-12-03)
+
+Planned; nothing is built yet. The maintainer's brief, settled with the
+mobile app's team and confirmed as his on 2026-12-03; Telchar's side is
+the [design](docs/design/background-sessions.md), which he approved the
+same day.
+
+- **`telchar configure`,** a terminal dashboard, installs (with your
+  consent) a launchd or systemd **host** that starts at login and keeps
+  background sessions running, and edits the allowed folders (under the
+  home folder only, an explicit list), the default model and agent for
+  phone-started sessions, and the limit (default 5); it lists the running
+  background sessions with attach and stop.
+- **Hosting uses Telchar's own tmux,** built in the release with libevent
+  linked in, signed and notarized on macOS, installed in Telchar's data
+  folder, run on a private socket with Telchar's own config. The user
+  never sees it; `telchar attach` lists background sessions or goes
+  straight into one, and detaching leaves it running.
+- **The phone** can start a session in an allowed folder (with an
+  optional first message), reopen a closed session it already has
+  whatever its folder, and stop a background session; past the limit it's
+  refused. Background sessions never stop on their own.
+- **The Mac is told:** a notification for each start or reopen from a
+  phone, and audit entries for start, reopen, stop and refusal.
+- **[D81](#d81) amended:** a phone sees the sessions you showed it with
+  `/mobile` plus the sessions it started itself.
+- **The allowed folders are the dashboard's alone:** writing the hosting
+  settings is a hard deny for every agent, never asked, since a
+  phone-started session's prompts are answered from the phone.
+- **Answered by the maintainer (2026-12-03):** a phone may start a
+  session in a listed folder or any folder under one, and browses them;
+  the host reopens running background sessions after a reboot or logout;
+  Ctrl-] detaches (Ctrl-b is already a Telchar key), and how to detach
+  is always shown: before attaching, in the attached UI's footer, and
+  after detaching; attaching to a
+  session open elsewhere works, one turn at a time. He approved building
+  it in stages.
+
+Design: [docs/design/background-sessions.md](docs/design/background-sessions.md).
+
+- **Why:** a session lives only while a terminal or editor holds it, so a
+  phone can't reopen a closed one or start one away from the Mac. The
+  Mac's owner decides, at the Mac, where a phone may start work.

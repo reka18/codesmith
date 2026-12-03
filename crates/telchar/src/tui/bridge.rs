@@ -110,6 +110,11 @@ pub enum Ev {
     StepEnd(Usage),
     Permission(Request, oneshot::Sender<Reply>),
     Question(Vec<Prompt>, oneshot::Sender<Answers>),
+    /// Leave, confirmed (D93).
+    Leave(super::leave::Leave),
+    /// `/upgrade`'s release check came back: the latest version, or why
+    /// it couldn't be found.
+    UpgradeChecked(crate::upgrade::Method, Result<String, String>),
     /// An MCP server's OAuth login ended.
     McpSignedIn {
         server: String,

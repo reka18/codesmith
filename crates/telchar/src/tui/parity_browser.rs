@@ -156,6 +156,7 @@ fn oc_selecting_an_unhydrated_session_preserves_its_location() {
         Plan::Relaunch(Relaunch {
             cwd: p(&dir),
             resume: Some("ses_remote".into()),
+            upgrade: None,
         })
     );
 }

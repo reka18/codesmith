@@ -875,7 +875,11 @@ pub const BUILTIN_COMMANDS: &[(&str, &str)] = &[
         "turn the mouse off or on (Shift-drag selects natively either way)",
     ),
     ("themes", "pick a theme, or set the light or dark mode"),
-    ("exit", "quit"),
+    ("upgrade", "upgrade Telchar and come back to this session"),
+    (
+        "exit",
+        "quit (asks first if a turn or background command would stop)",
+    ),
 ];
 
 /// Pasted text without terminal escape sequences (CSI, OSC and other
@@ -1582,6 +1586,8 @@ impl App {
             | Ev::Resize
             | Ev::Focus(_)
             | Ev::Hangup
+            | Ev::Leave(_)
+            | Ev::UpgradeChecked(..)
             | Ev::Files(_)
             | Ev::LocalModels
             | Ev::Connected(_)
@@ -2529,6 +2535,13 @@ impl App {
         self.input.set("");
         self.scroll = 0;
         self.end_navigation();
+        // `exit` and `upgrade` alone are the UI's commands (D93).
+        if let Some(name) = super::leave::reserved(&text) {
+            return Some(Action::Slash {
+                name: name.into(),
+                args: String::new(),
+            });
+        }
         if text == ":q" || text == ":Q" {
             // OpenCode's `isExitCommand` takes Vim's `:q` too.
             return Some(Action::Slash {
