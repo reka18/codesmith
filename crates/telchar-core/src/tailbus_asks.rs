@@ -139,6 +139,9 @@ pub struct Asks {
     /// Answers by ask id: a waiting ask's sender, or an answer that came
     /// before its ask was registered.
     waiting: Mutex<HashMap<String, Slot>>,
+    /// Set by [`Asks::abandon`] until the next [`Asks::serve`]: an ask
+    /// started after it (or registering as it came) ends at once.
+    abandoned: std::sync::atomic::AtomicBool,
     ask_for: Duration,
 }
 
@@ -161,6 +164,7 @@ impl Asks {
             handle,
             serving: Mutex::new(None),
             waiting: Mutex::new(HashMap::new()),
+            abandoned: std::sync::atomic::AtomicBool::new(false),
             ask_for: ASK_FOR,
         })
     }
@@ -175,12 +179,18 @@ impl Asks {
     /// Set the tailbus request the running turn serves (`None` after it).
     pub fn serve(&self, request: Option<String>) {
         *self.serving.lock().unwrap() = request;
+        self.abandoned
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// End every ask waiting for an answer, unanswered, so a turn blocked
     /// on one can stop: the request it serves was cancelled, or the agent
     /// is shutting down. The ask refuses.
     pub fn abandon(&self) {
+        // Marked first: an ask that registers after the drain below sees
+        // it (a cancel can arrive between `ask_send` and the wait).
+        self.abandoned
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let mut w = self.waiting.lock().unwrap();
         w.retain(|_, slot| match slot {
             Slot::Waiting(tx) => {
@@ -223,6 +233,9 @@ impl Asks {
     /// asker, under `block_in_place`).
     fn ask(&self, make: impl FnOnce(u64) -> Value) -> Option<Value> {
         let request = self.serving.lock().unwrap().clone()?;
+        if self.abandoned.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
         let client = self.mcp.client(&self.server)?;
         let expires_at = now_ms() + self.ask_for.as_millis() as u64;
         let args = json!({"reply_to": request, "ask": make(expires_at)});
@@ -240,6 +253,10 @@ impl Asks {
             let mut w = self.waiting.lock().unwrap();
             if let Some(Slot::Early(a)) = w.remove(&id) {
                 return Some(a);
+            }
+            // Abandoned while the ask went out: don't wait for it.
+            if self.abandoned.load(std::sync::atomic::Ordering::SeqCst) {
+                return None;
             }
             w.insert(id.clone(), Slot::Waiting(tx));
         }

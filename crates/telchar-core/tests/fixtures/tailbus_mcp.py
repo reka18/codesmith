@@ -18,6 +18,8 @@ LOG = os.environ.get("FAKE_TAILBUS_LOG")
 INBOX = os.environ.get("FAKE_TAILBUS_INBOX")
 TEXT_ONLY = bool(os.environ.get("FAKE_TAILBUS_TEXT_ONLY"))
 ON_ASK = os.environ.get("FAKE_TAILBUS_ON_ASK")
+# Seconds an ask_send takes, to let a test cancel while one is going out.
+ASK_DELAY = float(os.environ.get("FAKE_TAILBUS_ASK_DELAY", "0"))
 LATER = os.environ.get("FAKE_TAILBUS_LATER")
 taken_at = None
 later_taken = False
@@ -74,6 +76,7 @@ for line in sys.stdin:
                 result["structuredContent"] = {"messages": msgs, "paused": None}
             send({"jsonrpc": "2.0", "id": mid, "result": result})
         elif name == "ask_send":
+            time.sleep(ASK_DELAY)
             asks += 1
             ask_id = "01ASK%d" % asks
             if ON_ASK == "cancel":
