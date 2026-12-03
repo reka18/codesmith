@@ -17,6 +17,8 @@ use telchar_core::store::Store;
 pub struct Relaunch {
     pub cwd: PathBuf,
     pub resume: Option<String>,
+    /// Upgrade Telchar this way first, then start the new one (D93).
+    pub upgrade: Option<crate::upgrade::Method>,
 }
 
 /// Whether two folders are the same one.
@@ -156,11 +158,13 @@ pub fn plan(t: &Target, cwd: &Path) -> Plan {
         Target::Session { id, dir } => Plan::Relaunch(Relaunch {
             cwd: dir.clone(),
             resume: Some(id.clone()),
+            upgrade: None,
         }),
         Target::Directory(dir) if same_dir(dir, cwd) => Plan::New,
         Target::Directory(dir) => Plan::Relaunch(Relaunch {
             cwd: dir.clone(),
             resume: None,
+            upgrade: None,
         }),
     }
 }
@@ -294,7 +298,11 @@ impl Runner {
             .and_then(|d| config::load(&d).map(|_| d));
         match checked {
             Ok(cwd) => {
-                self.relaunch = Some(Relaunch { cwd, resume });
+                self.relaunch = Some(Relaunch {
+                    cwd,
+                    resume,
+                    upgrade: None,
+                });
                 self.app.quit = true;
             }
             Err(e) => self.toast_error(

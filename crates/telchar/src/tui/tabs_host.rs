@@ -867,6 +867,18 @@ impl Runner {
 
     /// Each open tab's session, what it waits for and whether a turn runs
     /// in it (the shown one's from the runner).
+    /// Background commands running in the tabs not shown.
+    pub(super) fn tab_jobs_running(&self) -> usize {
+        self.tabs
+            .entries
+            .iter()
+            .map(|e| match &e.state {
+                State::Live(s) => s.jobs.running_jobs().len(),
+                _ => 0,
+            })
+            .sum()
+    }
+
     pub(super) fn tab_states(&self) -> Vec<(String, Option<Attention>, bool)> {
         self.tabs
             .entries

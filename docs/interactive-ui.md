@@ -538,7 +538,13 @@ and `opencode` is used.
 | `/verbosity [low\|medium\|high]` | Cycle the transcript's [verbosity](#verbosity), or set it. |
 | `/themes [name\|dark\|light\|system]` | Pick a [theme](#themes) (`/theme` too), or set its mode. |
 | `/help` | Keys and commands. |
-| `/exit` (`/quit`, `/q`) | Quit. |
+
+`exit` and `upgrade` typed alone at the prompt (any case) are `/exit` and
+`/upgrade`; with anything else (`exit the loop early`) they're a message
+like any other.
+
+| `/exit` (`/quit`, `/q`, or `exit` alone) | Quit. When a turn or background commands are running, in any tab, it asks first (Quit or Stay); otherwise it quits at once. In a [background session](tailbus.md) you've attached to, it stops the session. |
+| `/upgrade` (or `upgrade` alone) | Upgrade Telchar and come back to this session: it looks for a newer release first (and says so if there's none), then closes, runs the upgrade the way Telchar was installed (its own update from a release, `brew upgrade reka18/tap/telchar`, or `cargo install`) in the terminal, and starts the new Telchar on the same session. A failed upgrade waits for Enter, then goes back to the session. Asks first, as `/exit` does, when something is running. A copy built from source, or one a system package manager installed, says how to upgrade it instead. Other tabs aren't reopened: find them with `/sessions`. |
 | `/init` | Write or improve `AGENTS.md` for the project. |
 | `/automation [request]` | Ask the model to schedule or change [automations](automations.md) ("every morning at 9 check CI"). |
 | `/goal <objective>` | Keep working until a reviewer finds the objective met; `/goal pause`, `resume`, `clear`, or `/goal` alone to see it. The status line shows `◎ goal` while one is set (`◎ goal paused`, `◎ goal met`). See [the goal plugin](plugins.md#the-goal-plugin). |

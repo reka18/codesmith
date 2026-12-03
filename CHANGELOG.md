@@ -8,6 +8,12 @@ behind it, in
 
 ## Unreleased
 
+- **`exit` and `upgrade` work without the slash.** Typed alone at the
+  prompt, `exit` quits and `upgrade` upgrades. Quitting asks first only
+  when a turn or background commands are running. The new `/upgrade`
+  checks for a newer release, closes, upgrades the way Telchar was
+  installed (including `brew upgrade` for the tap), and comes back to the
+  same session on its own. ([D93](DECISIONLOG.md#d93))
 - **A headless agent asks the agent that called it.** When `telchar
   --headless` needs a permission or an answer while serving a tailbus
   request, it asks the request's sender, and a Telchar session there
