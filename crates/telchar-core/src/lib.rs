@@ -28,6 +28,7 @@ pub mod generate;
 pub mod git;
 pub mod hg;
 pub mod home;
+pub mod host;
 pub mod instruction_state;
 pub mod instructions;
 pub mod legacy; // REMOVE-IN-1.1 (D76)

@@ -8,6 +8,16 @@ behind it, in
 
 ## Unreleased
 
+- **`telchar attach` and the host of background sessions.** Background
+  sessions run in the host, Telchar's own tmux on a private socket, and
+  keep running with no terminal open; the host reopens them after a
+  reboot. `telchar attach` goes into one (Ctrl-] detaches, as Telchar says
+  before, during and after). The phone sees them as `owner: background`.
+  No agent can change the host's files, even with approval. Setting the
+  host up and the phone's part come next. See
+  [background sessions](docs/background-sessions.md).
+  ([D92](DECISIONLOG.md#d92))
+
 - **Releases include Telchar's own tmux,** for the background sessions
   coming next ([D92](DECISIONLOG.md#d92)): `libexec/telchar/tmux` beside
   the binary, installed there by `install.sh`, `telchar upgrade`,

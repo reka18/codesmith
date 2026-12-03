@@ -1589,6 +1589,11 @@ pub fn goal_label(app: &App) -> Option<(&'static str, Color)> {
 /// The status line's text.
 pub fn status_text(app: &App, scrolled: usize) -> String {
     let mut parts = Vec::new();
+    // A background session (D92) you've attached to: how to leave it
+    // running, always in sight.
+    if app.background_session {
+        parts.push(telchar_core::host::DETACH_HINT.to_string());
+    }
     // What runs beside the turn first, as OpenCode's prompt footer has it.
     let (live, _) = prompt_footer(
         &Footer {

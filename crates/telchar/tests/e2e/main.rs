@@ -81,6 +81,7 @@ mod model;
 mod acp;
 mod attachments;
 mod automation;
+mod background;
 mod bifrost;
 mod bridge;
 mod catalog;

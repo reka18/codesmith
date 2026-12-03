@@ -41,6 +41,8 @@ New here? Start with [Getting started](getting-started.md).
 - [tailbus](tailbus.md): reaching a Telchar session from other agents on
   your tailnet, or running Telchar as a tailbus bridge's agent;
   `telchar bridge init` sets either one up.
+- [Background sessions](background-sessions.md): sessions that keep
+  running with no terminal open, and `telchar attach`.
 - [Remote access](remote.md): pairing a phone with a session (in
   development), and its [protocol](remote-protocol.md).
 - [Editors (ACP)](editors-acp.md): Zed and other ACP clients.
