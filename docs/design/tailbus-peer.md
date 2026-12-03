@@ -244,7 +244,7 @@ will propose them:
   and a call the runtime makes on a model switch.
 
 Already in tailbus: `kind = "telchar"` for bridges (0.2.5, with
-`codesmith` kept as an alias), so [D76](../../DECISIONLOG.md#d76) no
+the old name kept as an alias), so [D76](../../DECISIONLOG.md#d76) no
 longer waits on tailbus for bridges.
 
 ## Moving a bridge agent over (after 1.0)
