@@ -1,13 +1,13 @@
 # Design: Telchar as a tailbus peer, interactive or headless
 
-Status: **plan for approval ([D91](../../DECISIONLOG.md#d91), proposed).
-Nothing here is built.** Worked out with tailbus-dev on 2026-12-03,
+Status: **plan; the maintainer answered every question on 2026-12-03
+([D91](../../DECISIONLOG.md#d91)). Nothing here is built.** Worked out with tailbus-dev on 2026-12-03,
 against tailbus 0.2.6. The maintainer chose the native client (no relay,
 no share-on-start), a billing label reported by Telchar, and that a
 headless agent passes its questions to the user-facing agent that called
 it. `tailbus @NAME telchar` is the only command a user runs; the
-environment variables are plumbing between tailbus and Telchar. The
-release and the [questions](#questions) below are still open.
+environment variables are plumbing between tailbus and Telchar. See
+[Decided](#decided-2026-12-03) for the rest.
 
 ## Why
 
@@ -291,16 +291,17 @@ should work in a worktree.
   requests, not an agent that keeps context and coordinates with the
   owner's own agents.
 
-## Questions
+## Decided (2026-12-03)
 
-1. **Names:** `--headless` for the long-lived mode (passed through
-   `tailbus @NAME telchar --headless`)? `TAILBUS_AGENT` is plumbing and
-   matches Claude Code; there is no `--tailbus` flag.
-2. **Release:** 1.0 (release #64 is open) or 1.0.x? tailbus's launcher
-   checks a version floor.
-3. **The other agents on that machine:** move them to Telchar, or let
-   Claude Code onto Telchar's local bus? The second reverses the "Telchar
-   sessions only" decision for the bus.
-4. **Before tailbus carries asks from sessions:** should a headless
-   agent refuse what would ask until then (recommended), or wait for
-   both to ship together?
+1. **The mode is `--headless`,** run as `tailbus @NAME telchar
+   --headless`. `TAILBUS_AGENT` is plumbing; there is no `--tailbus`
+   flag.
+2. **1.0 waits for it.** The release (#64) carries Telchar as a tailbus
+   peer, and tailbus's launcher checks for that version.
+3. **Claude Code agents on the same machine reach a headless Telchar
+   agent over tailbus for now.** Moving them to Telchar sessions, which
+   puts them on the local bus too, can come later. The local bus stays
+   Telchar sessions only.
+4. **Telchar's side ships with tailbus's `ask_send`,** so a headless
+   agent asks its caller from the first release. There is no interim
+   in which it refuses what would ask.

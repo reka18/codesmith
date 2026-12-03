@@ -1874,9 +1874,9 @@ Design: [`docs/design/tool-gaps.md`](docs/design/tool-gaps.md).
   Telchar stays local, with no service of its own ([D2](#d2)).
 
 <a id="d91"></a>
-### D91. Telchar as a tailbus peer, interactive or headless (proposed, 2026-12-03)
+### D91. Telchar as a tailbus peer, interactive or headless (2026-12-03)
 
-Proposed; nothing is built. The maintainer wants a headless Telchar agent
+Planned; nothing is built yet. The maintainer wants a headless Telchar agent
 on tailbus with no bridge, one that coordinates with other agents (starts
 conversations, waits for answers, keeps context for hours), and
 `tailbus @NAME telchar` to start an interactive session on tailbus.
@@ -1910,6 +1910,11 @@ Worked out with tailbus-dev against tailbus 0.2.6.
   requests, and the model in the peer list.
 - **Not chosen:** share-on-start plus a relay bridge, a raw socket client,
   and a supervisor with a worker per request.
+- **Answered by the maintainer (2026-12-03):** the mode is `--headless`;
+  1.0 waits for this; Claude Code agents on the same machine reach a
+  headless Telchar agent over tailbus for now, and the local bus stays
+  Telchar sessions only; Telchar's side ships together with tailbus's
+  `ask_send`.
 
 Design: [docs/design/tailbus-peer.md](docs/design/tailbus-peer.md).
 
