@@ -1914,3 +1914,52 @@ Design: [`docs/design/tool-gaps.md`](docs/design/tool-gaps.md).
 
 - **Why:** things should work for a new user without setup, while
   Telchar stays local, with no service of its own ([D2](#d2)).
+
+<a id="d91"></a>
+### D91. Telchar as a tailbus peer, interactive or headless (2026-12-03)
+
+Planned; nothing is built yet. The maintainer wants a headless Telchar agent
+on tailbus with no bridge, one that coordinates with other agents (starts
+conversations, waits for answers, keeps context for hours), and
+`tailbus @NAME telchar` to start an interactive session on tailbus.
+Worked out with tailbus-dev against tailbus 0.2.6.
+
+- **A native tailbus client through `tailbus mcp`,** tailbus's stable
+  surface, the way Claude Code joins. `TAILBUS_AGENT`, set by tailbus's
+  launcher, adds it for one run without touching the user's config, and
+  `clientInfo.name` is `telchar`.
+- **The runtime waits, not the model:** a background `msg_wait` loop
+  starts a turn when a message arrives, or queues it, as local bus
+  requests do. A request always gets an answer: the final text when the
+  model doesn't reply itself.
+- **`telchar --headless`:** one long-lived session with no terminal, run
+  by launchd or systemd. It continues its session across restarts and is a
+  full member of the local bus too.
+- **Permissions:** the receiving session's rules, a `tailbus_receive`
+  rule keyed on the sender's address, and no "always" for another agent's
+  request. A headless agent passes its questions (permission prompts and
+  the `question` tool) to the user-facing agent that called it, as an
+  structured ask (tailbus's `RunAsk`, from the [relay asks](docs/design/relay-asks.md)
+  design), which the caller renders as a question carousel and answers
+  with a structured answer; with no
+  calling agent, or no answer in time, the call is refused (the
+  maintainer, 2026-12-03).
+- **One command for users:** `tailbus @NAME telchar` (with `--headless`
+  for a long-lived agent, whose service tailbus installs). The
+  environment variables are plumbing between tailbus and Telchar.
+- **tailbus's part** (for the maintainer): a client-reported billing
+  label, a cancel notice to the serving session, asks from session-served
+  requests, and the model in the peer list.
+- **Not chosen:** share-on-start plus a relay bridge, a raw socket client,
+  and a supervisor with a worker per request.
+- **Answered by the maintainer (2026-12-03):** the mode is `--headless`;
+  1.0 waits for this; Claude Code agents on the same machine reach a
+  headless Telchar agent over tailbus for now, and the local bus stays
+  Telchar sessions only; Telchar's side ships together with tailbus's
+  `ask_send`.
+
+Design: [docs/design/tailbus-peer.md](docs/design/tailbus-peer.md).
+
+- **Why:** a bridge answers one message per process. An agent that
+  coordinates needs a session that lasts, which is what Claude Code peers
+  already are.
