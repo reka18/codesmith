@@ -100,10 +100,56 @@ async fn auth_login(e: &Env, key: &str, vars: &[(&str, &str)]) -> crate::harness
     crate::harness::finish(child).await
 }
 
-/// A port nothing listens on.
-fn closed_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port()
+/// A port on 127.0.0.1 that nothing answers on, for as long as it lives.
+/// A socket is bound to it but never listens, so connecting is refused,
+/// and the port stays taken: a port only freed again could be handed to
+/// another test's server meanwhile, which then answers on it. Shown as
+/// the port number.
+struct ClosedPort {
+    _socket: std::os::fd::OwnedFd,
+    port: u16,
+}
+
+impl std::fmt::Display for ClosedPort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.port)
+    }
+}
+
+fn closed_port() -> ClosedPort {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    // SAFETY: plain socket calls on a socket this function owns, with an
+    // address struct of the size passed.
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+        let socket = OwnedFd::from_raw_fd(fd);
+        let mut addr: libc::sockaddr_in = std::mem::zeroed();
+        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+        {
+            addr.sin_len = std::mem::size_of::<libc::sockaddr_in>() as u8;
+        }
+        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_addr.s_addr = u32::from_ne_bytes([127, 0, 0, 1]);
+        let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        let at = &mut addr as *mut libc::sockaddr_in as *mut libc::sockaddr;
+        assert_eq!(
+            libc::bind(fd, at, len),
+            0,
+            "bind: {}",
+            std::io::Error::last_os_error()
+        );
+        assert_eq!(
+            libc::getsockname(fd, at, &mut len),
+            0,
+            "getsockname: {}",
+            std::io::Error::last_os_error()
+        );
+        ClosedPort {
+            _socket: socket,
+            port: u16::from_be(addr.sin_port),
+        }
+    }
 }
 
 fn port(base: &str) -> String {
