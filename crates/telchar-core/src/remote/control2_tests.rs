@@ -370,6 +370,82 @@ async fn concurrent_read_marks_keep_the_highest() {
     w.stop().await;
 }
 
+/// D88: a snapshot's `history_changed_seq` is the store's newest
+/// compaction, undo or redo, for a session an owner holds (bounded by the
+/// history the snapshot covers) and for a closed one, so a phone that
+/// missed the stream's `reset` notices the rewrite on its next load.
+#[tokio::test(flavor = "multi_thread")]
+async fn snapshots_say_when_the_history_was_last_rewritten() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    w.stored("ses_b");
+    let first = w.append("ses_a", telchar_ai::Message::user("one"));
+    w.append("ses_a", telchar_ai::Message::user("two"));
+    let tap = w.tap("ses_a").await;
+    let mirror = tap.mirror().unwrap();
+    let (_p, c) = w.phone(&["ses_a", "ses_b"]).await;
+    let hc = |c: &iroh::endpoint::Connection, q: &'static str| {
+        let c = c.clone();
+        async move {
+            let r = get(&c, &format!("/v1/sessions/{q}")).await;
+            assert_eq!(r.status, 200, "{}", r.body);
+            r.body["history_changed_seq"].clone()
+        }
+    };
+    assert_eq!(hc(&c, "ses_a").await, json!(0), "nothing rewritten yet");
+    // An undo, then the owner's history moves past it: it's that undo.
+    let undo = w
+        .sessions()
+        .append(
+            "ses_a",
+            &Record::Revert {
+                from_seq: first,
+                after: "t".into(),
+            },
+        )
+        .unwrap();
+    mirror.history_changed(undo);
+    assert_eq!(hc(&c, "ses_a").await, json!(undo));
+    assert_eq!(
+        hc(&c, "ses_a?limit=0").await,
+        json!(undo),
+        "with a limit too"
+    );
+    let next = w.append("ses_a", telchar_ai::Message::user("three"));
+    mirror.history_changed(next);
+    assert_eq!(hc(&c, "ses_a").await, json!(undo), "appending keeps it");
+    // A redo the owner's history doesn't cover yet isn't in the snapshot.
+    let redo = w
+        .sessions()
+        .append("ses_a", &Record::Redo { revert_seq: undo })
+        .unwrap();
+    assert_eq!(
+        hc(&c, "ses_a").await,
+        json!(undo),
+        "bounded by the snapshot"
+    );
+    mirror.history_changed(redo);
+    assert_eq!(hc(&c, "ses_a").await, json!(redo));
+    // A closed session: from the store, compactions included.
+    assert_eq!(hc(&c, "ses_b").await, json!(0));
+    let kept = w.append("ses_b", telchar_ai::Message::user("b"));
+    let cp = w
+        .sessions()
+        .append(
+            "ses_b",
+            &Record::Checkpoint {
+                summary: "s".into(),
+                keep_from: kept,
+            },
+        )
+        .unwrap();
+    w.append("ses_b", telchar_ai::Message::user("after"));
+    let snap = get(&c, "/v1/sessions/ses_b").await.body;
+    assert_eq!(snap["epoch"], json!("closed"));
+    assert_eq!(snap["history_changed_seq"], json!(cp));
+    w.stop().await;
+}
+
 /// G4: the new answers have what the schema requires.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_answers_match_the_published_schema() {

@@ -943,6 +943,21 @@ impl Store {
         Ok(moved)
     }
 
+    /// The seq of session `id`'s newest record, at or below `upto`, that
+    /// changed its history other than by appending: a compaction (a
+    /// checkpoint or a provider's own), an undo or a redo. 0 with none.
+    /// Records are only ever appended, so it changes exactly when such a
+    /// record is added.
+    pub fn history_changed_seq(&self, id: &str, upto: i64) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM record WHERE session_id = ?1 AND seq <= ?2
+             AND json_extract(body, '$.kind') IN ('checkpoint', 'native', 'revert', 'redo')",
+            params![id, upto],
+            |r| r.get(0),
+        )?)
+    }
+
     /// The newest record's sequence number in a session (0 if none).
     pub fn last_seq(&self, id: &str) -> Result<i64> {
         let conn = self.conn.lock().unwrap();
@@ -2079,6 +2094,64 @@ mod tests {
             "append touches updated"
         );
         assert!(s.get("zzz").unwrap().is_none());
+    }
+
+    #[test]
+    fn history_changed_seq_moves_only_on_compactions_undos_and_redos() {
+        let s = Store::memory().unwrap();
+        s.create(&info("a", "/p", 1)).unwrap();
+        s.create(&info("b", "/p", 1)).unwrap();
+        let hc = |upto| s.history_changed_seq("a", upto).unwrap();
+        assert_eq!(hc(i64::MAX), 0, "an empty session");
+        for i in 0..3 {
+            s.append("a", &msg(Role::User, &format!("m{i}"))).unwrap();
+        }
+        s.append("a", &Record::TurnEnd { tree: "t".into() })
+            .unwrap();
+        assert_eq!(hc(i64::MAX), 0, "appending changes nothing");
+        let cp = s
+            .append(
+                "a",
+                &Record::Checkpoint {
+                    summary: "S".into(),
+                    keep_from: 2,
+                },
+            )
+            .unwrap();
+        s.append("a", &msg(Role::User, "after")).unwrap();
+        assert_eq!(hc(i64::MAX), cp, "a checkpoint");
+        assert_eq!(hc(cp - 1), 0, "bounded by upto");
+        let native = s
+            .append(
+                "a",
+                &Record::Native {
+                    window: vec![],
+                    model: "p/m".into(),
+                    keep_from: cp,
+                },
+            )
+            .unwrap();
+        assert_eq!(hc(i64::MAX), native, "a provider's own compaction");
+        let undo = s
+            .append(
+                "a",
+                &Record::Revert {
+                    from_seq: native,
+                    after: "t".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(hc(i64::MAX), undo, "an undo");
+        assert_eq!(hc(undo), undo, "upto is inclusive");
+        let redo = s.append("a", &Record::Redo { revert_seq: undo }).unwrap();
+        s.append("a", &msg(Role::User, "later")).unwrap();
+        assert_eq!(hc(i64::MAX), redo, "a redo");
+        assert_eq!(
+            s.history_changed_seq("b", i64::MAX).unwrap(),
+            0,
+            "another session's records don't count"
+        );
+        assert_eq!(s.history_changed_seq("nope", i64::MAX).unwrap(), 0);
     }
 
     #[test]

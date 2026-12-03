@@ -858,11 +858,12 @@ async fn show(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
         };
         let upto = snap["history_seq"].as_i64().unwrap_or(0);
         let (c, sid) = (ctx.clone(), id.to_string());
-        let (messages, seqs, more) = blocking(move || {
-            let (m, s) = sessions(&c).map_or((vec![], vec![]), |db| {
-                super::light::stored(&db, &sid, upto, meta)
+        let ((messages, seqs, more), changed) = blocking(move || {
+            let (m, s, changed) = sessions(&c).map_or((vec![], vec![], 0), |db| {
+                let (m, s) = super::light::stored(&db, &sid, upto, meta);
+                (m, s, db.history_changed_seq(&sid, upto).unwrap_or(0))
             });
-            newest(m, s, limit, low)
+            (newest(m, s, limit, low), changed)
         })
         .await
         .unwrap_or_default();
@@ -872,6 +873,7 @@ async fn show(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
         v["epoch"] = snap["epoch"].clone();
         v["events_seq"] = snap["events_seq"].clone();
         v["last_seq"] = Some(upto).filter(|n| *n > 0).into();
+        v["history_changed_seq"] = json!(changed);
         v["turn"] = snap["turn"].clone();
         if low {
             if let Some(partial) = v["turn"].get_mut("partial") {
@@ -890,18 +892,20 @@ async fn show(ctx: Arc<Ctx>, id: &str, req: &Request) -> Reply {
         let db = sessions(&c)?;
         let info = db.get(&sid).ok().flatten()?;
         let last = db.last_seq(&sid).unwrap_or(0);
+        let changed = db.history_changed_seq(&sid, i64::MAX).unwrap_or(0);
         let (m, s) = super::light::stored(&db, &sid, i64::MAX, meta);
-        Some((info.clone(), newest(m, s, limit, low), last))
+        Some((info.clone(), newest(m, s, limit, low), last, changed))
     })
     .await
     .flatten();
-    let Some((info, (messages, seqs, more), last)) = found else {
+    let Some((info, (messages, seqs, more), last, changed)) = found else {
         return not_found();
     };
     let mut v = item(id, &stored_info(&info), false, "closed");
     v["epoch"] = json!(CLOSED_EPOCH);
     v["events_seq"] = json!(0);
     v["last_seq"] = Some(last).filter(|n| *n > 0).into();
+    v["history_changed_seq"] = json!(changed);
     v["turn"] = Value::Null;
     v["messages"] = json!(messages);
     v["seqs"] = json!(seqs);

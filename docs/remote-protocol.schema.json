@@ -469,6 +469,11 @@
           "type": "integer",
           "minimum": 0
         },
+        "history_changed_seq": {
+          "description": "The record seq of the session's newest compaction, undo or redo (0 with none). It changes whenever the stored history changes other than by appending: when it differs from the value a client's pages were loaded under, drop those pages. Absent from machines older than D88.",
+          "type": "integer",
+          "minimum": 0
+        },
         "turn": {
           "$ref": "#/$defs/turn"
         },
