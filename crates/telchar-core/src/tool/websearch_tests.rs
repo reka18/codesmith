@@ -1217,3 +1217,232 @@ fn only_refusals_of_the_search_tool_itself_match() {
         assert!(!is_search_refusal(*p, e), "{p:?} {e}");
     }
 }
+
+// ---- The turn's budget (D89) -------------------------------------------------
+
+fn hosted(name: &str, input: Value) -> telchar_ai::Hosted {
+    telchar_ai::Hosted {
+        id: "h".into(),
+        name: name.into(),
+        input,
+        protocol: Protocol::OpenaiResponses,
+        result: None,
+    }
+}
+
+fn with_tools(v: Value) -> Options {
+    let mut o = Options::default();
+    o.set("hostedTools", v);
+    o
+}
+
+#[test]
+fn max_per_turn_defaults_to_five_and_zero_means_no_limit() {
+    let parse = |v: Value| serde_json::from_value::<WebSearchConfig>(v).unwrap();
+    assert_eq!(
+        parse(json!(null)).max_per_turn(),
+        Some(DEFAULT_MAX_PER_TURN)
+    );
+    assert_eq!(DEFAULT_MAX_PER_TURN, 5);
+    assert_eq!(parse(json!(false)).max_per_turn(), Some(5));
+    assert_eq!(parse(json!({"maxPerTurn": 12})).max_per_turn(), Some(12));
+    assert_eq!(parse(json!({"maxPerTurn": 1})).max_per_turn(), Some(1));
+    assert_eq!(parse(json!({"maxPerTurn": 0})).max_per_turn(), None);
+    // Kept beside the other keys.
+    let c = parse(json!({"mode": "auto", "maxPerTurn": 3}));
+    assert_eq!(
+        (c.configured_mode(), c.max_per_turn()),
+        (Mode::Auto, Some(3))
+    );
+    // Not a count: refused, as other bad values are.
+    for bad in [
+        json!({"maxPerTurn": -1}),
+        json!({"maxPerTurn": "5"}),
+        json!({"maxPerTurn": 2.5}),
+    ] {
+        assert!(
+            serde_json::from_value::<WebSearchConfig>(bad.clone()).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn take_stops_at_the_budget_and_never_counts_past_it() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let used = AtomicU32::new(0);
+    assert!(take(&used, Some(2)).is_ok());
+    assert_eq!(remaining(&used, Some(2)), Some(1));
+    assert!(take(&used, Some(2)).is_ok());
+    assert_eq!(remaining(&used, Some(2)), Some(0));
+    let refused = take(&used, Some(2)).unwrap_err();
+    assert_eq!(refused, limit_reached(2));
+    assert!(refused.contains("2 web searches"));
+    assert_eq!(used.load(Ordering::SeqCst), 2, "a refusal isn't counted");
+    // Provider searches can overshoot (counted after the response): what's
+    // left never goes below none.
+    used.store(9, Ordering::SeqCst);
+    assert_eq!(remaining(&used, Some(2)), Some(0));
+    assert!(take(&used, Some(2)).is_err());
+    // No limit: always taken, still counted.
+    assert!(take(&used, None).is_ok());
+    assert_eq!(remaining(&used, None), None);
+    assert_eq!(used.load(Ordering::SeqCst), 10);
+}
+
+#[test]
+fn take_holds_the_budget_under_concurrent_calls() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    for max in [1u32, 5, 37] {
+        let used = Arc::new(AtomicU32::new(0));
+        let ok = Arc::new(AtomicU32::new(0));
+        let threads: Vec<_> = (0..16)
+            .map(|_| {
+                let (used, ok) = (used.clone(), ok.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        if take(&used, Some(max)).is_ok() {
+                            ok.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(ok.load(Ordering::SeqCst), max);
+        assert_eq!(used.load(Ordering::SeqCst), max);
+    }
+}
+
+#[test]
+fn hosted_searches_counts_searches_not_page_reads() {
+    // Anthropic and OpenAI: one per call.
+    assert_eq!(
+        hosted_searches(&hosted("web_search", json!({"query": "q"}))),
+        1
+    );
+    assert_eq!(hosted_searches(&hosted("web_search", json!({}))), 1);
+    assert_eq!(
+        hosted_searches(&hosted(
+            "web_search",
+            json!({"type": "search", "query": "q"})
+        )),
+        1
+    );
+    assert_eq!(hosted_searches(&hosted("web_search_preview", json!({}))), 1);
+    // OpenAI opening a page it found, or searching within it: no search.
+    for t in ["open_page", "find_in_page"] {
+        assert_eq!(
+            hosted_searches(&hosted("web_search", json!({"type": t}))),
+            0
+        );
+    }
+    // Gemini: one per query it grounded on, at least one.
+    let g = |q: Value| hosted_searches(&hosted("google_search", json!({"queries": q})));
+    assert_eq!(g(json!(["a", "b", "c"])), 3);
+    assert_eq!(g(json!([])), 1);
+    assert_eq!(hosted_searches(&hosted("google_search", json!({}))), 1);
+    // Other hosted tools aren't searches.
+    for n in [
+        "code_interpreter",
+        "image_generation",
+        "web_fetch",
+        "code_execution",
+        "url_context",
+    ] {
+        assert_eq!(hosted_searches(&hosted(n, json!({}))), 0, "{n}");
+    }
+}
+
+#[test]
+fn budgeted_caps_anthropic_at_the_whole_budget_and_keeps_the_rest() {
+    let o = with_tools(json!(["web_search", "code_execution"]));
+    let b = budgeted(&o, Protocol::AnthropicMessages, Some(5), Some(2));
+    // The whole budget, not what's left, so the definitions stay put.
+    assert_eq!(
+        b.get("hostedTools").unwrap(),
+        &json!([{"type": "web_search_20250305", "name": "web_search", "max_uses": 5}, "code_execution"])
+    );
+    assert_eq!(
+        budgeted(&o, Protocol::AnthropicMessages, Some(5), Some(5)).get("hostedTools"),
+        b.get("hostedTools")
+    );
+    // A user's own cap: the smaller wins, camelCase or not; a version
+    // other than the shorthand's is kept.
+    for key in ["maxUses", "max_uses"] {
+        let o = with_tools(json!([{"type": "web_search_20260101", "name": "web_search", key: 9}]));
+        let b = budgeted(&o, Protocol::AnthropicMessages, Some(5), Some(5));
+        assert_eq!(
+            b.get("hostedTools").unwrap(),
+            &json!([{"type": "web_search_20260101", "name": "web_search", "max_uses": 5}])
+        );
+        let o = with_tools(json!([{"type": "web_search_20250305", "name": "web_search", key: 2}]));
+        let b = budgeted(&o, Protocol::AnthropicMessages, Some(5), Some(5));
+        assert_eq!(b.get("hostedTools").unwrap()[0]["max_uses"], 2);
+    }
+}
+
+#[test]
+fn budgeted_drops_only_the_search_once_spent() {
+    let cases = [
+        (
+            Protocol::AnthropicMessages,
+            json!(["web_search", "code_execution"]),
+            json!(["code_execution"]),
+        ),
+        (
+            Protocol::OpenaiResponses,
+            json!(["web_search", "code_interpreter"]),
+            json!(["code_interpreter"]),
+        ),
+        (
+            Protocol::OpenaiResponses,
+            json!([{"type": "web_search_preview"}]),
+            json!([]),
+        ),
+        (
+            Protocol::GoogleGemini,
+            json!(["google_search", "url_context"]),
+            json!(["url_context"]),
+        ),
+        (
+            Protocol::GoogleGemini,
+            json!([{"googleSearch": {}}, {"codeExecution": {}}]),
+            json!([{"codeExecution": {}}]),
+        ),
+    ];
+    for (p, tools, want) in cases {
+        let b = budgeted(&with_tools(tools.clone()), p, Some(3), Some(0));
+        assert_eq!(b.get("hostedTools").unwrap(), &want, "{p:?} {tools}");
+    }
+}
+
+#[test]
+fn budgeted_leaves_options_alone_where_it_has_nothing_to_do() {
+    let o = with_tools(json!(["web_search"]));
+    // No limit.
+    assert_eq!(
+        budgeted(&o, Protocol::AnthropicMessages, None, None).get("hostedTools"),
+        o.get("hostedTools")
+    );
+    // Searches left on a protocol with no per-response cap.
+    for p in [
+        Protocol::OpenaiResponses,
+        Protocol::GoogleGemini,
+        Protocol::OpenaiChat,
+    ] {
+        assert_eq!(
+            budgeted(&o, p, Some(5), Some(1)).get("hostedTools"),
+            o.get("hostedTools")
+        );
+    }
+    // No hosted tools at all, spent or not.
+    let none = Options::default();
+    assert!(
+        budgeted(&none, Protocol::AnthropicMessages, Some(5), Some(0))
+            .get("hostedTools")
+            .is_none()
+    );
+}
