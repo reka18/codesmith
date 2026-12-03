@@ -587,9 +587,27 @@ impl Server {
     /// Publish `version` for `target` with a fake binary that reports
     /// `reports`; returns the tarball's name.
     fn publish(&self, version: &str, target: &str, reports: &str, sums: Option<&str>) -> String {
+        self.publish_with(version, target, reports, sums, None)
+    }
+
+    /// [`Self::publish`], with Telchar's tmux in the tarball when `tmux`
+    /// gives its contents (D92).
+    fn publish_with(
+        &self,
+        version: &str,
+        target: &str,
+        reports: &str,
+        sums: Option<&str>,
+        tmux: Option<&str>,
+    ) -> String {
         let work = tempfile::tempdir().unwrap();
         let name = format!("telchar-{version}-{target}");
         std::fs::create_dir(work.path().join(&name)).unwrap();
+        if let Some(t) = tmux {
+            let d = work.path().join(&name).join("libexec/telchar");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("tmux"), t).unwrap();
+        }
         let bin = work.path().join(&name).join("telchar");
         std::fs::write(&bin, format!("#!/bin/sh\necho 'telchar {reports}'\n")).unwrap();
         std::fs::write(work.path().join(&name).join("LICENSE"), "MIT").unwrap();
@@ -1799,3 +1817,84 @@ fn a_busy_binary_is_run_again_and_other_errors_are_not() {
 // The upgrade from 0.8 under the old name. REMOVE-IN-1.1 (D76)
 #[path = "rename_tests.rs"]
 mod rename_tests; // REMOVE-IN-1.1 (D76)
+
+// ---------------------------------------------------------------- Telchar's tmux (D92)
+
+#[tokio::test]
+async fn an_upgrade_installs_the_tmux_that_came_with_it_beside_the_binary() {
+    let server = Server::start();
+    server.publish_with(
+        "2.0.0",
+        T,
+        "2.0.0",
+        None,
+        Some("#!/bin/sh\necho 'tmux 3.8'\n"),
+    );
+    let (dir, exe) = installed();
+    // An older tmux there already is replaced.
+    let libexec = dir.path().join("libexec/telchar");
+    std::fs::create_dir_all(&libexec).unwrap();
+    std::fs::write(libexec.join("tmux"), "old").unwrap();
+    install(&server.base, "0.1.0", Some(T), &exe, "2.0.0")
+        .await
+        .unwrap();
+    let tmux = libexec.join("tmux");
+    assert_eq!(
+        std::fs::read_to_string(&tmux).unwrap(),
+        "#!/bin/sh\necho 'tmux 3.8'\n"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&tmux).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+    assert_eq!(telchar_core::tmux::trusted(&tmux), Ok(()));
+    assert!(std::fs::read_to_string(&exe).unwrap().contains("2.0.0"));
+    assert!(leftovers(&exe).is_empty(), "{:?}", leftovers(&exe));
+    let extra: Vec<_> = std::fs::read_dir(&libexec)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "tmux")
+        .collect();
+    assert!(extra.is_empty(), "{extra:?}");
+}
+
+#[tokio::test]
+async fn a_release_without_tmux_leaves_any_there_alone() {
+    let server = Server::start();
+    server.publish("2.0.0", T, "2.0.0", None);
+    let (dir, exe) = installed();
+    install(&server.base, "0.1.0", Some(T), &exe, "2.0.0")
+        .await
+        .unwrap();
+    assert!(!dir.path().join("libexec").exists(), "nothing made");
+    // One already there stays.
+    let server = Server::start();
+    server.publish("2.1.0", T, "2.1.0", None);
+    let libexec = dir.path().join("libexec/telchar");
+    std::fs::create_dir_all(&libexec).unwrap();
+    std::fs::write(libexec.join("tmux"), "kept").unwrap();
+    install(&server.base, "2.0.0", Some(T), &exe, "2.1.0")
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(libexec.join("tmux")).unwrap(),
+        "kept"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_upgrade_installs_no_tmux() {
+    let server = Server::start();
+    // The binary reports the wrong version: the upgrade stops before
+    // anything is put in place.
+    server.publish_with("2.0.0", T, "1.9.0", None, Some("new tmux"));
+    let (dir, exe) = installed();
+    assert!(install(&server.base, "0.1.0", Some(T), &exe, "2.0.0")
+        .await
+        .is_err());
+    assert!(!dir.path().join("libexec").exists());
+}

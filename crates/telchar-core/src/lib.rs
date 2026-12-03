@@ -68,6 +68,7 @@ pub mod tailbus_asks;
 pub mod tailbus_peer;
 pub mod tailbus_store;
 pub mod title;
+pub mod tmux;
 pub mod tool;
 pub mod unicode;
 pub mod user_shell;

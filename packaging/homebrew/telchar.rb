@@ -33,6 +33,8 @@ class Telchar < Formula
 
   def install
     bin.install "telchar"
+    # Telchar's own tmux for background sessions (D92), beside it.
+    (libexec/"telchar").install "libexec/telchar/tmux"
   end
 
   # The banner every installer shows (packaging/banner.txt, without the

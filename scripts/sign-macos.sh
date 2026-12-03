@@ -141,6 +141,17 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
     if [ ! -f "$bin" ] || [ -L "$bin" ]; then
         die "$name.tar.gz has no telchar binary"
     fi
+    # Telchar's own tmux (D92), when the release has it: signed and
+    # notarized with the binary.
+    tmux_bin=""
+    if grep -qx "${name}/libexec/telchar/tmux" "$work/names"; then
+        tar -xzf "$tarball" -C "$bindir" "${name}/libexec/telchar/tmux" \
+            || die "$name.tar.gz: cannot unpack libexec/telchar/tmux"
+        tmux_bin="$bindir/$name/libexec/telchar/tmux"
+        if [ ! -f "$tmux_bin" ] || [ -L "$tmux_bin" ]; then
+            die "$name.tar.gz: libexec/telchar/tmux is not a plain file"
+        fi
+    fi
 
     say "signing $name"
     # --options runtime: hardened runtime, required for notarization.
@@ -148,12 +159,18 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
     codesign --force --sign "$identity" --options runtime --timestamp \
         --identifier "$bundle_id" "$bin"
     codesign --verify --strict --verbose=2 "$bin"
+    if [ -n "$tmux_bin" ]; then
+        codesign --force --sign "$identity" --options runtime --timestamp \
+            --identifier "${bundle_id}.tmux" "$tmux_bin"
+        codesign --verify --strict --verbose=2 "$tmux_bin"
+    fi
 
     if [ "$dry" = 1 ]; then
         say "dry run: skipping notarization of $name"
     else
         say "notarizing $name (this can take a few minutes)"
-        ditto -c -k --keepParent "$bin" "$work/$name-notarize.zip"
+        # Both binaries in one submission.
+        ditto -c -k --keepParent "$bindir/$name" "$work/$name-notarize.zip"
         xcrun notarytool submit "$work/$name-notarize.zip" \
             --keychain-profile "$profile" --wait --timeout 30m \
             > "$work/$name-notary.log" 2>&1 || {
@@ -175,6 +192,11 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
     tar -xzf "$tarball" -C "$tree"
     rm -f "$tree/$name/telchar"
     cp "$bin" "$tree/$name/telchar"
+    if [ -n "$tmux_bin" ]; then
+        rm -f "$tree/$name/libexec/telchar/tmux"
+        cp "$tmux_bin" "$tree/$name/libexec/telchar/tmux"
+        chmod 755 "$tree/$name/libexec/telchar/tmux"
+    fi
     rm -f "$tarball"
     # COPYFILE_DISABLE keeps macOS from adding ._ AppleDouble files.
     COPYFILE_DISABLE=1 tar -C "$tree" --no-xattrs --no-mac-metadata \
