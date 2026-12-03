@@ -134,9 +134,23 @@ pub fn with_token(
     env
 }
 
+/// What [`keychain_locked`] answers instead of asking the system, once set.
+static KEYCHAIN_CHECK: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+
+/// Answer [`keychain_locked`] with `check` for the rest of this process,
+/// without asking the system: tests set it, so they never depend on (or
+/// touch) the real keychain. Only the first call counts.
+#[doc(hidden)]
+pub fn set_keychain_check(check: fn() -> bool) {
+    let _ = KEYCHAIN_CHECK.set(check);
+}
+
 /// Whether the default macOS keychain is locked, so Claude Code can't read
 /// its login there. Never on other systems.
 pub fn keychain_locked() -> bool {
+    if let Some(check) = KEYCHAIN_CHECK.get() {
+        return check();
+    }
     #[cfg(target_os = "macos")]
     {
         use std::process::{Command, Stdio};

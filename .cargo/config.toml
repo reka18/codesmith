@@ -1,0 +1,8 @@
+# Tests never touch the developer's real config, data, state or cache
+# (#106): every process cargo runs here, test binaries included, gets XDG
+# folders under target/. A test that needs its own sets them itself.
+[env]
+XDG_CONFIG_HOME = { value = "target/test-xdg/config", relative = true, force = true }
+XDG_DATA_HOME = { value = "target/test-xdg/data", relative = true, force = true }
+XDG_STATE_HOME = { value = "target/test-xdg/state", relative = true, force = true }
+XDG_CACHE_HOME = { value = "target/test-xdg/cache", relative = true, force = true }

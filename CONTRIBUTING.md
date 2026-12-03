@@ -35,6 +35,12 @@ on your machine, but that's up to you.
   (`#[cfg(test)]` modules or a `*_tests.rs` file) and end to end in
   `crates/telchar/tests/e2e/`, which runs the real binary against a
   scripted model server, so no test needs a real account or network.
+- Tests never touch your real config, data, state, cache or keychain.
+  `.cargo/config.toml` points the XDG folders of everything cargo runs
+  here (tests, and `cargo run` too) at `target/test-xdg/`; a test that
+  needs its own folders sets them itself. A check that would ask the
+  system (the keychain's lock state, say) takes an override the tests
+  set.
 - Update the docs in `docs/` and add a line under the top section of
   `CHANGELOG.md` for anything a user notices.
 - If the change carries a decision (a choice someone might later ask "why
