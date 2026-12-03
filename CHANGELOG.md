@@ -17,7 +17,6 @@ behind it, in
   host up and the phone's part come next. See
   [background sessions](docs/background-sessions.md).
   ([D92](DECISIONLOG.md#d92))
-
 - **Releases include Telchar's own tmux,** for the background sessions
   coming next ([D92](DECISIONLOG.md#d92)): `libexec/telchar/tmux` beside
   the binary, installed there by `install.sh`, `telchar upgrade`,
