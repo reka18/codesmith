@@ -590,22 +590,16 @@ fn own_protected(tmp_root: &Path) -> Vec<String> {
         state.join("bus").display().to_string(),
         format!("{}/remote*", state.display()),
     ];
-    // The host's files (D92): no command writes them. On Linux, not its
-    // runtime folder (under the temp or runtime folder): protecting it
-    // would split that folder into one Landlock rule per entry, as for the
-    // daemons above; the `edit` deny still covers it for tools.
-    let host_runtime = crate::host::dir().ok();
-    out.extend(
-        crate::host::protected_paths()
-            .into_iter()
-            .filter(|p| !p.ends_with("/*"))
-            .filter(|p| {
-                cfg!(target_os = "macos")
-                    || !host_runtime
-                        .as_ref()
-                        .is_some_and(|d| Path::new(p).starts_with(d))
-            }),
-    );
+    // The host's runtime folder (D92), which sits in the temp folder where
+    // commands may write; its other files are outside every folder a
+    // command may write, and the `edit` deny covers them for tools. Not on
+    // Linux: an entry under the temp or runtime folder would split it into
+    // one Landlock rule per entry, as for the daemons above.
+    if cfg!(target_os = "macos") {
+        if let Ok(d) = crate::host::dir() {
+            out.push(d.display().to_string());
+        }
+    }
     // And in CodeSmith's data folder, which 1.0 may leave beside Telchar's REMOVE-IN-1.1 (D76)
     // REMOVE-IN-1.1 (D76): only `data`.
     for d in [data.clone(), crate::legacy::Place::beside(&data).old] {
