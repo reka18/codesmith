@@ -3,8 +3,11 @@
 Status: **plan for approval ([D91](../../DECISIONLOG.md#d91), proposed).
 Nothing here is built.** Worked out with tailbus-dev on 2026-12-03,
 against tailbus 0.2.6. The maintainer chose the native client (no relay,
-no share-on-start) and a billing label reported by Telchar; the names,
-the release and the [questions](#questions) below are still open.
+no share-on-start), a billing label reported by Telchar, and that a
+headless agent passes its questions to the user-facing agent that called
+it. `tailbus @NAME telchar` is the only command a user runs; the
+environment variables are plumbing between tailbus and Telchar. The
+release and the [questions](#questions) below are still open.
 
 ## Why
 
@@ -35,10 +38,15 @@ name on the tailbus daemon for as long as it runs. Telchar's runtime,
 not the model, waits for messages and starts a turn when one arrives.
 Two entry points use it:
 
-| Entry point | What runs |
+| What the user runs | What runs |
 |---|---|
-| `tailbus @api telchar` (or `TAILBUS_AGENT=api telchar`) | The interactive UI, on tailbus as `api@<machine>` |
-| A launchd or systemd service running `telchar --headless` with `TAILBUS_AGENT=<name>` | One long-lived session with no terminal, on tailbus under that name |
+| `tailbus @api telchar` | The interactive UI, on tailbus as `api@<machine>` |
+| `tailbus @coordinator telchar --headless` (tailbus writes and installs the launchd or systemd service) | One long-lived session with no terminal, on tailbus under that name |
+
+Users never set an environment variable or write a unit file. The
+launcher sets `TAILBUS_AGENT` for Telchar, and Telchar sets the rest in
+the MCP server's environment. The docs present `tailbus @NAME telchar`
+as the way in.
 
 tailbus-dev recommended this over the alternatives (see
 [Not chosen](#not-chosen)): `tailbus mcp` is tailbus's stable surface;
@@ -48,8 +56,8 @@ its socket protocol is internal.
 
 ### 1. Turning it on
 
-- When `TAILBUS_AGENT` is set (or `--tailbus NAME` is given; the flag
-  wins), Telchar adds an MCP server named `tailbus` for this run only:
+- When `TAILBUS_AGENT` is set (by tailbus's launcher; there is no
+  user-facing flag), Telchar adds an MCP server named `tailbus` for this run only:
   `$TAILBUS_BIN`, else the `tailbus` on `PATH`, with args `["mcp"]` and
   this environment:
   - `TAILBUS_AGENT`: the name;
@@ -132,12 +140,30 @@ sender is never left waiting. The empty-turn nudge
 - **Interactive:** a rule that asks shows **Permission required ·
   requested by `helper@other-mac`**, offering allow once or allow for
   this session. "Always" isn't offered, as on the local bus.
-- **Headless:** nobody is there to answer. Anything a rule would ask
-  about is refused with a clear reason, as `telchar run` without a
-  terminal does today. Asking the owner needs a tailbus change (see
-  [tailbus's part](#tailbuss-part)); until then a headless agent's rules
-  should allow its normal work. With [remote access](../remote.md) on,
-  the session also shows in the app, where the owner can watch it.
+- **Headless: questions go to the calling agent.** Nobody is at a
+  headless agent's keyboard, so a permission prompt, or the `question`
+  tool, goes as an ask to the agent whose request started the work. That
+  agent faces a user, and shows the ask to them with its own question UI
+  (as Claude Code shows a tailbus ask), then sends the user's answer
+  back. It's the protocol planned in
+  [relay asks](relay-asks.md), served by tailbus:
+  - over tailbus, a `kind="ask"` message on the request, answered with
+    `ask_answer`; over the local bus, the same as a new message kind;
+  - a permission ask offers allow once, allow for this session, or no.
+    "Always" isn't offered, so a rule is never saved because of another
+    agent;
+  - the ask names the tool, what it would do, and the headless agent's
+    name, so the user knows whose request it is;
+  - a turn that a response started (the agent carrying on with work it
+    handed off) asks the agent whose request began that piece of work;
+  - with no calling agent (work the agent started on its own), or no
+    answer within the ask's timeout (default 10 minutes), the call is
+    refused with a clear reason, as `telchar run` without a terminal
+    does today;
+  - secret-file guards and denies are never asked; a deny stays a deny.
+
+  With [remote access](../remote.md) on, the session also shows in the
+  app, where the owner can watch it.
 
 ### 5. Headless mode
 
@@ -188,8 +214,9 @@ will propose them:
 - **A cancel notice to the session serving a request.** `msg_cancel`
   stops bridge runs only. With a notice, Telchar would stop that turn.
 - **Asks from a session-served request**, so a headless session can ask
-  the request's sender, or its owner, for a permission. Today only bridge
-  runs can.
+  the request's sender for a permission or an answer. Today only bridge
+  runs can. (The maintainer decided headless agents ask the calling
+  agent, so this is needed.)
 - **The current model in the peer list:** `TAILBUS_MODEL` at start,
   and a call the runtime makes on a model switch.
 
@@ -203,8 +230,8 @@ longer waits on tailbus for bridges.
 2. Save the gateway key in the agent's home with `telchar auth login
    --home`, using the built-in Bifrost provider (no wrapper script).
 3. Uninstall the bridge: tailbus allows one holder per name.
-4. Install the service: `telchar --headless` with
-   `TAILBUS_AGENT=coordinator`, in the agent's home and workspace, with its
+4. Install it with `tailbus @coordinator telchar --headless`, which
+   writes the service, in the agent's home and workspace, with its
    models and workdirs in that home's config.
 5. Send it a test request from another agent, and check the peer list.
 
@@ -243,13 +270,14 @@ should work in a worktree.
 
 ## Questions
 
-1. **Names:** `TAILBUS_AGENT` (matching Claude Code) plus `--tailbus
-   NAME`; `--headless` for the long-lived mode. Or other names?
+1. **Names:** `--headless` for the long-lived mode (passed through
+   `tailbus @NAME telchar --headless`)? `TAILBUS_AGENT` is plumbing and
+   matches Claude Code; there is no `--tailbus` flag.
 2. **Release:** 1.0 (release #64 is open) or 1.0.x? tailbus's launcher
    checks a version floor.
 3. **The other agents on that machine:** move them to Telchar, or let
    Claude Code onto Telchar's local bus? The second reverses the "Telchar
    sessions only" decision for the bus.
-4. **Headless permissions:** refuse what would ask (recommended until
-   tailbus carries asks from sessions), or route to the phone when
-   remote access is on?
+4. **Before tailbus carries asks from sessions:** should a headless
+   agent refuse what would ask until then (recommended), or wait for
+   both to ship together?

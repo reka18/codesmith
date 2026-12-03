@@ -1894,8 +1894,14 @@ Worked out with tailbus-dev against tailbus 0.2.6.
   by launchd or systemd. It continues its session across restarts and is a
   full member of the local bus too.
 - **Permissions:** the receiving session's rules, a `tailbus_receive`
-  rule keyed on the sender's address, no "always" for another agent's
-  request, and refusal headless until tailbus carries asks from sessions.
+  rule keyed on the sender's address, and no "always" for another agent's
+  request. A headless agent passes its questions (permission prompts and
+  the `question` tool) to the user-facing agent that called it, as an
+  ask; with no calling agent, or no answer in time, the call is refused
+  (the maintainer, 2026-12-03).
+- **One command for users:** `tailbus @NAME telchar` (with `--headless`
+  for a long-lived agent, whose service tailbus installs). The
+  environment variables are plumbing between tailbus and Telchar.
 - **tailbus's part** (for the maintainer): a client-reported billing
   label, a cancel notice to the serving session, asks from session-served
   requests, and the model in the peer list.
