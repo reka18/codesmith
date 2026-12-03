@@ -601,7 +601,9 @@ fn own_protected(tmp_root: &Path) -> Vec<String> {
             .filter(|p| !p.ends_with("/*"))
             .filter(|p| {
                 cfg!(target_os = "macos")
-                    || !host_runtime.as_ref().is_some_and(|d| Path::new(p).starts_with(d))
+                    || !host_runtime
+                        .as_ref()
+                        .is_some_and(|d| Path::new(p).starts_with(d))
             }),
     );
     // And in CodeSmith's data folder, which 1.0 may leave beside Telchar's REMOVE-IN-1.1 (D76)
