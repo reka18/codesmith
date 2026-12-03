@@ -1516,7 +1516,6 @@ async fn gateway_stopped_says_why() {
 
 // ---- D94: a port kept across restarts, and the connection log ----
 
-
 /// A gateway on real ports (not loopback) with its key, database and
 /// saved ports in `shared`, so a second start is the same machine.
 async fn on_ports(shared: &std::path::Path) -> Gw {
