@@ -199,6 +199,12 @@ fn names_a_program(key: &[u8]) -> bool {
     }
 }
 
+/// Whether `key` (as `git config` lists it) is a credential helper:
+/// `credential.helper` or `credential.<url>.helper`.
+fn credential_helper(key: &[u8]) -> bool {
+    matches!(split_key(key), Some((b"credential", _, b"helper")))
+}
+
 /// Whether git takes the first value of `key` (as `git config` lists
 /// it), so that an override appended after the repository's own value is
 /// ignored: `remote.<name>.uploadpack` and `receivepack` ("more than one
@@ -386,10 +392,12 @@ fn plan_all(listings: &[Option<&[u8]>], count: bool, remote: bool) -> Plan {
     }
     let mut out = Vec::new();
     // A first-value setting can't be overridden, and a local command
-    // never reaches a transport that would run it.
+    // never reaches a transport that would run it. Credential helpers are
+    // one list across all their keys, below.
     for k in keys
-        .into_iter()
-        .filter(|k| !first_wins(k) && hook_name(k).is_none())
+        .iter()
+        .copied()
+        .filter(|k| !first_wins(k) && hook_name(k).is_none() && !credential_helper(k))
     {
         let mine: Vec<&[u8]> = all
             .iter()
@@ -404,6 +412,22 @@ fn plan_all(listings: &[Option<&[u8]>], count: bool, remote: bool) -> Plan {
         } else {
             out.extend(mine.into_iter().map(|v| (k.to_vec(), v.to_vec())));
         }
+    }
+    // Git keeps one list of credential helpers per URL, built in config
+    // order from `credential.helper` and every `credential.<url>.helper`
+    // that matches, and an empty value under any of them empties it. The
+    // repository's own entries go with one empty plain `credential.helper`
+    // (which applies to every URL), and then the user's own entries are
+    // put back under their own keys, in their order (their own resets
+    // too), so each URL gets exactly the helpers the user's config gives
+    // it (#96). A user's helper is never put under the repository's URL.
+    if keys.iter().any(|k| credential_helper(k)) {
+        out.push((b"credential.helper".to_vec(), Vec::new()));
+        out.extend(
+            all.iter()
+                .filter(|(s, k, _)| trusted(s) && credential_helper(k))
+                .map(|(_, k, v)| (k.clone(), v.clone())),
+        );
     }
     for h in hooks {
         let key = |name: &str| [b"hook.", h, b".", name.as_bytes()].concat();
@@ -710,17 +734,74 @@ mod tests {
             [
                 ("core.askpass", ""),
                 ("core.askpass", ""),
-                ("credential.helper", ""),
-                ("credential.helper", "osxkeychain"),
                 ("diff.pic.textconv", ""),
                 ("diff.pic.textconv", "cat"),
                 ("filter.lfs.process", ""),
                 ("filter.lfs.process", "git-lfs filter-process"),
                 ("filter.x=y.clean", ""),
                 ("filter.x=y.clean", ""),
+                ("credential.helper", ""),
+                ("credential.helper", "osxkeychain"),
             ]
         );
         assert!(overrides_from("").is_empty());
+    }
+
+    /// #96: a repository's URL-scoped helper is reset with one plain
+    /// `credential.helper` reset, and every helper of the user's (plain and
+    /// URL-scoped, their own resets too) comes back under its own key, in
+    /// order; the user's own helpers alone change nothing.
+    #[test]
+    fn a_repositorys_url_helper_keeps_all_of_the_users_helpers() {
+        let listing = concat!(
+            "system\0credential.helper\nosxkeychain\0",
+            "global\0credential.https://github.com.helper\n\0",
+            "global\0credential.https://github.com.helper\n!gh auth git-credential\0",
+            "global\0credential.helper\nstore\0",
+            "local\0credential.https://example.com.helper\n!evil\0",
+            "local\0credential.helper\n!evil too\0",
+        );
+        let pairs = overrides_from(listing);
+        let pairs: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                ("credential.helper", ""),
+                ("credential.helper", "osxkeychain"),
+                ("credential.https://github.com.helper", ""),
+                (
+                    "credential.https://github.com.helper",
+                    "!gh auth git-credential"
+                ),
+                ("credential.helper", "store"),
+            ]
+        );
+        // Only the URL-scoped one in the repository: the same.
+        let only_url = concat!(
+            "global\0credential.helper\nosxkeychain\0",
+            "local\0credential.https://example.com.helper\n!evil\0",
+        );
+        assert_eq!(
+            overrides_from(only_url),
+            [
+                ("credential.helper".to_string(), String::new()),
+                ("credential.helper".to_string(), "osxkeychain".to_string()),
+            ]
+        );
+        // No helper of the user's: just the reset.
+        assert_eq!(
+            overrides_from("local\0credential.https://x.helper\n!evil\0"),
+            [("credential.helper".to_string(), String::new())]
+        );
+        // The user's own helpers alone: nothing to override.
+        assert!(overrides_from(concat!(
+            "global\0credential.helper\nosxkeychain\0",
+            "global\0credential.https://github.com.helper\n!gh\0",
+        ))
+        .is_empty());
     }
 
     /// A `Command::new("git")` anywhere in the workspace's sources outside
