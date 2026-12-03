@@ -1092,6 +1092,8 @@ mod advice_tests {
 
     #[test]
     fn other_providers_auth_failures_name_their_own_login() {
+        // Never the real keychain's lock state (#125): unlocked.
+        telchar_ai::claude_agent::set_keychain_check(|| false);
         let t = Target {
             provider_id: "openai".into(),
             provider_name: "OpenAI".into(),

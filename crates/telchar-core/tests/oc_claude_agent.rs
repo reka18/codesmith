@@ -69,6 +69,8 @@ impl Test {
     }
 
     async fn with(script: Vec<Step>, probes: bool, timing: Timing) -> Test {
+        // Never the real keychain's lock state (#125): unlocked.
+        telchar_ai::claude_agent::set_keychain_check(|| false);
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("work")).unwrap();
         let fake = Fake::new(script, probes, &dir.path().join("claude"));
