@@ -457,6 +457,7 @@ touch the network.
 | `telchar remote stop` | Stop the gateway. |
 | `telchar remote id` | This machine's node id. |
 | `telchar remote status [--json]` | Whether the gateway runs, its relay and addresses, connections and paired devices. |
+| `telchar remote log [-n N] [-f]` | The gateway's connection log: each connection's path, whether the device is paired, and how it ended. |
 
 ## `telchar debug`
 

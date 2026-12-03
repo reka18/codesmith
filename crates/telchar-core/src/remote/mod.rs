@@ -50,6 +50,10 @@ pub mod frames;
 #[cfg(feature = "remote")]
 pub mod gateway;
 #[cfg(feature = "remote")]
+pub mod guard;
+#[cfg(feature = "remote")]
+pub mod gwlog;
+#[cfg(feature = "remote")]
 pub mod http;
 #[cfg(feature = "remote")]
 pub mod key;
@@ -68,6 +72,8 @@ pub mod owners;
 pub mod phone;
 #[cfg(feature = "remote")]
 pub mod photo;
+#[cfg(feature = "remote")]
+pub mod ports;
 pub mod rebuild;
 #[cfg(feature = "remote")]
 pub mod routes;

@@ -3436,10 +3436,11 @@ pub(crate) fn mobile_args(
             a.push("--pair".into());
         }
         [w @ ("devices" | "status" | "id" | "stop" | "start")] => a.push(w.to_string()),
+        ["new-port"] => a.push("new-port".into()),
         ["revoke", d] => a.extend(["revoke".into(), d.to_string()]),
         _ => {
             return Err(
-                "/mobile shows this session on your phone; or /mobile pair, devices, status, id, stop, or revoke DEVICE".into(),
+                "/mobile shows this session on your phone; or /mobile pair, devices, status, id, stop, new-port, or revoke DEVICE".into(),
             )
         }
     }
@@ -3523,6 +3524,7 @@ mod mobile_tests {
         );
         assert_eq!(a("devices"), ["remote", "devices"]);
         assert_eq!(a("revoke ab12"), ["remote", "revoke", "ab12"]);
+        assert_eq!(a("new-port"), ["remote", "new-port"]);
         // No session yet: nothing to show, so no pairing (D81).
         for args in ["", "pair"] {
             let e = mobile_args(args, "", None).unwrap_err();

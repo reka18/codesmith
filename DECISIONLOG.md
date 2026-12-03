@@ -1516,6 +1516,40 @@ The maintainer's decisions, 2026-12-03.
 - **Why:** quitting shouldn't need a slash, shouldn't lose running work
   without a word, and upgrading shouldn't mean finding the session again.
 
+### D94. The gateway keeps its port, and logs its connections (2026-12-03)
+
+The maintainer's decision, 2026-12-03, after a phone couldn't reconnect:
+each gateway start had taken a new port, so the phone kept dialing the old
+one. It amends [D85](#d85), which assumed a phone learns the new
+addresses through the relay first.
+
+- **The same UDP ports across restarts:** saved in the state folder
+  (`remote/ports.json`, which survives a reboot, unlike the gateway's own
+  folder), bound again on every start; IPv4's is kept even when IPv6's
+  can't be. A taken port is given up for a fresh one, which is saved,
+  reported in `addrs` as before, and noted (`port_changed` in the audit
+  log and the connection log).
+- **A connection log for debugging:** `remote/gateway.log` in the state
+  folder (0600, under 1 MiB, one older part kept), printed by
+  `telchar remote log`. A line per connection on either protocol (time,
+  the device's short id, the protocol, the path: a direct address or the
+  relay), whether the device is paired, how it ended; and the gateway's
+  start (bound addresses), home relay and stop. Never anything a phone
+  sent, never a whole node id.
+- **The fixed port is guarded** (the maintainer, 2026-12-03: "We need to
+  protect static ports"): no port mapping (UPnP, NAT-PMP, PCP) so it's
+  never forwarded to the internet; a random port per machine; before any
+  handshake work, a QUIC retry for an address that hasn't proven its IP
+  (unless a paired device came from it in the last day), a cap on
+  handshakes in flight and a per-address rate limit; an address that keeps
+  failing is ignored, with nothing sent back, for a backoff that doubles
+  up to an hour. Refusals are logged as per-address summaries once a
+  minute; paired devices and live pairings keep a line per connection.
+- **Moving it:** `/mobile new-port` and `telchar remote new-port` take a
+  fresh random port; phones learn it from `/v1/machine`.
+- **Why:** a phone's saved direct routes should survive a restart, and
+  when it can't connect there should be a record of what reached the Mac.
+
 ### D95. Dragging selects text with the mouse on (2026-12-03)
 
 The maintainer's decisions, 2026-12-03: the mouse stays on by default
