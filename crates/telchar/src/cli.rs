@@ -42,6 +42,11 @@ struct Cli {
     /// Approve every permission request that isn't denied (interactive UI).
     #[arg(long)]
     auto: bool,
+    /// Run one long-lived session with no terminal, on tailbus and the
+    /// local bus: started as `tailbus @NAME telchar --headless`, which
+    /// writes the service. Continues its last session (or --session).
+    #[arg(long, conflicts_with_all = ["worktree", "continue", "prompt", "auto"])]
+    headless: bool,
     /// Start outside a repository without asking, even in the home folder
     /// or `/` with no terminal to confirm.
     #[arg(long, global = true, env = "TELCHAR_ANY_FOLDER", action = clap::ArgAction::SetTrue, value_parser = clap::builder::FalseyValueParser::new())]
@@ -1098,7 +1103,11 @@ pub async fn entry() -> i32 {
     // The first run after CodeSmith: move its folders (D76), before REMOVE-IN-1.1 (D76)
     // anything reads them. The TUI shows what this says on its own screen.
     // REMOVE-IN-1.1 (D76): remove.
-    if cli.command.is_none() && std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
+    if cli.command.is_none()
+        && !cli.headless
+        && std::io::stdout().is_terminal()
+        && std::io::stdin().is_terminal()
+    {
         telchar_core::legacy::hold();
     }
     telchar_core::legacy::run();
@@ -1139,6 +1148,18 @@ async fn run(cli: Cli) -> Result<()> {
         }
     }
     match cli.command {
+        None if cli.headless => {
+            crate::headless::run(
+                cwd,
+                crate::headless::Opts {
+                    session: cli.session,
+                    model: cli.model,
+                    agent: cli.agent,
+                    any_folder: cli.any_folder,
+                },
+            )
+            .await
+        }
         None => {
             if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
                 return Err(anyhow!("the interactive UI needs a terminal; use `telchar run \"your message\"` for scripts"));

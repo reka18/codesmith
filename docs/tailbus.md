@@ -67,6 +67,36 @@ This needs a tailbus that sends structured messages to clients other
 than Claude Code; with an older one Telchar says so, and the session
 can still send but takes no requests.
 
+### A headless agent on tailbus
+
+```sh
+cd ~/agents/coordinator
+tailbus @coordinator telchar --headless
+```
+
+tailbus writes a launchd agent (macOS) or a systemd user service
+(Linux) that runs `telchar --headless` in that folder, restarts it if
+it stops, and appends its output to tailbus's log for the agent.
+`tailbus @coordinator --stop` removes it. The agent is then:
+
+- **One long-lived session.** It continues the newest session that ran
+  as `coordinator`, so its context carries over a restart (`--session ID`
+  picks another). Compaction keeps it within the model's window.
+- **On the local bus too,** shared under the same name, so sessions on
+  this machine reach it as `coordinator` without tailbus, and agents on
+  other machines reach it as `coordinator@<machine>`.
+- **Unattended.** Requests from either bus wait their turn and are each
+  answered. A permission that would ask is refused, as in an unattended
+  [`telchar run`](headless.md#what-changes-without-a-person): give the
+  agent the rules it needs in its config.
+- **Quiet.** It prints one line per message to its log, nothing on
+  stdout, and on SIGTERM (the service stopping) it answers the request
+  it was serving that it was shut down, and exits.
+
+Give it its own `HOME` for its config, keys and sessions as for
+[any headless unit](headless.md), and save its key there with `telchar
+auth login --home`.
+
 ## Setting up a bridge: `telchar bridge init`
 
 ```sh

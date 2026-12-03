@@ -42,6 +42,7 @@ Opens the [interactive UI](interactive-ui.md).
 | `--prompt TEXT` | Send this prompt as soon as the UI opens. |
 | `-w, --worktree[=NAME]` | Start in a new git [worktree](sessions.md#worktrees). |
 | `--auto` | Approve every permission request that no rule denies. |
+| `--headless` | One long-lived session with no terminal, on tailbus and the local bus. Started by `tailbus @NAME telchar --headless`, not by hand; see [a headless agent on tailbus](tailbus.md#a-headless-agent-on-tailbus). `--session`, `-m` and `--agent` apply. |
 | `--any-folder` | Start outside a repository without asking (see [below](#starting-outside-a-repository)). Accepted by `run` too. |
 | `--print-logs` | Accepted on every command, but has no effect yet. |
 

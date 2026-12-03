@@ -16,6 +16,14 @@ behind it, in
   new `tailbus_receive` permission says whose requests are taken. See
   [a session on tailbus](docs/tailbus.md#a-session-on-tailbus-no-bridge).
   ([D91](DECISIONLOG.md#d91))
+- **`telchar --headless`: a long-lived agent on tailbus.** `tailbus @NAME
+  telchar --headless` installs a service running one session with no
+  terminal, on tailbus and on the local bus under the same name. It
+  continues its session after a restart, answers each request, refuses
+  what would need approval, and on SIGTERM tells the request it was
+  serving that it was shut down. See
+  [a headless agent on tailbus](docs/tailbus.md#a-headless-agent-on-tailbus).
+  ([D91](DECISIONLOG.md#d91))
 
 - **A turn no longer ends with no reply.** When the model would end a
   turn without saying anything (as a local model did after its fetches

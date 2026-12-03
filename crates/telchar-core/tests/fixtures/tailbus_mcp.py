@@ -2,9 +2,9 @@
 and the environment it started with logged as JSON lines to
 $FAKE_TAILBUS_LOG. msg_wait and msg_recv hand out the messages in
 $FAKE_TAILBUS_INBOX (a JSON list) once, as structuredContent beside the
-text, then none; with $FAKE_TAILBUS_TEXT_ONLY set they send text only, as
+text, then none (an empty msg_wait waits 0.2 s); with $FAKE_TAILBUS_TEXT_ONLY set they send text only, as
 an older tailbus does."""
-import json, os, sys
+import json, os, sys, time
 
 LOG = os.environ.get("FAKE_TAILBUS_LOG")
 INBOX = os.environ.get("FAKE_TAILBUS_INBOX")
@@ -45,6 +45,9 @@ for line in sys.stdin:
         log({"call": name, "args": args})
         if name in ("msg_wait", "msg_recv"):
             msgs = take()
+            if not msgs and name == "msg_wait":
+                # The real one blocks; a short wait keeps the loop calm.
+                time.sleep(0.2)
             text = "tailbus: %d messages" % len(msgs) if msgs else "No new messages."
             result = {"content": [{"type": "text", "text": text}]}
             if not TEXT_ONLY:

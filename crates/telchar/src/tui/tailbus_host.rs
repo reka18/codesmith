@@ -8,7 +8,6 @@
 use super::app::Entry;
 use super::bridge::Ev;
 use super::Runner;
-use std::time::Duration;
 use telchar_core::tailbus_peer::{self as peer, Incoming, Kind};
 
 impl Runner {
@@ -30,14 +29,18 @@ impl Runner {
         let Some(s) = &self.session else { return };
         let model = s.model_spec.clone();
         let server = s.tailbus_server().unwrap_or(peer::SERVER).to_string();
-        if !peer::user_has_server(&self.loaded.config.mcp.servers) {
-            let cfg = peer::server_config(&peer::bin(), &name, &s.tailbus_billing(), &model);
-            if let telchar_core::mcp::Status::Failed(e) = self.mcp.add(peer::SERVER, cfg).await {
-                self.app.error(format!(
-                    "tailbus: couldn't start `tailbus mcp` for {name}: {e}"
-                ));
-                return;
-            }
+        let billing = s.tailbus_billing();
+        if let Err(e) = peer::join(
+            &self.mcp,
+            &self.loaded.config.mcp.servers,
+            &name,
+            &billing,
+            &model,
+        )
+        .await
+        {
+            self.app.error(format!("tailbus: {e}"));
+            return;
         }
         self.tailbus_agent = Some(name.clone());
         self.tailbus_model = Some(model);
@@ -45,8 +48,21 @@ impl Runner {
             "On tailbus as {name}: other agents can reach this session."
         ));
         self.tailbus_server = Some(server.clone());
-        let (mcp, tx) = (self.mcp.clone(), self.tx.clone());
-        tokio::spawn(async move { wait_loop(mcp, server, tx).await });
+        let (wtx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(peer::wait_loop(self.mcp.clone(), server, wtx));
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            while let Some(e) = rx.recv().await {
+                let ev = match e {
+                    peer::Event::Message(m) => Ev::Tailbus(m),
+                    peer::Event::Paused(why) => Ev::Notice(format!("tailbus: {why}")),
+                    peer::Event::TooOld => Ev::Notice(peer::TOO_OLD.into()),
+                };
+                if tx.send(ev).is_err() {
+                    break;
+                }
+            }
+        });
     }
 
     /// Tell tailbus when the session's model changed (`model_set`).
@@ -199,56 +215,6 @@ impl Runner {
                 "⇄ {} tailbus message(s) wait; /bus resume to take them.",
                 self.tailbus_queue.len()
             ));
-        }
-    }
-}
-
-/// Wait for tailbus messages until the UI goes away, passing each to it.
-/// A failed wait (tailbus's server restarting, the daemon away) backs off
-/// and tries again; a tailbus too old to send structured messages is said
-/// once, and the loop stops.
-async fn wait_loop(
-    mcp: std::sync::Arc<telchar_core::mcp::Mcp>,
-    server: String,
-    tx: tokio::sync::mpsc::UnboundedSender<Ev>,
-) {
-    let mut backoff = Duration::from_secs(1);
-    loop {
-        let Some(c) = mcp.client(&server) else {
-            if tx.is_closed() {
-                return;
-            }
-            let _ = mcp.restart(&server).await;
-            tokio::time::sleep(backoff).await;
-            backoff = (backoff * 2).min(Duration::from_secs(60));
-            continue;
-        };
-        match peer::wait(&c).await {
-            Ok(Some(batch)) => {
-                backoff = Duration::from_secs(1);
-                for m in batch.messages {
-                    if tx.send(Ev::Tailbus(Box::new(m))).is_err() {
-                        return;
-                    }
-                }
-                if let Some(why) = batch.paused {
-                    let _ = tx.send(Ev::Notice(format!("tailbus: {why}")));
-                    tokio::time::sleep(Duration::from_secs(30)).await;
-                }
-            }
-            Ok(None) => {
-                let _ = tx.send(Ev::Notice(
-                    "tailbus: this tailbus doesn't send messages Telchar can act on; update tailbus to take requests here.".into(),
-                ));
-                return;
-            }
-            Err(_) => {
-                if tx.is_closed() {
-                    return;
-                }
-                tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(Duration::from_secs(60));
-            }
         }
     }
 }
