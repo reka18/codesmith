@@ -8,6 +8,12 @@ behind it, in
 
 ## Unreleased
 
+- **A repository's own credential helper no longer hides yours.** When a
+  repository set `credential.<url>.helper`, Telchar's git (snapshots,
+  worktrees, the reference cache) overrode it in a way that also dropped
+  your own `credential.helper` (osxkeychain, say) for that URL. Your
+  helpers, plain and URL-scoped, now stay in force there, and the
+  repository's still never runs.
 - **Breaking: CodeSmith is now Telchar.** The command is `telchar`, and no
   `codesmith` command is left. The repository is
   [reka18/telchar-code](https://github.com/reka18/telchar-code); the

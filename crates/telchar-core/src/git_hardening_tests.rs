@@ -1542,8 +1542,12 @@ fn every_setting_in_the_design_table_is_recognised() {
                     let disabled = hook_name(&key).is_some_and(|h| {
                         o.contains(&([b"hook.", h, b".enabled"].concat(), b"false".to_vec()))
                     });
+                    // Credential helpers are one list: a plain
+                    // `credential.helper` reset empties it for every URL (#96).
+                    let reset = key.starts_with(b"credential.")
+                        && o.contains(&(b"credential.helper".to_vec(), Vec::new()));
                     assert!(
-                        last.is_some_and(|(_, v)| v != b"/x/evil") || disabled,
+                        last.is_some_and(|(_, v)| v != b"/x/evil") || disabled || reset,
                         "{}: {o:?}",
                         printable(&key)
                     );
