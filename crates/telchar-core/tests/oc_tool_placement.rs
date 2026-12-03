@@ -394,3 +394,26 @@ async fn configured_openapi_operations_are_code_mode_tools() {
     assert!(sent.contains("Ada"), "{sent}");
     assert_eq!(*seen.lock().unwrap(), ["GET /users/42 HTTP/1.1"]);
 }
+
+/// D89: searches from inside `execute` draw on the turn's web search
+/// budget, as direct calls do: past it a program's search is refused
+/// unrun, with the note to answer with what was found.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_programs_searches_stop_at_the_turns_budget() {
+    let (searx, seen) = page(
+        r#"{"results": [{"url": "https://example.com/a", "title": "A", "content": "found"}]}"#,
+    )
+    .await;
+    let mut r = session(
+        "gpt-5",
+        json!({"full_codemode": true, "websearch": {"mode": "searxng", "url": searx, "maxPerTurn": 2}}),
+    )
+    .await;
+    let code = "const out = []; for (const q of ['a', 'b', 'c']) { try { out.push(await tools.websearch({ query: q })); } catch (e) { out.push('refused: ' + e); } } return out.join('\\n---\\n');";
+    r.log.lock().unwrap().0.push_back(execute_call(code));
+    r.s.prompt("search", &mut Quiet).await.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 2, "{:?}", seen.lock().unwrap());
+    let l = r.log.lock().unwrap();
+    let sent = l.1.last().unwrap()["messages"].to_string();
+    assert!(sent.contains("Web search limit reached"), "{sent}");
+}

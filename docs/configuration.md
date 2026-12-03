@@ -174,7 +174,7 @@ is parsed:
 | `codemode` | `true` | `false` offers every MCP tool as a direct tool call instead of through [Code Mode](mcp.md#code-mode). |
 | `full_codemode` | `false` | Hide glob, grep and webfetch (programs use the [`fetch`](mcp.md#fetch) global), and let GPT and Claude models call the other built-ins from inside `execute`. See [built-in tools in Code Mode](mcp.md#built-in-tools-in-code-mode-full_codemode). |
 | `openapi` | `{}` | `{"<name>": {"spec", "base_url", "auth", "headers", "timeout", "enabled"}}`: OpenAPI specs whose operations are Code Mode tools. See [OpenAPI tools](mcp.md#openapi-tools). |
-| `websearch` | on | `false` turns web search off, or `{"mode", "url", "engines", "results", "enabled"}`. See [Web search](#web-search). |
+| `websearch` | on | `false` turns web search off, or `{"mode", "url", "engines", "results", "enabled", "maxPerTurn"}`. See [Web search](#web-search). |
 | `review` | see below | `/review` and `/calibrate` settings. See [code review](code-review.md#settings). |
 | `worktree` | | `{"directory", "start"}`. `directory` is the folder new worktrees go in: absolute, or relative to the main checkout (default `.worktrees`, inside it, kept out of git by `.git/info/exclude`; `~` is not expanded). `start` is a setup command run in each new one. See [worktrees](sessions.md#worktrees). |
 | `automations` | `true` | `false` keeps this process from running automations. See [automations](automations.md). |
@@ -2241,6 +2241,26 @@ Telchar exits.
   (`search: formats: [html, json]`).
 - `results` (default 8) caps the results returned to the model, and
   `engines` (comma-separated) overrides SearXNG's default engines.
+- `maxPerTurn` (default 5): the most web searches a turn runs, `0` for
+  no limit. See [the search budget](#the-search-budget).
+
+### The search budget
+
+A turn runs at most `maxPerTurn` web searches (5 by default), from your
+message until the model answers ([D89](../DECISIONLOG.md#d89)). The
+provider's searches and the `websearch` tool's count together, including
+searches from Code Mode's `execute` and from subagents started in the
+turn. Once they're used up, the model is told to answer with what it
+found and to say that you can ask it to search further; any more searches
+in that turn are refused, and the provider's search is left out of the
+turn's remaining requests. Your next message gets a fresh budget, so
+"search more" is all a deeper search takes.
+
+On the Anthropic API the search's `max_uses` is set to the budget (a
+smaller `max_uses` of your own is kept), so one response can't run more
+than the budget, though it can run past what's left of it. OpenAI's and
+Gemini's searches are counted when each response ends. `webfetch` isn't
+counted.
 
 ## The terminal UI: `tui`
 

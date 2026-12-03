@@ -1576,6 +1576,7 @@ configure anything."
   output drops that partial output, as any retried failure does.
 - **Known limits.** A keyless service may change its terms or markup at
   any time, which is why there are several.
+- **Amended by [D89](#d89):** a turn runs at most five web searches.
 
 Docs: [web search](docs/configuration.md#web-search).
 
@@ -1583,6 +1584,48 @@ Docs: [web search](docs/configuration.md#web-search).
   any setup, key or account, and a model with no search should never be
   left to guess URLs. The README's "Fully local" stays true in its sense:
   no Telchar servers, no accounts, no telemetry.
+
+<a id="d89"></a>
+### D89. A turn runs at most five web searches, then answers (2026-12-02)
+
+The maintainer's decision, 2026-12-02: "we need some sort of limits on the
+number of web searches that a model is allowed to conduct before it's
+forced to respond with what it has, and then leave it to the user to ask
+for it to do a deeper search." It amends [D86](#d86).
+
+- **The budget is per turn,** five searches by default: from the user's
+  message until the model answers. The provider's own searches and the
+  `websearch` tool's calls count together, whichever the model has
+  (Gemini's grounding counts one per query; an OpenAI search that only
+  opened a page or searched within one counts none). A search inside
+  Code Mode's `execute` counts like a direct call.
+- **Subagents share it.** A subagent started in the turn draws on its
+  parent's budget, so fanning out can't search past it.
+- **Past the budget,** the `websearch` tool refuses unrun, the provider's
+  search leaves the turn's next requests, and each of those requests
+  tells the model (a note sent with the request, never stored) to answer
+  with what it found, say what is still unknown, and tell the user they
+  can ask it to search further. The `websearch` tool stays offered, so
+  the cached prompt prefix doesn't change; it refuses.
+- **A deeper search is the user's next message.** It gets a fresh
+  budget, so "search more" needs nothing new. Background commands that
+  resume a turn don't start a new budget.
+- **Anthropic** caps searches within a response itself: the search's
+  `max_uses` is set to the whole budget (or the user's own smaller
+  `max_uses`). It isn't lowered to what is left, because changing the
+  tool definitions mid-turn would throw away the prompt cache for the
+  rest of the turn; so one response may run past what's left, by at most
+  the budget. OpenAI and Gemini have no such cap: their searches are
+  counted when the response ends.
+- **`websearch.maxPerTurn`** sets the budget; `0` means no limit.
+  `webfetch` isn't counted: it only reads URLs already given or found.
+
+Docs: [web search](docs/configuration.md#web-search).
+
+- **Why:** a model that keeps searching runs up cost (each provider
+  search is billed) and fills the context, while the user waits. Bounding
+  it per turn and letting the user ask for more keeps the user in charge
+  of how deep a search goes.
 
 ## Planned
 
