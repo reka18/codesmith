@@ -8,6 +8,17 @@ behind it, in
 
 ## Unreleased
 
+- **A phone finds the Mac again after a restart.** The remote-access
+  gateway now keeps its network port across restarts and reboots, so a
+  phone's saved routes over your network or tailnet still work; it
+  takes a new port only when that one is taken. `telchar remote log`
+  shows the gateway's connection log: each phone connection's path,
+  whether the device is paired, and how it ended. Since the port no
+  longer changes, it's guarded: never forwarded through your router,
+  random per machine, rate-limited, and an address that keeps failing is
+  ignored for a while. `/mobile new-port` moves it.
+  ([D94](DECISIONLOG.md#d94))
+
 - **A Telchar session can be on tailbus with no bridge.** `tailbus @NAME
   telchar` starts a session that holds `NAME` on tailbus through
   tailbus's own MCP server. Other agents see it in their peer list, with

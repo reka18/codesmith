@@ -125,6 +125,13 @@ pub struct Options {
     /// it has one), so a test needs no relay server. `None` reads the
     /// endpoint.
     pub home_relay_for_tests: Option<watch::Receiver<Option<String>>>,
+    /// Where the UDP ports are kept across restarts (D94); `None` takes
+    /// fresh ones every start. Never used with `loopback`.
+    pub ports: Option<PathBuf>,
+    /// The connection log ([`super::gwlog`]); `None` logs nothing.
+    pub log: Option<PathBuf>,
+    /// What protects the port ([`super::guard`]).
+    pub guard: super::guard::Limits,
 }
 
 /// How long a pairing dialog waits for the home relay at most (D85): short,
@@ -170,6 +177,9 @@ impl Options {
             upload_limits: Default::default(),
             snapshots: None,
             home_relay_for_tests: None,
+            ports: Some(super::ports::default_path()),
+            log: Some(super::gwlog::default_path()),
+            guard: Default::default(),
         }
     }
 }
@@ -261,7 +271,44 @@ fn relay_mode(relay: &Relay) -> io::Result<Option<RelayMode>> {
     })
 }
 
-async fn bind(opts: &Options, key: SecretKey) -> io::Result<Endpoint> {
+/// Bind the endpoint: on the saved ports when there are some (D94), else,
+/// or when they're taken, on fresh ones. Also says why it couldn't use the
+/// saved ones, when it couldn't.
+async fn bind(opts: &Options, key: SecretKey) -> io::Result<(Endpoint, Option<String>)> {
+    let saved = match (&opts.ports, opts.loopback) {
+        (Some(p), false) => super::ports::load(p),
+        _ => super::ports::Ports::default(),
+    };
+    if saved.is_empty() {
+        return Ok((bind_on(opts, key, saved).await?, None));
+    }
+    let first = match bind_on(opts, key.clone(), saved).await {
+        Ok(e) => return Ok((e, None)),
+        Err(e) => e,
+    };
+    // IPv6 may be gone (or its port taken): keep IPv4's port at least.
+    if saved.v4 != 0 && saved.v6 != 0 {
+        let v4 = super::ports::Ports {
+            v4: saved.v4,
+            v6: 0,
+        };
+        if let Ok(e) = bind_on(opts, key.clone(), v4).await {
+            return Ok((
+                e,
+                Some(format!("IPv6 port {} unavailable: {first}", saved.v6)),
+            ));
+        }
+    }
+    let e = bind_on(opts, key, super::ports::Ports::default()).await?;
+    Ok((e, Some(format!("saved ports unavailable: {first}"))))
+}
+
+/// Bind the endpoint on `ports` (`0`: any free port for that family).
+async fn bind_on(
+    opts: &Options,
+    key: SecretKey,
+    ports: super::ports::Ports,
+) -> io::Result<Endpoint> {
     let mode = relay_mode(&opts.relay)?;
     // No address lookup: n0's DNS and pkarr servers are never contacted.
     // The phone dials the node id with the relay and addresses from the QR.
@@ -270,15 +317,31 @@ async fn bind(opts: &Options, key: SecretKey) -> io::Result<Endpoint> {
         None => Endpoint::builder(presets::N0),
     }
     .secret_key(key)
-    .alpns(vec![PAIR_ALPN.to_vec(), REMOTE_ALPN.to_vec()]);
+    .alpns(vec![PAIR_ALPN.to_vec(), REMOTE_ALPN.to_vec()])
+    // Never ask the router to forward the port (UPnP, NAT-PMP, PCP): a
+    // phone reaches it over the network or tailnet, or through the relay
+    // (D94).
+    .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled);
     if let Some(m) = mode {
         b = b.relay_mode(m);
     }
+    let bad = |e: iroh::endpoint::InvalidSocketAddr| io::Error::other(e.to_string());
     if opts.loopback {
         b = b
             .clear_ip_transports()
             .bind_addr("127.0.0.1:0")
-            .map_err(|e| io::Error::other(e.to_string()))?;
+            .map_err(bad)?;
+    } else {
+        if ports.v4 != 0 {
+            b = b
+                .bind_addr(format!("0.0.0.0:{}", ports.v4).as_str())
+                .map_err(bad)?;
+        }
+        if ports.v6 != 0 {
+            b = b
+                .bind_addr(format!("[::]:{}", ports.v6).as_str())
+                .map_err(bad)?;
+        }
     }
     b.bind()
         .await
@@ -328,6 +391,10 @@ struct State {
     uploads: Arc<super::uploads::Uploads>,
     /// Where media fetches are sent from, [`super::light::AT_ONCE`] at once.
     places: super::light::Places,
+    /// The connection log (D94).
+    log: Arc<super::gwlog::Log>,
+    /// What protects the fixed port (D94).
+    guard: super::guard::Guard,
     /// Why a stop request came, for the audit log's `gateway_stopped`.
     stop_reason: Option<String>,
 }
@@ -369,7 +436,45 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
         &uploads_dir,
         opts.upload_limits.clone(),
     )?);
-    let endpoint = bind(&opts, key).await?;
+    let log = Arc::new(super::gwlog::Log::new(opts.log.clone()));
+    let (endpoint, fell_back) = bind(&opts, key).await?;
+    let bound = endpoint.bound_sockets();
+    let now = super::ports::Ports::of(&bound);
+    if let (Some(p), false) = (&opts.ports, opts.loopback) {
+        let saved = super::ports::load(p);
+        if saved != now {
+            let _ = super::ports::save(p, now);
+            if !saved.is_empty() {
+                let detail = format!(
+                    "{}/{} -> {}/{}{}",
+                    saved.v4,
+                    saved.v6,
+                    now.v4,
+                    now.v6,
+                    fell_back
+                        .as_deref()
+                        .map(|w| format!(": {w}"))
+                        .unwrap_or_default()
+                );
+                let _ = store.audit(None, "port_changed", None, Some(&detail));
+                log.line("port_changed", &[("detail", detail)]);
+            }
+        }
+    }
+    log.line(
+        "started",
+        &[
+            ("version", opts.version.clone()),
+            (
+                "bound",
+                bound
+                    .iter()
+                    .map(|a| a.to_string())
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
+        ],
+    );
     let socket = opts.dir.join(super::SOCKET);
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket)?;
@@ -408,6 +513,8 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
         uploads: uploads.clone(),
         places: places.clone(),
         stop_reason: None,
+        log: log.clone(),
+        guard: super::guard::Guard::new(opts.guard.clone()),
     }));
     {
         // A session no process holds any more takes its photos with it.
@@ -430,6 +537,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
         let _ = st
             .store
             .audit(None, "gateway_started", None, Some(&relay_logged));
+        st.log.line("relay", &[("home", relay_logged.clone())]);
         control_grants(&mut st);
     }
     if let Some(r) = ready {
@@ -443,6 +551,7 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     let mut last_settings = Instant::now();
     let mut last_grants = Instant::now();
+    let mut last_summary = Instant::now();
     // Why it stopped, for the audit log (D85): a gateway that stops on its
     // own says why, so a phone that finds nothing can be explained.
     let why: String = loop {
@@ -467,7 +576,12 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
                         None,
                         Some(&relay),
                     );
+                    log.line("relay", &[("home", relay.clone())]);
                     relay_logged = relay;
+                }
+                if last_summary.elapsed() >= Duration::from_secs(60) {
+                    last_summary = Instant::now();
+                    summarise(&state);
                 }
                 if last_grants.elapsed() >= Duration::from_secs(1) {
                     last_grants = Instant::now();
@@ -524,6 +638,13 @@ pub async fn serve(opts: Options, ready: Option<oneshot::Sender<Ready>>) -> io::
         }
         st.owners.close();
         let _ = st.store.audit(None, "gateway_stopped", None, Some(&why));
+        drop(st);
+        summarise(&state);
+        state
+            .lock()
+            .unwrap()
+            .log
+            .line("stopped", &[("why", why.clone())]);
     }
     let _ = tokio::time::timeout(Duration::from_secs(2), endpoint.close()).await;
     uploads.drop_all();
@@ -1011,29 +1132,173 @@ async fn dialog(
 
 /// Accept one connection and serve it by its ALPN.
 async fn accept(state: Shared, endpoint: Endpoint, incoming: iroh::endpoint::Incoming) {
-    let Ok(accepting) = incoming.accept() else {
-        return;
+    let remote = incoming.remote_addr();
+    let ip = match &remote {
+        iroh::endpoint::IncomingAddr::Ip(a) => Some(a.ip()),
+        _ => None,
     };
-    let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(30), accepting).await else {
-        return;
+    // Decided before any handshake work (D94).
+    let verdict = {
+        let validated = incoming.remote_addr_validated();
+        state
+            .lock()
+            .unwrap()
+            .guard
+            .check(ip, validated, std::time::Instant::now())
     };
-    {
+    match verdict {
+        super::guard::Verdict::Accept => {}
+        super::guard::Verdict::Retry => {
+            if let Err(e) = incoming.retry() {
+                // Already validated: retry can't apply; drop it.
+                drop(e);
+            }
+            return;
+        }
+        super::guard::Verdict::Ignore => {
+            incoming.ignore();
+            return;
+        }
+    }
+    let path = path_of(&remote);
+    let accepted = match incoming.accept() {
+        Ok(accepting) => tokio::time::timeout(Duration::from_secs(30), accepting)
+            .await
+            .ok()
+            .and_then(Result::ok),
+        Err(_) => None,
+    };
+    let conn = {
+        let mut st = state.lock().unwrap();
+        st.guard.done();
+        match accepted {
+            Some(c) => c,
+            None => {
+                st.guard.failed(ip, false, std::time::Instant::now());
+                return;
+            }
+        }
+    };
+    let alpn = conn.alpn().to_vec();
+    let id = conn.remote_id().to_string();
+    // Lines for paired devices and live pairings; refusals go into the
+    // minute's summary (D94).
+    let logged = {
         let mut st = state.lock().unwrap();
         if st.open >= st.opts.limits.connections {
             conn.close(close::STOPPING.into(), b"too many connections");
             return;
         }
         st.open += 1;
-    }
-    let alpn = conn.alpn().to_vec();
+        let logged = if alpn == REMOTE_ALPN {
+            let paired = st.store.is_paired(&id).unwrap_or(false);
+            if paired {
+                st.guard.paired(ip, std::time::Instant::now());
+            } else {
+                st.guard.failed(ip, true, std::time::Instant::now());
+            }
+            paired
+        } else if alpn == PAIR_ALPN {
+            let live = st.pairing.as_ref().is_some_and(|p| p.code.is_some());
+            if !live {
+                st.guard.failed(ip, true, std::time::Instant::now());
+            }
+            live
+        } else {
+            st.guard.failed(ip, true, std::time::Instant::now());
+            false
+        };
+        if logged {
+            st.log.line(
+                "connect",
+                &[
+                    ("id", super::gwlog::short(&id)),
+                    ("alpn", alpn_name(&alpn)),
+                    ("path", path.clone()),
+                ],
+            );
+        }
+        logged
+    };
     if alpn == PAIR_ALPN {
-        pair_conn(&state, &endpoint, conn).await;
+        pair_conn(&state, &endpoint, conn.clone()).await;
     } else if alpn == REMOTE_ALPN {
-        remote_conn(&state, &endpoint, conn).await;
+        remote_conn(&state, &endpoint, conn.clone()).await;
     } else {
         conn.close(close::ALPN.into(), b"unknown protocol");
     }
-    state.lock().unwrap().open -= 1;
+    let mut st = state.lock().unwrap();
+    if logged {
+        let end = conn
+            .close_reason()
+            .map(|r| ended(&r))
+            .unwrap_or_else(|| "open".into());
+        st.log.line(
+            "disconnect",
+            &[
+                ("id", super::gwlog::short(&id)),
+                ("alpn", alpn_name(&alpn)),
+                ("end", end),
+            ],
+        );
+    }
+    st.open -= 1;
+}
+
+/// Log the minute's refusals, one line per address (D94).
+fn summarise(state: &Shared) {
+    let mut st = state.lock().unwrap();
+    let sums = st.guard.summaries();
+    for (ip, c) in sums {
+        st.log.line(
+            "refusals",
+            &[
+                ("from", ip.to_string()),
+                ("refused", c.refused.to_string()),
+                ("failed", c.failed.to_string()),
+                ("limited", c.limited.to_string()),
+                ("ignored", c.ignored.to_string()),
+                ("window", "60s".into()),
+            ],
+        );
+    }
+}
+
+/// A connection's path, as the log shows it: `direct:<address>` or
+/// `relay:<url>`.
+fn path_of(a: &iroh::endpoint::IncomingAddr) -> String {
+    match a {
+        iroh::endpoint::IncomingAddr::Ip(ip) => format!("direct:{ip}"),
+        iroh::endpoint::IncomingAddr::Relay { url, .. } => format!("relay:{url}"),
+        other => format!("{other:?}"),
+    }
+}
+
+/// A protocol's name in the log: `remote`, `pair`, or what it was.
+fn alpn_name(alpn: &[u8]) -> String {
+    if alpn == REMOTE_ALPN {
+        "remote".into()
+    } else if alpn == PAIR_ALPN {
+        "pair".into()
+    } else {
+        String::from_utf8_lossy(alpn).into_owned()
+    }
+}
+
+/// How a connection ended, as the log says it.
+fn ended(e: &iroh::endpoint::ConnectionError) -> String {
+    use iroh::endpoint::ConnectionError as C;
+    match e {
+        C::ApplicationClosed(c) => format!(
+            "closed by the device (code {}: {})",
+            c.error_code,
+            String::from_utf8_lossy(&c.reason)
+        ),
+        C::LocallyClosed => "closed by the gateway".into(),
+        C::TimedOut => "idle timeout".into(),
+        C::Reset => "reset by the device".into(),
+        other => format!("error: {other}"),
+    }
 }
 
 /// A connection on `telchar/pair/1`: claims only, and only while a code

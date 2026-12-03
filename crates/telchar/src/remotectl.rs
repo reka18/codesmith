@@ -52,6 +52,9 @@ pub enum RemoteCmd {
     Start,
     /// Stop the gateway.
     Stop,
+    /// Move the gateway to a new random port (and restart it if it runs).
+    /// Phones learn the new one from the machine (`/v1/machine`).
+    NewPort,
     /// Print this machine's node id.
     Id,
     /// Whether the gateway runs, and what it's doing.
@@ -59,6 +62,17 @@ pub enum RemoteCmd {
         /// Print JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// The gateway's connection log: each phone's connections (when, the
+    /// path, paired or not, and how they ended), and its start, port,
+    /// relay and stop.
+    Log {
+        /// How many of the latest lines.
+        #[arg(short = 'n', long, default_value_t = 50)]
+        lines: usize,
+        /// Keep printing new lines as they come (Ctrl-C stops).
+        #[arg(short, long)]
+        follow: bool,
     },
 }
 
@@ -73,12 +87,52 @@ pub async fn run(what: RemoteCmd) -> Result<()> {
         RemoteCmd::Revoke { device } => revoke(&device).await,
         RemoteCmd::Start => start().await,
         RemoteCmd::Stop => stop().await,
+        RemoteCmd::NewPort => new_port().await,
         RemoteCmd::Id => {
             let k = key::load_or_create(&remote::key_path())?;
             println!("{}", key::node_id(&k));
             Ok(())
         }
         RemoteCmd::Status { json } => status(json).await,
+        RemoteCmd::Log { lines, follow } => log(lines, follow).await,
+    }
+}
+
+/// `telchar remote log`.
+async fn log(lines: usize, follow: bool) -> Result<()> {
+    use telchar_core::remote::gwlog;
+    let path = gwlog::default_path();
+    let shown = gwlog::tail(&path, lines);
+    if shown.is_empty() && !follow {
+        println!("No gateway log yet ({}).", path.display());
+        return Ok(());
+    }
+    for l in &shown {
+        println!("{}", crate::render::safe(l));
+    }
+    if !follow {
+        return Ok(());
+    }
+    let mut seen = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if len < seen {
+            // Rotated: start again from the top of the new file.
+            seen = 0;
+        }
+        if len > seen {
+            use std::io::{Read, Seek};
+            if let Ok(mut f) = std::fs::File::open(&path) {
+                let _ = f.seek(std::io::SeekFrom::Start(seen));
+                let mut new = String::new();
+                let _ = f.read_to_string(&mut new);
+                for l in new.lines() {
+                    println!("{}", crate::render::safe(l));
+                }
+            }
+            seen = len;
+        }
     }
 }
 
@@ -139,6 +193,42 @@ async fn start() -> Result<()> {
         println!("Relay: {}", s.home_relay.unwrap_or(s.relay));
     }
     println!("It runs while a device is paired; pair one with /mobile in a session.");
+    Ok(())
+}
+
+/// `telchar remote new-port` (D94): forget the kept ports, so the next
+/// start takes fresh random ones; restart a running gateway now.
+async fn new_port() -> Result<()> {
+    let ports = remote::ports::default_path();
+    let old = remote::ports::load(&ports);
+    match std::fs::remove_file(&ports) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(anyhow!("removing {}: {e}", ports.display())),
+    }
+    let dir = remote::dir_path()?;
+    if control::status(&dir).await.is_none() {
+        println!("The gateway takes a new port the next time it starts.");
+        return Ok(());
+    }
+    match control::call(&dir, control::Request::Stop { version: None }).await? {
+        control::Frame::Ok => {}
+        control::Frame::Error { message } => return Err(anyhow!(message)),
+        f => return Err(anyhow!("the gateway said {f:?}")),
+    }
+    // Wait for it to let go of the old port, then start it again.
+    for _ in 0..50 {
+        if control::status(&dir).await.is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let (_, reg) = ensure().await?;
+    let now = remote::ports::load(&ports);
+    println!(
+        "The gateway moved from port {} to {} (pid {}). Phones pick up the new one when they next connect, through the relay if their saved route no longer works.",
+        old.v4, now.v4, reg.pid
+    );
     Ok(())
 }
 

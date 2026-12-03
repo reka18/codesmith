@@ -168,12 +168,55 @@ paired, nothing starts it. When it isn't running though a phone is paired,
 | `telchar remote stop` | Stops it. |
 | `telchar remote status [--json]` | Whether it's running, its relay, its direct addresses and connections, and how many devices are paired. |
 | `telchar remote id` | This machine's node id (it makes the machine key the first time). |
+| `telchar remote log [-n N] [-f]` | The gateway's [connection log](#the-gateway): the latest lines, or follow it. |
+| `telchar remote new-port` | Move the gateway to a fresh random port (restarting it if it runs). `/mobile new-port` does the same. |
 
 `/mobile status`, `/mobile id` and `/mobile stop` do the same in a session.
 
 The gateway opens no listening TCP port. A phone reaches it by its node id,
 through a relay or straight over your network or tailnet. When Telchar is
 upgraded, the new version's gateway takes over from the old one.
+
+**It keeps its port** ([D94](../DECISIONLOG.md#d94)). The first time the
+gateway starts it takes free UDP ports and saves them in the state folder
+(`remote/ports.json`); every later start, after an upgrade or a reboot
+too, binds the same ones, so a phone's saved routes over your network or
+tailnet still reach it. Only when a port is taken does it pick a new one,
+which it saves, reports to phones as usual, and notes in the audit log
+(`port_changed`) and the connection log. `/mobile new-port` (or `telchar
+remote new-port`) moves it to a fresh random port and restarts the
+gateway; phones pick up the new one from the machine when they next
+connect.
+
+**The port is guarded** ([D94](../DECISIONLOG.md#d94)), since it no longer
+changes:
+
+- the gateway never asks your router to forward it (no UPnP, NAT-PMP or
+  PCP): phones reach it over your network or tailnet, and through the
+  relay from anywhere else;
+- each machine's port is random, so no two installs share one;
+- before any handshake work: an address that hasn't proven it owns its IP
+  (a QUIC retry) is asked to, unless a paired device connected from it
+  recently, so spoofed packets cost a single reply; handshakes in flight
+  are capped (32), and each address may try 30 times a minute;
+- an address that fails 5 times in a minute (unpaired keys, failed
+  handshakes) is ignored, with nothing sent back, for a minute, then
+  twice as long each time, up to an hour.
+
+**The connection log** ([D94](../DECISIONLOG.md#d94)), for when a phone
+can't connect: `telchar remote log` prints the latest lines (`-n 200` for
+more, `-f` to follow). Each connection gets a line when it arrives (when,
+the device's short id, the protocol, and its path: `direct:<address>` or
+`relay:<url>`), whether the device is paired, and how it ended (closed by
+the device or the gateway, with its code, an idle timeout, or an error)
+when it's a paired device or a pairing while a code is live; refusals
+(unpaired keys, pairings with no code, failed handshakes, attempts over a
+limit or while backed off) are summed up per address once a minute
+(`refusals from=192.0.2.7 refused=12 …`), so a flood writes a line a
+minute, not one per attempt. The gateway's start (the ports it bound),
+home relay and stop get a line each. Nothing a phone sends is logged. The file is `remote/gateway.log`
+in the state folder (`~/.local/state/telchar`), only readable by you,
+kept under 1 MiB (the older part moves to `gateway.log.1`).
 
 ## Settings
 

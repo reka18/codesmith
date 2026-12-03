@@ -38,6 +38,13 @@ impl Gw {
         o.code_ttl = Duration::from_secs(180);
         o.confirm_timeout = Duration::from_secs(30);
         o.machine = "test-mac".into();
+        // Each test logs in its own folder, and keeps no ports.
+        o.log = Some(base.join("gateway.log"));
+        o.ports = None;
+        // Every test phone is on 127.0.0.1: no backoff or rate limit unless
+        // a test asks for them.
+        o.guard.failures = u32::MAX;
+        o.guard.per_minute = usize::MAX;
         tweak(&mut o);
         let (dir, db) = (o.dir.clone(), o.db.clone());
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -1505,4 +1512,221 @@ async fn gateway_stopped_says_why() {
         "{:?}",
         last.detail
     );
+}
+
+// ---- D94: a port kept across restarts, and the connection log ----
+
+
+/// A gateway on real ports (not loopback) with its key, database and
+/// saved ports in `shared`, so a second start is the same machine.
+async fn on_ports(shared: &std::path::Path) -> Gw {
+    let shared = shared.to_path_buf();
+    Gw::start(move |o| {
+        o.loopback = false;
+        o.key = shared.join("remote-key");
+        o.db = shared.join("remote.db");
+        o.ports = Some(shared.join("ports.json"));
+        o.log = Some(shared.join("gateway.log"));
+    })
+    .await
+}
+
+fn v4_port(gw: &Gw) -> u16 {
+    gw.ready
+        .addrs
+        .iter()
+        .find(|a| a.is_ipv4())
+        .map(|a| a.port())
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gateway_keeps_its_port_across_restarts() {
+    let shared = tempfile::tempdir_in("/tmp").unwrap();
+    let gw = on_ports(shared.path()).await;
+    let first = v4_port(&gw);
+    let id = gw.id().to_string();
+    gw.stop().await;
+    let saved = super::ports::load(&shared.path().join("ports.json"));
+    assert_eq!(saved.v4, first, "the port is saved");
+    for _ in 0..2 {
+        let gw = on_ports(shared.path()).await;
+        assert_eq!(gw.id(), id, "the same machine");
+        assert_eq!(v4_port(&gw), first, "and the same port");
+        gw.stop().await;
+    }
+    // No port change was logged or audited.
+    let log = std::fs::read_to_string(shared.path().join("gateway.log")).unwrap();
+    assert!(!log.contains("port_changed"), "{log}");
+    assert_eq!(log.matches(" started ").count(), 3, "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_port_is_given_up_for_a_new_one_and_said() {
+    let shared = tempfile::tempdir_in("/tmp").unwrap();
+    let gw = on_ports(shared.path()).await;
+    let first = v4_port(&gw);
+    gw.stop().await;
+    // Something else takes it while the gateway is down.
+    // (The stopped gateway's socket can take a moment to go, under load.)
+    let deadline = std::time::Instant::now() + WAIT;
+    let squatter = loop {
+        match std::net::UdpSocket::bind(("0.0.0.0", first)) {
+            Ok(s) => break s,
+            Err(e) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "port {first} never freed: {e}"
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    };
+    let gw = on_ports(shared.path()).await;
+    let second = v4_port(&gw);
+    assert_ne!(second, first);
+    let changed: Vec<String> = gateway_log(&gw)
+        .into_iter()
+        .filter(|(a, _)| a == "port_changed")
+        .map(|(_, d)| d)
+        .collect();
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert!(changed[0].starts_with(&format!("{first}/")), "{changed:?}");
+    assert!(changed[0].contains(&format!("-> {second}/")), "{changed:?}");
+    gw.stop().await;
+    drop(squatter);
+    // The new port is the one kept now.
+    assert_eq!(
+        super::ports::load(&shared.path().join("ports.json")).v4,
+        second
+    );
+    let log = std::fs::read_to_string(shared.path().join("gateway.log")).unwrap();
+    assert!(log.contains(" port_changed "), "{log}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_ports_file_is_a_fresh_start() {
+    let shared = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::write(shared.path().join("ports.json"), b"{not json").unwrap();
+    let gw = on_ports(shared.path()).await;
+    let port = v4_port(&gw);
+    gw.stop().await;
+    assert_eq!(
+        super::ports::load(&shared.path().join("ports.json")).v4,
+        port
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refusals_are_summed_up_not_logged_one_by_one() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().join("gateway.log");
+    let p2 = path.clone();
+    let gw = Gw::start(move |o| o.log = Some(p2)).await;
+    // Unpaired devices on the remote protocol, and pairing connections with
+    // no code live.
+    let mut ids = vec![];
+    for _ in 0..3 {
+        let p = Phone::new().await.unwrap();
+        let c = gw.dial(&p, REMOTE_ALPN).await;
+        assert_eq!(phone::close_code(&c).await, Some(close::UNPAIRED as u64));
+        ids.push(p.id());
+        let q = Phone::new().await.unwrap();
+        let c = gw.dial(&q, PAIR_ALPN).await;
+        assert_eq!(phone::close_code(&c).await, Some(close::NO_CODE as u64));
+        ids.push(q.id());
+    }
+    // The stop writes what the minute had so far.
+    gw.stop().await;
+    let log = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert!(
+        lines.iter().any(|l| l.contains(" started version=")),
+        "{log}"
+    );
+    assert!(lines.iter().any(|l| l.contains(" relay home=")), "{log}");
+    assert!(
+        lines.iter().any(|l| l.contains(
+            " refusals from=127.0.0.1 refused=6 failed=0 limited=0 ignored=0 window=60s"
+        )),
+        "{log}"
+    );
+    for id in &ids {
+        assert!(
+            !log.contains(&super::gwlog::short(id)),
+            "no line per refusal: {log}"
+        );
+    }
+    assert!(!log.contains(" connect "), "{log}");
+    // Every line starts with a UTC time.
+    for l in &lines {
+        assert!(
+            l.len() > 24 && l.as_bytes()[10] == b'T' && l[..24].ends_with('Z'),
+            "{l}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_device_gets_its_own_lines_with_the_path_and_the_end() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().join("gateway.log");
+    let p2 = path.clone();
+    let gw = Gw::start(move |o| o.log = Some(p2)).await;
+    let phone = Phone::new().await.unwrap();
+    paired(&gw, &phone, "ses_1").await;
+    let short = super::gwlog::short(&phone.id());
+    let c = gw.dial(&phone, REMOTE_ALPN).await;
+    let lines = || std::fs::read_to_string(&path).unwrap_or_default();
+    let deadline = std::time::Instant::now() + WAIT;
+    while !lines().contains(&format!(
+        " connect id={short} alpn=remote path=direct:127.0.0.1:"
+    )) {
+        assert!(std::time::Instant::now() < deadline, "{}", lines());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    c.close(7u32.into(), b"bye");
+    while !lines().contains(&format!(" disconnect id={short} alpn=remote")) {
+        assert!(std::time::Instant::now() < deadline, "{}", lines());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        lines().contains("end=\"closed by the device (code 7: bye)\""),
+        "{}",
+        lines()
+    );
+    // The pairing itself was a live one: logged too.
+    assert!(
+        lines().contains(&format!(" connect id={short} alpn=pair ")),
+        "{}",
+        lines()
+    );
+    // Only the short id: never the whole key.
+    assert!(!lines().contains(&phone.id()), "{}", lines());
+    gw.stop().await;
+    assert!(lines().contains(" stopped why="), "{}", lines());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_that_keeps_failing_is_ignored_for_a_while() {
+    let gw = Gw::start(|o| {
+        o.guard.failures = 3;
+        o.guard.first_ban = Duration::from_secs(600);
+    })
+    .await;
+    for _ in 0..3 {
+        let p = Phone::new().await.unwrap();
+        let c = gw.dial(&p, REMOTE_ALPN).await;
+        assert_eq!(phone::close_code(&c).await, Some(close::UNPAIRED as u64));
+    }
+    // Now nothing answers from this address, not even a paired device's
+    // first try (it's backed off before any handshake work).
+    let p = Phone::new().await.unwrap();
+    let r = tokio::time::timeout(
+        Duration::from_secs(3),
+        p.connect(gw.id(), &gw.ready.addrs, REMOTE_ALPN),
+    )
+    .await;
+    assert!(!matches!(r, Ok(Ok(_))), "ignored, not answered");
+    gw.stop().await;
 }
