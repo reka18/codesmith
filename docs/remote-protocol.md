@@ -406,6 +406,7 @@ this device marked read (`null` before it marked any): see
 | `seqs` | Each message's record seq, `null` for the messages that open a compacted history: see [Paging](#paging). |
 | `effort` | The reasoning effort, when one was set. |
 | `last_seq` | As in the list: the newest stored record's seq, `null` with none. |
+| `history_changed_seq` | The record seq of the newest compaction, undo or redo in the stored history, 0 with none: see [Paging](#paging). |
 
 While a turn runs, `messages` has the finished turns only, and
 `events_seq` is the seq just before the turn's `turn_start`: the running
@@ -449,6 +450,13 @@ the same `media` and `detail`:
   `history` that follows a compaction or an undo means the pages a client
   already has may no longer be history: reload them from the new
   snapshot, and don't keep a page of seqs that the new pages don't give.
+- **A rewrite the stream didn't show.** A client that was offline when
+  the history was compacted, undone or redone never sees that `reset`.
+  Keep the snapshot's `history_changed_seq` with the pages: when a later
+  snapshot (with or without `limit`) gives another value, the history
+  was rewritten, so drop the pages and start from that snapshot. Any
+  change counts, a lower value too. It covers closed sessions as well,
+  and a machine without the field (before D88) gives nothing to compare.
 
 **A recent snapshot.** `GET /v1/sessions/{id}?limit=N` carries only the
 newest N stored messages, N from 0 to 500, and adds `more`: whether older

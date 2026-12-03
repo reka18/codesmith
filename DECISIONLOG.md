@@ -1585,6 +1585,36 @@ Docs: [web search](docs/configuration.md#web-search).
   left to guess URLs. The README's "Fully local" stays true in its sense:
   no Telchar servers, no accounts, no telemetry.
 
+<a id="d88"></a>
+### D88. A snapshot says when the history was last rewritten (2026-12-02)
+
+The maintainer's decision, 2026-12-02, on the app team's request (found by
+their review of their PR #101). A phone holding older pages ([D75](#d75)
+paging) whose stream was down while the session was compacted, undone or
+redone never saw the `reset` `history`. On reconnect it loads a new
+snapshot and subscribes past the reset, so it kept pages that were no
+longer the session's history.
+
+- **`history_changed_seq` on `GET /v1/sessions/{id}`,** with or without
+  `limit`: the record seq of the session's newest compaction (a summary
+  checkpoint or a provider's own), undo or redo, 0 with none.
+- **Derived from the store, nothing new stored.** Records are only ever
+  appended, so the value changes exactly when the history is rewritten.
+  For a session an owner holds, it's bounded by the history the snapshot
+  covers (`last_seq`), like the snapshot's messages. A closed session
+  has it too, from its stored records, which also covers a rewrite while
+  no owner held it.
+- **The phone compares, it doesn't order.** It keeps the value its pages
+  were loaded under, and any other value on a later load means drop the
+  pages and start from that snapshot. A machine without the field (older
+  than D88) gives nothing to compare.
+- **Not in the session list.** The app team called that nice to have; the
+  snapshot is enough.
+
+- **Why:** paging must never show a history that no longer exists, and a
+  value that changes with every rewrite closes the gap the stream can't,
+  with no state to keep or migrate.
+
 <a id="d89"></a>
 ### D89. A turn runs at most five web searches, then answers (2026-12-02)
 

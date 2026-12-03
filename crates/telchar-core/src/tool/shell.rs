@@ -5428,17 +5428,24 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_foreground_command_stops_at_an_updated_timeout() {
         let env = Env::new();
-        let ctx = env.ctx();
+        let mut ctx = env.ctx();
         let jobs = ctx.jobs.clone().unwrap();
         let input = json!({"command": "printf partial; sleep 60"});
-        let call = run(&ctx, &input);
-        let set = async {
-            while jobs.foreground().is_empty() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+        // Shorten the timeout only once the output has been read, so a slow
+        // start can't stop the command before it prints.
+        let mut streamed = String::new();
+        let mut set = false;
+        let (out, _) = with_progress(&mut ctx, input, |p| {
+            if let super::super::Progress::Output(o) = p {
+                streamed.push_str(o);
+                if !set && streamed.contains("partial") {
+                    assert!(jobs.set_timeout("shell_1", 50));
+                    set = true;
+                }
             }
-            assert!(jobs.set_timeout("shell_1", 50));
-        };
-        let (out, ()) = tokio::join!(call, set);
+        })
+        .await;
+        assert!(set, "the command's output never streamed");
         assert_eq!(
             out.unwrap().content,
             "partial\n\nCommand timed out after 0.05 seconds. If it needs longer and isn't waiting for input, rerun with a larger timeout.\nExit code: 143 (SIGTERM)"

@@ -74,6 +74,20 @@ async fn wait_output(a: &mut Attachment, seen: &mut String, text: &str) -> Strin
     seen.clone()
 }
 
+/// Output (replay included) until `text` appears in it `n` times.
+async fn wait_count(a: &mut Attachment, seen: &mut String, text: &str, n: usize) {
+    tokio::time::timeout(WAIT, async {
+        while seen.matches(text).count() < n {
+            match a.recv().await {
+                Some(Output::Data(s)) => seen.push_str(&s),
+                other => panic!("stream ended before {n} x {text:?}: {other:?} after {seen:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timeout waiting for {n} x {text:?} in {seen:?}"));
+}
+
 fn attach(p: &Ptys, id: &str, cursor: Option<i64>) -> (Attachment, String) {
     let a = p.attach(id, cursor).unwrap();
     let seen = a.replay.clone();
@@ -266,7 +280,11 @@ async fn oc_pty_replays_buffered_output_and_streams_live_output_to_attachments()
         .await
         .contains("AAA"));
     first.write("BBB\n").unwrap();
-    wait_output(&mut first, &mut seen, "BBB").await;
+    // Each line arrives twice, the terminal's echo and then cat's copy.
+    // Wait for both copies of both lines, so no output is still on its way
+    // between the two attachments below.
+    wait_count(&mut first, &mut seen, "AAA", 2).await;
+    wait_count(&mut first, &mut seen, "BBB", 2).await;
 
     // A later attachment replays everything already buffered.
     let replayed = p.attach(&info.id, None).unwrap();

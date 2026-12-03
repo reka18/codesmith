@@ -400,11 +400,14 @@ async fn the_wheel_scrolls_the_transcript_three_rows_a_notch() {
     // Over the status line: nothing scrolls; then down to following.
     ui.send(&wheel(true, 20, 30)).await;
     ui.send(&wheel(false, 20, 10)).await;
-    // Keys are handled after the notches sent before them.
+    // Keys still work after the notches sent before them.
     ui.send(b"/thinking\r").await;
     ui.wait_for("reasoning shown").await;
-    let shown = ui.term.screen().contents();
-    assert!(!shown.contains("scrolled"), "{shown}");
+    // Following again. The notice is drawn above the status line, and a
+    // frame can arrive in more than one read, so the screen when the
+    // notice shows may still hold the status line of the frame before:
+    // wait for it to go rather than read it at once.
+    ui.wait_gone("scrolled").await;
     ui.quit_reading().await;
     m.assert_done();
 }

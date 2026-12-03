@@ -8,6 +8,12 @@ behind it, in
 
 ## Unreleased
 
+- **A repository's own credential helper no longer hides yours.** When a
+  repository set `credential.<url>.helper`, Telchar's git (snapshots,
+  worktrees, the reference cache) overrode it in a way that also dropped
+  your own `credential.helper` (osxkeychain, say) for that URL. Your
+  helpers, plain and URL-scoped, now stay in force there, and the
+  repository's still never runs.
 - **Breaking: CodeSmith is now Telchar.** The command is `telchar`, and no
   `codesmith` command is left. The repository is
   [reka18/telchar-code](https://github.com/reka18/telchar-code); the
@@ -86,6 +92,11 @@ behind it, in
   handle the new `session_granted` event sees a shared session at its next
   refresh.
   ([D81](DECISIONLOG.md#d81))
+- **A phone notices a history rewritten while it was offline.** The
+  session snapshot (`GET /v1/sessions/{id}`) gains `history_changed_seq`:
+  the record seq of the newest compaction, undo or redo. When it differs
+  from the value a phone's older pages were loaded under, the phone drops
+  them, even if it missed the stream's `reset`. ([D88](DECISIONLOG.md#d88))
 - **Web search works with no setup.** On Anthropic's, OpenAI's
   (Responses) and Gemini's own APIs the model gets the provider's web
   search by default (billed by the provider per search: about $10 per
