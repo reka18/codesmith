@@ -44,7 +44,7 @@ fn bus_named(name: &str) -> Bus {
         "attachments/9f86d081884c7d65",
         "bridge/coder/runs/20261129T080000Z-01JC0000000000000000000000/1/message",
         "bridge/coder/runs/20261129T080000Z-01JC0000000000000000000000/1/stdout",
-        "bridge/coder/sessions/helper/telchar.db",
+        "bridge/coder/sessions/crucible/telchar.db",
     ] {
         let p = store.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -233,7 +233,7 @@ fn every_file_of_the_store_asks_and_the_runs_own_folders_do_not() {
         "bridge",
         "bridge/coder/runs",
         "bridge/coder/runs/20261129T080000Z-01JC0000000000000000000000/1/message",
-        "bridge/coder/sessions/helper/telchar.db",
+        "bridge/coder/sessions/crucible/telchar.db",
         // This run's own message, record and session aren't the agent's.
         "bridge/coder/runs/20261130T101500Z-01JD0000000000000000000000/1/message",
         "bridge/coder/runs/20261130T101500Z-01JD0000000000000000000000/1/session/telchar.db",
