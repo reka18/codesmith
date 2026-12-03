@@ -123,6 +123,13 @@ behind it, in
   request is retried once without it and the session uses the built-in
   search for that model, saying so in one line.
   ([D86](DECISIONLOG.md#d86))
+- **A turn runs at most five web searches, then answers.** The
+  provider's searches and the `websearch` tool's count together, and
+  subagents share their parent's budget. Past it, the model is told to
+  answer with what it found and say you can ask it to search further.
+  Your next message gets a fresh budget. `websearch.maxPerTurn` changes
+  the number; `0` means no limit.
+  ([D89](DECISIONLOG.md#d89))
 - **A paired phone finds the machine again after it restarts.** The
   gateway's ports change on every start, so `GET /v1/machine` now gives
   the machine's home relay (`relay`, null until it has one) and its full

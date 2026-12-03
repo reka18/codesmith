@@ -17,6 +17,8 @@ pub mod backends;
 
 pub const NO_RESULTS: &str = "No search results found. Please try a different query.";
 pub const DEFAULT_RESULTS: usize = 8;
+/// Web searches a turn may run when `websearch.maxPerTurn` is unset (D89).
+pub const DEFAULT_MAX_PER_TURN: u32 = 5;
 
 /// Which search the model uses (`websearch.mode`, or `/web-search`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -102,6 +104,9 @@ pub struct WebSearchConfig {
     pub enabled: Option<bool>,
     /// Which search the model uses; [`Mode::Provider`] when unset.
     pub mode: Option<Mode>,
+    /// Searches a turn may run (`maxPerTurn`, D89); [`DEFAULT_MAX_PER_TURN`]
+    /// when unset, no limit when `0`. See [`WebSearchConfig::max_per_turn`].
+    pub max_per_turn: Option<u32>,
 }
 
 #[derive(Deserialize, Default)]
@@ -112,6 +117,8 @@ struct Table {
     results: Option<usize>,
     enabled: Option<bool>,
     mode: Option<Mode>,
+    #[serde(rename = "maxPerTurn")]
+    max_per_turn: Option<u32>,
 }
 
 impl<'de> Deserialize<'de> for WebSearchConfig {
@@ -131,6 +138,7 @@ impl<'de> Deserialize<'de> for WebSearchConfig {
                     results: t.results,
                     enabled: t.enabled,
                     mode: t.mode,
+                    max_per_turn: t.max_per_turn,
                 })
             }
             _ => Err(D::Error::custom(
@@ -147,6 +155,16 @@ impl WebSearchConfig {
             .as_deref()
             .map(|u| !u.trim().is_empty())
             .unwrap_or(false)
+    }
+
+    /// The searches a turn may run (D89): `maxPerTurn`, else
+    /// [`DEFAULT_MAX_PER_TURN`]; `None` (no limit) when it is `0`.
+    pub fn max_per_turn(&self) -> Option<u32> {
+        match self.max_per_turn {
+            Some(0) => None,
+            Some(n) => Some(n),
+            None => Some(DEFAULT_MAX_PER_TURN),
+        }
     }
 
     /// The configured mode: `mode`, else off when `enabled` is `false`,
@@ -202,7 +220,7 @@ pub fn provider_search(protocol: telchar_ai::Protocol, base_url: &str) -> Option
 }
 
 /// Whether a `hostedTools` entry is a web search.
-fn is_search_entry(e: &Value) -> bool {
+pub fn is_search_entry(e: &Value) -> bool {
     const NAMES: [&str; 5] = [
         "web_search",
         "web_search_preview",
@@ -328,6 +346,101 @@ pub fn with_hosted(options: &telchar_ai::Options, plan: Plan) -> telchar_ai::Opt
     if let Some(t) = plan.hosted {
         out.set("hostedTools", json!([t]));
     }
+    out
+}
+
+/// What a search the turn's budget refuses returns (D89), and what the
+/// model is told once the budget is spent: answer with what it has, and
+/// leave a deeper search to the user's next message.
+pub fn limit_reached(max: u32) -> String {
+    format!(
+        "Web search limit reached: this turn already ran {max} web searches, the most allowed. Don't search again in this turn. Answer the user now with what you found, say what is still unknown, and tell them they can ask you to search further."
+    )
+}
+
+/// Take one search from a turn's budget, `used` of at most `max` (`None`:
+/// no limit): `Err` with [`limit_reached`] when none is left.
+pub fn take(used: &std::sync::atomic::AtomicU32, max: Option<u32>) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let Some(max) = max else {
+        used.fetch_add(1, Ordering::SeqCst);
+        return Ok(());
+    };
+    let mut n = used.load(Ordering::SeqCst);
+    loop {
+        if n >= max {
+            return Err(limit_reached(max));
+        }
+        match used.compare_exchange_weak(n, n + 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return Ok(()),
+            Err(now) => n = now,
+        }
+    }
+}
+
+/// The searches left in a turn's budget (`None`: no limit).
+pub fn remaining(used: &std::sync::atomic::AtomicU32, max: Option<u32>) -> Option<u32> {
+    max.map(|m| m.saturating_sub(used.load(std::sync::atomic::Ordering::SeqCst)))
+}
+
+/// The web searches a provider-run call made: one per search (an OpenAI
+/// call that only opened or searched within a page is none), Gemini's
+/// grounding one per query; other hosted tools none.
+pub fn hosted_searches(h: &telchar_ai::Hosted) -> u32 {
+    match h.name.as_str() {
+        "web_search" | "web_search_preview" => match h.input.get("type").and_then(Value::as_str) {
+            Some("open_page" | "find_in_page") => 0,
+            _ => 1,
+        },
+        "google_search" => h
+            .input
+            .get("queries")
+            .and_then(Value::as_array)
+            .map_or(1, |q| q.len().max(1) as u32),
+        _ => 0,
+    }
+}
+
+/// `options` with the hosted search held to the turn's budget (D89): at
+/// most `max` searches a turn, `left` of them left (`None`: no limit).
+/// With none left, the search entries leave `hostedTools`. On the
+/// Anthropic Messages API a search entry's `max_uses` is at most `max`:
+/// the whole budget, not what is left, so the tool definitions (the start
+/// of the cached prompt) don't change between a turn's requests. Other
+/// protocols can't cap searches within a response; the count is checked
+/// between requests.
+pub fn budgeted(
+    options: &telchar_ai::Options,
+    protocol: telchar_ai::Protocol,
+    max: Option<u32>,
+    left: Option<u32>,
+) -> telchar_ai::Options {
+    let (Some(max), Some(list)) = (max, options.get("hostedTools").and_then(Value::as_array))
+    else {
+        return options.clone();
+    };
+    let spent = left == Some(0);
+    let anthropic = protocol == telchar_ai::Protocol::AnthropicMessages;
+    let entries: Vec<Value> = list
+        .iter()
+        .filter(|e| !spent || !is_search_entry(e))
+        .map(|e| match e {
+            Value::String(s) if anthropic && s == "web_search" => {
+                json!({"type": "web_search_20250305", "name": "web_search", "max_uses": max})
+            }
+            Value::Object(m) if anthropic && is_search_entry(e) => {
+                let mut m = m.clone();
+                let camel = m.remove("maxUses");
+                let had = m.remove("max_uses").or(camel).and_then(|v| v.as_u64());
+                let cap = had.map_or(max as u64, |h| h.min(max as u64));
+                m.insert("max_uses".into(), json!(cap));
+                Value::Object(m)
+            }
+            _ => e.clone(),
+        })
+        .collect();
+    let mut out = options.clone();
+    out.set("hostedTools", Value::Array(entries));
     out
 }
 

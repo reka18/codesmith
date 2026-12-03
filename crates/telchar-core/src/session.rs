@@ -40,7 +40,7 @@ use futures_util::StreamExt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use telchar_ai::{Event, FinishReason, Message, Part, Request, Role, Usage};
@@ -494,6 +494,11 @@ struct Turn {
     resume_due: Option<std::time::Instant>,
     /// The turn already observed the instructions for its first step.
     observed: bool,
+    /// Web searches the turn ran, the provider's and the `websearch`
+    /// tool's, against `websearch.maxPerTurn` (D89). A subagent shares its
+    /// parent's, so a fan-out can't search past the budget; a user's next
+    /// message starts a fresh one.
+    searches: Arc<AtomicU32>,
 }
 
 /// What a front end does for an idle session's background commands, from
@@ -924,6 +929,7 @@ impl Session {
                 resume_failures: 0,
                 resume_due: None,
                 observed: false,
+                searches: Arc::new(AtomicU32::new(0)),
             },
             shared: Shared {
                 seen,
@@ -1822,7 +1828,12 @@ impl Session {
             namespaces: Vec::new(),
             max_tokens: self.requested_output(),
             temperature: self.model.temperature,
-            options: tool::websearch::with_hosted(&self.model.options, self.search_plan()),
+            options: tool::websearch::budgeted(
+                &tool::websearch::with_hosted(&self.model.options, self.search_plan()),
+                self.model.provider.protocol,
+                self.search_max(),
+                self.searches_left(),
+            ),
             body: self.model.body.clone(),
             cache: self.model.cache.clone(),
             // Stable for the session (a subagent shares its parent's), so
@@ -1853,6 +1864,36 @@ impl Session {
             .provider_search
             .unwrap_or_else(|| tool::websearch::provider_search(p.protocol, &p.base_url));
         tool::websearch::plan(mode, provider_search, p.protocol, &self.model.options)
+    }
+
+    /// The web searches a turn may run (D89); `None`: no limit.
+    fn search_max(&self) -> Option<u32> {
+        self.loaded.config.websearch.max_per_turn()
+    }
+
+    /// Whether this session's model can search at all: the local tool,
+    /// the provider's search, or a search in the user's `hostedTools`.
+    fn search_offered(&self) -> bool {
+        let plan = self.search_plan();
+        plan.local
+            || plan.hosted.is_some()
+            || self
+                .model
+                .options
+                .get("hostedTools")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|l| l.iter().any(tool::websearch::is_search_entry))
+    }
+
+    /// The web searches left in this turn (D89); `None`: no limit.
+    fn searches_left(&self) -> Option<u32> {
+        tool::websearch::remaining(&self.turn.searches, self.search_max())
+    }
+
+    /// Take one `websearch` call from the turn's budget (D89): `Err` with
+    /// what the call returns instead when none is left.
+    fn take_search(&self) -> std::result::Result<(), String> {
+        tool::websearch::take(&self.turn.searches, self.search_max())
     }
 
     /// The current model as `provider/model`.
@@ -2422,6 +2463,11 @@ impl Session {
         }
         self.note_effort_switch()?;
         self.turn.stopped = None;
+        // A new turn searches afresh (D89); a subagent's turn is its
+        // parent's.
+        if self.parent.is_none() {
+            self.turn.searches.store(0, Ordering::SeqCst);
+        }
         // Commands that finished since the last turn ended come first, in
         // the order things happened.
         self.report_finished_jobs()?;
@@ -2590,6 +2636,18 @@ impl Session {
                 }
                 Err(e) => return Err(e),
             };
+            // The provider's own searches count against the turn's budget
+            // (D89), as the `websearch` tool's calls do when they run.
+            let hosted_searches: u32 = parts
+                .iter()
+                .filter_map(|p| match p {
+                    Part::Hosted(h) => Some(tool::websearch::hosted_searches(h)),
+                    _ => None,
+                })
+                .sum();
+            self.turn
+                .searches
+                .fetch_add(hosted_searches, Ordering::SeqCst);
             steps += 1;
             compacted_this_step = false;
             sink.step_billed(usage.cost);
@@ -2862,6 +2920,12 @@ impl Session {
                     }
                     Some(Tool::Skill) => self.run_skill(&input),
                     Some(Tool::Question) => self.run_question(&input),
+                    // Taken from the turn's budget here; with none left,
+                    // the call is refused unrun (D89).
+                    _ if name == Tool::Websearch.name() && self.take_search().is_err() => {
+                        let max = self.search_max().unwrap_or_default();
+                        (tool::websearch::limit_reached(max), true)
+                    }
                     _ => {
                         let (progress, mut updates) = tokio::sync::mpsc::unbounded_channel();
                         let ctx = Ctx {
@@ -3748,6 +3812,12 @@ impl Session {
         name: &str,
         input: &serde_json::Value,
     ) -> (String, bool, Vec<tool::Before>) {
+        // A search from inside `execute` draws on the same budget (D89).
+        if name == Tool::Websearch.name() {
+            if let Err(refused) = self.take_search() {
+                return (refused, true, Vec::new());
+            }
+        }
         let (progress, mut updates) = tokio::sync::mpsc::unbounded_channel();
         let ctx = Ctx {
             cwd: self.cwd.clone(),
@@ -4545,6 +4615,7 @@ impl Session {
         .map_err(|e| format!("{e:#}"))?;
         child.depth = self.depth + 1;
         child.lsp = self.lsp.clone();
+        child.turn.searches = self.turn.searches.clone();
         sink.child_start(&ChildSession {
             id: child.id.clone(),
             parent_id: self.id.clone(),
@@ -5029,6 +5100,13 @@ impl Session {
                 .map(|t| (t.name.clone(), t.parameters.clone()))
                 .collect();
             self.turn.renamed = renamed;
+            // The budget is spent (D89): the model is told to answer with
+            // what it found. Sent with this request only, never stored.
+            if !final_step && self.searches_left() == Some(0) && self.search_offered() {
+                let max = self.search_max().unwrap_or_default();
+                req.messages
+                    .push(Message::system(tool::websearch::limit_reached(max)));
+            }
             if final_step {
                 req.messages.push(Message::system(runner::MAX_STEPS_PROMPT));
                 // The tool definitions stay, so the cached prefix does too.
