@@ -199,7 +199,7 @@ fn result(messages: serde_json::Value) -> serde_json::Value {
 #[test]
 fn parse_reads_tailbus_messages() {
     let r = result(json!([
-        {"id": "01A", "kind": "request", "from": "crucible@m", "to": "api@m", "owner": "o@x",
+        {"id": "01A", "kind": "request", "from": "helper@m", "to": "api@m", "owner": "o@x",
          "body": "do it", "expects_reply": true, "created_at": 1,
          "ext": {"attachments": [{"path": "/tmp/a.txt", "sha256": "x"}, "/tmp/b.txt"]}},
         {"id": "01B", "kind": "response", "from": "design@m", "to": "api@m", "body": "done",
@@ -213,7 +213,7 @@ fn parse_reads_tailbus_messages() {
     assert_eq!(b.messages.len(), 5);
     let m = &b.messages[0];
     assert_eq!((m.id.as_str(), &m.kind), ("01A", &Kind::Request));
-    assert_eq!((m.from.as_str(), m.to.as_str()), ("crucible@m", "api@m"));
+    assert_eq!((m.from.as_str(), m.to.as_str()), ("helper@m", "api@m"));
     assert_eq!(m.owner.as_deref(), Some("o@x"));
     assert!(m.expects_reply);
     assert_eq!(m.attachments, vec!["/tmp/a.txt", "/tmp/b.txt"]);
@@ -252,7 +252,7 @@ fn incoming(kind: Kind) -> Incoming {
     Incoming {
         id: "01A".into(),
         kind,
-        from: "crucible@m".into(),
+        from: "helper@m".into(),
         to: "api@m".into(),
         owner: Some("o@x".into()),
         body: "Please review".into(),
@@ -267,7 +267,7 @@ fn incoming(kind: Kind) -> Incoming {
 #[test]
 fn a_request_is_framed_as_another_agents_with_how_to_answer() {
     let f = framed(&incoming(Kind::Request));
-    assert!(f.starts_with("<tailbus-message id=\"01A\" kind=\"request\" from=\"crucible@m\" owner=\"o@x\">\nPlease review\n</tailbus-message>"), "{f}");
+    assert!(f.starts_with("<tailbus-message id=\"01A\" kind=\"request\" from=\"helper@m\" owner=\"o@x\">\nPlease review\n</tailbus-message>"), "{f}");
     assert!(f.contains("not from your user"));
     assert!(f.contains("tailbus_msg_send") && f.contains("reply_to \"01A\""));
     assert!(f.contains("your final reply is sent as the answer"));
@@ -334,6 +334,6 @@ fn a_reply_answers_a_request_but_a_progress_note_doesnt() {
     let m = incoming(Kind::Request);
     assert_eq!(
         answer_args(&m, "ok"),
-        json!({"to": "crucible@m", "body": "ok", "reply_to": "01A"})
+        json!({"to": "helper@m", "body": "ok", "reply_to": "01A"})
     );
 }

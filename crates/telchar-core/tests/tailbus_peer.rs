@@ -207,7 +207,7 @@ fn request(id: &str, body: &str) -> Incoming {
     Incoming {
         id: id.into(),
         kind: Kind::Request,
-        from: "crucible@m".into(),
+        from: "helper@m".into(),
         to: "api@m".into(),
         owner: None,
         body: body.into(),
@@ -282,7 +282,7 @@ async fn the_runtime_waits_and_reads_structured_messages() {
     let r = rig(py, false).await;
     std::fs::write(
         &r.inbox,
-        json!([{"id": "01A", "kind": "request", "from": "crucible@m", "to": "api@m",
+        json!([{"id": "01A", "kind": "request", "from": "helper@m", "to": "api@m",
                 "body": "review it", "expects_reply": true, "created_at": 1, "owner": null}])
         .to_string(),
     )
@@ -323,7 +323,7 @@ async fn a_request_the_model_doesnt_answer_gets_its_final_reply() {
     let sent = r.calls("msg_send");
     assert_eq!(
         sent,
-        vec![json!({"to": "crucible@m", "body": "plain answer", "reply_to": "01A"})]
+        vec![json!({"to": "helper@m", "body": "plain answer", "reply_to": "01A"})]
     );
     // The model got the framed message as data.
     let req = r.requests.lock().unwrap().last().unwrap().clone();
@@ -332,7 +332,7 @@ async fn a_request_the_model_doesnt_answer_gets_its_final_reply() {
         .unwrap()
         .to_string();
     assert!(
-        user.starts_with("<tailbus-message id=\"01A\" kind=\"request\" from=\"crucible@m\">"),
+        user.starts_with("<tailbus-message id=\"01A\" kind=\"request\" from=\"helper@m\">"),
         "{user}"
     );
     assert!(user.contains("not from your user"));
@@ -346,7 +346,7 @@ async fn a_request_the_model_answers_isnt_answered_twice() {
     // A progress note first doesn't count as the answer…
     let m = request(
         "01A",
-        "call tailbus_msg_send {\"to\": \"crucible@m\", \"body\": \"working\", \"reply_to\": \"01A\", \"progress\": true}",
+        "call tailbus_msg_send {\"to\": \"helper@m\", \"body\": \"working\", \"reply_to\": \"01A\", \"progress\": true}",
     );
     s.prompt_from_tailbus(&m, &mut Collect(String::new()))
         .await
@@ -357,7 +357,7 @@ async fn a_request_the_model_answers_isnt_answered_twice() {
     // …a real reply does.
     let m = request(
         "01B",
-        "call tailbus_msg_send {\"to\": \"crucible@m\", \"body\": \"here it is\", \"reply_to\": \"01B\"}",
+        "call tailbus_msg_send {\"to\": \"helper@m\", \"body\": \"here it is\", \"reply_to\": \"01B\"}",
     );
     s.prompt_from_tailbus(&m, &mut Collect(String::new()))
         .await
@@ -404,7 +404,7 @@ async fn tailbus_receive_rules_say_who_may_send_requests() {
     // Rules by sender address, without asking (the questioner says yes).
     let s = r.session_with(
         Reply::Once,
-        json!([{"action": "tailbus_receive", "resource": "crucible@*", "effect": "deny"}]),
+        json!([{"action": "tailbus_receive", "resource": "helper@*", "effect": "deny"}]),
     );
     assert!(s.tailbus_allows(&request("01A", "x")).is_err());
     let mut other = request("01A", "x");
