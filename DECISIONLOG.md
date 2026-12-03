@@ -1657,6 +1657,48 @@ Docs: [web search](docs/configuration.md#web-search).
   it per turn and letting the user ask for more keeps the user in charge
   of how deep a search goes.
 
+## The agent loop
+
+<a id="d90"></a>
+### D90. A turn never ends silently: one hidden nudge, and a prompt rule (2026-12-02)
+
+The maintainer's decision, 2026-12-02. With a local model, turns ended
+with no reply at all: one after a run of failed fetches, with nothing
+after "Fetched 3 pages · 3 failed", and a "Try again" sent from the phone
+that ended nine seconds later with no text, tools or thinking.
+
+- **One nudge per turn.** When the model's response would end the turn
+  with no reply (no text, or only whitespace; reasoning and tool calls
+  don't count), Telchar sends it one note and the step loop carries on:
+  "You ended your turn without replying to the user. Reply now: tell the
+  user what you found, or why you couldn't finish." It's judged on that
+  last response, so text before the tool calls (a "let me look") doesn't
+  count as the reply. If the answer is empty too, the turn ends: never a
+  loop. Each turn gets its own.
+- **Hidden.** The note is stored as user text the engine wrote
+  (`runner::NO_REPLY_NUDGE`, recognised by `runner::is_engine_message`,
+  as the output-limit continuation is), so no view shows it as the
+  user's message, counts it as a prompt or offers to fork before it.
+- **Not on a stop, an error or a forced step.** A turn the user stopped
+  (Esc, the phone's stop, a declined call or dismissed question), one
+  that failed (a filtered response, a provider error), and the forced
+  text-only final step never get it. A response cut off by the output
+  limit gets that limit's own continuation instead, and a turn Anthropic
+  paused (`pause_turn`) is left for the provider to resume. It comes after a
+  finished background command is reported and before plugins' idle
+  hooks, so they see the reply.
+- **A prompt rule.** Every built-in base prompt says to always end the
+  turn with a reply to the user, even when tools fail. An agent's own
+  prompt replaces the base and isn't changed.
+- **Not built:** stopping a run of failed tool calls early. The
+  maintainer declined it.
+
+Docs: [step limit](docs/headless.md#step-limit-and-resuming).
+
+- **Why:** a turn that ends with nothing leaves the user unable to tell
+  a finished answer from a broken one, and one extra request costs less
+  than that.
+
 ## Planned
 
 <a id="d40"></a>

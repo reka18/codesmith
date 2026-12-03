@@ -171,7 +171,8 @@ async fn oc_compaction_summary_measured_recovery_shrinks_from_the_rejected_measu
         &script,
         [
             MainReply {
-                text: String::new(),
+                // A short reply, so the turn isn't nudged (D90).
+                text: "Earlier answer".into(),
                 reasoning: token_text(CEILING / 2),
                 prompt_tokens: CEILING / 2,
                 ..Default::default()

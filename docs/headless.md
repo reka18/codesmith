@@ -277,6 +277,13 @@ summarize what's done, what isn't and what to do next. The run then ends
 normally, with exit code 0, so read the answer to know whether the work
 is finished.
 
+A model that would end a turn without replying (no text at all, often
+after its tool calls failed) is asked once, out of sight, to say what it
+found or why it couldn't finish; that takes a step from the budget. It
+isn't asked again in the same turn, nor after a stop or an error, and
+the forced last step is never asked
+([D90](../DECISIONLOG.md#d90)).
+
 For long unattended work, raise it for the agent the unit uses:
 
 ```jsonc

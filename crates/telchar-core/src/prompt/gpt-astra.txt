@@ -29,7 +29,7 @@ Do not put a final response, such as a blocking or clarifying question, in the c
 
 ## Final Answer
 
-In your final answer back to the user, focus on the most important information.
+In your final answer back to the user, focus on the most important information. Always end your turn with a reply to the user, even when tools fail: say what you found, or why you couldn't finish.
 
 # Working in codebases
 

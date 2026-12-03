@@ -41,14 +41,30 @@ pub const TOOLS_DISABLED: &str = "Tools are disabled after the maximum agent ste
 /// Sent after a response cut off by the output token limit.
 pub const CONTINUE_AFTER_OUTPUT_LIMIT: &str = "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces.";
 
+/// Sent once in a turn whose model response would end it with no reply
+/// (no text, or only whitespace), so the user isn't left with nothing
+/// ([D90]).
+///
+/// [D90]: ../../../DECISIONLOG.md#d90
+pub const NO_REPLY_NUDGE: &str = "You ended your turn without replying to the user. Reply now: tell the user what you found, or why you couldn't finish.";
+
+/// Whether a model response has no visible reply: no text part with
+/// anything but whitespace (reasoning and tool calls don't count).
+pub fn no_reply(parts: &[Part]) -> bool {
+    !parts
+        .iter()
+        .any(|p| matches!(p, Part::Text(t) if !t.trim().is_empty()))
+}
+
 /// Whether user-role text is a note the engine wrote itself (the
-/// output-limit nudge, which OpenCode also sends as user text), not
-/// something the user typed; views of a conversation leave these out. The
-/// final-step instruction is a system update now, but older builds sent it
-/// as user text.
+/// output-limit nudge, which OpenCode also sends as user text, and the
+/// no-reply nudge), not something the user typed; views of a conversation
+/// leave these out. The final-step instruction is a system update now, but
+/// older builds sent it as user text.
 pub fn is_engine_message(text: &str) -> bool {
     let t = text.trim();
     t == CONTINUE_AFTER_OUTPUT_LIMIT
+        || t == NO_REPLY_NUDGE
         || t == MAX_STEPS_PROMPT.trim()
         || t == crate::fork::NOTICE
         || crate::nearby::paths_of(t).is_some()
@@ -517,6 +533,25 @@ mod tests {
             ],
         };
         assert!(!is_engine(&mixed));
+    }
+
+    #[test]
+    fn the_no_reply_nudge_is_the_engines_and_judges_text_only() {
+        assert!(is_engine(&Message::user(NO_REPLY_NUDGE)));
+        assert!(is_engine_message(&format!("\n{NO_REPLY_NUDGE}  ")));
+        assert!(!is_engine(&assistant(vec![Part::Text(
+            NO_REPLY_NUDGE.into()
+        )])));
+        // Typed by the user with more around it, it's the user's.
+        assert!(!is_engine_message(&format!("{NO_REPLY_NUDGE} please")));
+        assert!(no_reply(&[]));
+        assert!(no_reply(&[Part::text(""), Part::text(" \n\t ")]));
+        assert!(no_reply(&[
+            Part::Reasoning("thought it through".into()),
+            call("a")
+        ]));
+        assert!(!no_reply(&[Part::text(" "), Part::text("Found it.")]));
+        assert!(!no_reply(&[call("a"), Part::text("x")]));
     }
 
     // publish-llm-event.ts INPUT_FAILURES

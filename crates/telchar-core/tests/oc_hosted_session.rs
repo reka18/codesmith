@@ -167,6 +167,8 @@ async fn oc_hosted_replays_durable_provider_executed_tool_results_inline_in_the_
     let mut e = vec![start()];
     e.extend(hosted_call("srvtoolu_1"));
     e.extend(hosted_result("srvtoolu_1"));
+    e.push(json!({"type": "content_block_start", "index": 2, "content_block": {"type": "text", "text": "Found it."}}));
+    e.push(json!({"type": "content_block_stop", "index": 2}));
     e.extend(stop("end_turn"));
     let mut h = harness(vec![(200, sse(&e))]).await;
     h.s.prompt("Search first", &mut Quiet).await.unwrap();
@@ -220,6 +222,13 @@ async fn oc_hosted_keeps_a_paused_turns_call_open_for_the_provider_to_resume() {
     h.s.prompt("Search", &mut Quiet).await.unwrap();
     let hosted = stored_hosted(&h);
     assert!(hosted.iter().all(|x| !failed(x)), "{hosted:?}");
+    // No no-reply nudge (D90): the paused message stays last for the resume.
+    assert_eq!(h.log.lock().unwrap().len(), 1);
+    assert!(!h
+        .s
+        .messages
+        .iter()
+        .any(|m| m.parts == [Part::Text(telchar_core::runner::NO_REPLY_NUDGE.into())]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

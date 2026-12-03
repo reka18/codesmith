@@ -330,6 +330,32 @@ mod tests {
         assert!(!base_named("m", "m", &[]).contains("Briefs and attachments"));
     }
 
+    /// A local model ended turns with no reply after its fetches failed
+    /// ([D90]). Every base prompt says to always end with one, once,
+    /// whatever the tools.
+    ///
+    /// [D90]: ../../../DECISIONLOG.md#d90
+    #[test]
+    fn every_base_prompt_says_to_always_end_with_a_reply() {
+        let rule = "Always end your turn with a reply to the user, even when tools fail: say what you found, or why you couldn't finish.";
+        for id in [
+            "gpt-5",
+            "gpt-5-astra",
+            "kimi-k2",
+            "trinity",
+            "muse-spark",
+            "claude-sonnet-4",
+            "test-model",
+        ] {
+            for tools in [&[][..], &["read"], &["shell", "edit", "webfetch"]] {
+                let p = base_named(id, id, tools);
+                assert_eq!(p.matches(rule).count(), 1, "{id} {tools:?}");
+            }
+        }
+        // An agent's own prompt replaces the base, rule and all.
+        assert!(!assemble(Some("Mine"), "m", &["read"], "ENV", "").contains(rule));
+    }
+
     #[test]
     fn no_upstream_branding() {
         for p in [SYSTEM, GPT, ANTHROPIC, WORKTREES, SIGNING, ATTACHMENTS] {
