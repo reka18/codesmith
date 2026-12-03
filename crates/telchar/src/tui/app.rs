@@ -534,6 +534,16 @@ pub struct App {
     pub view_size: std::cell::Cell<(u16, u16)>,
     /// Where the parts the wheel scrolls were drawn last.
     pub areas: std::cell::Cell<super::mouse::Areas>,
+    /// The transcript selection (D95), and where the transcript was drawn
+    /// last, for placing it.
+    pub select: Option<super::select::Sel>,
+    pub select_geom: std::cell::Cell<super::select::Geom>,
+    /// Set when a selection ends: the next draw puts its text in
+    /// `select_text`, to copy.
+    pub select_copy: std::cell::Cell<bool>,
+    pub select_text: std::cell::RefCell<Option<String>>,
+    /// The last click: when, where, and how many in a row.
+    pub clicks: Option<(std::time::Instant, u16, u16, u32)>,
     /// Blank rows below the transcript, so a message jumped to near the
     /// end can be at the top.
     pub nav_slack: usize,
@@ -872,7 +882,7 @@ pub const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     ("editor", "edit the prompt in $VISUAL or $EDITOR"),
     (
         "mouse",
-        "turn the mouse off or on (Shift-drag selects natively either way)",
+        "turn the mouse off or on (drag selects and copies while it's on)",
     ),
     ("themes", "pick a theme, or set the light or dark mode"),
     ("upgrade", "upgrade Telchar and come back to this session"),
@@ -1587,6 +1597,7 @@ impl App {
             | Ev::Focus(_)
             | Ev::Hangup
             | Ev::Leave(_)
+            | Ev::Select { .. }
             | Ev::UpgradeChecked(..)
             | Ev::Files(_)
             | Ev::LocalModels
@@ -1950,6 +1961,72 @@ impl App {
     /// It never answers a dialog or picks anything: a picker's selection
     /// moves (which only previews a theme), text scrolls. What the runner
     /// should do: only a theme preview.
+    /// A left-button press, drag or release at `(col, row)` (D95).
+    pub fn select_event(
+        &mut self,
+        kind: super::select::Press,
+        col: u16,
+        row: u16,
+        now: std::time::Instant,
+    ) {
+        use super::select::{pos_at, Mode, Press, Sel};
+        let areas = self.areas.get();
+        let geom = self.select_geom.get();
+        let in_transcript = areas
+            .transcript
+            .is_some_and(|r| r.contains(ratatui::layout::Position::new(col, row)));
+        match kind {
+            Press::Down => {
+                // Dialogs, menus and the diff viewer keep their own clicks.
+                if self.modal.is_some() || self.diff.is_some() || !in_transcript {
+                    self.select = None;
+                    self.clicks = None;
+                    return;
+                }
+                let n = match self.clicks {
+                    Some((t, c, r, n))
+                        if c == col
+                            && r == row
+                            && now.duration_since(t) < super::select::CLICK_GAP =>
+                    {
+                        n + 1
+                    }
+                    _ => 1,
+                };
+                self.clicks = Some((now, col, row, n));
+                self.select = pos_at(&geom, col, row).map(|p| Sel::new(p, Mode::of_clicks(n)));
+            }
+            Press::Drag => {
+                let Some(t) = areas.transcript else { return };
+                let Some(s) = self.select.as_mut().filter(|s| s.dragging) else {
+                    return;
+                };
+                // Past the top or bottom: scroll a row, and the selection
+                // follows.
+                if row < t.y {
+                    self.scroll = (self.scroll + 1).min(areas.transcript_max);
+                } else if row >= t.y + t.height {
+                    self.scroll = self.scroll.saturating_sub(1);
+                }
+                if let Some(p) = pos_at(&geom, col, row) {
+                    s.head = p;
+                }
+            }
+            Press::Up => {
+                let Some(s) = self.select.as_mut() else {
+                    return;
+                };
+                s.dragging = false;
+                if s.mode == Mode::Char && s.anchor == s.head {
+                    // A plain click: it clears.
+                    self.select = None;
+                } else {
+                    self.select_copy.set(true);
+                }
+            }
+        }
+    }
+
     pub fn wheel(&mut self, col: u16, row: u16, up: bool) -> Option<Action> {
         use super::mouse::{over, step, Over, NOTCH};
         let areas = self.areas.get();
@@ -2301,6 +2378,11 @@ impl App {
     }
 
     fn key(&mut self, k: KeyEvent) -> Option<Action> {
+        // Esc clears a transcript selection first (D95); any other key
+        // clears it and goes on.
+        if self.select.take().is_some() && k.code == KeyCode::Esc {
+            return None;
+        }
         // Pressed as a prompt appeared or was replaced: meant for what
         // was there before, so it answers nothing (S10).
         if self

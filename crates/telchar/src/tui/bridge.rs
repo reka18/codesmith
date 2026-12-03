@@ -112,6 +112,12 @@ pub enum Ev {
     Question(Vec<Prompt>, oneshot::Sender<Answers>),
     /// Leave, confirmed (D93).
     Leave(super::leave::Leave),
+    /// A left-button press, drag or release (D95).
+    Select {
+        kind: super::select::Press,
+        col: u16,
+        row: u16,
+    },
     /// `/upgrade`'s release check came back: the latest version, or why
     /// it couldn't be found.
     UpgradeChecked(crate::upgrade::Method, Result<String, String>),

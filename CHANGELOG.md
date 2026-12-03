@@ -18,6 +18,12 @@ behind it, in
   random per machine, rate-limited, and an address that keeps failing is
   ignored for a while. `/mobile new-port` moves it.
   ([D94](DECISIONLOG.md#d94))
+- **Drag to select and copy, with the mouse on.** Dragging over the
+  transcript selects text and copies it when you let go; double-click
+  copies a word, triple-click a line, and dragging past the edge
+  scrolls. Copies also go through `pbcopy` on a Mac, so Terminal.app
+  gets them. ([D95](DECISIONLOG.md#d95))
+
 - **`exit` and `upgrade` work without the slash.** Typed alone at the
   prompt, `exit` quits and `upgrade` upgrades. Quitting asks first only
   when a turn or background commands are running. The new `/upgrade`
