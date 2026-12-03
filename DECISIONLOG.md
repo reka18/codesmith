@@ -1968,7 +1968,8 @@ Design: [docs/design/tailbus-peer.md](docs/design/tailbus-peer.md).
 
 Planned; nothing is built yet. The maintainer's brief, settled with the
 mobile app's team and confirmed as his on 2026-12-03; Telchar's side is
-the [design](docs/design/background-sessions.md), for his approval.
+the [design](docs/design/background-sessions.md), which he approved the
+same day.
 
 - **`telchar configure`,** a terminal dashboard, installs (with your
   consent) a launchd or systemd **host** that starts at login and keeps
@@ -1992,9 +1993,12 @@ the [design](docs/design/background-sessions.md), for his approval.
 - **The allowed folders are the dashboard's alone:** writing the hosting
   settings is a hard deny for every agent, never asked, since a
   phone-started session's prompts are answered from the phone.
-- **Open, for the maintainer:** exact folders or subfolders, reopening
-  after a reboot, the detach key, and attaching to a session open
-  elsewhere ([Questions](docs/design/background-sessions.md#questions)).
+- **Answered by the maintainer (2026-12-03):** a phone may start a
+  session in a listed folder or any folder under one, and browses them;
+  the host reopens running background sessions after a reboot or logout;
+  Ctrl-] detaches (Ctrl-b is already a Telchar key); attaching to a
+  session open elsewhere works, one turn at a time. He approved building
+  it in stages.
 
 Design: [docs/design/background-sessions.md](docs/design/background-sessions.md).
 

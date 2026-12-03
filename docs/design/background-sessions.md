@@ -1,10 +1,10 @@
 # Design: background sessions the phone can start and reopen
 
-Status: **plan, for the maintainer's approval
-([D92](../../DECISIONLOG.md#d92)). Nothing here is built.** The
+Status: **plan, approved by the maintainer on 2026-12-03
+([D92](../../DECISIONLOG.md#d92)), with his answers under
+[Decided](#decided-2026-12-03). Nothing here is built yet.** The
 maintainer settled the brief with the mobile app's team on 2026-12-03 and
-confirmed it's his; this is Telchar's side. The questions still open are
-under [Questions](#questions).
+confirmed it's his; this is Telchar's side.
 
 ## Why
 
@@ -37,8 +37,8 @@ work.
    `telchar attach <session>` goes straight in. You get the session's
    ordinary Telchar UI. Detaching leaves it running. tmux is never named.
 3. **On the phone** (with the feature on and the host running):
-   - **New session:** pick an allowed folder, optionally type a first
-     message. It starts with the dashboard's model and agent, and shows on
+   - **New session:** pick an allowed folder or any folder under one
+     (the app browses them), optionally type a first message. It starts with the dashboard's model and agent, and shows on
      the phone at once.
    - **Reopen** a closed session the phone already has, whatever its
      folder.
@@ -63,8 +63,9 @@ phone disconnects. They stop when you stop them (dashboard, phone,
   folder (`-S <runtime>/host/tmux.sock`, the folder 0700), with Telchar's
   own config (`-f`, never the user's `~/.tmux.conf`): no status line, no
   prefix key, mouse off ([never capture the mouse](mouse.md)), true color
-  on, `TERM=tmux-256color`, a large history, and one root-table key that
-  detaches (see [Questions](#questions));
+  on, `TERM=tmux-256color`, a large history, and one root-table key,
+  **Ctrl-]**, that detaches (Telchar's UI doesn't use it, so every Telchar
+  key, Ctrl-b included, works as in a terminal);
 - starts each background session as a tmux session named by the Telchar
   session id, running the ordinary TUI (`telchar --session <id>` in the
   session's folder, or a new session with the defaults), so attaching
@@ -72,8 +73,9 @@ phone disconnects. They stop when you stop them (dashboard, phone,
 - answers the gateway over its own private socket (same token and user
   check as the gateway's control socket): `start`, `open`, `stop`, `list`;
 - counts its running sessions against the limit, and refuses past it;
-- keeps the list of background sessions in its state file, so after a
-  restart or a reboot it can reopen them (see [Questions](#questions));
+- keeps the list of background sessions in its state file, and after a
+  restart, a reboot or a logout reopens the ones that were running; one
+  you stopped stays stopped;
 - posts the Mac notification (`osascript -e 'display notification …'`
   on macOS; `notify-send` on Linux when it's installed).
 
@@ -129,7 +131,11 @@ program, and making it one is a much bigger change.
   "ask" would let the phone widen its own reach). The shell check covers
   it as far as it covers any path, best effort. There's no route to read
   or change it but `GET /v1/machine`'s read-only list.
-- A start checks the requested folder against the list as it is then.
+- **A start may be in a listed folder or any folder under one.** It
+  checks the requested folder against the list as it is then: its
+  canonical path (symlinks resolved) must be inside a listed folder's
+  canonical path, so a symlink can't lead out of one. Browsing (below)
+  follows the same rule.
   Reopening a session the phone already has doesn't check the list: the
   maintainer allowed reopening "whatever its folder".
 
@@ -155,7 +161,19 @@ Feature `sessions_host`. Additions to the [remote protocol](../remote-protocol.m
 
   `folders` are shown with `~` for the home folder and sent back as
   shown.
-- `POST /v1/sessions` `{"directory": "~/code/app", "text": "…"}` (`text`
+- `GET /v1/hosting/folders?path=~/code/app` lists the folders directly
+  inside `path`, which must be a listed folder or under one:
+
+  ```json
+  {"path": "~/code/app", "folders": ["docs", "src"]}
+  ```
+
+  Sorted; hidden folders (starting with `.`) and symlinks that resolve
+  outside the listed folder are left out; at most 500, with
+  `"truncated": true` past that. Errors: `folder_not_allowed`,
+  `folder_gone`, `hosting_off`.
+- `POST /v1/sessions` `{"directory": "~/code/app/src", "text": "…"}` (a
+  listed folder or one under it; `text`
   optional; photos as in [Sending photos](../remote-protocol.md#sending-photos)
   later). Answers `201` with the session as `GET /v1/sessions` lists it,
   already granted to this device; its events start on `GET /v1/events`
@@ -171,7 +189,7 @@ Feature `sessions_host`. Additions to the [remote protocol](../remote-protocol.m
   | Code | Status | When |
   |---|---|---|
   | `hosting_off` | 409 | `telchar configure` never run, or the host isn't installed or running. |
-  | `folder_not_allowed` | 403 | Not on the list (or no longer under the home folder). |
+  | `folder_not_allowed` | 403 | Not a listed folder or under one (or no longer under the home folder). |
   | `folder_gone` | 410 | The folder, or a reopened session's folder, doesn't exist. |
   | `limit_reached` | 429 | The host already runs the limit. The message names it. |
   | `not_background` | 409 | Stop on a session not hosted by the host. |
@@ -192,21 +210,18 @@ In stages, each a PR, each labelled until it's ready:
 3. `telchar configure`.
 4. The gateway routes, the D81 amendment, notifications and audit.
 
-## Questions
+## Decided (2026-12-03)
 
-For the maintainer:
+The maintainer approved the design and answered:
 
-1. **Allowed folders, exact or with subfolders?** The phone offers the
-   listed folders; may it also start in a folder under one? Proposed:
-   exact folders only (simpler, and the phone has nothing to browse with).
-2. **After a reboot or logout,** should the host reopen the background
-   sessions that were running? Proposed: yes; "never stop on their own"
-   reads that way, and a stopped session stays stopped.
-3. **The detach key** in `telchar attach`. tmux's own (Ctrl-b d) is a
-   tmux detail. Proposed: Ctrl-] (as telnet and docker attach use it),
-   which the Telchar UI doesn't use; the attach screen's first line says
-   it.
-4. **Attaching while the session is open in another terminal** (you ran
-   `telchar -s <id>` yourself): both work, one turn at a time, as two
-   terminals do now. Fine as is, or should `telchar attach` refuse?
-   Proposed: fine as is.
+1. **Subfolders too:** the phone may start a session in a listed folder
+   or any folder under one, and the app browses them
+   (`GET /v1/hosting/folders`).
+2. **Reopen after a reboot or logout:** the host reopens the background
+   sessions that were running; one you stopped stays stopped.
+3. **Ctrl-] detaches.** (Ctrl-b d was considered: Ctrl-b is already a
+   Telchar key, for moving left, paging and moving commands to the
+   background, so as tmux's prefix it would have needed pressing twice
+   in attached sessions.)
+4. **Attaching to a session open elsewhere** works, one turn at a time,
+   as two terminals do now (as proposed).
