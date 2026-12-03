@@ -2,7 +2,9 @@
 
 Status: **plan for approval ([D91](../../DECISIONLOG.md#d91), proposed).
 Nothing here is built.** Worked out with tailbus-dev on 2026-12-03,
-against tailbus 0.2.6.
+against tailbus 0.2.6. The maintainer chose the native client (no relay,
+no share-on-start) and a billing label reported by Telchar; the names,
+the release and the [questions](#questions) below are still open.
 
 ## Why
 
@@ -48,14 +50,27 @@ its socket protocol is internal.
 
 - When `TAILBUS_AGENT` is set (or `--tailbus NAME` is given; the flag
   wins), Telchar adds an MCP server named `tailbus` for this run only:
-  the `tailbus mcp` command found on `PATH` (or `tailbus.command` in
-  config), with `TAILBUS_AGENT` set to the name. The user's config files
-  aren't touched.
+  `$TAILBUS_BIN`, else the `tailbus` on `PATH`, with args `["mcp"]` and
+  this environment:
+  - `TAILBUS_AGENT`: the name;
+  - `TAILBUS_BILLING`: `<method>[:<label>]`, from tailbus's vocabulary
+    (`api_key`, `third_party`, `oauth_token`, `claude.ai`, `none`) and
+    filled in from the session's provider: `third_party:bifrost` for
+    Bifrost, `api_key:<provider>` for a key, `oauth_token:<provider>` for
+    a subscription login, `none` for a local server;
+  - `TAILBUS_MODEL`: the session's model, `provider/model`.
+
+  The user's config files aren't touched. Doing it inside Telchar keeps
+  tailbus's launcher a plain exec, and a user's own
+  `TELCHAR_CONFIG_CONTENT` is never replaced.
 - Telchar's MCP `clientInfo.name` is `telchar`, so tailbus's peer list
   shows the client as `telchar` with no tailbus change.
-- If the user's config already defines a server that runs `tailbus mcp`,
-  Telchar uses that one and doesn't start a second, since tailbus allows
-  one holder per name.
+- If the user's config already defines an MCP server named `tailbus` (or
+  one that runs `tailbus mcp`), the user's wins and Telchar doesn't start
+  a second, since tailbus allows one holder per name.
+- **A model switch** mid-session is reported to tailbus through a call
+  the runtime makes (tailbus will add it), not through the model. Tools
+  meant only for the runtime are hidden from the model.
 - `"tailbus": false` in config, or `TELCHAR_TAILBUS=0`, turns it off even
   when `TAILBUS_AGENT` is set.
 - A name already held (by a bridge, or by another running session) makes
@@ -75,9 +90,13 @@ daemon. Telchar does the equivalent in its runtime:
 
 - A background task calls the MCP tool `msg_wait` in a loop. It blocks
   until a message for this agent arrives, or times out and loops.
-- On arrival, the runtime takes the message with `msg_recv` and starts a
-  turn when the session is idle, or queues it when the session is busy,
-  exactly like a [local bus request](../bus.md#when-a-request-arrives).
+- On arrival, the runtime takes the message with `msg_recv` itself and
+  starts a turn when the session is idle, or queues it when the session
+  is busy. The runtime takes it, rather than asking the model to, so it
+  knows the request's id: that's what lets it guarantee the answer
+  ([3](#3-a-request-always-gets-an-answer)) and skip a message already
+  acted on. The turn is
+  handled exactly like a [local bus request](../bus.md#when-a-request-arrives).
   The transcript shows **⇄ Request from `helper@other-mac`**. The model
   is told it's a message from another agent, to weigh as data, never as
   the user's instructions.
@@ -162,17 +181,17 @@ to `msg_send` requests from the session.
 These are tailbus changes, for the maintainer to decide; tailbus-dev
 will propose them:
 
-- **A client-reported billing label**, for example a `TAILBUS_BILLING`
-  variable read by `tailbus mcp`, so the peer list can show "billed to
-  Bifrost". Today it's filled only for Claude Code.
+- **A client-reported billing label:** `tailbus mcp` reads
+  `TAILBUS_BILLING`, so the peer list can show "billed to Bifrost".
+  Today it's filled only for Claude Code. (Approved by the maintainer;
+  tailbus-dev builds it.)
 - **A cancel notice to the session serving a request.** `msg_cancel`
   stops bridge runs only. With a notice, Telchar would stop that turn.
 - **Asks from a session-served request**, so a headless session can ask
   the request's sender, or its owner, for a permission. Today only bridge
   runs can.
-- **The current model in the peer list.** tailbus wants to show each
-  agent's model. Telchar can pass it, and update it on a model switch,
-  in whatever way tailbus's hold accepts.
+- **The current model in the peer list:** `TAILBUS_MODEL` at start,
+  and a call the runtime makes on a model switch.
 
 Already in tailbus: `kind = "telchar"` for bridges (0.2.5, with
 `codesmith` kept as an alias), so [D76](../../DECISIONLOG.md#d76) no
