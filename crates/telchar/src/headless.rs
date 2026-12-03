@@ -16,8 +16,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use telchar_core::bus::{self, client, Kind as BusKind};
 use telchar_core::config;
-use telchar_core::permission::{Asker, Reply, Request};
+use telchar_core::permission::Request;
 use telchar_core::session::{Options, Session, Sink};
+use telchar_core::tailbus_asks::{self as asks, Asks};
 use telchar_core::tailbus_peer::{self as peer, Kind};
 
 /// The session meta key a headless session's tailbus name is kept under.
@@ -33,17 +34,6 @@ pub(crate) struct Opts {
     pub model: Option<String>,
     pub agent: Option<String>,
     pub any_folder: bool,
-}
-
-/// Refuses every permission that would ask: nobody is there.
-struct Unattended;
-
-impl Asker for Unattended {
-    fn ask(&self, _req: &Request) -> Reply {
-        Reply::Reject(Some(
-            "This is a headless agent: nobody is here to approve this request, so it's refused. Do without it, or say in your answer what you couldn't do.".into(),
-        ))
-    }
 }
 
 /// A turn's output: nothing is shown.
@@ -72,6 +62,22 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
         None => store.latest_with_meta(META, &name)?,
     };
     let mcp = crate::cli::connect_mcp(&loaded, false).await;
+    // Questions go to the sender of the request a turn serves (D91).
+    let server = peer::server_name(loaded.config.tailbus, &loaded.config.mcp.servers)
+        .unwrap_or_else(|| peer::SERVER.to_string());
+    let mut ask = Asks::new(
+        mcp.clone(),
+        server.clone(),
+        tokio::runtime::Handle::current(),
+    );
+    // How long an ask waits for its answer: tests make it short.
+    if let Some(ms) = std::env::var("TELCHAR_TAILBUS_ASK_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        ask = ask.with_wait(std::time::Duration::from_millis(ms));
+    }
+    let asker = Arc::new(asks::Asker(ask.clone()));
     let mut s = Session::new(
         &loaded,
         cwd.clone(),
@@ -82,14 +88,13 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
             title: Some(format!("{name} (headless)")),
             parent: None,
             id: None,
-            questioner: None,
+            questioner: Some(asker.clone()),
             mcp: Some(mcp.clone()),
         },
-        Arc::new(Unattended),
+        asker,
         Some(crate::cli::open_store()?),
     )?;
     store.set_meta(&s.id, META, Some(&name))?;
-    let server = s.tailbus_server().unwrap_or(peer::SERVER).to_string();
     let billing = s.tailbus_billing();
     peer::join(
         &mcp,
@@ -101,8 +106,9 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
     .await
     .map_err(|e| anyhow!("tailbus: {e}"))?;
     s.set_tailbus_server(Some(server.clone()));
-    let (wtx, mut tailbus) = tokio::sync::mpsc::unbounded_channel();
+    let (wtx, waited) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(peer::wait_loop(mcp.clone(), server, wtx));
+    let (mut tailbus, mut cancels, cancelled) = route(waited, ask.clone());
 
     // The local bus, under the same name when it's one the bus takes.
     let mut local = None;
@@ -143,12 +149,17 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
         s.model_spec
     ));
 
-    let mut stop = Shutdown::new()?;
+    let mut stop = Shutdown::new(ask.clone())?;
     loop {
         tokio::select! {
             e = tailbus.recv() => match e {
                 Some(peer::Event::Message(m)) => {
-                    if !serve_tailbus(&mut s, *m, &mut stop).await {
+                    if cancelled.lock().unwrap().remove(&m.id) {
+                        log(format!("{} was cancelled by its sender before it started", m.id));
+                        continue;
+                    }
+                    let turn = Turn { ask: &ask, cancels: &mut cancels, stop: &mut stop };
+                    if !serve_tailbus(&mut s, *m, turn).await {
                         break;
                     }
                 }
@@ -187,8 +198,77 @@ async fn recv(
     }
 }
 
+/// What a tailbus turn watches besides the session.
+struct Turn<'a> {
+    ask: &'a Asks,
+    cancels: &'a mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    stop: &'a mut Shutdown,
+}
+
+type Cancelled = Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
+
+/// Split what tailbus delivers: answers to this session's asks go to the
+/// asks waiting for them, cancels to the turn they stop (and a set, for
+/// requests not started yet), the rest to the main loop.
+fn route(
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<peer::Event>,
+    ask: Arc<Asks>,
+) -> (
+    tokio::sync::mpsc::UnboundedReceiver<peer::Event>,
+    tokio::sync::mpsc::UnboundedReceiver<String>,
+    Cancelled,
+) {
+    let (tx, out) = tokio::sync::mpsc::unbounded_channel();
+    let (ctx, cancels) = tokio::sync::mpsc::unbounded_channel();
+    let cancelled: Cancelled = Default::default();
+    let set = cancelled.clone();
+    tokio::spawn(async move {
+        while let Some(e) = rx.recv().await {
+            if let peer::Event::Message(m) = &e {
+                if ask.deliver(m) {
+                    continue;
+                }
+                if m.kind == Kind::Cancel {
+                    if let Some(id) = m.reply_to.clone() {
+                        // A turn waiting on an ask for it stops waiting.
+                        if ask.serving().as_deref() == Some(id.as_str()) {
+                            ask.abandon();
+                        }
+                        set.lock().unwrap().insert(id.clone());
+                        let _ = ctx.send(id);
+                    }
+                    continue;
+                }
+                if m.kind == Kind::Ask {
+                    // A headless agent has nobody to show it to: it expires.
+                    log(format!(
+                        "an ask from {} can't be shown here (headless); it will expire",
+                        m.from
+                    ));
+                    continue;
+                }
+            }
+            if tx.send(e).is_err() {
+                return;
+            }
+        }
+    });
+    (out, cancels, cancelled)
+}
+
+/// Wait until request `id` is cancelled by its sender.
+async fn cancelled_req(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>, id: &str) {
+    while let Some(c) = rx.recv().await {
+        if c == id {
+            return;
+        }
+    }
+    std::future::pending::<()>().await
+}
+
 /// Run a tailbus message's turn. `false` when the agent is shutting down.
-async fn serve_tailbus(s: &mut Session, m: peer::Incoming, stop: &mut Shutdown) -> bool {
+async fn serve_tailbus(s: &mut Session, m: peer::Incoming, t: Turn<'_>) -> bool {
+    let Turn { ask, cancels, stop } = t;
     if !peer::starts_turn(&m.kind) {
         let first = m.body.lines().next().unwrap_or("");
         log(format!("{} from {}: {first}", m.kind.as_str(), m.from));
@@ -203,27 +283,50 @@ async fn serve_tailbus(s: &mut Session, m: peer::Incoming, stop: &mut Shutdown) 
         }
     }
     log(format!("{} {} from {}", m.kind.as_str(), m.id, m.from));
+    if m.kind == Kind::Request {
+        ask.serve(Some(m.id.clone()));
+    }
     let mut sink = Quiet;
+    // Stopping and cancelling come first: either also ends a waiting ask,
+    // after which the turn could otherwise finish first.
     let ended = tokio::select! {
-        r = s.prompt_from_tailbus(&m, &mut sink) => Some(r),
-        _ = stop.wait() => None,
+        biased;
+        _ = stop.wait() => Ended::Stopping,
+        _ = cancelled_req(cancels, &m.id) => Ended::Cancelled,
+        r = s.prompt_from_tailbus(&m, &mut sink) => Ended::Done(r),
     };
+    ask.serve(None);
     match ended {
-        Some(Ok(())) => {
+        Ended::Done(Ok(())) => {
             log(format!("done with {}", m.id));
             true
         }
-        Some(Err(e)) => {
+        Ended::Done(Err(e)) => {
             log(format!("{} failed: {e:#}", m.id));
             true
         }
-        None => {
+        // tailbus refuses an answer to a cancelled request: none is sent.
+        Ended::Cancelled => {
+            s.mark_tailbus_answered(&m.id);
+            log(format!(
+                "{} was cancelled by its sender; its turn stopped",
+                m.id
+            ));
+            true
+        }
+        Ended::Stopping => {
             if m.kind == Kind::Request {
                 s.answer_tailbus(&m, SHUTTING_DOWN).await;
             }
             false
         }
     }
+}
+
+enum Ended {
+    Done(anyhow::Result<()>),
+    Cancelled,
+    Stopping,
 }
 
 /// Run a local bus message's turn. `false` when the agent is shutting down.
@@ -276,8 +379,9 @@ async fn serve_bus(
     ));
     let mut sink = Quiet;
     let ended = tokio::select! {
-        r = s.prompt_from_bus(&m, &mut sink) => Some(r),
+        biased;
         _ = stop.wait() => None,
+        r = s.prompt_from_bus(&m, &mut sink) => Some(r),
     };
     match ended {
         Some(r) => {
@@ -298,27 +402,32 @@ async fn serve_bus(
     }
 }
 
-/// SIGTERM (a service manager stopping it) or Ctrl-C.
+/// SIGTERM (a service manager stopping it) or Ctrl-C. A task watches for
+/// it, so it also ends any ask a turn is blocked on.
 struct Shutdown {
-    #[cfg(unix)]
-    term: tokio::signal::unix::Signal,
+    rx: tokio::sync::watch::Receiver<bool>,
 }
 
 impl Shutdown {
-    fn new() -> Result<Shutdown> {
-        Ok(Shutdown {
+    fn new(ask: Arc<Asks>) -> Result<Shutdown> {
+        #[cfg(unix)]
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
             #[cfg(unix)]
-            term: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
-        })
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            #[cfg(not(unix))]
+            let _ = tokio::signal::ctrl_c().await;
+            let _ = tx.send(true);
+            ask.abandon();
+        });
+        Ok(Shutdown { rx })
     }
 
     async fn wait(&mut self) {
-        #[cfg(unix)]
-        tokio::select! {
-            _ = self.term.recv() => {}
-            _ = tokio::signal::ctrl_c() => {}
-        }
-        #[cfg(not(unix))]
-        let _ = tokio::signal::ctrl_c().await;
+        let _ = self.rx.wait_for(|stop| *stop).await;
     }
 }

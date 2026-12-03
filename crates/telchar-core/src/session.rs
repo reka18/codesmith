@@ -456,6 +456,9 @@ pub struct Session {
     /// The MCP server this process is on tailbus through, when tailbus's
     /// launcher started it ([`crate::tailbus_peer::server_name`]).
     tailbus_server: Option<String>,
+    /// tailbus requests their senders cancelled: never answered. Shared,
+    /// so a front end can add one while a turn runs.
+    tailbus_cancelled: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// The model (`provider/model`) whose provider refused its default
     /// search tool: it uses the built-in `websearch` for the rest of the
     /// session (D86). Kept in memory only.
@@ -953,6 +956,7 @@ impl Session {
             bus_answered: Default::default(),
             tailbus_turn: None,
             tailbus_answered: Default::default(),
+            tailbus_cancelled: Default::default(),
             tailbus_server: crate::tailbus_peer::server_name(
                 loaded.config.tailbus,
                 &loaded.config.mcp.servers,
@@ -1092,9 +1096,23 @@ impl Session {
         r
     }
 
+    /// Take tailbus request `id` as answered, so nothing more is sent for
+    /// it (its sender cancelled it).
+    pub fn mark_tailbus_answered(&mut self, id: &str) {
+        self.tailbus_answered.insert(id.to_string());
+    }
+
+    /// The set of cancelled tailbus requests, for a front end to add to
+    /// while a turn runs: none of them is answered.
+    pub fn tailbus_cancelled(&self) -> Arc<std::sync::Mutex<std::collections::HashSet<String>>> {
+        self.tailbus_cancelled.clone()
+    }
+
     /// Answer tailbus request `m` with `body`, once.
     pub async fn answer_tailbus(&mut self, m: &crate::tailbus_peer::Incoming, body: &str) {
-        if !self.tailbus_answered.insert(m.id.clone()) {
+        if self.tailbus_cancelled.lock().unwrap().contains(&m.id)
+            || !self.tailbus_answered.insert(m.id.clone())
+        {
             return;
         }
         if let Some(c) = self

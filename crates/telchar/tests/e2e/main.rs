@@ -108,5 +108,6 @@ mod session_audit;
 mod split;
 mod swap;
 mod tailbus_store;
+mod tailbus_ui;
 mod tui;
 mod worktree;

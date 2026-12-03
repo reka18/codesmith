@@ -63,6 +63,17 @@ with its model and who pays for it, and can message it as
 - **Turning it off:** `"tailbus": false` in
   [config](configuration.md), or `TELCHAR_TAILBUS=0`.
 
+### Questions from an agent working for you
+
+When an agent working on a request your session sent (a headless
+Telchar, or a tailbus bridge run) needs a permission or an answer, it
+asks you: your session shows its permission prompt or question carousel,
+saying which agent asks, and sends your answer back. A permission offers
+allow once, allow for the rest of that agent's session, or reject;
+nothing is saved as a rule on your side. If you cancel a request (with
+`tailbus_msg_cancel`), a Telchar session serving it stops its turn
+without answering.
+
 This needs a tailbus that sends structured messages to clients other
 than Claude Code; with an older one Telchar says so, and the session
 can still send but takes no requests.
@@ -85,10 +96,18 @@ it stops, and appends its output to tailbus's log for the agent.
 - **On the local bus too,** shared under the same name, so sessions on
   this machine reach it as `coordinator` without tailbus, and agents on
   other machines reach it as `coordinator@<machine>`.
-- **Unattended.** Requests from either bus wait their turn and are each
-  answered. A permission that would ask is refused, as in an unattended
+- **It asks the agent that called it.** Requests from either bus wait
+  their turn and are each answered. In a turn serving a tailbus request,
+  a permission that would ask, or a question from the model, goes to the
+  request's sender, whose session shows it to its user (see
+  [questions from an agent](#questions-from-an-agent-working-for-you)).
+  No answer within ten minutes, a rejection, or a turn started from the
+  local bus refuses it, as in an unattended
   [`telchar run`](headless.md#what-changes-without-a-person): give the
   agent the rules it needs in its config.
+- **A cancelled request stops.** When the sender cancels the request a
+  turn is serving, the turn stops and nothing is answered; a request
+  still waiting is dropped.
 - **Quiet.** It prints one line per message to its log, nothing on
   stdout, and on SIGTERM (the service stopping) it answers the request
   it was serving that it was shut down, and exits.
