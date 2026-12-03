@@ -14,7 +14,8 @@
 #                                               (bundled SQLite, ring, zstd)
 #
 # Results go to dist/<version>/: telchar-<version>-<target>.tar.gz, each
-# holding telchar-<version>-<target>/ with the binary, LICENSE, README.md,
+# holding telchar-<version>-<target>/ with the binary, Telchar's own tmux
+# (libexec/telchar/tmux, D92), LICENSE, THIRD-PARTY-NOTICES.md, README.md,
 # CHANGELOG.md and docs/, plus SHA256SUMS, BUILT-SHA256SUMS (the manifest the
 # signing scripts check the draft against; its SHA-256 is printed at the end)
 # and the rendered Homebrew formula.
@@ -97,6 +98,8 @@ repo="${TELCHAR_REPO:-reka18/telchar-code}"
 tag="v${version}"
 dist="${root}/dist/${version}"
 target_dir="${CARGO_TARGET_DIR:-${root}/target}"
+# Telchar's own tmux per target (D92), built by scripts/build-tmux.sh.
+tmux_dir="${root}/dist/tmux-${version}"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
 
 # ---------------------------------------------------------------- preflight
@@ -172,6 +175,9 @@ for t in $targets; do
         *apple-darwin) SDKROOT="$sdk" cargo build --release --locked -p telchar --target "$t" ;;
         *linux-musl) cargo zigbuild --release --locked -p telchar --target "$t" ;;
     esac
+    # Telchar's own tmux for background sessions (D92).
+    say "build tmux $t"
+    scripts/build-tmux.sh "$t" "${tmux_dir}/${t}"
 done
 
 # ---------------------------------------------------------------- smoke tests
@@ -190,6 +196,28 @@ check_output() { # TARGET HOW OUTPUT
 
 for t in $targets; do
     say "smoke test $t"
+    tmux_bin="${tmux_dir}/${t}/tmux"
+    [ -x "$tmux_bin" ] || die "$tmux_bin was not built"
+    case "$t" in
+        aarch64-apple-darwin) "$tmux_bin" -V >&2 || die "$t tmux did not run" ;;
+        x86_64-apple-darwin)
+            if [ -e /Library/Apple/usr/libexec/oah/libRosettaRuntime ]; then
+                arch -x86_64 "$tmux_bin" -V >&2 || die "$t tmux did not run"
+            fi
+            ;;
+        *linux-musl)
+            file "$tmux_bin" | grep -q 'statically linked' || die "$tmux_bin is not statically linked"
+            if [ "$docker_ok" = yes ]; then
+                case "$t" in
+                    aarch64*) platform=linux/arm64 ;;
+                    *) platform=linux/amd64 ;;
+                esac
+                docker run --rm --network none --platform "$platform" \
+                    -v "${tmux_dir}/${t}:/tmux:ro" alpine:3.20 /tmux/tmux -V >&2 \
+                    || die "$t tmux did not run in alpine ($platform)"
+            fi
+            ;;
+    esac
     bin="${target_dir}/${t}/release/telchar"
     [ -x "$bin" ] || die "$bin was not built"
     file "$bin" >&2
@@ -237,9 +265,13 @@ for t in $targets; do
     name="telchar-${version}-${t}"
     mkdir "${dist}/${name}"
     cp "${target_dir}/${t}/release/telchar" "${dist}/${name}/"
+    # Beside it, where every install looks for it: libexec/telchar/tmux.
+    mkdir -p "${dist}/${name}/libexec/telchar"
+    cp "${tmux_dir}/${t}/tmux" "${dist}/${name}/libexec/telchar/tmux"
+    chmod 755 "${dist}/${name}/libexec/telchar/tmux"
     # The README links into docs/, so ship the guide too. Only what HEAD
     # tracks: an ignored or untracked file under docs/ never ships.
-    git archive --format=tar HEAD LICENSE README.md CHANGELOG.md docs \
+    git archive --format=tar HEAD LICENSE THIRD-PARTY-NOTICES.md README.md CHANGELOG.md docs \
         | tar -x -C "${dist}/${name}"
     # No AppleDouble files, extended attributes or local user names.
     COPYFILE_DISABLE=1 tar -C "$dist" --no-xattrs --no-mac-metadata \

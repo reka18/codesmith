@@ -80,6 +80,19 @@ build from `/releases/latest` (which is also what `telchar upgrade` reads),
 and a build that pins the key never sees a release it would refuse. Neither
 signing script publishes; both refuse a release that is no longer a draft.
 
+### Telchar's own tmux (D92)
+
+Each tarball also holds `libexec/telchar/tmux`, the tmux that hosts
+background sessions, built by `scripts/build-tmux.sh TARGET OUT` (which
+`release.sh` runs after each target's `cargo build`) from pinned sources
+it downloads once into `dist/tmux-src` and checks by SHA-256: tmux,
+libevent, and jemalloc (macOS) or ncurses (Linux). It needs nothing
+beyond the setup below (Xcode's clang, zig). The smoke tests run it
+(`tmux -V`) as they run the binary, and `sign-macos.sh` signs and
+notarizes it with the binary. Its licences are in
+`THIRD-PARTY-NOTICES.md`, which ships in the tarball; regenerate that file
+when a pinned version changes.
+
 ## Two Macs
 
 Signing is split across two Macs, and each key stays on its own Mac:

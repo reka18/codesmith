@@ -8,6 +8,11 @@ behind it, in
 
 ## Unreleased
 
+- **Releases include Telchar's own tmux,** for the background sessions
+  coming next ([D92](DECISIONLOG.md#d92)): `libexec/telchar/tmux` beside
+  the binary, installed there by `install.sh`, `telchar upgrade`,
+  Homebrew and apt, signed and notarized on macOS. It never touches a
+  tmux you have. Its licences are in `THIRD-PARTY-NOTICES.md`.
 - **Drag to select and copy, with the mouse on.** Dragging over the
   transcript selects text and copies it when you let go; double-click
   copies a word, triple-click a line, and dragging past the edge

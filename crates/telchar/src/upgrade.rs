@@ -857,6 +857,9 @@ pub(crate) async fn install(
         );
     }
     let binary = extract(&tarball, &format!("{name}/telchar"))?;
+    // Telchar's own tmux (D92), from the same checked tarball; a release
+    // from before it has none.
+    let tmux = extract(&tarball, &format!("{name}/libexec/telchar/tmux")).ok();
 
     // Next to the executable, so the final rename stays on one filesystem.
     let scratch = dir.join(format!(".telchar-upgrade-{}", std::process::id()));
@@ -881,7 +884,34 @@ pub(crate) async fn install(
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
     }
+    // tmux first, so the new binary never runs without its own.
+    if let (Some(bytes), Some(dest)) = (tmux, telchar_core::tmux::installed_path(exe)) {
+        install_tmux(&bytes, &dest)?;
+    }
     std::fs::rename(&new, exe).with_context(|| format!("could not replace {}", exe.display()))?;
+    Ok(())
+}
+
+/// Put Telchar's tmux at `dest` (`../libexec/telchar/tmux` beside the
+/// binary): written beside it, then renamed over the old one.
+fn install_tmux(bytes: &[u8], dest: &Path) -> Result<()> {
+    let dir = dest
+        .parent()
+        .ok_or_else(|| anyhow!("{} has no parent folder", dest.display()))?;
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let tmp = dir.join(format!(".tmux-upgrade-{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    {
+        let mut f = private_file(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    }
+    std::fs::rename(&tmp, dest).with_context(|| format!("could not replace {}", dest.display()))?;
     Ok(())
 }
 

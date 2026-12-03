@@ -79,6 +79,8 @@ commands it runs. Works with hosted providers or a model on your own \
 hardware."""
 assets = [
     ["target/release/telchar", "usr/bin/", "755"],
+    # Telchar's own tmux for background sessions (D92), where it looks.
+    ["target/release/tmux", "usr/libexec/telchar/tmux", "755"],
     ["../../README.md", "usr/share/doc/telchar/", "644"],
     ["../../LICENSE", "usr/share/doc/telchar/", "644"],
     ["../../CHANGELOG.md", "usr/share/doc/telchar/", "644"],

@@ -345,6 +345,15 @@ main() {
     chmod 755 "${INSTALL_DIR}/.telchar.new"
     mv -f "${INSTALL_DIR}/.telchar.new" "${INSTALL_DIR}/telchar"
     say "installed telchar ${version} to ${INSTALL_DIR}/telchar"
+    # Telchar's own tmux, for background sessions (D92): beside the binary,
+    # in ../libexec/telchar. A release from before it has none.
+    if [ -f "${tmp}/${name}/libexec/telchar/tmux" ]; then
+        tmux_dir="${INSTALL_DIR}/../libexec/telchar"
+        mkdir -p "$tmux_dir"
+        cp "${tmp}/${name}/libexec/telchar/tmux" "${tmux_dir}/.tmux.new"
+        chmod 755 "${tmux_dir}/.tmux.new"
+        mv -f "${tmux_dir}/.tmux.new" "${tmux_dir}/tmux"
+    fi
     remove_codesmith  # REMOVE-IN-1.1 (D76)
 
     case ":${PATH}:" in
