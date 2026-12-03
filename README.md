@@ -4,6 +4,9 @@
 
 # Telchar
 
+**Telchar** is pronounced /ˈtɛlxar/, *TEL-khar*: the "ch" is the sound
+in Bach (the voiceless velar fricative [x]), not the one in church.
+
 > In Tolkien's legendarium, Telchar of Nogrod was the most renowned
 > smith of the Dwarves in the First Age. He forged Narsil, the sword of
 > Elendil, and Angrist, the knife with which Beren cut a Silmaril from
