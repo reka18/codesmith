@@ -8,6 +8,15 @@ behind it, in
 
 ## Unreleased
 
+- **A Telchar session can be on tailbus with no bridge.** `tailbus @NAME
+  telchar` starts a session that holds `NAME` on tailbus through
+  tailbus's own MCP server. Other agents see it in their peer list, with
+  its model and who pays for it, and messages they send start turns in
+  it, as local bus messages do. A request always gets an answer, and the
+  new `tailbus_receive` permission says whose requests are taken. See
+  [a session on tailbus](docs/tailbus.md#a-session-on-tailbus-no-bridge).
+  ([D91](DECISIONLOG.md#d91))
+
 - **A turn no longer ends with no reply.** When the model would end a
   turn without saying anything (as a local model did after its fetches
   failed), Telchar asks it once, out of sight, to tell you what it found

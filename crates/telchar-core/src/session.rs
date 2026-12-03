@@ -447,6 +447,15 @@ pub struct Session {
     bus_turn: Option<crate::bus::Message>,
     /// Requests this session answered with `bus_send`.
     bus_answered: std::collections::HashSet<String>,
+    /// The tailbus message the current turn answers, if one started it
+    /// ([`Session::prompt_from_tailbus`]).
+    tailbus_turn: Option<crate::tailbus_peer::Incoming>,
+    /// tailbus requests already answered, by this session's model or for
+    /// it, so none is answered twice.
+    tailbus_answered: std::collections::HashSet<String>,
+    /// The MCP server this process is on tailbus through, when tailbus's
+    /// launcher started it ([`crate::tailbus_peer::server_name`]).
+    tailbus_server: Option<String>,
     /// The model (`provider/model`) whose provider refused its default
     /// search tool: it uses the built-in `websearch` for the rest of the
     /// session (D86). Kept in memory only.
@@ -942,6 +951,12 @@ impl Session {
             bus_tools,
             bus_turn: None,
             bus_answered: Default::default(),
+            tailbus_turn: None,
+            tailbus_answered: Default::default(),
+            tailbus_server: crate::tailbus_peer::server_name(
+                loaded.config.tailbus,
+                &loaded.config.mcp.servers,
+            ),
             search_fallback: None,
             provider_search: None,
         })
@@ -968,6 +983,132 @@ impl Session {
     /// asker), for checks made outside a turn, such as `bus_receive`.
     pub fn gate_for_bus(&self) -> Gate {
         self.gate.clone()
+    }
+
+    /// The MCP server this process is on tailbus through, if it is.
+    pub fn tailbus_server(&self) -> Option<&str> {
+        self.tailbus_server.as_deref()
+    }
+
+    /// Put this session on tailbus through MCP server `server` (or take it
+    /// off): its runtime-only tools are hidden from the model, and requests
+    /// are answered through it. Set from the environment at the start.
+    pub fn set_tailbus_server(&mut self, server: Option<String>) {
+        self.tailbus_server = server;
+    }
+
+    /// The MCP servers this session reaches.
+    pub fn mcp(&self) -> &Arc<crate::mcp::Mcp> {
+        &self.mcp
+    }
+
+    /// Whether this session takes `m`, a tailbus request, from its sender
+    /// (D91): the `tailbus_receive` rule for the sender's address, asked
+    /// about when it asks. `Err` says why not.
+    pub fn tailbus_allows(
+        &self,
+        m: &crate::tailbus_peer::Incoming,
+    ) -> std::result::Result<(), String> {
+        let req = crate::permission::Request {
+            action: "tailbus_receive".into(),
+            resources: vec![m.from.clone()],
+            save: vec![m.from.clone()],
+            title: format!(
+                "Take a request from {}: {}",
+                m.from,
+                m.body.lines().next().unwrap_or("")
+            ),
+            access: None,
+        };
+        self.gate.set_origin(Some(m.from.clone()));
+        let r = tokio::task::block_in_place(|| self.gate.assert(&req));
+        self.gate.set_origin(None);
+        r.map_err(|e| e.to_string())
+    }
+
+    /// The billing label this session's model goes to tailbus with
+    /// ([`crate::tailbus_peer::billing`]).
+    pub fn tailbus_billing(&self) -> String {
+        let local = self
+            .loaded
+            .config
+            .providers
+            .get(&self.model.provider_id)
+            .map(|p| p.is_local(&self.model.provider.base_url))
+            .unwrap_or_else(|| crate::config::is_local_url(&self.model.provider.base_url));
+        let saved = crate::auth::entry(&self.model.provider_id);
+        let kind = saved
+            .as_ref()
+            .and_then(|e| e.get("type"))
+            .and_then(serde_json::Value::as_str);
+        crate::tailbus_peer::billing(&self.model.provider_id, local, kind)
+    }
+
+    /// A model's successful MCP call `name`: when it's tailbus's `msg_send`
+    /// answering the request this turn serves, that request is answered.
+    fn note_tailbus_answer(&mut self, name: &str, input: &serde_json::Value) {
+        let Some(t) = self.mcp.tool(name) else { return };
+        if self.tailbus_server.as_deref() != Some(t.server.as_str()) || t.remote != "msg_send" {
+            return;
+        }
+        if let Some(r) = input.get("reply_to").and_then(serde_json::Value::as_str) {
+            if crate::tailbus_peer::answers(input, r) {
+                self.tailbus_answered.insert(r.to_string());
+            }
+        }
+    }
+
+    /// A turn for `m`, a message from another agent over tailbus (D91): its
+    /// text framed as data ([`crate::tailbus_peer::framed`]), each
+    /// permission prompt in it saying who asked, and a request always
+    /// answered: when the model doesn't reply to it itself, its final text
+    /// goes back (or why the turn failed).
+    pub async fn prompt_from_tailbus(
+        &mut self,
+        m: &crate::tailbus_peer::Incoming,
+        sink: &mut dyn Sink,
+    ) -> Result<()> {
+        let text = crate::tailbus_peer::framed(m);
+        self.tailbus_turn = Some(m.clone());
+        self.gate.set_origin(Some(m.from.clone()));
+        let r = self.prompt_from(Origin::Engine, &text, vec![], sink).await;
+        self.gate.set_origin(None);
+        self.tailbus_turn = None;
+        if m.kind == crate::tailbus_peer::Kind::Request && !self.tailbus_answered.contains(&m.id) {
+            let body = match &r {
+                Ok(()) if self.stopped().is_some() => {
+                    "The session's user stopped this request before it finished.".to_string()
+                }
+                Ok(()) => {
+                    let a = self.last_answer();
+                    if a.trim().is_empty() {
+                        "(The session finished without an answer.)".to_string()
+                    } else {
+                        a
+                    }
+                }
+                Err(e) => format!("The session couldn't finish this request: {e:#}"),
+            };
+            self.answer_tailbus(m, &body).await;
+        }
+        r
+    }
+
+    /// Answer tailbus request `m` with `body`, once.
+    pub async fn answer_tailbus(&mut self, m: &crate::tailbus_peer::Incoming, body: &str) {
+        if !self.tailbus_answered.insert(m.id.clone()) {
+            return;
+        }
+        if let Some(c) = self
+            .tailbus_server
+            .as_deref()
+            .and_then(|n| self.mcp.client(n))
+        {
+            let body = cap_body(body);
+            let _ = c
+                .call_raw("msg_send", crate::tailbus_peer::answer_args(m, &body))
+                .await;
+        }
     }
 
     /// A turn for a message from another session: its text framed as data
@@ -2900,6 +3041,9 @@ impl Session {
                     _ if self.mcp_tools().iter().any(|t| t.name == name) => {
                         let (content, is_error, m) = self.run_mcp(&name, &input).await;
                         media = m;
+                        if !is_error {
+                            self.note_tailbus_answer(&name, &input);
+                        }
                         (content, is_error)
                     }
                     _ if self.resource_tools().iter().any(|t| t.name == name) => {
@@ -3432,6 +3576,14 @@ impl Session {
             .tools()
             .into_iter()
             .filter(|t| !denied(&t.name) && !denied(&t.shared_name()))
+            // tailbus's tools that only the runtime calls (D91).
+            .filter(|t| {
+                !crate::tailbus_peer::runtime_only(
+                    self.tailbus_server.as_deref(),
+                    &t.server,
+                    &t.remote,
+                )
+            })
             .collect()
     }
 

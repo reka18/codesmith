@@ -162,6 +162,7 @@ impl Runner {
             || self.stopping
             || self.session.is_none()
             || self.bus_running.is_some()
+            || self.tailbus_running.is_some()
             || self.bus_paused
         {
             return;
@@ -395,6 +396,7 @@ impl Runner {
                 });
                 if !on {
                     self.bus_next();
+                    self.tailbus_next();
                 }
             }
             _ => self.app.notice(HELP),

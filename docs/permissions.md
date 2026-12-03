@@ -60,6 +60,7 @@ Patterns:
 | `subagent` | the subagent id | |
 | `bus_send` | the recipient's name, or `*` | A message to another session on the [local bus](bus.md). Allowed by default. |
 | `bus_receive` | the sender's name | Whether a request from another session starts a turn. Allowed by default; see [the local bus](bus.md#permissions). |
+| `tailbus_receive` | the sender's address (`name@machine`) | Whether a request from another agent over tailbus starts a turn. Allowed by default; see [a session on tailbus](tailbus.md#a-session-on-tailbus-no-bridge). |
 | `skill` | the skill id | |
 | `lsp` | the file path | |
 | `question`, `todowrite` | `*` | |

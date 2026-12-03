@@ -30,6 +30,7 @@ mod diff_view;
 mod dirs;
 mod editor;
 pub(crate) mod effort;
+mod tailbus_host;
 
 /// The model spec `--effort LEVEL` runs `base` at, from its variants.
 pub(crate) fn effort_spec(base: &str, variants: &[String], level: &str) -> Result<String, String> {
@@ -238,6 +239,19 @@ struct Runner {
     bus_running: Option<telchar_core::bus::Message>,
     /// `/bus pause`.
     bus_paused: bool,
+    /// The name this UI holds on tailbus (D91, see `tailbus_host`), when
+    /// tailbus's launcher started it.
+    tailbus_agent: Option<String>,
+    /// The MCP server it's on tailbus through.
+    tailbus_server: Option<String>,
+    /// The model tailbus was last told about.
+    tailbus_model: Option<String>,
+    /// tailbus messages already taken (delivery is at least once).
+    tailbus_seen: std::collections::HashSet<String>,
+    /// tailbus messages waiting for a turn.
+    tailbus_queue: std::collections::VecDeque<telchar_core::tailbus_peer::Incoming>,
+    /// The tailbus message the running turn answers.
+    tailbus_running: Option<telchar_core::tailbus_peer::Incoming>,
     /// The `/context-import` in progress.
     context_flow: context_host::Flow,
     /// The session, title, agent and model the bus last heard about.
@@ -660,6 +674,7 @@ impl Runner {
         // restart it.
         self.resume_held = self.session.as_ref().map(|s| s.background_finished());
         self.bus_interrupted();
+        self.tailbus_interrupted();
     }
 
     /// Keep the status line's background count current and, while idle,
@@ -2492,12 +2507,15 @@ impl Runner {
                 self.app.diff_turn_done();
                 self.apply_remote_pending();
                 self.bus_turn_done();
+                self.tailbus_turn_done();
                 if self.task.is_none() {
                     tap.idle();
                 }
             }
             Ev::Remote(r) => self.on_remote(*r).await,
             Ev::Bus(m) => self.on_bus(*m),
+            Ev::Tailbus(m) => self.on_tailbus(*m),
+            Ev::TailbusRefused(s) => self.tailbus_refused(*s),
             Ev::Context(l) => self.on_context(*l),
             Ev::BusStatus(st) => self.on_bus_status(st),
             Ev::Diff(r) => self.app.diff_answer(*r),
@@ -2989,6 +3007,12 @@ async fn run_in(
         bus_queue: Default::default(),
         bus_running: None,
         bus_paused: false,
+        tailbus_agent: None,
+        tailbus_model: None,
+        tailbus_server: None,
+        tailbus_seen: Default::default(),
+        tailbus_queue: Default::default(),
+        tailbus_running: None,
         context_flow: Default::default(),
         bus_seen: None,
         outside: outside::Outside::new(tui.terminal_title, tui.attention.clone(), &|k| {
@@ -3058,6 +3082,7 @@ async fn run_in(
     let first = r.make(opts.resume.clone())?;
     r.install(first, opts.resume.is_some());
     r.join_bus();
+    r.join_tailbus().await;
     r.start_tabs(first_tab, opts.resume.is_some());
     if r.app.entries.is_empty() {
         // The folder last: a long one wraps without splitting the hint.
