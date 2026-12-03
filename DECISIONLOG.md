@@ -1872,3 +1872,38 @@ Design: [`docs/design/tool-gaps.md`](docs/design/tool-gaps.md).
 
 - **Why:** things should work for a new user without setup, while
   Telchar stays local, with no service of its own ([D2](#d2)).
+
+<a id="d91"></a>
+### D91. Telchar as a tailbus peer, interactive or headless (proposed, 2026-12-03)
+
+Proposed; nothing is built. The maintainer wants a headless Telchar agent
+on tailbus with no bridge, one that coordinates with other agents (starts
+conversations, waits for answers, keeps context for hours), and
+`tailbus @NAME telchar` to start an interactive session on tailbus.
+Worked out with tailbus-dev against tailbus 0.2.6.
+
+- **A native tailbus client through `tailbus mcp`,** tailbus's stable
+  surface, the way Claude Code joins. `TAILBUS_AGENT` (or `--tailbus
+  NAME`) adds it for one run without touching the user's config, and
+  `clientInfo.name` is `telchar`.
+- **The runtime waits, not the model:** a background `msg_wait` loop
+  starts a turn when a message arrives, or queues it, as local bus
+  requests do. A request always gets an answer: the final text when the
+  model doesn't reply itself.
+- **`telchar --headless`:** one long-lived session with no terminal, run
+  by launchd or systemd. It continues its session across restarts and is a
+  full member of the local bus too.
+- **Permissions:** the receiving session's rules, a `tailbus_receive`
+  rule keyed on the sender's address, no "always" for another agent's
+  request, and refusal headless until tailbus carries asks from sessions.
+- **tailbus's part** (for the maintainer): a client-reported billing
+  label, a cancel notice to the serving session, asks from session-served
+  requests, and the model in the peer list.
+- **Not chosen:** share-on-start plus a relay bridge, a raw socket client,
+  and a supervisor with a worker per request.
+
+Design: [docs/design/tailbus-peer.md](docs/design/tailbus-peer.md).
+
+- **Why:** a bridge answers one message per process. An agent that
+  coordinates needs a session that lasts, which is what Claude Code peers
+  already are.
