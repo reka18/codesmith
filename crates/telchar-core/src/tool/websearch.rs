@@ -366,11 +366,16 @@ pub fn take(used: &std::sync::atomic::AtomicU32, max: Option<u32>) -> Result<(),
         used.fetch_add(1, Ordering::SeqCst);
         return Ok(());
     };
-    used.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-        (n < max).then_some(n + 1)
-    })
-    .map(|_| ())
-    .map_err(|_| limit_reached(max))
+    let mut n = used.load(Ordering::SeqCst);
+    loop {
+        if n >= max {
+            return Err(limit_reached(max));
+        }
+        match used.compare_exchange_weak(n, n + 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return Ok(()),
+            Err(now) => n = now,
+        }
+    }
 }
 
 /// The searches left in a turn's budget (`None`: no limit).
