@@ -136,6 +136,10 @@ pub enum Ev {
     Tab(u64, Box<Ev>),
     /// A message from another session on the local bus.
     Bus(Box<telchar_core::bus::Message>),
+    /// A message from another agent over tailbus (D91).
+    Tailbus(Box<telchar_core::tailbus_peer::Incoming>),
+    /// A tailbus request was refused and answered: the session comes back.
+    TailbusRefused(Box<telchar_core::session::Session>),
     /// A paired device's command for one of this UI's sessions (remote
     /// access).
     Remote(Box<super::remote_host::Request>),

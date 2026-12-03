@@ -1593,6 +1593,8 @@ impl App {
             | Ev::Tab(..)
             | Ev::Remote(_)
             | Ev::Bus(_)
+            | Ev::Tailbus(_)
+            | Ev::TailbusRefused(_)
             | Ev::BusStatus(_)
             | Ev::Context(_) => {}
         }

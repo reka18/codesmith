@@ -232,6 +232,34 @@ is best effort for paths a command computes at run time.
 > any shell command. Read them in a repository you don't trust, or run with
 > `TELCHAR_DISABLE_PROJECT_CONFIG=1` to leave them out. [More](docs/configuration.md#files-and-precedence)
 
+## Agents on other machines: Tailscale and tailbus
+
+Telchar sessions on one machine talk to each other over the
+[local bus](docs/bus.md), which is limited to your user account and has no
+network listener. To reach agents on other machines, we recommend
+[Tailscale](https://tailscale.com) with
+[tailbus](https://github.com/reka18/tailbus) rather than networking
+built into Telchar:
+
+- **Telchar opens no port.** The local bus stays on one machine, so a
+  Telchar install never listens on your network.
+- **Tailscale already solves the hard parts:** finding your machines,
+  encrypting the traffic between them, and knowing which machine and
+  which person is on the other end, with access rules you control.
+- **tailbus does the agent side:** names like `reviewer@your-mac`, a
+  peer list showing each agent's model and who pays for it, messages
+  kept for agents that are offline, and requests that each get one
+  answer. It also carries other agents, such as Claude Code, so Telchar
+  can work with them too.
+- **Building it into Telchar would mean rebuilding both,** along with a
+  new trust model for machines, and widening Telchar's footprint for no
+  gain.
+
+A Telchar session joins tailbus with `tailbus @NAME telchar`, or runs as
+a long-lived agent with `tailbus @NAME telchar --headless`. See
+[tailbus](docs/tailbus.md). (Reaching your sessions from your phone is
+separate: [remote access](docs/remote.md) pairs the device directly.)
+
 ## Why it's built this way
 
 [`DECISIONLOG.md`](DECISIONLOG.md) records each design decision: what was

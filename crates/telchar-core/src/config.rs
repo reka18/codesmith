@@ -119,6 +119,9 @@ pub struct Config {
     /// `false` keeps this process's sessions off the local bus
     /// ([`crate::bus`]).
     pub bus: Option<bool>,
+    /// `false` keeps this process off tailbus even when tailbus's launcher
+    /// set `TAILBUS_AGENT` ([`crate::tailbus_peer`], D91).
+    pub tailbus: Option<bool>,
     /// `false` stops the warning about starting a session outside any
     /// repository (see [`crate::folder`]). Read from your own config
     /// only, never a project's; the home folder and `/` are asked about

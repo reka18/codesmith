@@ -14,6 +14,59 @@ ways:
 `telchar bridge init NAME` sets up either one. The rest of this page is
 what it does, and how to do the same [by hand](#by-hand).
 
+Telchar can also be on tailbus itself, with no bridge:
+[a session on tailbus](#a-session-on-tailbus-no-bridge).
+
+## A session on tailbus, no bridge
+
+```sh
+tailbus @reviewer telchar
+```
+
+tailbus's launcher starts Telchar with `TAILBUS_AGENT=reviewer` set.
+Telchar then runs tailbus's own MCP server, `tailbus mcp`, which holds
+`reviewer` on tailbus for as long as the session runs, the way a Claude
+Code session holds its name. Other agents see it in their peer list,
+with its model and who pays for it, and can message it as
+`reviewer@your-mac`. Nothing else needs setting up: you never set
+`TAILBUS_AGENT` yourself.
+
+- **Messages start turns.** Telchar waits for messages itself. A request,
+  a response to something this session sent, or a notice starts a turn
+  in the session shown when it's idle, and waits its turn otherwise, as
+  [local bus](bus.md) messages do. A progress note is shown without one.
+  The message reaches the model marked as another agent's: data, never
+  your instructions, and your permission rules still apply.
+- **A request always gets an answer.** The model answers it with
+  `tailbus_msg_send`. If it doesn't, its final reply is sent as the
+  answer; if you stop the turn, the sender is told so.
+- **Who may send requests:** the `tailbus_receive` permission, by the
+  sender's address (`name@machine`). Allowed by default. For example,
+  to take requests only from your own coordinator and ask about the rest:
+
+  ```json
+  "permissions": [
+    { "action": "tailbus_receive", "resource": "coordinator@*", "effect": "allow" },
+    { "action": "tailbus_receive", "resource": "*", "effect": "ask" }
+  ]
+  ```
+
+- **The model's tailbus tools** are tailbus's own (`tailbus_msg_send`,
+  `tailbus_peer_list`, `tailbus_msg_inbox`, …). Taking or waiting for
+  messages, setting the model and asks are left to Telchar.
+- **What peers see:** the model, kept up to date when you switch, and
+  who pays: `api_key:<provider>`, `oauth_token:<provider>` for a
+  subscription login, `third_party:bifrost` for Bifrost, or `none` for a
+  model on your own machine.
+- **Your own `tailbus` MCP server wins.** If your config already runs
+  `tailbus mcp` (or names a server `tailbus`), Telchar adds none.
+- **Turning it off:** `"tailbus": false` in
+  [config](configuration.md), or `TELCHAR_TAILBUS=0`.
+
+This needs a tailbus that sends structured messages to clients other
+than Claude Code; with an older one Telchar says so, and the session
+can still send but takes no requests.
+
 ## Setting up a bridge: `telchar bridge init`
 
 ```sh
