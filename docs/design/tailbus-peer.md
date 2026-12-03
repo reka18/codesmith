@@ -149,23 +149,29 @@ sender is never left waiting. The empty-turn nudge
   [relay asks](relay-asks.md), served by tailbus:
   - over tailbus, a `kind="ask"` message on the request, answered with
     `ask_answer`; over the local bus, the same as a new message kind;
-  - **the ask is JSON, so the caller renders it as a question
-    carousel,** not as prose for its model to retell. The body is the
-    relay-asks `ask` object (`"v": 1`, `kind` `permission` or
-    `questions`, `expires_in`), with questions in the `question` tool's
-    shape: a header of at most 12 characters, the question, 2 to 4
-    options with descriptions, and `multiple`. A permission ask carries
-    the action, the resource and the exact command, and the caller shows
-    it as one question whose options are the offered answers;
-  - **the answer is JSON too:** `{"reply": "once" | "session" |
-    "reject"}` for a permission, `{"answers": [[label, …], …]}` for
-    questions (one list per question, in order; free text as a one-item
-    list), or `{"dismissed": true}`;
+  - **the ask is structured, so the caller renders it as a question
+    carousel,** not as prose for its model to retell. tailbus already
+    carries asks as a typed field (`ask: RunAsk`, answered with
+    `answer: RunAnswer`), built from the relay-asks design, and Claude
+    Code sessions already render them with their question UI. A session
+    sends one with a new tailbus MCP tool, `ask_send { reply_to: <request
+    id>, ask }` (names to be confirmed), routed to the request's sender;
+  - **`RunAsk`:** `expires_at` (Unix milliseconds) and exactly one of
+    `permission` (`action`, `access`, `resource`, the exact `command`,
+    and `offer`) or `questions` (each a `question`, a `header` of at most
+    12 characters, 2 to 4 `options` with `label` and `description`, or
+    none for free text, and `multiSelect`). A session may offer `once`,
+    `session` and `reject`; the session itself remembers a `session`
+    grant. Telchar's `question` tool keeps to these limits in a turn
+    that can only ask this way;
+  - **`RunAnswer`:** `reply` (one of the offer), `answers` (one list of
+    labels per question, in order; free text as a one-item list), or
+    `dismissed`. It comes back as a message carrying `answer`, with
+    `reply_to` the ask's id;
   - **a Telchar caller** shows the carousel itself, naming the asking
     agent, and sends the answer without a model turn in between. **A
     Claude Code caller** shows it with its question UI, as tailbus's
-    plugin already tells it to for asks, mapping `multiple` to
-    `multiSelect`. A caller that can't parse it shows the JSON as text;
+    plugin already tells it to for asks;
   - a permission ask offers allow once, allow for this session, or no.
     "Always" isn't offered, so a rule is never saved because of another
     agent;

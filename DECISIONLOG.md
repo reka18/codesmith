@@ -1897,8 +1897,9 @@ Worked out with tailbus-dev against tailbus 0.2.6.
   rule keyed on the sender's address, and no "always" for another agent's
   request. A headless agent passes its questions (permission prompts and
   the `question` tool) to the user-facing agent that called it, as an
-  ask in JSON (the [relay asks](docs/design/relay-asks.md) shape), which
-  the caller renders as a question carousel and answers in JSON; with no
+  structured ask (tailbus's `RunAsk`, from the [relay asks](docs/design/relay-asks.md)
+  design), which the caller renders as a question carousel and answers
+  with a structured answer; with no
   calling agent, or no answer in time, the call is refused (the
   maintainer, 2026-12-03).
 - **One command for users:** `tailbus @NAME telchar` (with `--headless`
