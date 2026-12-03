@@ -1996,7 +1996,9 @@ same day.
 - **Answered by the maintainer (2026-12-03):** a phone may start a
   session in a listed folder or any folder under one, and browses them;
   the host reopens running background sessions after a reboot or logout;
-  Ctrl-] detaches (Ctrl-b is already a Telchar key); attaching to a
+  Ctrl-] detaches (Ctrl-b is already a Telchar key), and how to detach
+  is always shown: before attaching, in the attached UI's footer, and
+  after detaching; attaching to a
   session open elsewhere works, one turn at a time. He approved building
   it in stages.
 

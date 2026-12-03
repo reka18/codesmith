@@ -36,6 +36,14 @@ work.
 2. **`telchar attach`** lists the background sessions to pick from, and
    `telchar attach <session>` goes straight in. You get the session's
    ordinary Telchar UI. Detaching leaves it running. tmux is never named.
+   **How to detach is always shown:**
+   - before attaching, `telchar attach` (and the dashboard) prints
+     `Attaching to "<title>". Ctrl-] detaches; the session keeps running.`;
+   - while attached, the Telchar UI's own footer says `ctrl+] detach`
+     (a background session's UI always shows it, since you only see it
+     when attached), and `/help` lists it;
+   - after detaching: `Detached. "<title>" keeps running: telchar attach
+     <id> to go back.`
 3. **On the phone** (with the feature on and the host running):
    - **New session:** pick an allowed folder or any folder under one
      (the app browses them), optionally type a first message. It starts with the dashboard's model and agent, and shows on
