@@ -9,15 +9,21 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-struct Bus {
-    log: PathBuf,
-    inbox: PathBuf,
-    bin: PathBuf,
+pub(crate) struct Bus {
+    pub log: PathBuf,
+    pub inbox: PathBuf,
+    pub bin: PathBuf,
 }
 
 /// A fake tailbus binary in the world's root: the fixture, logging to
 /// `tailbus.log`, with messages from `inbox.json`.
-fn fake_tailbus(e: &Env, py: &str) -> Bus {
+pub(crate) fn fake_tailbus(e: &Env, py: &str) -> Bus {
+    fake_tailbus_asking(e, py, None)
+}
+
+/// [`fake_tailbus`], answering each ask with `on_ask` (a JSON answer, or
+/// `cancel` to cancel the request instead).
+fn fake_tailbus_asking(e: &Env, py: &str, on_ask: Option<&str>) -> Bus {
     let fixture = format!(
         "{}/../telchar-core/tests/fixtures/tailbus_mcp.py",
         env!("CARGO_MANIFEST_DIR")
@@ -30,9 +36,13 @@ fn fake_tailbus(e: &Env, py: &str) -> Bus {
     std::fs::write(
         &bin,
         format!(
-            "#!/bin/sh\nFAKE_TAILBUS_LOG='{}' FAKE_TAILBUS_INBOX='{}' exec {py} {fixture} \"$@\"\n",
+            "#!/bin/sh\n{}FAKE_TAILBUS_LOG='{}' FAKE_TAILBUS_INBOX='{}' FAKE_TAILBUS_LATER='{}' exec {py} {fixture} \"$@\"\n",
+            on_ask
+                .map(|a| format!("FAKE_TAILBUS_ON_ASK='{a}' "))
+                .unwrap_or_default(),
             log.display(),
-            inbox.display()
+            inbox.display(),
+            e.root.join("later.json").display()
         ),
     )
     .unwrap();
@@ -42,7 +52,7 @@ fn fake_tailbus(e: &Env, py: &str) -> Bus {
 }
 
 impl Bus {
-    fn calls(&self, tool: &str) -> Vec<Value> {
+    pub(crate) fn calls(&self, tool: &str) -> Vec<Value> {
         std::fs::read_to_string(&self.log)
             .unwrap_or_default()
             .lines()
@@ -90,7 +100,9 @@ impl Bus {
 
 fn headless(e: &Env, b: &Bus, name: &str) -> tokio::process::Command {
     let mut c = e.command(&["--headless"]);
-    c.env("TAILBUS_AGENT", name).env("TAILBUS_BIN", &b.bin);
+    c.env("TAILBUS_AGENT", name)
+        .env("TAILBUS_BIN", &b.bin)
+        .env("TELCHAR_TAILBUS_ASK_MS", "3000");
     c
 }
 
@@ -304,4 +316,188 @@ async fn headless_is_on_the_local_bus_under_its_tailbus_name() {
     let out = finish(child).await;
     assert_eq!(out.code, Some(0), "{}", out.both());
     assert!(out.stderr.contains("local request"), "{}", out.stderr);
+}
+
+/// A model that reads `outside` (a path outside the project, so it asks)
+/// for "Read it", then says it's done.
+fn reader(outside: &std::path::Path) -> Script {
+    Script::new()
+        .titled("Headless")
+        .then(
+            "read",
+            M::prompt("Read it"),
+            Reply::call("read", json!({"path": outside.display().to_string()})),
+        )
+        .always("after", M::step(1), Reply::text("Read done."))
+}
+
+fn tool_results(m: &Model) -> Vec<String> {
+    m.seen()
+        .iter()
+        .flat_map(|s| crate::model::results(&s.body))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_is_asked_of_the_requests_sender_and_their_answer_holds() {
+    let Some(py) = python() else { return };
+    let e = Env::new();
+    let outside = e.root.join("outside.txt");
+    std::fs::write(&outside, "the outside text").unwrap();
+    let m = Model::start(reader(&outside)).await;
+    e.config(&m.url, json!({}));
+    let b = fake_tailbus_asking(&e, py, Some(r#"{"reply": "once"}"#));
+    b.request("01A", "Read it");
+    let child = headless(&e, &b, "api").spawn().unwrap();
+    let sent = b.until_sent(1).await;
+    assert_eq!(sent[0]["body"], "Read done.");
+    terminate(&child);
+    finish(child).await;
+    // The ask went to the request, as a permission with the three replies.
+    let asks = b.calls("ask_send");
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    assert_eq!(asks[0]["reply_to"], "01A");
+    let p = &asks[0]["ask"]["permission"];
+    assert_eq!(p["offer"], json!(["once", "session", "reject"]));
+    assert!(p["resource"].as_str().unwrap().contains("outside"), "{p}");
+    assert!(asks[0]["ask"]["expires_at"].as_u64().unwrap() > 0);
+    // And allowed: the file was read.
+    let results = tool_results(&m);
+    assert!(
+        results.iter().any(|r| r.contains("the outside text")),
+        "{results:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_dismissed_or_unanswered_ask_refuses() {
+    let Some(py) = python() else { return };
+    for on_ask in [
+        Some(r#"{"reply": "reject"}"#),
+        Some(r#"{"dismissed": true}"#),
+        None,
+    ] {
+        let e = Env::new();
+        let outside = e.root.join("outside.txt");
+        std::fs::write(&outside, "the outside text").unwrap();
+        let m = Model::start(reader(&outside)).await;
+        e.config(&m.url, json!({}));
+        let b = fake_tailbus_asking(&e, py, on_ask);
+        b.request("01A", "Read it");
+        let child = headless(&e, &b, "api").spawn().unwrap();
+        b.until_sent(1).await;
+        terminate(&child);
+        finish(child).await;
+        let results = tool_results(&m);
+        assert!(
+            !results.iter().any(|r| r.contains("the outside text")),
+            "{on_ask:?}: {results:?}"
+        );
+        assert_eq!(b.calls("ask_send").len(), 1, "{on_ask:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn questions_go_to_the_sender_and_come_back_as_answers() {
+    let Some(py) = python() else { return };
+    let e = Env::new();
+    let m = Model::start(
+        Script::new()
+            .titled("Headless")
+            .then(
+                "ask",
+                M::prompt("Pick a database"),
+                Reply::call(
+                    "question",
+                    json!({"questions": [{"question": "Which database?", "header": "Database engine",
+                        "options": [{"label": "Postgres", "description": "Server"}, {"label": "SQLite", "description": "File"}]}]}),
+                ),
+            )
+            .always("after", M::step(1), Reply::text("Using it.")),
+    )
+    .await;
+    e.config(&m.url, json!({}));
+    let b = fake_tailbus_asking(&e, py, Some(r#"{"answers": [["SQLite"]]}"#));
+    b.request("01A", "Pick a database");
+    let child = headless(&e, &b, "api").spawn().unwrap();
+    let sent = b.until_sent(1).await;
+    assert_eq!(sent[0]["body"], "Using it.");
+    terminate(&child);
+    finish(child).await;
+    let q = &b.calls("ask_send")[0]["ask"]["questions"][0];
+    assert_eq!(q["question"], "Which database?");
+    assert_eq!(q["header"], "Database eng");
+    assert_eq!(q["options"][1]["label"], "SQLite");
+    let results = tool_results(&m);
+    assert!(results.iter().any(|r| r.contains("SQLite")), "{results:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_request_stops_its_turn_without_an_answer() {
+    let Some(py) = python() else { return };
+    let e = Env::new();
+    let outside = e.root.join("outside.txt");
+    std::fs::write(&outside, "x").unwrap();
+    let m = Model::start(reader(&outside)).await;
+    e.config(&m.url, json!({}));
+    let b = fake_tailbus_asking(&e, py, Some("cancel"));
+    b.request("01A", "Read it");
+    let mut c = headless(&e, &b, "api");
+    // Long enough that only the cancel can end the wait.
+    c.env("TELCHAR_TAILBUS_ASK_MS", "60000");
+    let child = c.spawn().unwrap();
+    let start = Instant::now();
+    while b.calls("ask_send").is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(30), "no ask");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    terminate(&child);
+    let out = finish(child).await;
+    assert_eq!(out.code, Some(0), "{}", out.both());
+    assert!(
+        out.stderr.contains("01A was cancelled by its sender"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        b.calls("msg_send").is_empty(),
+        "no answer: {:?}",
+        b.calls("msg_send")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_gets_through_while_an_ask_waits_and_the_request_is_told() {
+    let Some(py) = python() else { return };
+    let e = Env::new();
+    let outside = e.root.join("outside.txt");
+    std::fs::write(&outside, "x").unwrap();
+    let m = Model::start(reader(&outside)).await;
+    e.config(&m.url, json!({}));
+    let b = fake_tailbus_asking(&e, py, None);
+    b.request("01A", "Read it");
+    let mut c = headless(&e, &b, "api");
+    c.env("TELCHAR_TAILBUS_ASK_MS", "60000");
+    let child = c.spawn().unwrap();
+    let start = Instant::now();
+    while b.calls("ask_send").is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(30), "no ask");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let asked = Instant::now();
+    terminate(&child);
+    let out = finish(child).await;
+    assert!(
+        asked.elapsed() < Duration::from_secs(20),
+        "waited out the ask"
+    );
+    assert_eq!(out.code, Some(0), "{}", out.both());
+    let sent = b.calls("msg_send");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["reply_to"], "01A");
+    assert!(
+        sent[0]["body"].as_str().unwrap().contains("shut down"),
+        "{sent:?}"
+    );
 }

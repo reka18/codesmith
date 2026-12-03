@@ -335,7 +335,7 @@ impl Ui {
     }
 
     /// Quit with Ctrl+D on the empty prompt.
-    async fn quit(mut self) {
+    pub(crate) async fn quit(mut self) {
         self.quit_reading().await;
     }
 

@@ -14,6 +14,14 @@ behind it, in
   checks for a newer release, closes, upgrades the way Telchar was
   installed (including `brew upgrade` for the tap), and comes back to the
   same session on its own. ([D93](DECISIONLOG.md#d93))
+- **A headless agent asks the agent that called it.** When `telchar
+  --headless` needs a permission or an answer while serving a tailbus
+  request, it asks the request's sender, and a Telchar session there
+  shows it as its permission prompt or question carousel and sends your
+  answer back. No answer in ten minutes refuses, as before. A request
+  its sender cancels stops its turn, unanswered. See
+  [questions from an agent](docs/tailbus.md#questions-from-an-agent-working-for-you).
+  ([D91](DECISIONLOG.md#d91))
 
 - **A Telchar session can be on tailbus with no bridge.** `tailbus @NAME
   telchar` starts a session that holds `NAME` on tailbus through
