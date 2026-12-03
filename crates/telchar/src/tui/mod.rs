@@ -30,6 +30,7 @@ mod diff_view;
 mod dirs;
 mod editor;
 pub(crate) mod effort;
+mod leave;
 mod tailbus_host;
 
 /// The model spec `--effort LEVEL` runs `base` at, from its variants.
@@ -783,7 +784,8 @@ impl Runner {
             return self.command(name, args);
         };
         match name {
-            "exit" | "quit" | "q" => self.app.quit = true,
+            "exit" | "quit" | "q" => self.leave(leave::Leave::Quit),
+            "upgrade" => self.upgrade_command(),
             "help" => self.app.modal = Some(Modal::Help(0)),
             "export" => {
                 self.app.modal = Some(Modal::Export(Box::new(export_view::ExportView::new(
@@ -2393,6 +2395,8 @@ impl Runner {
                 }
             }
             Ev::Hangup => self.app.quit = true,
+            Ev::Leave(why) => self.leave_now(why),
+            Ev::UpgradeChecked(m, r) => self.upgrade_checked(m, r),
             Ev::Files(f) => {
                 self.app.set_files(f);
             }
@@ -2862,6 +2866,13 @@ pub async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
         let Some(next) = run_in(cwd, &launch, &opts).await? else {
             return Ok(());
         };
+        // `/upgrade` (D93): upgrade with the UI closed, then start the new
+        // Telchar on the same session. When that start fails, carry on
+        // here, in this one.
+        if let Some(method) = next.upgrade {
+            let args = leave::resume_args(next.resume.as_deref(), opts.any_folder, opts.auto);
+            leave::upgrade_and_resume(method, args).await;
+        }
         // The open menu chose a session or folder elsewhere: start again
         // there, as if launched in it.
         std::env::set_current_dir(&next.cwd)?;
@@ -3281,6 +3292,7 @@ fn prompt_text(m: &telchar_ai::Message) -> Option<String> {
 const BUILTINS: &[(&str, bool)] = &[
     ("exit", false),
     ("quit", false),
+    ("upgrade", false),
     ("q", false),
     ("help", false),
     ("clear", false),

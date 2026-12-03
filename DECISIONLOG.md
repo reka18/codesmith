@@ -1494,6 +1494,28 @@ the running copy (its real path), never just `~/.cargo/bin`; it now also
 says when `PATH` runs another copy it didn't change.
 
 <a id="d86"></a>
+### D93. `exit` and `upgrade` are reserved words; leaving asks only when it would cut something off (2026-12-03)
+
+The maintainer's decisions, 2026-12-03.
+
+- **`exit` and `upgrade` alone at the prompt** (any case, spaces around
+  ignored) are `/exit` and `/upgrade`, so nobody needs the `/`. With
+  anything else they're a message.
+- **Leaving asks only when something would be cut off:** a turn running
+  (with its subagents) or background commands, in any tab. Then a question
+  asks Quit or Stay; otherwise it quits at once. `/exit`, `/quit`, `:q`
+  and `exit` all work this way.
+- **In an attached background session** ([D92](#d92)), `exit` stops the
+  session.
+- **`/upgrade` upgrades and comes back:** it checks for a newer release
+  first, then closes the UI, runs the upgrade the way this copy was
+  installed (its own update, `brew upgrade reka18/tap/telchar`, or `cargo
+  install`) in the plain terminal, and starts the new Telchar on the same
+  session (`--session`, keeping `--any-folder` and `--auto`). A copy built
+  from source or owned by a system package manager says how instead.
+- **Why:** quitting shouldn't need a slash, shouldn't lose running work
+  without a word, and upgrading shouldn't mean finding the session again.
+
 ### D86. Web search works with no setup: the provider's search, else keyless backends (2026-12-02)
 
 The maintainer's decision, 2026-12-02. A local model asked to find

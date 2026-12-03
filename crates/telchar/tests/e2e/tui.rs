@@ -228,6 +228,33 @@ impl Ui {
 
     /// Read until `done` holds for everything written so far (escape
     /// sequences included), or fail saying `what` never happened.
+    /// Wait until `text` is on the screen as drawn now (not just somewhere
+    /// in what was written before, as [`Self::wait_for`] can match).
+    pub(crate) async fn wait_on_screen(&mut self, text: &str) {
+        let mut buf = [0u8; 8192];
+        let (stdout, term, screen) = (&mut self.stdout, &mut self.term, &mut self.screen);
+        let seen = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if term.screen().contents().contains(text) {
+                    return true;
+                }
+                let n = stdout.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return term.screen().contents().contains(text);
+                }
+                term.process(&buf[..n]);
+                screen.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        })
+        .await;
+        assert_eq!(
+            seen,
+            Ok(true),
+            "{text:?} is not on the screen:\n{}",
+            term.screen().contents()
+        );
+    }
+
     pub(crate) async fn wait_until(&mut self, what: &str, done: impl Fn(&str) -> bool) {
         let mut buf = [0u8; 8192];
         let (stdout, term, screen) = (&mut self.stdout, &mut self.term, &mut self.screen);

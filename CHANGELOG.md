@@ -8,6 +8,13 @@ behind it, in
 
 ## Unreleased
 
+- **`exit` and `upgrade` work without the slash.** Typed alone at the
+  prompt, `exit` quits and `upgrade` upgrades. Quitting asks first only
+  when a turn or background commands are running. The new `/upgrade`
+  checks for a newer release, closes, upgrades the way Telchar was
+  installed (including `brew upgrade` for the tap), and comes back to the
+  same session on its own. ([D93](DECISIONLOG.md#d93))
+
 - **A Telchar session can be on tailbus with no bridge.** `tailbus @NAME
   telchar` starts a session that holds `NAME` on tailbus through
   tailbus's own MCP server. Other agents see it in their peer list, with
