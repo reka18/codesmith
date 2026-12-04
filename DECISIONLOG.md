@@ -2101,6 +2101,9 @@ after tailbus said it's removing its Claude Code bridge for 1.0.
   terminal, the phone, or (headless) the tailbus sender.
 - **Except the hosting files** [D92](#d92) protects, which Telchar
   controls itself, whatever the user's Claude settings allow.
+- **The default** on the Claude Code provider; `tools: "telchar"` opts
+  out. If Telchar's guard can't be applied, the session falls back to
+  Telchar's tools with a notice.
 - **Before 1.0.**
 
 Design: [docs/design/claude-code-tools.md](docs/design/claude-code-tools.md).

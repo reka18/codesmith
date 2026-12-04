@@ -35,10 +35,9 @@ The maintainer's answers:
 
 ## What the user sees
 
-- **A setting on the Claude Code provider:**
-  `"provider": {"claude-agent": {"tools": "claude"}}` runs Claude Code's own
-  tools. `"telchar"` is today's behaviour. Which one is the default is an
-  open question (below).
+- **The default on the Claude Code provider:** Claude Code's own tools.
+  `"provider": {"claude-agent": {"tools": "telchar"}}` opts back into
+  Telchar's tools (today's behaviour).
 - **In this mode, Claude Code works as it does in its own terminal:**
   - its built-in tools (Bash, Read, Edit, Write, Grep, Glob, WebFetch,
     WebSearch, Agent/Task, TodoWrite and the rest);
@@ -123,8 +122,8 @@ session's prompts are answered from the phone.
   settings hook. Of all hooks, only in-process SDK hooks keep running under
   a user's `disableAllHooks` and under managed `allowManagedHooksOnly`.
 - **Checked at start:** the `initialize` answer reports `hooks_applied`.
-  - If the guard isn't applied, the mode refuses to run: the session says
-    why and falls back to Telchar's tools.
+  - If the guard isn't applied, the session falls back to Telchar's tools
+    and a notice says why (update Claude Code).
   - The hook's wire format isn't in Claude Code's documentation (only the
     SDK's source has it), so this check, and a test against the Claude Code
     version CI pins, are what keep a Claude Code change from silently
@@ -174,12 +173,13 @@ session's prompts are answered from the phone.
   resumed session.
 - Per-turn snapshots and undo.
 
-## Open questions for the maintainer
+## Answered by the maintainer (2026-12-03)
 
-1. **Default:** should the Claude Code provider use Claude Code's own tools
-   by default, or only when `tools: "claude"` is set?
-2. **No Claude Code, or an old one:** fall back to Telchar's tools with a
-   notice (proposed), or refuse?
+1. **Claude Code's own tools are the default** on the Claude Code
+   provider; `tools: "telchar"` opts out.
+2. **When the guard can't be applied** (an older Claude Code, or the hook
+   didn't take), the session falls back to Telchar's tools with a notice
+   saying why.
 
 ## Building it
 
