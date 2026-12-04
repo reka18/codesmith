@@ -69,6 +69,12 @@ for other folders; config is never read from the folder itself, so a folder
 can't. Your answers are
 in `folders.json` in the state folder.
 
+## `telchar attach`
+
+`telchar attach [SESSION]` goes into a [background session](background-sessions.md)
+in this terminal; with no session it lists them to pick from. Ctrl-]
+detaches and leaves it running.
+
 ## `telchar run`
 
 Runs one prompt without the UI and prints the answer. Piped stdin is appended

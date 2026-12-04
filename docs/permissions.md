@@ -385,6 +385,16 @@ again if you allow it. It is on by default, and only your own config can turn
 it off. See [Sandbox](sandbox.md) for what is allowed, the settings,
 `telchar debug sandbox`, machines that can't sandbox and troubleshooting.
 
+## The host's files
+
+No agent may change these, with approval or without, and no command
+writes them: the hosting settings (`hosting.json` in the data folder), the
+host's list and folder (`host/` in the state folder, and its runtime
+folder), its login service (`~/Library/LaunchAgents/com.skepticdogsoftware.telchar.host.plist`
+or `~/.config/systemd/user/telchar-host.service`), and Telchar's own tmux
+beside the binary. A [background session](background-sessions.md)'s
+questions are answered from the phone, so asking wouldn't be enough.
+
 ## Paths outside the project
 
 The project is the nearest folder with `.git` (or `.hg`) above the working directory, or

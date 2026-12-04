@@ -2829,6 +2829,11 @@ fn wheel(m: &ratatui::crossterm::event::MouseEvent) -> Option<Ev> {
     })
 }
 
+/// Whether this UI runs a background session, in the host's tmux (D92).
+fn background_session() -> bool {
+    std::env::var_os(telchar_core::host::BACKGROUND_ENV).is_some_and(|v| v == "1")
+}
+
 /// Put `text` on this machine's clipboard where the terminal may not
 /// (OSC 52 is sent too): `pbcopy` on a Mac, unless over SSH (the
 /// clipboard to fill is then the other end's, which OSC 52 reaches).
@@ -3014,7 +3019,12 @@ async fn run_in(
         hub: if cfg!(test) {
             Hub::inert()
         } else {
-            let h = Hub::start(remote::kind::TUI);
+            // A background session (D92) says so to the gateway.
+            let h = Hub::start(if background_session() {
+                remote::kind::BACKGROUND
+            } else {
+                remote::kind::TUI
+            });
             h.set_controller(std::sync::Arc::new(remote_host::Remote(tx.clone())));
             // The gateway stopped and couldn't come back, say (D85).
             let notes = tx.clone();
@@ -3083,6 +3093,7 @@ async fn run_in(
             std::env::var(k).ok()
         }),
     };
+    r.app.background_session = background_session();
     let keymap = keymap::Keymap::new(&tui.keybinds, tui.leader_timeout, cfg!(unix));
     for w in tui_warnings
         .iter()

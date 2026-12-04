@@ -332,6 +332,8 @@ pub mod kind {
     pub const TUI: &str = "tui";
     pub const SERVE: &str = "serve";
     pub const ACP: &str = "acp";
+    /// A UI the host runs as a background session (D92).
+    pub const BACKGROUND: &str = "background";
 }
 
 /// Where a hub's notices for the user go.

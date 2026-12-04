@@ -938,6 +938,10 @@ pub fn base_rules() -> Vec<Rule> {
         Rule::new("experimental_image_generate", "*", Effect::Ask),
         Rule::new("experimental_video_generate", "*", Effect::Ask),
     ]);
+    // The host's files (D92): never changed by an agent, approval or not.
+    for p in crate::host::protected_paths() {
+        rules.push(Rule::new("edit", &p, Effect::Deny));
+    }
     // Reference checkouts are read-only to tools: Telchar runs git in
     // them, and a planted config or hook must not get there.
     for dir in reference_cache_dirs() {

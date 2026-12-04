@@ -387,7 +387,7 @@ sessions it holds with the gateway itself.
   "busy": true, "owner": "tui", "scope": "control"}]
 ```
 
-`owner` is `tui`, `serve`, `acp` or `closed`. `scope` is always
+`owner` is `tui`, `serve`, `acp`, `background` (a [background session](background-sessions.md) the host runs, D92) or `closed`. `scope` is always
 `control`. `busy` is a JSON boolean:
 whether a turn is running. `last_seq` is the seq of the newest record in
 the session's stored history (`null` with none: it rises with each

@@ -558,6 +558,9 @@ pub struct App {
     /// Text to copy to the terminal's clipboard (`OSC 52`) before the
     /// next frame.
     pub clipboard: Option<String>,
+    /// This UI runs a background session (D92), in the host's tmux: its
+    /// footer says how to detach.
+    pub background_session: bool,
     /// `tui.debug.turn_tokens`: a usage row after each turn.
     pub turn_tokens: bool,
     /// The session's steps so far, for the turn usage rows.

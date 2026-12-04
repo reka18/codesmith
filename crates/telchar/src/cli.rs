@@ -57,6 +57,12 @@ struct Cli {
 enum Command {
     /// Run one prompt non-interactively and print the result.
     Run(RunArgs),
+    /// Go into a background session in this terminal (Ctrl-] detaches and
+    /// leaves it running); with no session, list them to pick from.
+    Attach {
+        /// The session: its id, or the start of it.
+        session: Option<String>,
+    },
     /// One model call outside any session's history (OpenCode's generate
     /// API): text from a chat model, text from a session's settled
     /// context (`--session`), or an image (`--image`). Nothing is stored
@@ -1191,6 +1197,10 @@ async fn run(cli: Cli) -> Result<()> {
             ))
             .await
         }
+        #[cfg(unix)]
+        Some(Command::Attach { session }) => crate::attach::run(session),
+        #[cfg(not(unix))]
+        Some(Command::Attach { .. }) => Err(anyhow!("background sessions need macOS or Linux")),
         Some(Command::Run(args)) => {
             folder_check(&cwd, cli.any_folder)?;
             run_prompt(cwd, args).await

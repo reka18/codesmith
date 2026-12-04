@@ -22,6 +22,8 @@
 #![allow(clippy::needless_doctest_main)]
 
 mod acp;
+#[cfg(unix)]
+mod attach;
 mod bridge_init;
 mod busctl;
 mod claude_token;
@@ -68,6 +70,10 @@ pub fn main(plugins: Vec<Arc<dyn plugin::Plugin>>) -> ! {
     // and `telchar remote start` start.
     #[cfg(all(unix, feature = "remote"))]
     telchar_core::remote::child_main_if_requested();
+    // And the host of background sessions (`__host`, D92), which the login
+    // service runs.
+    #[cfg(unix)]
+    telchar_core::host::child_main_if_requested();
     // Before any thread starts: `serve` alone gets the server token, and no
     // child process inherits it.
     cli::take_server_token();
