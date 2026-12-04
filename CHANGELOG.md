@@ -8,6 +8,11 @@ behind it, in
 
 ## Unreleased
 
+- **Automations no longer skip a check when the database is busy.** The
+  scheduler's claim of due automations used to fail at once when another
+  Telchar process (or a session) was writing to the session database at
+  that moment, and that whole check was skipped until the next one. It
+  now waits for the other write, as every other write does.
 - **Your phone can start, reopen and stop background sessions.** With
   the host set up in `telchar configure`, the phone starts a session in
   an allowed folder (or one under it, which it can browse), with an
