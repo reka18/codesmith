@@ -1086,8 +1086,10 @@ fn a_key_not_in_the_home_changes_nothing() {
     let before = f.tip("task");
     let mut p = profile(&k);
     p.key = "0000000000000000000000000000000000000000".into();
-    let e = sign(&git, &f.request(p), &mut says_yes()).unwrap_err();
+    let mut person = says_yes();
+    let e = sign(&git, &f.request(p), &mut person).unwrap_err();
     assert!(e.to_string().contains("isn't in the GPG home"), "{e:#}");
+    assert!(person.questions.is_empty(), "it fails before asking");
     assert_eq!(f.tip("task"), before);
 }
 

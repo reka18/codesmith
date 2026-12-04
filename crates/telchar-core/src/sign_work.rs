@@ -1515,6 +1515,8 @@ pub fn sign(git: &Git, req: &Request, io: &mut dyn Io) -> Result<Outcome> {
     }
     stop_on_hits(io, &hits, req.yes_forbidden)?;
     let p = &req.profile;
+    // A key that isn't there fails now, before anyone is asked or edits.
+    key_fingerprints(git, p)?;
     io.say(&format!(
         "\nSign as {} with key {}{}, {}.\n",
         p.ident(),
