@@ -1704,138 +1704,29 @@ async fn an_untested_provider_is_not_warned_about() {
 
 // --- The local bus ---
 
-/// A relay as a tailbus bridge runs it: the bridge's own HOME, and the
-/// user's home found by Telchar (`TELCHAR_RELAY_HOME` stands in for
-/// the user database here).
-fn relay_cmd(e: &Env, args: &[&str]) -> tokio::process::Command {
-    let bridge_home = e.root.join("bridge-home");
-    std::fs::create_dir_all(&bridge_home).unwrap();
-    let mut c = e.command(args);
-    c.env("HOME", &bridge_home)
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("XDG_DATA_HOME")
-        .env_remove("XDG_STATE_HOME")
-        .env_remove("XDG_CACHE_HOME")
-        .env("TELCHAR_RELAY_HOME", &e.home)
-        .stdin(std::process::Stdio::piped());
-    c
-}
-
-async fn relay(e: &Env, args: &[&str], body: &str) -> std::process::Output {
-    let mut child = relay_cmd(e, args).spawn().unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(body.as_bytes()).await.unwrap();
-    drop(stdin);
-    tokio::time::timeout(Duration::from_secs(60), child.wait_with_output())
-        .await
-        .expect("the relay timed out")
-        .unwrap()
-}
-
-fn out(o: &std::process::Output) -> String {
-    String::from_utf8_lossy(&o.stdout).into_owned()
-}
-
-fn err(o: &std::process::Output) -> String {
-    String::from_utf8_lossy(&o.stderr).into_owned()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_relay_reaches_a_shared_session_and_brings_back_its_answer() {
-    let e = Env::new();
-    let m = Model::start(
-        Script::new()
-            .always("title", M::title(), Reply::text("Reviewer"))
-            .always(
-                "check",
-                M::tools().and(M::prompt("check the build")),
-                Reply::text("The build is green."),
-            ),
-    )
-    .await;
-    // The user's data lives in their own XDG folders; a relay finds them
-    // through its home, so this world keeps them under it.
-    e.config(&m.url, json!({}));
-    let Some(mut ui) = Ui::start(&e, "") else {
-        return;
-    };
-    ui.wait_for("/help for commands").await;
-    ui.send(b"/bus share reviewer\r").await;
-    ui.wait_for("Shared as reviewer").await;
-    let peers = e.run(&["bus", "peers"]).await;
-    peers.ok();
-    assert!(
-        peers.stdout.contains("shared as reviewer"),
-        "{}",
-        peers.both()
-    );
-
-    let args = [
-        "bus",
-        "relay",
-        "--to",
-        "reviewer",
-        "--from",
-        "helper@other-mac",
-        "--id",
-        "tb-1",
-    ];
-    let o = relay(&e, &args, "check the build").await;
-    assert!(o.status.success(), "{}", err(&o));
-    assert_eq!(out(&o).trim(), "The build is green.");
-    ui.wait_for("Request from helper@other-mac").await;
-    let asked = m.by("check");
-    assert_eq!(asked.len(), 1);
-    let text = crate::model::prompt(&asked[0]);
-    assert!(
-        text.contains("<bus-message") && text.contains("not from your user"),
-        "{text}"
-    );
-
-    // tailbus delivering the same message again: the same answer, no new turn.
-    let o = relay(&e, &args, "check the build").await;
-    assert!(o.status.success(), "{}", err(&o));
-    assert_eq!(out(&o).trim(), "The build is green.");
-    assert_eq!(m.by("check").len(), 1);
-
-    // Not shared any more: refused.
-    ui.send(b"/bus unshare\r").await;
-    ui.wait_for("No longer shared").await;
-    let o = relay(&e, &["bus", "relay", "--to", "reviewer"], "check the build").await;
-    assert!(!o.status.success());
-    assert!(
-        err(&o).contains("no session is shared as reviewer"),
-        "{}",
-        err(&o)
-    );
-
-    // Shared again, then closed: refused by default, or continued headless.
-    ui.send(b"/bus share reviewer\r").await;
-    ui.wait_for("Shared as reviewer").await;
-    ui.quit().await;
-    let o = relay(&e, &["bus", "relay", "--to", "reviewer"], "check the build").await;
-    assert!(!o.status.success());
-    assert!(err(&o).contains("isn't running"), "{}", err(&o));
-    let o = relay(
-        &e,
-        &["bus", "relay", "--to", "reviewer", "--offline", "run"],
-        "check the build",
-    )
-    .await;
-    assert!(o.status.success(), "{}", err(&o));
-    assert!(out(&o).contains("The build is green."), "{}", out(&o));
-    assert_eq!(m.by("check").len(), 2);
-    // The headless run continued the same session.
-    let list = e.store().list(None, false).unwrap();
-    assert_eq!(list.len(), 1, "{list:?}");
-}
-
+/// A request from another session that makes a rule ask: the prompt says
+/// who asks, and "allow for this session" is saved nowhere.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_peers_permission_prompt_says_who_and_allows_for_the_session_only() {
     let e = Env::new();
     let m = Model::start(
         Script::new()
             .always("title", M::title(), Reply::text("Worker"))
+            .then(
+                "send",
+                M::tools().and(M::prompt("ask the worker")).and(M::step(0)),
+                Reply::call("bus_send", json!({"to": "worker", "body": "run the tests"})),
+            )
+            .then(
+                "wait",
+                M::tools().and(M::prompt("ask the worker")).and(M::step(1)),
+                Reply::call("bus_wait", json!({"timeout": 60})),
+            )
+            .always(
+                "report",
+                M::tools().and(M::prompt("ask the worker")).and(M::step(2)),
+                Reply::text("The worker answered."),
+            )
             .then(
                 "shell",
                 M::tools().and(M::prompt("run the tests")).and(M::step(0)),
@@ -1859,40 +1750,48 @@ async fn a_peers_permission_prompt_says_who_and_allows_for_the_session_only() {
         return;
     };
     ui.wait_for("/help for commands").await;
-    ui.send(b"/bus share worker\r").await;
-    ui.wait_for("Shared as worker").await;
-    let relay_task = {
-        let mut child = relay_cmd(
-            &e,
-            &[
-                "bus",
-                "relay",
-                "--to",
-                "worker",
-                "--from",
-                "helper@other-mac",
-            ],
-        )
-        .spawn()
-        .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(b"run the tests").await.unwrap();
-        drop(stdin);
-        tokio::spawn(async move {
-            tokio::time::timeout(Duration::from_secs(60), child.wait_with_output()).await
-        })
+    ui.send(b"/bus name worker\r").await;
+    ui.wait_for("now worker on the bus").await;
+    let run = {
+        let mut c = e.command(&["run", "--format", "json", "ask the worker"]);
+        let child = c.spawn().unwrap();
+        tokio::spawn(crate::harness::finish(child))
     };
-    ui.wait_for("requested by helper@other-mac").await;
+    ui.wait_for("requested by").await;
     ui.wait_for("allow for this session").await;
     ui.send(b"s").await;
-    let o = relay_task.await.unwrap().expect("relay timed out").unwrap();
-    assert!(o.status.success(), "{}", err(&o));
-    assert_eq!(out(&o).trim(), "Tests ran.");
+    let o = run.await.unwrap();
+    o.ok();
+    assert_eq!(o.text(), "The worker answered.");
+    let results = crate::model::results(&m.by("report")[0]);
+    assert!(results[1].contains("Tests ran."), "{results:?}");
     ui.quit().await;
     // Nothing was saved for the project.
     let list = e.run(&["permissions", "list"]).await;
     list.ok();
     assert!(!list.stdout.contains("echo"), "{}", list.both());
+}
+
+/// Regression (D101): `/bus share` and `/bus unshare` went with tailbus's
+/// bridges: `/bus` says it has no such command and shows its help.
+#[tokio::test(flavor = "multi_thread")]
+async fn bus_share_and_unshare_are_unknown_bus_commands() {
+    let e = Env::new();
+    let m = Model::start(Script::new().titled("T")).await;
+    e.config(&m.url, json!({}));
+    let Some(mut ui) = Ui::start(&e, "") else {
+        return;
+    };
+    ui.wait_for("/help for commands").await;
+    ui.send(b"/bus share reviewer\r").await;
+    ui.wait_for("/bus has no \"share\" command").await;
+    ui.send(b"/bus unshare\r").await;
+    ui.wait_for("/bus has no \"unshare\" command").await;
+    assert!(!ui.screen.contains("Shared as"), "{}", ui.screen);
+    // And `/bus` itself still answers.
+    ui.send(b"/bus\r").await;
+    ui.wait_for("On the bus as").await;
+    ui.quit().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

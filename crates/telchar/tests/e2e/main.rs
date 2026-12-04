@@ -37,7 +37,10 @@
 //!   stdin alone, `--effort`, `--tools`, `--no-tools`, `--no-mcp`,
 //!   `--usage-log`.
 //! - `auth_elsewhere`: signing in for another home or a file (`auth login
-//!   --home` and `--to-file`), and `bridge` as an unknown command (D101).
+//!   --home` and `--to-file`), and `bridge` and `bus relay` as unknown
+//!   commands (D101).
+//! - `headless`: `--headless --name` on the local bus only, never on
+//!   tailbus (D101).
 //! - `bifrost`: `run` on a fake Bifrost gateway: its model list per key,
 //!   request ids, the usage log's costs and run total, and a gateway that
 //!   serves only Bifrost's integration routes.

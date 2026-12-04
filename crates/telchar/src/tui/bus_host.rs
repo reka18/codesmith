@@ -10,19 +10,10 @@ use super::Runner;
 use telchar_core::bus::{self, client, Joined, Kind, Message};
 use telchar_core::session::Session;
 
-/// What `/bus share NAME` says once the session is shared.
-pub(super) fn share_hint(name: &str) -> String {
-    format!(
-        "⇄ Shared as {name}: `telchar bus relay --to {name}` carries a message to this session and prints its answer."
-    )
-}
-
 /// The `/bus` help.
 pub const HELP: &str =
     "/bus — this session on the local bus: its name, the other sessions, and messages waiting
 /bus name NAME — what other sessions call this one
-/bus share NAME — let `telchar bus relay --to NAME` reach this session
-/bus unshare — stop that
 /bus pause — take no new requests (they wait) · /bus resume";
 
 impl Runner {
@@ -330,13 +321,6 @@ impl Runner {
                         Ok(p) => {
                             out.push('\n');
                             out.push_str(&telchar_core::tool::bus::describe_peers(&me, &p));
-                            if let Some(s) = p
-                                .iter()
-                                .find(|p| p.session == me)
-                                .and_then(|p| p.shared.clone())
-                            {
-                                out.push_str(&format!("\nShared to relays as {s}."));
-                            }
                         }
                         Err(e) => out.push_str(&format!("\nThe bus didn't answer: {e}")),
                     }
@@ -360,23 +344,6 @@ impl Runner {
                     }
                 });
             }
-            "share" if !arg.is_empty() => {
-                tokio::spawn(async move {
-                    match b.share(&arg).await {
-                        Ok(()) => say(share_hint(&arg)),
-                        Err(e) => say(format!("⇄ {e}")),
-                    }
-                });
-            }
-            "unshare" => {
-                tokio::spawn(async move {
-                    match b.unshare().await {
-                        Ok(true) => say("⇄ No longer shared.".into()),
-                        Ok(false) => say("⇄ This session wasn't shared.".into()),
-                        Err(e) => say(format!("⇄ {e}")),
-                    }
-                });
-            }
             "pause" | "resume" => {
                 let on = verb == "pause";
                 self.bus_paused = on;
@@ -394,22 +361,32 @@ impl Runner {
                     self.tailbus_next();
                 }
             }
-            _ => self.app.notice(HELP),
+            "name" | "help" => self.app.notice(HELP),
+            v => self.app.notice(unknown(v)),
         }
     }
 }
 
+/// What `/bus VERB` says for a verb it doesn't have (`share` and
+/// `unshare` went with tailbus's bridges, D101).
+fn unknown(verb: &str) -> String {
+    format!(
+        "⇄ /bus has no {:?} command.\n{HELP}",
+        super::view::display_safe(verb)
+    )
+}
+
 #[cfg(test)]
-mod share_hint_tests {
-    use super::share_hint;
+mod help_tests {
+    use super::{unknown, HELP};
 
     #[test]
-    fn sharing_names_the_relay_and_no_bridge() {
-        let h = share_hint("reviewer");
-        assert!(h.contains("Shared as reviewer"), "{h}");
-        assert!(h.contains("telchar bus relay --to reviewer"), "{h}");
-        // `telchar bridge init` is gone (D101).
-        assert!(!h.contains("bridge"), "{h}");
-        assert!(!super::HELP.contains("bridge"), "{}", super::HELP);
+    fn share_and_unshare_are_gone() {
+        for gone in ["share", "unshare", "bridge", "relay"] {
+            assert!(!HELP.contains(gone), "{gone}: {HELP}");
+        }
+        let u = unknown("share");
+        assert!(u.contains("/bus has no \"share\" command"), "{u}");
+        assert!(u.ends_with(HELP), "{u}");
     }
 }

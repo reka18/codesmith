@@ -412,3 +412,40 @@ async fn bridge_is_an_unknown_command() {
     out.ok();
     assert!(!out.stdout.contains("bridge"), "{}", out.stdout);
 }
+
+/// Regression (D101): `telchar bus relay`, which carried one message from
+/// a tailbus bridge into a shared session, went with the bridges: it's an
+/// unknown command (exit 2) and starts no broker. `bus peers` and
+/// `bus inbox` stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn bus_relay_is_an_unknown_command() {
+    let e = Env::new();
+    for args in [
+        &["bus", "relay"][..],
+        &["bus", "relay", "--to", "reviewer"],
+        &["bus", "relay", "--to", "reviewer", "--offline", "run"],
+    ] {
+        let out = e.run_with_stdin(args, "check the build").await;
+        assert_eq!(out.code, Some(2), "{args:?}: {}", out.both());
+        assert!(
+            out.stderr.contains("unrecognized subcommand"),
+            "{args:?}: {}",
+            out.both()
+        );
+    }
+    let out = e.run(&["bus", "--help"]).await;
+    out.ok();
+    assert!(!out.stdout.contains("relay"), "{}", out.stdout);
+    assert!(
+        out.stdout.contains("peers") && out.stdout.contains("inbox"),
+        "{}",
+        out.stdout
+    );
+    let out = e.run(&["bus", "peers"]).await;
+    out.ok();
+    assert!(
+        out.stdout.contains("No session is on the bus"),
+        "{}",
+        out.both()
+    );
+}
