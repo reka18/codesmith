@@ -958,6 +958,11 @@ fn permission_prompt(req: &Request, full: bool) -> String {
 }
 
 /// What a typed answer means; `None` asks to see the whole request.
+/// What the model is told when a request needs approval and there's no
+/// terminal to ask on (D100): not to retry it, and what to do instead.
+/// `--auto` is for the person who started the run, so it's named for them.
+pub(crate) const NO_TERMINAL_REFUSAL: &str = "No one can approve this request here (no terminal), so it was refused. Don't retry it or work around it: carry on without it, or say in your answer what couldn't be done and why. (Whoever runs this can allow it with a rule in their config, or with --auto.)";
+
 /// An empty answer rejects: allowing always takes a deliberate `y` or `a`.
 fn permission_answer(line: &str) -> Option<Reply> {
     Some(match line.trim() {
@@ -976,7 +981,7 @@ impl Asker for Terminal {
             .write(true)
             .open("/dev/tty");
         let Ok(mut tty) = tty else {
-            return Reply::Reject(Some("No terminal is available to approve this request. Re-run with --auto to approve requests automatically.".into()));
+            return Reply::Reject(Some(NO_TERMINAL_REFUSAL.into()));
         };
         let mut full = false;
         loop {

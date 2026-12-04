@@ -125,6 +125,47 @@ pub const QUESTION_DISMISSED: &str = "The user dismissed this question";
 /// The result of a call that was not run because the turn stopped first.
 pub const TOOLS_INTERRUPTED: &str = "Tool execution interrupted";
 
+/// How the loop guard's result for a call repeated too often begins.
+pub const NOT_RUN_REPEAT: &str = "Not run: this is the same";
+
+/// How many refusals of the same call in a turn before the model is told to
+/// stop trying it (D100); one more ends the turn.
+pub const REFUSALS_BEFORE_STOP: u32 = 3;
+
+/// Added to the third refusal of the same call in a turn.
+pub const STOP_TRYING: &str = "This call has now been refused 3 times in this turn. Stop trying it, and don't try variants or workarounds of it: carry on without it, or say in your answer what couldn't be done and why. Trying it again ends the turn.";
+
+/// Added to a refusal after that one, which ends the turn.
+pub const TURN_ENDED: &str =
+    "This call was refused again after being told to stop, so the turn ends here.";
+
+/// Why such a turn stopped (shown as "stopped: …").
+pub const REFUSED_AGAIN: &str = "the same refused tool call was tried again";
+
+/// Whether a tool result is a permission refusal: a rule, a policy or a
+/// read-only run denied it, or nobody approved it.
+pub fn refused(content: &str) -> bool {
+    content.starts_with("Permission denied")
+        || content.starts_with("The user declined this request")
+        || content.starts_with(DECLINED)
+}
+
+/// What identifies "the same call": the tool and its input, exactly.
+pub fn refusal_key(name: &str, input: &serde_json::Value) -> String {
+    format!("{name}\u{0}{input}")
+}
+
+/// What to add to the `n`th refusal of the same call in a turn, and whether
+/// the turn ends: nothing before the third, a note to stop at the third,
+/// and an ending after that.
+pub fn refusal_note(n: u32) -> Option<(&'static str, bool)> {
+    match n {
+        n if n < REFUSALS_BEFORE_STOP => None,
+        n if n == REFUSALS_BEFORE_STOP => Some((STOP_TRYING, false)),
+        _ => Some((TURN_ENDED, true)),
+    }
+}
+
 const INPUT_MALFORMED: &str = "The tool input could not be parsed as JSON, so the call was not executed. Reissue the call with valid JSON arguments.";
 const INPUT_LENGTH: &str = "The tool call was not executed because the output token limit (stop reason: length) was reached before you could complete the arguments. Break large payloads into smaller tool calls and reissue the call with complete arguments.";
 const INPUT_EXCERPT_LIMIT: usize = 2048;
@@ -593,6 +634,56 @@ mod tests {
         assert_eq!(
             unavailable("missing"),
             "No tool named \"missing\" is currently available. Please use a tool from the available tool list."
+        );
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    #[test]
+    fn refusals_are_recognised_and_other_errors_are_not() {
+        for c in [
+            "Permission denied: a rule blocks shell for rm x",
+            "Permission denied: this is a read-only run",
+            "The user declined this request and said: No one can approve",
+            "The user declined this request.",
+            DECLINED,
+        ] {
+            assert!(refused(c), "{c}");
+        }
+        for c in [
+            "Exit code: 1",
+            "file not found",
+            "error: Permission denied (publickey)",
+            TOOLS_INTERRUPTED,
+        ] {
+            assert!(!refused(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn stop_at_the_third_and_end_after() {
+        assert_eq!(refusal_note(1), None);
+        assert_eq!(refusal_note(2), None);
+        assert_eq!(refusal_note(3), Some((STOP_TRYING, false)));
+        for n in 4..50 {
+            assert_eq!(refusal_note(n), Some((TURN_ENDED, true)), "{n}");
+        }
+    }
+
+    #[test]
+    fn the_same_call_means_the_same_tool_and_input() {
+        let a = serde_json::json!({"command": "touch x"});
+        let b = serde_json::json!({"command": "touch y"});
+        assert_eq!(refusal_key("shell", &a), refusal_key("shell", &a));
+        assert_ne!(refusal_key("shell", &a), refusal_key("shell", &b));
+        assert_ne!(refusal_key("shell", &a), refusal_key("bash", &a));
+        // No name and input can be made to collide across the separator.
+        assert_ne!(
+            refusal_key("a", &serde_json::json!("b")),
+            refusal_key("a\u{0}\"b", &serde_json::json!(null))
         );
     }
 }
