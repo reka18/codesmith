@@ -435,7 +435,7 @@ Headless agents ([D101](../DECISIONLOG.md#d101)).
 
 | Command | |
 |---|---|
-| `telchar headless sign --repo PATH --worktrees DIR [BRANCH]` | Sign an agent's unsigned work in its worktrees of `PATH`: show and scan it, confirm on the terminal, squash each branch (`--keep` to keep the commits), re-sign as you, verify, and print the push and PR commands without running them. `--base REF`, `--forbid PATTERN` (repeatable), `--yes-forbidden`, and `--name`, `--email`, `--key`, `--gnupghome`, `--gpg-program` for the signing profile. See [signing an agent's work](headless.md#signing-an-agents-work-telchar-headless-sign). |
+| `telchar headless sign --repo PATH --worktrees DIR [BRANCH]` | Sign an agent's unsigned work in its worktrees of `PATH`: show the plan and scan it, get the go-ahead (yours at a terminal, or, when a model runs it, your approval of the plan in its permission prompt), squash each branch (`--keep` to keep the commits; `-m MESSAGE` or `--message-file FILE` for the message, needed without a terminal), re-sign as you, verify, and print the push and PR commands without running them. `--preview` shows the plan and changes nothing. `--base REF`, `--forbid PATTERN` (repeatable), `--yes-forbidden`, and `--name`, `--email`, `--key`, `--gnupghome`, `--gpg-program` for the signing profile. See [signing an agent's work](headless.md#signing-an-agents-work-telchar-headless-sign). |
 
 ## `telchar remote`
 
