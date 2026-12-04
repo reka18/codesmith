@@ -12,13 +12,8 @@ use telchar_core::session::Session;
 
 /// What `/bus share NAME` says once the session is shared.
 pub(super) fn share_hint(name: &str) -> String {
-    let bridge = if crate::bridge_init::valid_name(name) {
-        name
-    } else {
-        "NAME"
-    };
     format!(
-        "⇄ Shared as {name}: a tailbus bridge running `telchar bus relay --to {name}` reaches this session. To set one up, run `telchar bridge init {bridge}` in a terminal and choose Relay."
+        "⇄ Shared as {name}: `telchar bus relay --to {name}` carries a message to this session and prints its answer."
     )
 }
 
@@ -26,7 +21,7 @@ pub(super) fn share_hint(name: &str) -> String {
 pub const HELP: &str =
     "/bus — this session on the local bus: its name, the other sessions, and messages waiting
 /bus name NAME — what other sessions call this one
-/bus share NAME — let tailbus reach this session through `telchar bus relay --to NAME` (`telchar bridge init NAME` sets up the bridge)
+/bus share NAME — let `telchar bus relay --to NAME` reach this session
 /bus unshare — stop that
 /bus pause — take no new requests (they wait) · /bus resume";
 
@@ -409,13 +404,12 @@ mod share_hint_tests {
     use super::share_hint;
 
     #[test]
-    fn sharing_points_at_bridge_init() {
+    fn sharing_names_the_relay_and_no_bridge() {
         let h = share_hint("reviewer");
         assert!(h.contains("Shared as reviewer"), "{h}");
         assert!(h.contains("telchar bus relay --to reviewer"), "{h}");
-        assert!(h.contains("telchar bridge init reviewer"), "{h}");
-        // A share name tailbus can't take as an agent's isn't offered as one.
-        let h = share_hint("Review Bot");
-        assert!(h.contains("telchar bridge init NAME"), "{h}");
+        // `telchar bridge init` is gone (D101).
+        assert!(!h.contains("bridge"), "{h}");
+        assert!(!super::HELP.contains("bridge"), "{}", super::HELP);
     }
 }

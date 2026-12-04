@@ -1,10 +1,8 @@
-//! Another Telchar home: the `HOME` a tailbus bridge gives the
-//! `telchar run` it starts, apart from yours. `telchar auth login
-//! --home DIR` saves a login there, and `--to-file PATH` (or `telchar
-//! bridge init`) writes a credential to a file of its own, for a bridge's
-//! `secrets`.
+//! Another Telchar home: the `HOME` a headless run is given, apart from
+//! yours. `telchar auth login --home DIR` saves a login there, and
+//! `--to-file PATH` writes a credential to a file of its own.
 //!
-//! A run under a bridge sees only `HOME`, `PATH` and `TMPDIR`, so its
+//! A run in another home may see only `HOME`, `PATH` and `TMPDIR`, so its
 //! folders are the defaults under that `HOME`: `XDG_*` and
 //! `TELCHAR_CONFIG_DIR`, which are yours, never apply to it, and are not
 //! read here either.
@@ -83,10 +81,10 @@ pub fn secret_exists(path: &Path) -> Result<bool> {
 }
 
 /// Write `value` (a key or token, trimmed) to `path`, readable only by you
-/// (0600), the way a tailbus bridge's `secrets` reads it. A missing folder
-/// is created owner-only. An existing file is replaced only when `replace`
-/// (atomically, by a fresh file renamed over it); a symlink at `path` is
-/// always refused, and the file is opened with `O_NOFOLLOW`.
+/// (0600). A missing folder is created owner-only. An existing file is
+/// replaced only when `replace` (atomically, by a fresh file renamed over
+/// it); a symlink at `path` is always refused, and the file is opened with
+/// `O_NOFOLLOW`.
 pub fn write_secret(path: &Path, value: &str, replace: bool) -> Result<()> {
     let value = value.trim();
     if value.is_empty() {

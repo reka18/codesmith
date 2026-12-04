@@ -400,7 +400,7 @@ pub fn missing_key(model: &crate::config::ModelRef) -> Option<String> {
     let own = crate::bus::user_home();
     let login = login_command(pid, home.as_deref(), own.as_deref());
     Some(format!(
-        "No API key for {name}: none in {} or in the keys saved at {}.\n  Save one for this home:  {login}\n  or set {} (a tailbus bridge passes it with `secrets`; `telchar bridge init` sets one up).",
+        "No API key for {name}: none in {} or in the keys saved at {}.\n  Save one for this home:  {login}\n  or set {}.",
         vars.join(" or "),
         saved.display(),
         vars[0],

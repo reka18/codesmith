@@ -24,7 +24,6 @@
 mod acp;
 #[cfg(unix)]
 mod attach;
-mod bridge_init;
 mod busctl;
 mod claude_token;
 mod cli;
