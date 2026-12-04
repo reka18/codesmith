@@ -132,3 +132,65 @@ async fn an_unknown_agent_fails_with_a_reason() {
     assert_eq!(out.code, Some(1));
     assert!(out.stderr.contains("can't name an agent"), "{}", out.both());
 }
+
+/// `telchar headless` needs a terminal: with none it says so, exit 2,
+/// and writes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn telchar_headless_without_a_terminal_exits_with_two() {
+    let e = Env::new();
+    for args in [&["headless"][..], &["headless", "worker"][..]] {
+        let out = e.run(args).await;
+        assert_eq!(out.code, Some(2), "{args:?}: {}", out.both());
+        assert!(
+            out.stderr.contains("run it from one"),
+            "{args:?}: {}",
+            out.both()
+        );
+    }
+    assert!(!e.data.join("telchar/agents").exists());
+}
+
+/// The wizard's test request, sent the way the wizard sends it (as the
+/// user's foreground session at the terminal), is answered by an agent run
+/// as its service runs it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_wizards_test_request_is_answered() {
+    let e = Env::new();
+    let m = Model::start(Script::new().titled("Worker").always(
+        "ready",
+        M::prompt("This is a test from `telchar headless`"),
+        Reply::text("Ready when you are."),
+    ))
+    .await;
+    e.config(&m.url, json!({}));
+    let root = e.data.join("telchar/agents");
+    let text = std::fs::read_to_string(e.config_dir.join("telchar.json")).unwrap();
+    let user = UserSetup::from_config_text(&text, &e.config_dir, vec![e.home.clone()]);
+    let mut a = Answers::new("worker");
+    a.provider = Some("fake".into());
+    a.model = Some("m".into());
+    a.path = Some(std::env::var("PATH").unwrap_or_default());
+    agents::save(&root, &a, Mode::New, &user).unwrap();
+    let child = e.command(&["__agent", "worker"]).spawn().unwrap();
+    let pid = child.id().unwrap() as i32;
+    // A session on the bus first, so the broker runs in the world's bus
+    // folder (the test request never starts one there).
+    let _fg = member(&e, "ses_fg", Some(SessionKind::Interactive)).await;
+    let r = agents::try_request("worker", agents::TRY_BODY, Some(e.root.join("bus")), T, T).await;
+    unsafe { kill(pid, 15) };
+    let out = crate::harness::finish(child).await;
+    assert_eq!(r.as_deref(), Ok("Ready when you are."), "{}", out.both());
+    // An agent that isn't there: a plain failure, soon.
+    let start = Instant::now();
+    let r = agents::try_request(
+        "nobody",
+        agents::TRY_BODY,
+        Some(e.root.join("bus")),
+        Duration::from_secs(1),
+        Duration::from_secs(1),
+    )
+    .await;
+    let err = r.unwrap_err();
+    assert!(err.contains("didn't come on the local bus"), "{err}");
+    assert!(start.elapsed() < T);
+}
