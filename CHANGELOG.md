@@ -8,6 +8,9 @@ behind it, in
 
 ## Unreleased
 
+- **The data folder is private as soon as it moves from CodeSmith's,**
+  even when it kept a looser mode across the move (a mount point, or a copy
+  across filesystems), instead of when the session store first opens.
 - **Your phone can start, reopen and stop background sessions.** With
   the host set up in `telchar configure`, the phone starts a session in
   an allowed folder (or one under it, which it can browse), with an
