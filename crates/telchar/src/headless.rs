@@ -11,16 +11,22 @@
 //!   `--session` picks one, so its context carries over a restart.
 //! - It's on the local bus whatever `"bus"` or `TELCHAR_BUS` say: that's
 //!   the only way to reach it.
+//! - It serves only the user's foreground sessions on this machine
+//!   (D101): interactive ones, and background ones the phone host runs. A
+//!   request from anything else (another headless agent, a `telchar run`,
+//!   a session that doesn't say what it is) is refused with the reason,
+//!   and never starts a turn.
 //! - Requests queue and run one at a time, each answered.
 //! - Nobody is there to approve anything: a permission that would ask is
-//!   refused, as in an unattended `telchar run`.
+//!   refused, as in an unattended `telchar run`, unless `auto` (a `telchar
+//!   headless` agent's asks setting) approves what no rule denies.
 //! - It prints one line per message to stderr (the service's log), and
 //!   exits on SIGTERM or Ctrl-C, answering the request it was serving.
 
 use anyhow::Result;
 use std::path::PathBuf;
 use std::sync::Arc;
-use telchar_core::bus::{self, client, Kind as BusKind};
+use telchar_core::bus::{self, client, Kind as BusKind, SessionKind};
 use telchar_core::config;
 use telchar_core::permission::{Fixed, Reply, Request};
 use telchar_core::session::{Options, Session, Sink};
@@ -45,6 +51,33 @@ pub(crate) struct Opts {
     pub model: Option<String>,
     pub agent: Option<String>,
     pub any_folder: bool,
+    /// Approve every permission request no rule denies, instead of asking
+    /// (a `telchar headless` agent whose asks are `auto`).
+    pub auto: bool,
+    /// `XDG_STATE_HOME` for a broker it starts: a `telchar headless`
+    /// agent's `HOME` is its own, and the mailbox stays the user's.
+    pub state_home: Option<PathBuf>,
+}
+
+/// What a request from anything but a foreground session gets.
+pub(crate) fn refusal(name: &str, from: &str, kind: Option<SessionKind>) -> String {
+    format!(
+        "Refused: the headless agent {name} answers only your foreground Telchar sessions on this machine (interactive, or background sessions the phone started), and {from} is {}.",
+        match kind {
+            Some(k) => format!("a {} session", k.as_str()),
+            None => "not a session that says it's a foreground one".to_string(),
+        }
+    )
+}
+
+/// Whether a request from a sender of `kind` is served (D101): the
+/// user's foreground sessions, interactive or phone-started background
+/// ones (the maintainer, 2026-12-04).
+pub(crate) fn serves(kind: Option<SessionKind>) -> bool {
+    matches!(
+        kind,
+        Some(SessionKind::Interactive | SessionKind::Background)
+    )
 }
 
 /// Take `TAILBUS_AGENT` out of this process's environment when it runs
@@ -98,7 +131,11 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
             questioner: None,
             mcp: Some(mcp.clone()),
         },
-        Arc::new(Fixed(Reply::Reject(Some(REFUSAL.into())))),
+        if opts.auto {
+            Arc::new(Fixed(Reply::Once))
+        } else {
+            Arc::new(Fixed(Reply::Reject(Some(REFUSAL.into()))))
+        },
         Some(crate::cli::open_store()?),
     )?;
     // Never on tailbus, whatever `TAILBUS_AGENT` says (D101).
@@ -124,7 +161,14 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
         true,
     );
     member.name = Some(name.clone());
-    let b = bus::Bus::join(member, client::Options::default());
+    member.kind = Some(SessionKind::Headless);
+    let b = bus::Bus::join(
+        member,
+        client::Options {
+            state_home: opts.state_home.clone(),
+            ..Default::default()
+        },
+    );
     // One that took the name since gets it, and the bus gives this one
     // another: stop the same way.
     if let bus::Joined::On(got) = b.ready(std::time::Duration::from_secs(10)).await {
@@ -158,7 +202,7 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
         tokio::select! {
             m = recv(&mut local_rx) => match m {
                 Some(m) => {
-                    if !serve_bus(&mut s, local.as_ref(), m, &mut stop).await {
+                    if !serve_bus(&mut s, &name, local.as_ref(), m, &mut stop).await {
                         break;
                     }
                 }
@@ -247,6 +291,7 @@ async fn recv(
 /// Run a local bus message's turn. `false` when the agent is shutting down.
 async fn serve_bus(
     s: &mut Session,
+    name: &str,
     b: Option<&bus::Bus>,
     m: bus::Message,
     stop: &mut Shutdown,
@@ -266,6 +311,22 @@ async fn serve_bus(
             m.from_name,
             m.body.lines().next().unwrap_or("")
         ));
+        return true;
+    }
+    // Only the user's foreground sessions on this machine (D101).
+    if m.kind == BusKind::Request && !serves(m.from_kind) {
+        log(format!(
+            "refused a request from {} ({})",
+            m.from_name,
+            m.from_kind.map_or("unknown", SessionKind::as_str)
+        ));
+        if let Some(b) = b {
+            let text = refusal(name, &m.from_name, m.from_kind);
+            let _ = b
+                .send("", BusKind::Response, &text, Some(&m.id), m.hop)
+                .await;
+            let _ = b.ack(&m.id).await;
+        }
         return true;
     }
     if m.kind == BusKind::Request {
@@ -347,7 +408,29 @@ impl Shutdown {
 
 #[cfg(test)]
 mod tests {
-    use super::headless_args;
+    use super::{headless_args, refusal, serves};
+    use telchar_core::bus::SessionKind;
+
+    #[test]
+    fn only_foreground_senders_are_served() {
+        assert!(serves(Some(SessionKind::Interactive)));
+        assert!(serves(Some(SessionKind::Background)));
+        for k in [Some(SessionKind::Headless), Some(SessionKind::Run), None] {
+            assert!(!serves(k), "{k:?}");
+        }
+    }
+
+    #[test]
+    fn the_refusal_says_why() {
+        let r = refusal("worker", "other-agent", Some(SessionKind::Headless));
+        assert!(r.contains("only your foreground Telchar sessions"), "{r}");
+        assert!(r.contains("other-agent is a headless session"), "{r}");
+        let r = refusal("worker", "relay", None);
+        assert!(
+            r.contains("not a session that says it's a foreground one"),
+            "{r}"
+        );
+    }
 
     fn args(a: &[&str]) -> bool {
         headless_args(a.iter().map(std::ffi::OsString::from))

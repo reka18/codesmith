@@ -1188,6 +1188,8 @@ async fn run(cli: Cli) -> Result<()> {
                     model: cli.model,
                     agent: cli.agent,
                     any_folder: cli.any_folder,
+                    auto: false,
+                    state_home: None,
                 },
             )
             .await
@@ -4431,7 +4433,7 @@ async fn run_one(cwd: PathBuf, args: RunArgs) -> Result<()> {
     // with another `HOME` its folders aren't the user's), taking replies to
     // what it sends but no requests, which wait for the session to open.
     if telchar_core::bus::enabled(&loaded.config) && narrowed.is_none() {
-        let member = telchar_core::bus::client::session_member(
+        let mut member = telchar_core::bus::client::session_member(
             &session.id,
             session.title.as_deref(),
             &session.cwd.display().to_string(),
@@ -4439,6 +4441,7 @@ async fn run_one(cwd: PathBuf, args: RunArgs) -> Result<()> {
             &session.model_spec,
             false,
         );
+        member.kind = Some(telchar_core::bus::SessionKind::Run);
         let bus = telchar_core::bus::Bus::join(
             member,
             telchar_core::bus::client::Options {

@@ -3,7 +3,8 @@
 //! against a scripted model. Other sessions reach it by its name; it never
 //! joins tailbus, even with `TAILBUS_AGENT` set (a fake `tailbus mcp`
 //! records any start); SIGTERM stops it; a restart continues the same
-//! session. `fake_tailbus` also serves the interactive tests in
+//! session. Requests come from an interactive member of the world's bus,
+//! as the UI joins; a `telchar run`'s are refused (D101). `fake_tailbus` also serves the interactive tests in
 //! `tailbus_ui`.
 
 use crate::harness::{finish, python, Env, Out};
@@ -11,6 +12,71 @@ use crate::model::{Model, Reply, Script, M};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+use telchar::core::bus::{self as lbus, client, SessionKind};
+
+/// A session on the world's local bus that says it's of `kind` (the UI
+/// says interactive), once the broker answers.
+pub(crate) async fn member(e: &Env, id: &str, kind: Option<SessionKind>) -> lbus::Bus {
+    let mut m = client::session_member(id, Some(id), "/elsewhere", "build", "fake/m", true);
+    m.kind = kind;
+    let b = lbus::Bus::join(
+        m,
+        client::Options {
+            start: false,
+            dir: Some(e.root.join("bus")),
+            ..Default::default()
+        },
+    );
+    let start = Instant::now();
+    while !matches!(
+        b.ready(Duration::from_millis(500)).await,
+        lbus::Joined::On(_)
+    ) {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "couldn't join the bus"
+        );
+    }
+    b
+}
+
+/// The id of a request `b` sends `to` with `body`.
+pub(crate) async fn send(b: &lbus::Bus, to: &str, body: &str) -> String {
+    let sent = b
+        .send(to, lbus::Kind::Request, body, None, 0)
+        .await
+        .unwrap();
+    sent[0]["id"].as_str().unwrap().to_string()
+}
+
+/// The response to request `id`.
+pub(crate) async fn response(b: &lbus::Bus, id: &str) -> String {
+    let start = Instant::now();
+    loop {
+        if let Some(m) = b.wait(Duration::from_secs(2), Some(id)).await {
+            if m.kind == lbus::Kind::Response {
+                return m.body;
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "no answer to {id}"
+        );
+    }
+}
+
+/// Send `body` to `to` from `b`, and the answer.
+pub(crate) async fn request(b: &lbus::Bus, to: &str, body: &str) -> String {
+    let id = send(b, to, body).await;
+    response(b, &id).await
+}
+
+/// `body` to `to` from a new interactive session, and the answer.
+async fn ask(e: &Env, to: &str, body: &str) -> String {
+    let id = format!("ses_ui{}", lbus::protocol::new_id().to_lowercase());
+    let b = member(e, &id, Some(SessionKind::Interactive)).await;
+    request(&b, to, body).await
+}
 
 pub(crate) struct Bus {
     pub log: PathBuf,
@@ -136,7 +202,7 @@ fn answer(m: &Model, label: &str) -> String {
 }
 
 /// A `telchar run` asking with `prompt`.
-async fn ask(e: &Env, prompt: &str) -> Out {
+async fn run_ask(e: &Env, prompt: &str) -> Out {
     e.run(&["run", "--format", "json", prompt]).await
 }
 
@@ -151,34 +217,13 @@ async fn headless_answers_local_requests_stops_on_sigterm_and_continues_after_a_
             Reply::text("All green."),
         )
         .always("second", M::prompt("And now?"), Reply::text("Still green."));
-    let script = sender(
-        script,
-        "ask1",
-        "ask-one",
-        "api",
-        "What's the status?",
-        "Asked.",
-    );
-    let script = sender(script, "ask2", "ask-two", "api", "And now?", "Asked again.");
-    let script = sender(
-        script,
-        "ask3",
-        "ask-three",
-        "other",
-        "What's the status?",
-        "Asked other.",
-    );
     let m = Model::start(script).await;
     e.config(&m.url, json!({}));
 
     let agent = start(&e, "api", &[]);
     agent.wait_for("started as api").await;
-    ask(&e, "ask-one").await.ok();
-    assert!(
-        answer(&m, "ask1").contains("All green."),
-        "{}",
-        answer(&m, "ask1")
-    );
+    let a = ask(&e, "api", "What's the status?").await;
+    assert!(a.contains("All green."), "{a}");
     let (out, said) = agent.stop().await;
     assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
     assert!(said.contains("local request"), "{said}");
@@ -205,12 +250,8 @@ async fn headless_answers_local_requests_stops_on_sigterm_and_continues_after_a_
         "{}",
         agent.said()
     );
-    ask(&e, "ask-two").await.ok();
-    assert!(
-        answer(&m, "ask2").contains("Still green."),
-        "{}",
-        answer(&m, "ask2")
-    );
+    let a = ask(&e, "api", "And now?").await;
+    assert!(a.contains("Still green."), "{a}");
     let (out, said) = agent.stop().await;
     assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
     let users = crate::harness::user_texts(&e.history(&first));
@@ -223,12 +264,8 @@ async fn headless_answers_local_requests_stops_on_sigterm_and_continues_after_a_
     // Another name is another session.
     let agent = start(&e, "other", &[]);
     agent.wait_for("started as other").await;
-    ask(&e, "ask-three").await.ok();
-    assert!(
-        answer(&m, "ask3").contains("All green."),
-        "{}",
-        answer(&m, "ask3")
-    );
+    let a = ask(&e, "other", "What's the status?").await;
+    assert!(a.contains("All green."), "{a}");
     let (_, said) = agent.stop().await;
     assert!(!said.contains(&first), "{said}");
 }
@@ -245,7 +282,6 @@ async fn headless_never_joins_tailbus_even_with_tailbus_agent_set() {
         M::prompt("Local question"),
         Reply::text("Local answer."),
     );
-    let script = sender(script, "ask", "ask-it", "api", "Local question", "Asked.");
     let m = Model::start(script).await;
     e.config(&m.url, json!({}));
     let b = fake_tailbus(&e, py);
@@ -260,12 +296,8 @@ async fn headless_never_joins_tailbus_even_with_tailbus_agent_set() {
     let bin = b.bin.display().to_string();
     let agent = start(&e, "api", &[("TAILBUS_AGENT", "tb"), ("TAILBUS_BIN", &bin)]);
     agent.wait_for("started as api").await;
-    ask(&e, "ask-it").await.ok();
-    assert!(
-        answer(&m, "ask").contains("Local answer."),
-        "{}",
-        answer(&m, "ask")
-    );
+    let a = ask(&e, "api", "Local question").await;
+    assert!(a.contains("Local answer."), "{a}");
     let (out, said) = agent.stop().await;
     assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
     assert!(
@@ -329,17 +361,12 @@ async fn a_permission_that_would_ask_is_refused_headless() {
             M::prompt("Read it").and(M::step(1)),
             Reply::text("Couldn't read it."),
         );
-    let script = sender(script, "ask", "ask-it", "api", "Read it", "Asked.");
     let m = Model::start(script).await;
     e.config(&m.url, json!({}));
     let agent = start(&e, "api", &[]);
     agent.wait_for("started as api").await;
-    ask(&e, "ask-it").await.ok();
-    assert!(
-        answer(&m, "ask").contains("Couldn't read it."),
-        "{}",
-        answer(&m, "ask")
-    );
+    let a = ask(&e, "api", "Read it").await;
+    assert!(a.contains("Couldn't read it."), "{a}");
     agent.stop().await;
     let results: Vec<String> = m
         .by("after")
@@ -361,18 +388,12 @@ async fn sigterm_while_serving_tells_the_sender_it_was_shut_down() {
         M::prompt("Take your time"),
         Reply::text("Thinking").then_stall(),
     );
-    let script = sender(script, "ask", "ask-it", "api", "Take your time", "Asked.");
     let m = Model::start(script).await;
     e.config(&m.url, json!({}));
     let agent = start(&e, "api", &[]);
     agent.wait_for("started as api").await;
-    let run = {
-        let child = e
-            .command(&["run", "--format", "json", "ask-it"])
-            .spawn()
-            .unwrap();
-        tokio::spawn(finish(child))
-    };
+    let ui = member(&e, "ses_ui", Some(SessionKind::Interactive)).await;
+    let id = send(&ui, "api", "Take your time").await;
     agent.wait_for("local request").await;
     let start_wait = Instant::now();
     while m.by("slow").is_empty() {
@@ -384,12 +405,8 @@ async fn sigterm_while_serving_tells_the_sender_it_was_shut_down() {
     }
     let (out, said) = agent.stop().await;
     assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
-    run.await.unwrap().ok();
-    assert!(
-        answer(&m, "ask").contains("shut down"),
-        "{}",
-        answer(&m, "ask")
-    );
+    let a = response(&ui, &id).await;
+    assert!(a.contains("shut down"), "{a}");
 }
 
 /// D101: a name a running session holds isn't taken from it, and the
@@ -403,7 +420,6 @@ async fn a_name_a_running_session_holds_stops_the_agent() {
         M::prompt("Still there?"),
         Reply::text("Yes."),
     );
-    let script = sender(script, "ask", "ask-it", "api", "Still there?", "Asked.");
     let m = Model::start(script).await;
     e.config(&m.url, json!({}));
     let session_of = |a: &Agent| {
@@ -435,8 +451,8 @@ async fn a_name_a_running_session_holds_stops_the_agent() {
         assert!(out.stderr.contains("another --name"), "{}", out.both());
         assert!(!out.stderr.contains("started as"), "{}", out.both());
     }
-    ask(&e, "ask-it").await.ok();
-    assert!(answer(&m, "ask").contains("Yes."), "{}", answer(&m, "ask"));
+    let a = ask(&e, "api", "Still there?").await;
+    assert!(a.contains("Yes."), "{a}");
     let (out, said) = first.stop().await;
     assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
 
@@ -471,35 +487,16 @@ async fn headless_is_on_the_bus_whatever_the_bus_switches_say() {
         M::prompt("Are you on?"),
         Reply::text("On the bus."),
     );
-    let script = sender(
-        script,
-        "a1",
-        "ask-off-config",
-        "cfg",
-        "Are you on?",
-        "Asked.",
-    );
-    let script = sender(script, "a2", "ask-off-env", "env", "Are you on?", "Asked.");
     let m = Model::start(script).await;
     e.config(&m.url, json!({}));
-    for (label, prompt, name, vars) in [
-        (
-            "a1",
-            "ask-off-config",
-            "cfg",
-            [("TELCHAR_CONFIG_CONTENT", r#"{"bus": false}"#)],
-        ),
-        ("a2", "ask-off-env", "env", [("TELCHAR_BUS", "0")]),
+    for (name, vars) in [
+        ("cfg", [("TELCHAR_CONFIG_CONTENT", r#"{"bus": false}"#)]),
+        ("env", [("TELCHAR_BUS", "0")]),
     ] {
         let agent = start(&e, name, &vars);
         agent.wait_for(&format!("started as {name}")).await;
-        ask(&e, prompt).await.ok();
-        assert!(
-            answer(&m, label).contains("On the bus."),
-            "{name}: {}\n{}",
-            answer(&m, label),
-            agent.said()
-        );
+        let a = ask(&e, name, "Are you on?").await;
+        assert!(a.contains("On the bus."), "{name}: {a}\n{}", agent.said());
         let (out, said) = agent.stop().await;
         assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
     }
@@ -525,7 +522,6 @@ async fn a_headless_agents_commands_dont_see_tailbus_agent() {
             M::prompt("Check the env").and(M::step(1)),
             Reply::text("Checked."),
         );
-    let script = sender(script, "ask", "ask-it", "api", "Check the env", "Asked.");
     let m = Model::start(script).await;
     e.config(
         &m.url,
@@ -533,12 +529,8 @@ async fn a_headless_agents_commands_dont_see_tailbus_agent() {
     );
     let agent = start(&e, "api", &[("TAILBUS_AGENT", "tb")]);
     agent.wait_for("started as api").await;
-    ask(&e, "ask-it").await.ok();
-    assert!(
-        answer(&m, "ask").contains("Checked."),
-        "{}",
-        answer(&m, "ask")
-    );
+    let a = ask(&e, "api", "Check the env").await;
+    assert!(a.contains("Checked."), "{a}");
     agent.stop().await;
     let results: Vec<String> = m
         .by("after")
@@ -550,4 +542,46 @@ async fn a_headless_agents_commands_dont_see_tailbus_agent() {
         "{results:?}"
     );
     assert!(!results.iter().any(|r| r.contains("TB=tb")), "{results:?}");
+}
+
+/// D101: every `--headless` serves only the user's foreground sessions. A
+/// `telchar run`'s request is refused with the reason, and starts no
+/// turn; so is one from another headless agent or a session that doesn't
+/// say what it is. A background session the phone started is served.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_serves_only_foreground_sessions() {
+    let e = Env::new();
+    let script = Script::new().titled("Headless").always(
+        "q",
+        M::prompt("Who's there?"),
+        Reply::text("Served."),
+    );
+    let script = sender(script, "run", "ask-it", "api", "Who's there?", "Asked.");
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({}));
+    let agent = start(&e, "api", &[]);
+    agent.wait_for("started as api").await;
+    run_ask(&e, "ask-it").await.ok();
+    let a = answer(&m, "run");
+    assert!(a.contains("Refused:"), "{a}");
+    assert!(a.contains("is a run session"), "{a}");
+    for (id, kind, what) in [
+        ("ses_hl", Some(SessionKind::Headless), "a headless session"),
+        (
+            "ses_old",
+            None,
+            "not a session that says it's a foreground one",
+        ),
+    ] {
+        let b = member(&e, id, kind).await;
+        let a = request(&b, "api", "Who's there?").await;
+        assert!(a.starts_with("Refused:") && a.contains(what), "{id}: {a}");
+    }
+    assert!(m.by("q").is_empty(), "a refused request started a turn");
+    let bg = member(&e, "ses_bg", Some(SessionKind::Background)).await;
+    assert_eq!(request(&bg, "api", "Who's there?").await, "Served.");
+    let (out, said) = agent.stop().await;
+    assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
+    assert!(said.contains("refused a request from"), "{said}");
+    assert_eq!(m.by("q").len(), 1);
 }

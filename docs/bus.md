@@ -41,8 +41,12 @@ Who joins:
   or `--no-tools` stays off the bus.
 - **A headless agent** (`telchar --headless --name NAME`, what a
   [`telchar headless`](headless.md) agent's service runs), under `NAME`,
-  even with the bus turned off in its config. It takes requests from
-  either of the above and answers each in turn. It never takes another
+  even with the bus turned off in its config. It takes requests only from
+  your foreground sessions: the interactive UI, and the background
+  sessions the [phone host](background-sessions.md) runs. A request from
+  a `telchar run`, another headless agent or a session that doesn't say
+  what it is gets a refusal saying why ([D101](../DECISIONLOG.md#d101)).
+  It answers each in turn. It never takes another
   name: if a running session already has `NAME`, it exits with status 1,
   its log saying which session (and whether it's another headless
   agent).

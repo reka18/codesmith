@@ -7,50 +7,17 @@
 //! touches launchd, systemd or the real home.
 
 use crate::harness::Env;
+use crate::headless::member;
 use crate::model::{Model, Reply, Script, M};
 use serde_json::json;
 use std::time::{Duration, Instant};
 use telchar::core::agents::{self, Answers, Mode, UserSetup};
-use telchar::core::bus::{self, client, Kind, SessionKind};
+use telchar::core::bus::{self, SessionKind};
 
 const T: Duration = Duration::from_secs(30);
 
-async fn member(e: &Env, id: &str, kind: Option<SessionKind>) -> bus::Bus {
-    let mut m = client::session_member(id, Some(id), "/elsewhere", "build", "fake/m", true);
-    m.kind = kind;
-    let b = bus::Bus::join(
-        m,
-        client::Options {
-            start: false,
-            dir: Some(e.root.join("bus")),
-            ..Default::default()
-        },
-    );
-    let start = Instant::now();
-    while !matches!(
-        b.ready(Duration::from_millis(500)).await,
-        bus::Joined::On(_)
-    ) {
-        assert!(start.elapsed() < T, "couldn't join the bus");
-    }
-    b
-}
-
 async fn ask(b: &bus::Bus, body: &str) -> String {
-    let sent = b
-        .send("worker", Kind::Request, body, None, 0)
-        .await
-        .unwrap();
-    let id = sent[0]["id"].as_str().unwrap().to_string();
-    let start = Instant::now();
-    loop {
-        if let Some(m) = b.wait(Duration::from_secs(2), Some(&id)).await {
-            if m.kind == Kind::Response {
-                return m.body;
-            }
-        }
-        assert!(start.elapsed() < T, "no answer to {body:?}");
-    }
+    crate::headless::request(b, "worker", body).await
 }
 
 extern "C" {

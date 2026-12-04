@@ -117,9 +117,10 @@ The service runs `telchar __agent NAME`, a hidden subcommand. It reads
   `TELCHAR_DB`), so it finds its own under its `HOME`;
 - runs `gpg-connect-agent /bye` first when it has a key, so its
   `gpg-agent` is up before the first commit;
-- runs the headless session (`telchar --headless --name NAME`, with `-m`,
-  `--agent`, `--read-only` and `--auto` as its answers say) in its
-  `worktrees` folder, or its `workspace` without a repository;
+- runs the headless session, the same code as `telchar --headless --name
+  NAME`, in-process, with the model, agent, read-only and asks settings
+  its answers give, in its `worktrees` folder, or its `workspace` without
+  a repository (the log shows it as the flags it amounts to);
 - is on the local bus under its name whatever its config or
   `TELCHAR_BUS` say. That holds for this process only: the commands it
   runs keep the variable as it is. It never joins tailbus.
