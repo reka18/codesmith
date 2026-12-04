@@ -218,6 +218,20 @@ run. When the project itself is inside a guarded folder (a repository at
 don't apply to them. Under `--auto`, which answers every question with
 "once", guarded reads go through.
 
+### `telchar headless` always asks
+
+A model's shell running `telchar headless` or any of its commands, such
+as `telchar headless sign` (which signs an agent's work with your key),
+always asks a person, in every agent, by any path, inside `sh -c`, `env`
+or with a subcommand the shell check can't read (`telchar headless $x`)
+([D101](../DECISIONLOG.md#d101)). No rule, saved approval, plugin or
+"always" answer lifts it ("always" saves nothing), and `--auto` doesn't
+answer it: under `--auto` it goes to the terminal or the session's own
+prompt, and with nobody to ask it's refused. A deny rule still denies it
+without asking. As with the other shell checks, it's best effort against
+a command built at run time; the sign command also needs a person at a
+terminal to confirm.
+
 Every agent also asks before its shell runs `telchar models swap` (by
 name or by path), however broadly the config allows shell commands; a
 `shell` rule under `agents.<id>.permissions` can lift it. That is a
@@ -503,7 +517,9 @@ says how much is hidden and scrolls with **↑/↓** and **PgUp/PgDn**.
 `telchar run` asks on the terminal with `[y/a/v/N]`. A bare Enter rejects,
 and `v` prints a request in full if it was shortened (requests over 2,000
 characters are). `--auto` approves every request that no rule denies, and
-`serve --auto` does the same for the local server.
+`serve --auto` does the same for the local server, except a model's
+`telchar headless` commands, which only a person approves (see
+[below](#telchar-headless-always-asks)).
 
 "Always" saves rules for the project, so later sessions of it are not
 asked again either (see [saved approvals](#saved-approvals)):

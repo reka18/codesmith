@@ -69,6 +69,10 @@ It never:
   operating system refuses the command whatever the rules say. (The `read` tool isn't a command: under
   `--auto` it can read those files unless a rule denies them.);
 - saves anything: no "always" answers, no saved approvals;
+- approves `telchar headless` commands (such as `telchar headless
+  sign`): they still ask, on the terminal or the session's prompt, and
+  with nobody to ask are refused
+  ([D101](../DECISIONLOG.md#d101));
 - runs `sudo`, or starts in your home folder or `/` without
   `--any-folder`;
 - offers the `question` tool.
@@ -231,10 +235,81 @@ The tradeoff: with a key the unit can use on its own, commits are signed
 with no human in the loop. Anything that can run as the unit's user can
 sign as you with that subkey until you revoke it. If that's not
 acceptable, have the unit commit unsigned (`commit.gpgsign false` in its
-own config, so Telchar's rule doesn't stop it), re-sign the commits
-yourself after review, with `git rebase --exec 'git commit --amend
---no-edit -S' BASE`, and push them then. The unit won't push unsigned
-commits itself.
+own config, so Telchar's rule doesn't stop it), on branches in worktrees
+of your repository, and sign its work yourself after review with
+[`telchar headless sign`](#signing-an-agents-work-telchar-headless-sign).
+The unit won't push unsigned commits itself.
+
+### Signing an agent's work: `telchar headless sign`
+
+```sh
+telchar headless sign --repo PATH --worktrees DIR [BRANCH]
+```
+
+For an agent that commits unsigned in git worktrees of your repository
+and never pushes ([D101](../DECISIONLOG.md#d101)). Run it in your own
+terminal. `PATH` is the repository, `DIR` the folder holding the agent's
+worktrees, and `BRANCH` signs only that branch. (`telchar headless sign
+NAME`, by the agent's name, comes with `telchar headless`, which saves
+each agent's repository, worktrees and signing profile.)
+
+It:
+
+1. **Finds the work:** each worktree under `DIR`, its branch, and the
+   branch's base, where it leaves the repository's default branch
+   (`origin/HEAD`, else `main` or `master`; `--base REF` to choose). It
+   reports, and doesn't sign, a worktree with uncommitted changes or
+   leftover files (a `.commitmsg`, even an ignored one), a detached one,
+   an empty branch, a branch that's already pushed, wholly or partly (so
+   nothing pushed is ever rewritten), and a branch with merge commits,
+   which re-signing would flatten.
+2. **Shows it:** each branch's commits, `git diff --stat`, and the whole
+   diff in your pager (`$PAGER`, else `less`).
+3. **Scans it:** the diff's added lines, file names and the commit
+   messages, for the terms you name with `--forbid PATTERN` (repeatable,
+   matched without regard to case), and always for AI attribution: a
+   `Co-Authored-By` naming an AI or a model, "Generated with ..." lines,
+   a `Claude-Session:` trailer and links to AI sessions. Any hit is shown
+   and stops it, before anything changes, unless you pass
+   `--yes-forbidden`.
+4. **Asks you:** "Sign these?" on the terminal. Only a typed `y` or `yes`
+   signs, and there's no flag to skip the question: with no terminal, it
+   stops and changes nothing.
+5. **Squashes each branch into one commit,** opening `$VISUAL` or
+   `$EDITOR` (else `vi`) on the commits' messages joined, for a message
+   that describes the whole change. `#` lines are dropped, and an empty
+   message stops it. The message you write is scanned too. `--keep` keeps
+   the commits as they are, with their author dates.
+6. **Re-signs every commit as you:** your name and email as author and
+   committer, your signature, and, when the agent signed off (`git
+   commit -s`) any of the branch's commits, a single `Signed-off-by` line
+   for you on each, in place of the agent's. The files are exactly the
+   agent's. Name, email, key and `gpg.program` come from `--name`,
+   `--email`, `--key` and `--gpg-program`, else your global git config
+   (`user.name`, `user.email`, `user.signingkey`, `gpg.program`), never
+   the repository's, which the agent can write; the GPG home is
+   `--gnupghome`, else `$GNUPGHOME`. They're passed to every git command
+   it runs, so nothing else in your config matters. The repository's
+   hooks and the programs its config names don't run.
+7. **Verifies it all:** each commit's signature is good (`G` or `U`) and
+   made by your key (a subkey of it counts), with your name and email and
+   the one sign-off; the branch holds the same files; the worktree is
+   clean. On any failure, every branch it moved goes back exactly where it
+   was, and it says what failed. A branch the agent moves meanwhile is
+   left alone.
+8. **Prints the commands to run next,** and runs neither:
+
+   ```
+   git -C PATH push -u origin BRANCH
+   cd PATH && gh pr create --draft --head BRANCH --base main --fill
+   ```
+
+A model's shell can't run `telchar headless` (any of its commands)
+without asking you: it asks in every agent, and under `--auto` too
+(which then asks on the terminal or the session's prompt, or, with nobody
+to ask, refuses it). No rule, saved approval or "always" answer lifts
+that. The command still needs you at a terminal to confirm, so a model
+can show and scan the work, and you sign it.
 
 ## Folders
 
