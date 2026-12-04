@@ -481,6 +481,8 @@ pub type Approvals = Arc<Mutex<Vec<Rule>>>;
 #[derive(Clone)]
 pub struct Gate {
     rules: Vec<Rule>,
+    /// A read-only run ([`read_only`]): checked before every other rule.
+    read_only: bool,
     saved: Approvals,
     asker: Arc<dyn Asker>,
     /// Where "always" answers are kept for the project, and its key.
@@ -496,12 +498,26 @@ impl Gate {
     pub fn new(rules: Vec<Rule>, asker: Arc<dyn Asker>) -> Self {
         Gate {
             rules,
+            read_only: read_only(),
             saved: Approvals::default(),
             asker,
             durable: None,
             granted: None,
             origin: Arc::default(),
         }
+    }
+
+    /// Make this gate read-only, or not, whatever the process is (tests).
+    pub fn set_read_only(&mut self, on: bool) {
+        self.read_only = on;
+    }
+
+    /// The refusal when this gate is read-only and the request isn't one a
+    /// read-only run makes (see [`read_only_denial`]).
+    fn read_only_refusal(&self, action: &str, resources: &[String]) -> Option<Denied> {
+        (self.read_only && read_only_denial(action, resources)).then(|| Denied::Policy {
+            message: READ_ONLY_MESSAGE.into(),
+        })
     }
 
     /// Mark the turns that follow as started by another session's request
@@ -649,6 +665,9 @@ impl Gate {
     /// [`Gate::allows`] with the project's saved approvals read before
     /// ([`Gate::durable_now`]).
     pub fn allows_given(&self, action: &str, resources: &[String], durable: &DurableNow) -> bool {
+        if self.read_only_refusal(action, resources).is_some() {
+            return false;
+        }
         if policy_denial(action, resources, &self.rules).is_some() {
             return false;
         }
@@ -670,6 +689,9 @@ impl Gate {
     /// Used for follow-up requests the user already approved the start of,
     /// such as `webfetch` redirect targets (OpenCode's `assertNotDenied`).
     pub fn assert_not_denied(&self, action: &str, resources: &[String]) -> Result<(), Denied> {
+        if let Some(d) = self.read_only_refusal(action, resources) {
+            return Err(d);
+        }
         if let Some(message) = policy_denial(action, resources, &self.rules) {
             return Err(Denied::Policy { message });
         }
@@ -687,6 +709,9 @@ impl Gate {
     /// Allow, ask, or refuse. Configured denies are checked before saved
     /// approvals, so "always allow" can never override an explicit deny.
     pub fn assert(&self, req: &Request) -> Result<(), Denied> {
+        if let Some(d) = self.read_only_refusal(&req.action, &req.resources) {
+            return Err(d);
+        }
         if let Some(message) = policy_denial(&req.action, &req.resources, &self.rules) {
             return Err(Denied::Policy { message });
         }
@@ -919,6 +944,40 @@ pub fn rescope_tool_output(rules: &mut [Rule], from: &str, to: &str) {
             }
         }
     }
+}
+
+static READ_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What a tool call refused by `--read-only` is told.
+pub const READ_ONLY_MESSAGE: &str =
+    "this is a read-only run (--read-only): only reading, searching and read-only git commands are allowed";
+
+/// Make this process a read-only run (`--read-only`, D97), for good: every
+/// gate made from now on refuses what [`read_only_denial`] refuses, before
+/// any configured rule, session rule, saved approval or answer.
+pub fn set_read_only() {
+    READ_ONLY.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether this process is a read-only run ([`set_read_only`]).
+pub fn read_only() -> bool {
+    READ_ONLY.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Whether a read-only run refuses `action` on any of `resources`: anything
+/// [`crate::agent::read_only_rules`] doesn't allow.
+pub fn read_only_denial(action: &str, resources: &[String]) -> bool {
+    static RULES: std::sync::OnceLock<Vec<Rule>> = std::sync::OnceLock::new();
+    let rules = RULES.get_or_init(crate::agent::read_only_rules);
+    // With no resource, by the action alone: one of those allowed outright.
+    if resources.is_empty() {
+        return !rules
+            .iter()
+            .any(|r| r.action == action && r.resource == "*" && r.effect == Effect::Allow);
+    }
+    resources
+        .iter()
+        .any(|r| evaluate(action, r, rules) != Effect::Allow)
 }
 
 /// Every agent starts from these (OpenCode's `Agent.Info.default`, with
@@ -2409,3 +2468,7 @@ mod scoping {
         assert!(g.allows("edit", &["open/a".into()]));
     }
 }
+
+#[cfg(test)]
+#[path = "read_only_tests.rs"]
+mod read_only_tests;

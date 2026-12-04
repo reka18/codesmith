@@ -255,6 +255,12 @@ impl Env {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // `bus relay` starts its broker in the account's home, as a bridge
+        // needs, unless TELCHAR_RELAY_HOME names another: keep it in this
+        // world, never the real mailbox (#141). A test may still set its own.
+        if relays(args) {
+            c.env("TELCHAR_RELAY_HOME", &self.home);
+        }
         // Detach from the terminal running the tests.
         unsafe {
             c.pre_exec(|| {
@@ -365,4 +371,43 @@ pub fn tool_results(history: &[Value]) -> Vec<Value> {
         .flat_map(|m| parts(m, "tool_result"))
         .cloned()
         .collect()
+}
+
+/// Whether `args` run `telchar bus relay` (after any global flags).
+pub fn relays(args: &[&str]) -> bool {
+    let words: Vec<&str> = args
+        .iter()
+        .copied()
+        .filter(|a| !a.starts_with('-'))
+        .collect();
+    words
+        .windows(2)
+        .next()
+        .is_some_and(|w| w == ["bus", "relay"])
+}
+
+#[test]
+fn a_relay_run_keeps_its_broker_in_the_test_world() {
+    let e = Env::new();
+    for args in [
+        &["bus", "relay"][..],
+        &["--any-folder", "bus", "relay", "x"][..],
+    ] {
+        assert!(relays(args), "{args:?}");
+        let c = e.command(args);
+        let home = c
+            .as_std()
+            .get_envs()
+            .find(|(k, _)| *k == "TELCHAR_RELAY_HOME")
+            .and_then(|(_, v)| v)
+            .map(std::path::PathBuf::from);
+        assert_eq!(home.as_deref(), Some(e.home.as_path()), "{args:?}");
+    }
+    for args in [
+        &["bus", "peers"][..],
+        &["run", "bus relay"][..],
+        &["relay"][..],
+    ] {
+        assert!(!relays(args), "{args:?}");
+    }
 }

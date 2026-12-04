@@ -411,7 +411,8 @@ them, such as its MCP servers).
   call; *for this session* adds Claude Code's suggested rule for the
   rest of its session; *always* lets Claude Code save its suggested rule
   where it suggested (your Claude settings); *no* refuses it, and stops
-  the turn unless you say why. A phone, or a turn another session
+  the turn unless you say why. When Claude Code suggests no rule, only
+  *once* and *no* are offered, as in its own dialog. A phone, or a turn another session
   started, never answers *always*, and an unanswered phone prompt is
   refused after `remote.prompt_timeout`.
 - **The host's files stay protected:** Telchar's own hook, which Claude
@@ -421,9 +422,35 @@ them, such as its MCP servers).
   best effort, and MCP tools by any path in their arguments. `~`,
   relative paths and symlinks are resolved first. If Claude Code doesn't
   confirm the hook, the session uses Telchar's tools instead.
+- **`--read-only`:** Claude Code runs in its own plan mode with only its
+  reading tools (Read, Grep, Glob, WebFetch, WebSearch, TodoWrite), and
+  none of Telchar's tools are offered beside them
+  ([D97](../DECISIONLOG.md#d97)).
 - **Untrusted folders:** Claude Code ignores a project's allow rules in a
   folder you never trusted in Claude Code, so more requests come to
   Telchar there. Telchar doesn't mark folders trusted for you.
+
+## Read-only runs
+
+`--read-only` (for the interactive UI, `--headless` and `telchar run`) keeps
+the model to reading, whatever the agent, your config, saved approvals,
+`--auto` or anyone's answers say ([D97](../DECISIONLOG.md#d97)). It's
+checked before every other rule and lasts as long as the process.
+
+- **Allowed:** reading (secret files excepted), searching (`grep`,
+  `glob`, `lsp`), `webfetch`, `websearch`, questions, todos, skills,
+  taking a tailbus request, and in the shell only read-only commands:
+  `git diff`, `git show`, `git log`, `git blame`, `git status`,
+  `git ls-files`, `git rev-parse`, `git merge-base`, `ls` and `wc`,
+  without options that write files or run programs.
+- **Refused:** edits and writes, every other shell command, MCP and
+  plugin tools, subagents, automations, generating images, and sending on
+  the bus. [Secret files](#secret-files) are refused, not asked about.
+- **What the model sees:** only the tools it may use. A call refused anyway
+  gets "this is a read-only run".
+
+Normal rules still apply inside that: a read your config denies stays
+denied.
 
 ## Paths outside the project
 

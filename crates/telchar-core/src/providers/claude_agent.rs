@@ -280,9 +280,8 @@ pub fn describe(state: &State) -> anyhow::Result<String> {
 
 /// Whether this run is read-only (D97's `--read-only`), which Claude
 /// Code's own tools turn into its plan mode with only its reading tools.
-/// Connect this to the flag's own accessor where it is defined.
 pub fn read_only_run() -> bool {
-    false
+    crate::permission::read_only()
 }
 
 /// Whether `config` runs Claude Code's own tools on `provider_id` (D96):
