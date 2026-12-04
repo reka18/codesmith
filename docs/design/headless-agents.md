@@ -55,7 +55,7 @@ It needs a terminal. With none, it says to run it from one.
 
 **The dashboard** lists the agents. Each row shows:
 
-- its name, and whether it's running;
+- its name, whether it's running, and whether it's on tailbus;
 - its provider, model and effort;
 - its folder;
 - how it signs: "unsigned, you sign", or the subkey's fingerprint.
@@ -66,6 +66,8 @@ Keys on the dashboard:
 - **`n`** makes a new agent;
 - **`s`** starts or stops it;
 - **`l`** shows its log;
+- **`t`** registers it on tailbus, or takes it off, when tailbus is
+  detected;
 - **`u`** removes it. This removes its service, and keeps its folder
   unless you say otherwise.
 
@@ -74,8 +76,20 @@ Keys on the dashboard:
 One screen per step, each with today's answer pre-filled when changing an
 agent. Esc goes back a step, and nothing is written until the last screen.
 
-1. **Name.** The agent's name on tailbus and the local bus: letters,
-   digits and `-`, unique among the agents.
+1. **Name.** The agent's name on the local bus (and on tailbus, if
+   registered there): letters, digits and `-`, unique among the agents.
+   - **The local bus is always on** for an agent (the maintainer,
+     2026-12-04). It's how the user and their sessions reach and control
+     it, so there's no step to turn it off. The service runs it on the
+     bus even with `"bus": false` or `TELCHAR_BUS=0` in its environment.
+   - **Register on tailbus** is offered when tailbus is detected on this
+     machine: `tailbus` on the `PATH` and its daemon answering. If yes,
+     the service sets `TAILBUS_AGENT=NAME`, so the agent joins tailbus as
+     `NAME@machine` through Telchar's own client
+     ([D91](../../DECISIONLOG.md#d91)). tailbus's `@NAME` launcher isn't
+     used, since Telchar runs the service. Without tailbus, the step says
+     it wasn't found and moves on. Registration can be turned on or off
+     later from the dashboard.
 2. **Its folder:** `agents/NAME` in Telchar's data folder, holding its
    `home`, `workspace` and `secrets`, each readable only by the user.
    Everything about the agent lives there: config, auth, sessions, GPG
@@ -162,8 +176,9 @@ headless`:
 It runs `telchar __agent NAME`. That process reads the agent's saved
 answers (`agents/NAME/agent.json`), then:
 
-- sets `HOME`, `TAILBUS_AGENT=NAME`, `GNUPGHOME` and the `PATH` of the
-  terminal it was installed from;
+- sets `HOME`, `GNUPGHOME` and the `PATH` of the terminal it was
+  installed from, and `TAILBUS_AGENT=NAME` when registered on tailbus;
+- keeps the local bus on, whatever its config says;
 - starts the agent's `gpg-agent` with `gpg-connect-agent /bye` when it has
   a key;
 - runs `telchar --headless` with the chosen flags in its working folder.

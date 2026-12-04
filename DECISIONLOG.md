@@ -2169,6 +2169,8 @@ agent's commits failed to sign:
   phone host ([D92](#d92)); not tailbus.
 - **The agent works in git worktrees** of the user's repository, and a
   subkey made for it has no passphrase. Old bridge folders aren't adopted.
+- **The local bus is always on for an agent;** registering it on tailbus
+  is offered when tailbus is detected.
 
 Design: [docs/design/headless-agents.md](docs/design/headless-agents.md).
 
