@@ -13,6 +13,11 @@ behind it, in
   Telchar process (or a session) was writing to the session database at
   that moment, and that whole check was skipped until the next one. It
   now waits for the other write, as every other write does.
+- **"Always" on a `git -c key=value … <subcommand>` command covers its next
+  runs:** it saves `git -c key=value … <subcommand> *` instead of the exact
+  command, so a new commit message no longer asks again. The `-c` options
+  stay exact, and a program one of them runs is still checked each time.
+  ([D99](DECISIONLOG.md#d99))
 - **The data folder is private as soon as it moves from CodeSmith's,**
   even when it kept a looser mode across the move (a mount point, or a copy
   across filesystems), instead of when the session store first opens.
