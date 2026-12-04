@@ -109,7 +109,7 @@ async fn a_bridge_run_cant_read_the_bus_store_but_keeps_its_own_folder() {
     let r = tool_outputs(&out.events());
     assert_eq!(r.len(), 4, "{}", out.both());
     assert!(
-        r[0].contains("No terminal is available to approve"),
+        r[0].contains("No one can approve this request here"),
         "{}",
         r[0]
     );
@@ -160,12 +160,20 @@ async fn the_store_named_by_tailbus_home_or_a_relative_path_is_refused() {
     assert!(!out.stdout.contains(MAIL), "{}", out.both());
     let r = tool_outputs(&out.events());
     assert_eq!(r.len(), 4, "{}", out.both());
-    assert!(r[0].contains("No terminal is available"), "{}", r[0]);
+    assert!(
+        r[0].contains("No one can approve this request here"),
+        "{}",
+        r[0]
+    );
     assert!(r[1].starts_with("No matches found"), "{}", r[1]);
     if supported() {
         assert!(r[2].contains("The sandbox protects"), "{}", r[2]);
     }
-    assert!(r[3].contains("No terminal is available"), "{}", r[3]);
+    assert!(
+        r[3].contains("No one can approve this request here"),
+        "{}",
+        r[3]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

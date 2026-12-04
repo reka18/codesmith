@@ -2148,3 +2148,21 @@ Design: [docs/design/claude-code-tools.md](docs/design/claude-code-tools.md#read
 
 - **Why:** a reviewer serving another agent should be kept read-only by
   the runtime, not by its brief.
+
+<a id="d100"></a>
+### D100. Refusals with nobody to ask: better advice, and repeats end the turn (2026-12-03)
+
+The maintainer's decision, 2026-12-03, on issue #153 (a bridge run's model
+retried a refused call for about 45 minutes).
+
+- **The refusal says what to do:** don't retry it or work around it; carry
+  on without it, or say in the answer what couldn't be done. `--auto` and
+  config rules are mentioned only as what the person running it can do.
+- **The same call refused three times in a turn** (same tool, same input)
+  gets a note to stop trying it and its variants.
+- **A fourth refusal ends the turn,** shown as "stopped: the same refused
+  tool call was tried again". A repeat the loop guard skips counts when the
+  call was refused before.
+- **Like other harnesses:** Claude Code's auto mode also stops after
+  repeated denials, and in a non-interactive run ends instead of looping.
+

@@ -19,10 +19,11 @@ still asks you, even with its input piped. Under cron, launchd, systemd,
 CI or a bridge there's no terminal, and then:
 
 - **Anything a rule marks `ask` is refused.** The tool call fails, and
-  the model is told that no terminal is available to approve it and that
-  the run could use `--auto`. The run goes on: the model sees the refusal
-  and works around it or says what it couldn't do. A refusal alone
-  doesn't fail the run. By default, `ask` covers paths outside the
+  the model is told nobody can approve it here, not to retry it or work
+  around it, and to carry on without it or say in its answer what
+  couldn't be done. The run goes on, and a refusal alone doesn't fail it.
+  The same call refused three times in a turn tells the model to stop
+  trying it, and a fourth ends the turn ([D100](../DECISIONLOG.md#d100)). By default, `ask` covers paths outside the
   project, reading [secret files](permissions.md#secret-files) and
   generating images or videos (see [Defaults](permissions.md#defaults)).
   Everything else inside the project, the shell included, is allowed
