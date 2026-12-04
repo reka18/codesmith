@@ -1270,6 +1270,8 @@ mod secret_guard_tests;
 mod nested_worktree_tests;
 
 #[cfg(test)]
+mod hosting_protected_tests;
+#[cfg(test)]
 mod tests {
     use super::testing::Env;
     use super::*;

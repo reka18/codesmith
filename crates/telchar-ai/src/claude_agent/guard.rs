@@ -120,6 +120,22 @@ impl Guard {
         self.protected.is_empty()
     }
 
+    /// Why `path` (absolute) must not be changed: it is, or lies in, a
+    /// protected path. Symlinks and `..` are resolved first.
+    pub fn protects(&self, path: &Path) -> Option<String> {
+        let p = normalize(path);
+        self.hit(&p).map(|hit| reason(&hit.written))
+    }
+
+    /// Why commands must not be let write the folder `dir` (absolute): it
+    /// is, lies in, or holds a protected path.
+    pub fn protects_folder(&self, dir: &Path) -> Option<String> {
+        let p = normalize(dir);
+        self.hit(&p)
+            .or_else(|| self.holds(&p))
+            .map(|hit| reason(&hit.written))
+    }
+
     /// The protected entry `path` (already absolute and normalized) is or
     /// lies in, if any.
     fn hit(&self, path: &Path) -> Option<&Protected> {
