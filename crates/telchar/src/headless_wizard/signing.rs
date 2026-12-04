@@ -570,11 +570,21 @@ pub fn test_commit(
         ));
         std::fs::write(home.join(".gitconfig"), cfg).map_err(|e| e.to_string())?;
         let git = |args: &[&str]| -> Result<String, String> {
-            let mut c = Command::new("git");
+            // Telchar's hardened git, with the agent's HOME, GPG home and
+            // git config, and none of the user's identity variables.
+            let mut c = telchar_core::git::command(&repo);
+            for v in [
+                "GIT_AUTHOR_NAME",
+                "GIT_AUTHOR_EMAIL",
+                "GIT_COMMITTER_NAME",
+                "GIT_COMMITTER_EMAIL",
+                "EMAIL",
+                "GPG_TTY",
+                "GPG_AGENT_INFO",
+            ] {
+                c.env_remove(v);
+            }
             c.args(args)
-                .current_dir(&repo)
-                .env_clear()
-                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
                 .env("HOME", &home)
                 .env("GNUPGHOME", gnupg)
                 .env("GIT_CONFIG_NOSYSTEM", "1")

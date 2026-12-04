@@ -131,9 +131,7 @@ impl Sys for Agents<'_> {
         std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         // Its worktrees went with its folder: the repository forgets them.
         if let Some(r) = repo {
-            let _ = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&r)
+            let _ = telchar_core::git::command(&r)
                 .args(["worktree", "prune"])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())

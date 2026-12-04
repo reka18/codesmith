@@ -612,7 +612,7 @@ pub(crate) fn secrets_ok(
 /// repository's.
 pub(crate) fn git_default(home: &Path, key: &str) -> Option<String> {
     for scope in ["--global", "--system"] {
-        let out = std::process::Command::new("git")
+        let out = telchar_core::git::command(home)
             .args(["config", scope, "--get", key])
             .current_dir(home)
             .stdin(std::process::Stdio::null())
