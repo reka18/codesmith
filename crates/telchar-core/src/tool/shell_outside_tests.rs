@@ -567,3 +567,45 @@ async fn a_loop_over_plain_globs_writes_without_the_outside_question() {
         refused_headless(template).await;
     }
 }
+
+/// #152: a long, multi-line quoted commit message, with punctuation, `~`,
+/// `/`, a URL and an em dash, never makes a command ask, whether shell
+/// commands ask by default (with `git *` allowed) or not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_multi_line_commit_message_never_asks() {
+    let messages = [
+        "Fix the thing \u{2014} now\n\nIt works: see ~/notes and /usr/lib.\n- a, b; c.\n- (see https://example.com/x?y=1&z=2)",
+        "one\ntwo \u{2014} three ~/x /y",
+        "Title\n\n$(not run) `nor this` ; && || > not-a-file < none",
+    ];
+    for strict in [false, true] {
+        let mut rules = base_rules();
+        if strict {
+            rules.push(Rule::new("shell", "*", Effect::Ask));
+            rules.push(Rule::new("shell", "git *", Effect::Allow));
+        }
+        let w = world(rules);
+        let root = w.env.root();
+        git(&root, &["init", "-q"]);
+        for (i, m) in messages.iter().enumerate() {
+            std::fs::write(root.join(format!("f{i}")), "x\n").unwrap();
+            git(&root, &["add", "-A"]);
+            for quote in ['\'', '"'] {
+                if quote == '"' && m.contains(['$', '`']) {
+                    continue; // live inside double quotes, as in any shell
+                }
+                let cmd = format!(
+                    "git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m {quote}{m}{quote}"
+                );
+                let out = sh(&w.env.ctx(), &cmd).await;
+                assert!(out.is_ok(), "{cmd:?}: {out:?}");
+                assert!(
+                    w.rec.asked.lock().unwrap().is_empty(),
+                    "strict={strict} {cmd:?} asked {:?}",
+                    w.rec.asked.lock().unwrap()
+                );
+            }
+        }
+        assert!(!root.join("not-a-file").exists());
+    }
+}
