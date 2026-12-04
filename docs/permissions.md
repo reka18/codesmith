@@ -395,6 +395,28 @@ or `~/.config/systemd/user/telchar-host.service`), and Telchar's own tmux
 beside the binary. A [background session](background-sessions.md)'s
 questions are answered from the phone, so asking wouldn't be enough.
 
+## Read-only runs
+
+`--read-only` (for the interactive UI, `--headless` and `telchar run`) keeps
+the model to reading, whatever the agent, your config, saved approvals,
+`--auto` or anyone's answers say ([D97](../DECISIONLOG.md#d97)). It's
+checked before every other rule and lasts as long as the process.
+
+- **Allowed:** reading (secret files excepted), searching (`grep`,
+  `glob`, `lsp`), `webfetch`, `websearch`, questions, todos, skills,
+  taking a tailbus request, and in the shell only read-only commands:
+  `git diff`, `git show`, `git log`, `git blame`, `git status`,
+  `git ls-files`, `git rev-parse`, `git merge-base`, `ls` and `wc`,
+  without options that write files or run programs.
+- **Refused:** edits and writes, every other shell command, MCP and
+  plugin tools, subagents, automations, generating images, and sending on
+  the bus. [Secret files](#secret-files) are refused, not asked about.
+- **What the model sees:** only the tools it may use. A call refused anyway
+  gets "this is a read-only run".
+
+Normal rules still apply inside that: a read your config denies stays
+denied.
+
 ## Paths outside the project
 
 The project is the nearest folder with `.git` (or `.hg`) above the working directory, or
