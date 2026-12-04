@@ -2127,6 +2127,16 @@ Design: [docs/design/claude-code-tools.md](docs/design/claude-code-tools.md).
 - **Why:** moving tailbus bridge users to `telchar --headless` shouldn't
   cost them Claude Code's tools and setup.
 
+- **As built (2026-12-04), the maintainer's answers:**
+  - the setting is `providers.claude-agent.settings.tools`, read only from
+    the global `telchar.json` (a per-repo file can't switch it);
+  - refusing one of Claude Code's prompts without a reason, or dismissing
+    its question, stops Claude's turn, as its own CLI does; with a reason,
+    Claude goes on with it;
+  - when Claude Code suggests no rule to remember, the prompt offers only
+    once or no, as Claude Code's own dialog does (phone apps are told to do
+    the same).
+
 <a id="d97"></a>
 ### D97. `--read-only`, enforced on every provider (2026-12-03)
 
