@@ -4,7 +4,13 @@ All notable changes to Telchar (named CodeSmith until 1.0.0) are listed
 here. Versions follow [Semantic Versioning](https://semver.org/). An
 entry's link such as `([D15](DECISIONLOG.md#d15))` goes to the decision
 behind it, in
-[`DECISIONLOG.md`](DECISIONLOG.md).
+[`DECISIONLOG.md`](DECISIONLOG.md), or from D102 on, to its file in
+[`docs/decisions/`](docs/decisions/README.md).
+
+Changes not released yet are in [`changes/`](changes/README.md), one file
+each, until the release puts them here
+([D102](docs/decisions/d102.md)); `scripts/changelog.py preview` lists
+them.
 
 ## Unreleased
 

@@ -139,6 +139,15 @@ Docker Desktop is optional; with it, each Linux binary is also run in Alpine
 and Debian containers of its own architecture. The script names whatever is
 missing.
 
+**First, the changelog.** Entries since the last release are files in
+`changes/` ([D102](docs/decisions/d102.md)). Fold them in and commit that
+with the version bump, before tagging:
+
+```sh
+scripts/changelog.py preview              # what the release adds
+scripts/changelog.py release 0.2.0        # into CHANGELOG.md under "## 0.2.0 — today"; deletes the fragments
+```
+
 ```sh
 scripts/release.sh 0.2.0                  # dry run: build, test, package; no GitHub
 scripts/release.sh 0.2.0 --draft-upload   # the same, then create the draft release
