@@ -8,8 +8,8 @@
   `secrets` table. `telchar bus peers --json` no longer has a `shared`
   field, and a mailbox from before drops its shared names when the bus
   next starts; an older Telchar that still asks the bus to share or relay
-  gets an error and stays connected. [tailbus](docs/tailbus.md) drops its bridge set-up
-  pages and describes a
+  gets an error and stays connected. [tailbus](docs/tailbus.md) drops
+  its bridge set-up pages and describes a
   [run for another agent](docs/tailbus.md#a-run-for-another-agent)
   instead. ([D101](DECISIONLOG.md#d101))
 - **A headless agent is never on tailbus.** `telchar --headless` now
