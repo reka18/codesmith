@@ -382,26 +382,68 @@ pub fn settings_path() -> PathBuf {
 /// own tmux. Asking isn't enough, since a phone-started session's prompts
 /// are answered from the phone, which could then widen its own reach.
 /// Each as a path, and its contents as `<path>/*` where it's a folder.
+///
+/// And the headless agents' (D101, [`crate::agents::protected_paths`]):
+/// the agents' folder (but each agent's `workspace/*` and `worktrees/*`,
+/// written `!<path>/*`) and their login services (a file name pattern).
+/// An agent's own Telchar runs with the agent's `HOME`, so the user's own
+/// folders, which `telchar __agent` passes on, are protected too.
 pub fn protected_paths() -> Vec<String> {
-    let mut out = vec![settings_path().display().to_string()];
-    let state = state_path();
-    if let Some(d) = state.parent() {
-        out.push(d.display().to_string());
-        out.push(format!("{}/*", d.display()));
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |s: String| {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    for settings in [
+        settings_path(),
+        crate::agents::user_data_dir().join("hosting.json"),
+    ] {
+        push(settings.display().to_string());
+    }
+    for state in [
+        state_path(),
+        crate::agents::user_state_dir()
+            .join("host")
+            .join("sessions.json"),
+    ] {
+        if let Some(d) = state.parent() {
+            push(d.display().to_string());
+            push(format!("{}/*", d.display()));
+        }
     }
     if let Ok(d) = dir() {
-        out.push(d.display().to_string());
-        out.push(format!("{}/*", d.display()));
+        push(d.display().to_string());
+        push(format!("{}/*", d.display()));
     }
-    if let Some(s) = service_path() {
-        out.push(s.display().to_string());
+    for s in service_paths() {
+        push(s.display().to_string());
     }
     if let Some(t) = std::env::current_exe()
         .ok()
         .and_then(|e| e.canonicalize().ok())
         .and_then(|e| crate::tmux::installed_path(&e))
     {
-        out.push(t.display().to_string());
+        push(t.display().to_string());
+    }
+    for p in crate::agents::protected_paths() {
+        push(p);
+    }
+    out
+}
+
+/// The host's login service file in each of the user's service folders
+/// ([`service_path`], and the account's own where `HOME` differs).
+fn service_paths() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = service_path().into_iter().collect();
+    let name = service_path().and_then(|p| p.file_name().map(|n| n.to_os_string()));
+    if let Some(name) = name {
+        for d in crate::agent_service::user_dirs() {
+            let p = d.join(&name);
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
     }
     out
 }

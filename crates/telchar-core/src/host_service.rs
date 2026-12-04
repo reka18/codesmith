@@ -79,7 +79,7 @@ pub fn versioned(p: &Path) -> bool {
 }
 
 /// `s` escaped for a plist's XML text.
-fn xml(s: &str) -> String {
+pub(crate) fn xml(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -133,7 +133,7 @@ pub fn plist(spec: &Spec) -> String {
 
 /// `s` quoted for a systemd unit's `ExecStart`/`Environment` (C-style
 /// double quotes; `%` doubled, since systemd expands it).
-fn quoted(s: &str) -> String {
+pub(crate) fn quoted(s: &str) -> String {
     let mut out = String::from("\"");
     for ch in s.chars() {
         match ch {

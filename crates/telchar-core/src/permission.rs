@@ -492,6 +492,10 @@ pub struct Gate {
     /// The session whose request started the turn now running, if another
     /// session's did (shared with clones, so a subagent's asks say so too).
     origin: Arc<Mutex<Option<String>>>,
+    /// What no agent may change, even with approval (D92, D101): checked
+    /// before every rule. Made from [`crate::host::protected_paths`] at
+    /// the first check that needs it.
+    protected: Arc<std::sync::OnceLock<telchar_ai::claude_agent::guard::Guard>>,
 }
 
 impl Gate {
@@ -504,7 +508,52 @@ impl Gate {
             durable: None,
             granted: None,
             origin: Arc::default(),
+            protected: Arc::default(),
         }
+    }
+
+    /// Judge writes against `entries` (in [`crate::host::protected_paths`]
+    /// form) instead of this process's protected paths (tests).
+    pub fn set_protected(&mut self, entries: &[String]) {
+        let g = telchar_ai::claude_agent::guard::Guard::new(entries, dirs::home_dir());
+        let lock = std::sync::OnceLock::new();
+        let _ = lock.set(g);
+        self.protected = Arc::new(lock);
+    }
+
+    /// The refusal when the request would change a protected path (the
+    /// hosting files, D92; the headless agents' folders and services,
+    /// D101): an `edit` of one, or letting commands write a folder that is
+    /// or holds one. No rule, approval, grant or `--auto` lifts it. Only
+    /// absolute resources are judged (a path inside the project is named
+    /// relative to it, and its real path is named too when it differs).
+    fn protected_refusal(
+        &self,
+        action: &str,
+        resources: &[String],
+        access: Option<Access>,
+    ) -> Option<Denied> {
+        let folder = action == "external_directory" && access == Some(Access::Write);
+        if action != "edit" && !folder {
+            return None;
+        }
+        let guard = self.protected.get_or_init(|| {
+            telchar_ai::claude_agent::guard::Guard::new(
+                &crate::host::protected_paths(),
+                dirs::home_dir(),
+            )
+        });
+        resources.iter().find_map(|r| {
+            let p = std::path::Path::new(r);
+            let why = if folder {
+                // A folder is asked about as `<folder>/*`.
+                let dir = r.strip_suffix("/*").unwrap_or(r);
+                guard.protects_folder(std::path::Path::new(dir))
+            } else {
+                guard.protects(p)
+            };
+            why.map(|message| Denied::Policy { message })
+        })
     }
 
     /// Make this gate read-only, or not, whatever the process is (tests).
@@ -665,6 +714,9 @@ impl Gate {
     /// [`Gate::allows`] with the project's saved approvals read before
     /// ([`Gate::durable_now`]).
     pub fn allows_given(&self, action: &str, resources: &[String], durable: &DurableNow) -> bool {
+        if self.protected_refusal(action, resources, None).is_some() {
+            return false;
+        }
         if self.read_only_refusal(action, resources).is_some() {
             return false;
         }
@@ -689,6 +741,9 @@ impl Gate {
     /// Used for follow-up requests the user already approved the start of,
     /// such as `webfetch` redirect targets (OpenCode's `assertNotDenied`).
     pub fn assert_not_denied(&self, action: &str, resources: &[String]) -> Result<(), Denied> {
+        if let Some(d) = self.protected_refusal(action, resources, None) {
+            return Err(d);
+        }
         if let Some(d) = self.read_only_refusal(action, resources) {
             return Err(d);
         }
@@ -709,6 +764,9 @@ impl Gate {
     /// Allow, ask, or refuse. Configured denies are checked before saved
     /// approvals, so "always allow" can never override an explicit deny.
     pub fn assert(&self, req: &Request) -> Result<(), Denied> {
+        if let Some(d) = self.protected_refusal(&req.action, &req.resources, req.access) {
+            return Err(d);
+        }
         if let Some(d) = self.read_only_refusal(&req.action, &req.resources) {
             return Err(d);
         }
@@ -1004,9 +1062,16 @@ pub fn base_rules() -> Vec<Rule> {
         Rule::new("experimental_image_generate", "*", Effect::Ask),
         Rule::new("experimental_video_generate", "*", Effect::Ask),
     ]);
-    // The host's files (D92): never changed by an agent, approval or not.
-    for p in crate::host::protected_paths() {
-        rules.push(Rule::new("edit", &p, Effect::Deny));
+    // The host's files (D92) and the headless agents' (D101): never
+    // changed by an agent, approval or not (the gate checks them first
+    // too; these show in `telchar debug agents`). A carve-out (`!…`) is
+    // where an agent works, allowed again after the denies.
+    let protected = crate::host::protected_paths();
+    for p in protected.iter().filter(|p| !p.starts_with('!')) {
+        rules.push(Rule::new("edit", p, Effect::Deny));
+    }
+    for p in protected.iter().filter_map(|p| p.strip_prefix('!')) {
+        rules.push(Rule::new("edit", p, Effect::Allow));
     }
     // Reference checkouts are read-only to tools: Telchar runs git in
     // them, and a planted config or hook must not get there.
