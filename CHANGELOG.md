@@ -23,6 +23,11 @@ behind it, in
   [Claude Agent](docs/configuration.md#claude-agent-your-claude-code-login)
   and [permissions](docs/permissions.md#claude-codes-own-tools).
   ([D96](DECISIONLOG.md#d96))
+- **"Always" on a `git -c key=value … <subcommand>` command covers its next
+  runs:** it saves `git -c key=value … <subcommand> *` instead of the exact
+  command, so a new commit message no longer asks again. The `-c` options
+  stay exact, and a program one of them runs is still checked each time.
+  ([D99](DECISIONLOG.md#d99))
 - **The data folder is private as soon as it moves from CodeSmith's,**
   even when it kept a looser mode across the move (a mount point, or a copy
   across filesystems), instead of when the session store first opens.
