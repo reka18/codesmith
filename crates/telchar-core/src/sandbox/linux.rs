@@ -1,5 +1,6 @@
-//! Linux: Landlock for files, a seccomp filter for network `none`, and
-//! `no_new_privs`, applied in the child between `fork` and `exec`.
+//! Linux: Landlock for files, a seccomp filter for network `none`, a
+//! seccomp filter that marks the process as sandboxed (see [`marked`]),
+//! and `no_new_privs`, applied in the child between `fork` and `exec`.
 //!
 //! Everything that allocates or opens files is done before the fork
 //! ([`Prepared::new`]): the Landlock ruleset is built as a file
@@ -84,7 +85,48 @@ const DEVICES: &[&str] = &[
 /// A policy made ready before the fork.
 pub struct Prepared {
     ruleset: OwnedFd,
-    filter: Option<seccompiler::BpfProgram>,
+    /// The marker, then the network filter when there is one.
+    filters: Vec<seccompiler::BpfProgram>,
+}
+
+/// A system call number no kernel has: in Telchar's sandbox it fails with
+/// [`MARK_ERRNO`] (the marker filter), anywhere else with `ENOSYS` (or
+/// what a container's own filter says).
+pub const MARK_SYSCALL: i64 = 999;
+
+/// What [`MARK_SYSCALL`] fails with in Telchar's sandbox.
+pub const MARK_ERRNO: i32 = libc::ENOTRECOVERABLE;
+
+/// Whether this process runs in Telchar's sandbox. The kernel holds the
+/// answer: a seccomp filter, once installed, stays for the process and
+/// everything it starts, so a sandboxed command can't undo it (unlike an
+/// environment variable). Landlock has no such question to ask.
+pub fn marked() -> bool {
+    // SAFETY: a system call with no arguments that no kernel implements.
+    let r = unsafe { libc::syscall(MARK_SYSCALL) };
+    r == -1 && std::io::Error::last_os_error().raw_os_error() == Some(MARK_ERRNO)
+}
+
+/// The marker filter: [`MARK_SYSCALL`] fails with [`MARK_ERRNO`], every
+/// other call is allowed.
+fn marker() -> Result<seccompiler::BpfProgram, String> {
+    use seccompiler::{SeccompAction, SeccompFilter, SeccompRule};
+    use std::collections::BTreeMap;
+    let err = |e: &dyn std::fmt::Display| format!("can't build the sandbox's marker: {e}");
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+    rules.insert(MARK_SYSCALL, vec![]);
+    let arch = std::env::consts::ARCH
+        .try_into()
+        .map_err(|e: seccompiler::BackendError| err(&e))?;
+    SeccompFilter::new(
+        rules,
+        SeccompAction::Allow,
+        SeccompAction::Errno(MARK_ERRNO as u32),
+        arch,
+    )
+    .map_err(|e| err(&e))?
+    .try_into()
+    .map_err(|e: seccompiler::BackendError| err(&e))
 }
 
 impl Prepared {
@@ -124,15 +166,15 @@ impl Prepared {
         }
         let fd: Option<OwnedFd> = rs.into();
         let ruleset = fd.ok_or_else(|| "the kernel has no Landlock".to_string())?;
-        let filter = match policy.network {
-            Network::None => Some(no_network()?),
-            _ => None,
-        };
-        Ok(Prepared { ruleset, filter })
+        let mut filters = vec![marker()?];
+        if let Network::None = policy.network {
+            filters.push(no_network()?);
+        }
+        Ok(Prepared { ruleset, filters })
     }
 
     /// Restrict the calling process: `no_new_privs`, the Landlock ruleset,
-    /// then the seccomp filter. Only system calls, so it may run between
+    /// then the seccomp filters. Only system calls, so it may run between
     /// `fork` and `exec`.
     pub fn apply(&self) -> std::io::Result<()> {
         // SAFETY: plain system calls on values that live as long as `self`.
@@ -149,7 +191,7 @@ impl Prepared {
                 return Err(std::io::Error::last_os_error());
             }
         }
-        if let Some(f) = &self.filter {
+        for f in &self.filters {
             let prog = libc::sock_fprog {
                 len: f.len() as libc::c_ushort,
                 filter: f.as_ptr() as *mut libc::sock_filter,

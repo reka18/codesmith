@@ -288,9 +288,12 @@ async fn a_model_signs_only_the_plan_the_person_approved() {
         format!("t={}; $t headless sign {args}", bin.display()),
         format!("env {command}"),
     ];
+    // A terminal the model makes: still the model's (sandboxed).
     if cfg!(target_os = "macos") {
-        // A terminal the model makes: still the model's (sandboxed).
         bypasses.push(format!("echo y | script -q /dev/null {command}"));
+    } else if Path::new("/usr/bin/script").exists() {
+        let quoted = command.replace('\'', "'\\''");
+        bypasses.push(format!("echo y | script -qec '{quoted}' /dev/null"));
     }
     for b in &bypasses {
         let out = shell::run(&ctx_with(gate), &json!({ "command": b })).await;

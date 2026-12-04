@@ -2196,13 +2196,9 @@ pub fn sandboxed() -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        // Telchar's sandbox sets a seccomp filter (mode 2).
-        std::fs::read_to_string("/proc/self/status")
-            .map(|s| {
-                s.lines()
-                    .any(|l| l.split_whitespace().eq(["Seccomp:", "2"]))
-            })
-            .unwrap_or(false)
+        // Telchar's sandbox marks every process in it with a seccomp
+        // filter the process can't take off.
+        crate::sandbox::linux::marked()
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
