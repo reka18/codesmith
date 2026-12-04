@@ -80,7 +80,11 @@ agent. Esc goes back a step, and nothing is written until the last screen.
    `home`, `workspace` and `secrets`, each readable only by the user.
    Everything about the agent lives there: config, auth, sessions, GPG
    home and log.
-3. **Where it works:** a repository, or its own `workspace`. The home
+3. **Where it works:** a repository. The agent works in **git worktrees**
+   of it (the maintainer, 2026-12-04): one per task, on a branch of its
+   own, under `agents/NAME/worktrees/`. Its branches are therefore in the
+   user's own repository, apart from the user's checkout, with nothing to
+   fetch. With no repository, it works in its own `workspace`. The home
    folder and `/` are refused, as `telchar run` refuses them.
 4. **Provider, sign-in, model and effort.** These carry over from `telchar
    bridge init`:
@@ -126,8 +130,10 @@ agent. Esc goes back a step, and nothing is written until the last screen.
        3. It exports only that subkey (`FPR!`) through a pipe, never a
           file, and imports it into the agent's own GPG home
           (`agents/NAME/home/.gnupg`, 0700).
-       4. It removes the passphrase from the agent's copy (see [open
-          questions](#open-questions)).
+       4. It removes the passphrase from the agent's copy (the
+          maintainer, 2026-12-04). The copy sits in a home only the user
+          can read, so the agent signs after any restart; if it leaks, the
+          subkey is revoked alone.
        5. It sets `user.signingkey SUBKEY!`, `commit.gpgsign true` and
           `tag.gpgSign true`.
        6. It reminds the user to publish their public key again (it
@@ -176,8 +182,8 @@ telchar headless sign NAME [BRANCH]
 For an agent that commits unsigned, run from the user's own terminal or
 foreground session:
 
-1. It finds the agent's unpushed branches in its working folder (or
-   `BRANCH`).
+1. It finds the agent's unpushed branches: those of its worktrees, in the
+   user's repository (or `BRANCH`).
 2. It shows each branch's commits, `git diff --stat`, and the diff in the
    pager.
 3. On the user's yes, it re-signs them with the user's own git config and
@@ -208,9 +214,8 @@ own permissions, or give itself a key.
   removed for 1.0, as tailbus 1.0 removed bridges.
 - Telchar stops sending or reading what tailbus removed: `msg_send`
   options, a run's `result` status, and pipe steps.
-- `telchar headless` offers to **adopt a bridge folder** it finds
-  (`bridges/NAME`). It reuses its home, workspace and secrets, and moves
-  them to `agents/NAME`.
+- No adoption of old bridge folders: the only one left will be cleaned up
+  by hand (the maintainer, 2026-12-04).
 
 ## Tests
 
@@ -240,7 +245,8 @@ own permissions, or give itself a key.
   - the built-in ask under `--auto`.
 - The guard: writes to `agents/` and the service files are refused by
   every tool route, as for the hosting files.
-- Adopting a bridge folder.
+- Worktrees: one per task, removed after its branch is signed and
+  pushed, never the user's checkout.
 - Never the real launchd, systemd, GPG home, keychain or config. Tests run
   in temporary homes.
 
@@ -256,16 +262,6 @@ Before 1.0, as the bridge removal is a 1.0 change anyway:
 
 ## Open questions
 
-1. **The agent's copy of the subkey:**
-   - **No passphrase** (proposed): it sits in a home only the user can
-     read, and the agent signs after any restart.
-   - **Keep the passphrase:** the user unlocks it after every restart and
-     every `max-cache-ttl`.
-2. **The sign command's name:** `telchar headless sign NAME` (proposed),
-   or `telchar sign NAME`.
-3. **Adopting bridge folders:** offered (proposed), or left to the user.
-4. **Which repository the agent works in:**
-   - **Its own clone** (proposed as the default), which the sign command
-     fetches from. This keeps its branches apart from the user's checkout.
-   - **The user's checkout:** it then works on a branch there, alongside
-     the user's own work.
+1. **The sign command's name and steps:** `telchar headless sign NAME`
+   (proposed). The steps wait on how the maintainer's foreground session
+   signs a headless agent's work today, which has been asked.
