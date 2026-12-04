@@ -6,12 +6,15 @@ machine over the [local bus](bus.md). Each one has its own folder, its own
 `HOME`, config, keys and git identity, and its own login service
 ([D101](../DECISIONLOG.md#d101)).
 
-`telchar headless`, a wizard that sets one up and a dashboard that lists
-them, is coming. This page describes the pieces it builds on, which are
-in place now: the agent's folder, its saved answers (`agent.json`), what
-its service runs (`telchar __agent NAME`), the service itself, what no
-agent can change, whom an agent answers, and how it asks.
+You set one up with `telchar headless`: a wizard that asks what the agent
+needs, and a dashboard that lists your agents. This page describes it,
+then the pieces it builds: the agent's folder, its saved answers
+(`agent.json`), what its service runs (`telchar __agent NAME`), the
+service itself, what no agent can change, whom an agent answers, and how
+it asks.
 
+- [Setting one up: `telchar headless`](#setting-one-up-telchar-headless)
+- [Its signing key](#its-signing-key)
 - [Its folder](#its-folder)
 - [Its answers: `agent.json`](#its-answers-agentjson)
 - [What it runs: `telchar __agent`](#what-it-runs-telchar-__agent)
@@ -20,6 +23,134 @@ agent can change, whom an agent answers, and how it asks.
 - [Whom it answers](#whom-it-answers)
 - [Its asks](#its-asks)
 - [Calling a request off](#calling-a-request-off)
+
+## Setting one up: `telchar headless`
+
+```sh
+telchar headless          # the dashboard; the wizard when there are no agents yet
+telchar headless NAME     # the wizard for NAME: a new agent, or change it
+```
+
+It needs a terminal; with none it says so and exits with status 2. It
+sees and manages only this machine's agents.
+
+### The dashboard
+
+Each agent's row shows its name, whether it's running (`running`,
+`stopped`, or `no service`), its model (`provider/model#effort`), the
+folder it works in, and how it signs: "unsigned, you sign", or its key's
+fingerprint. The keys:
+
+| Key | What it does |
+|---|---|
+| Enter | Opens the wizard on that agent, with its answers. |
+| `n` | Makes a new agent. |
+| `s` | Starts it, or stops it (it stays stopped until started again). An agent with no service gets one. |
+| `l` | Its log (`agent.log`): ↑↓ and PgUp/PgDn scroll, `g` and `G` go to the top and the end, `r` reloads, Esc goes back. |
+| `u` | Removes it, after asking: `y` removes its service and keeps its folder (`telchar headless NAME` sets it up again); `d` removes its folder too, with its keys, sessions and worktrees; `n` keeps it. |
+| `r`, `q` | Refresh; close. |
+
+### The wizard
+
+One screen per step. Esc goes back a screen (on the first, it leaves),
+and nothing is written until you press Enter on the last. Changing an
+agent, each screen shows its answers; its name can't change.
+
+1. **Name:** its name on the local bus (lowercase letters, digits and
+   single dashes, starting with a letter), unique among your agents.
+   `sign` is taken by `telchar headless sign`.
+2. **Its folder:** where everything about it lives (see
+   [Its folder](#its-folder)); shown, nothing to answer.
+3. **Where it works:** a repository (Tab completes the path), in a git
+   worktree per task. Your home folder and `/` are refused. Left empty, it
+   works in its own `workspace`.
+4. **Provider, sign-in, model and effort:**
+   - the providers, those not tested with Telchar yet tagged `untested`;
+     only sign-ins an agent can use on its own are offered (a key, a
+     Claude Code token, a provider's OAuth), not ones that rest on files
+     in your own home;
+   - for Bifrost, the gateway's URL first, then its virtual key;
+   - a key pasted (never shown: the screen says only how long it is) or
+     taken from an environment variable you name;
+   - for `claude-agent`, a Claude Code token: Telchar runs `claude
+     setup-token` on this terminal, or you paste one;
+   - an OAuth login runs in the browser when you save;
+   - changing an agent, "keep its saved sign-in" is offered;
+   - then the model, newest first (type to narrow the list, or type an
+     id when none is listed), and that model's own effort levels.
+
+   The sign-in is saved in the agent's own auth store
+   (`home/.local/share/telchar/auth.json`, 0600), which its Telchar reads
+   with its `HOME`.
+5. **Agent and mode:** the agent it runs as (build, plan, review, or one
+   of yours, whose definition is copied into its config); read-only on or
+   off ([D97](../DECISIONLOG.md#d97)); for `claude-agent`, Claude Code's
+   own tools or Telchar's ([D96](../DECISIONLOG.md#d96)).
+6. **What it may do without asking:**
+   - asks: "ask the session that sent the request" (the default), or
+     "approve what no rule denies" (`--auto`), shown with a warning;
+   - deny rules: `git push --force*`, `git push -f*`, `rm -rf *` and
+     `sudo *` are offered (on for a new agent), and you can add your own
+     as `ACTION PATTERN`, such as `shell git reset --hard*`;
+   - the step limit (empty: Telchar's, 200);
+   - web search: Telchar's default, `off`, or a mode;
+   - more folders its commands may write (absolute, or `~/`);
+   - which of your MCP servers and skills it gets. For an MCP server whose
+     definition reads a secret (`{env:…}` or `{file:…}`), you choose
+     whether to copy it: copied, the value goes into its `secrets` folder
+     (0600) and its config reads the copy; not copied, the reference
+     stays as written and reads the agent's own environment and files.
+7. **Identity and signing:** its git name and email and whether it signs
+   off (`-s`), defaulting to your global git config; then how its commits
+   are signed:
+   - **You sign** (the default): it commits unsigned and never pushes, and
+     you sign its work with `telchar headless sign`. You set who signs:
+     name, email, key, GPG home and `gpg.program`, defaulting to your
+     global (or system) git config, never a repository's.
+   - **Make a subkey of my key**, or **Import a key file**: see
+     [Its signing key](#its-signing-key).
+   - Changing an agent with a key, "keep its key" is offered.
+8. **Review:** the answers, the files it will write, and the exact
+   command its service runs (`telchar __agent NAME`, and the
+   `telchar --headless …` flags that amounts to). Enter saves them,
+   installs (or reinstalls) its login service and starts it, then sends
+   the agent a test request on the local bus, as your session at the
+   terminal, and shows its answer, or why there's none with the end of
+   its log.
+
+## Its signing key
+
+The agent signs with a key only you and it can read, in its own GPG home
+(`home/.gnupg`, 0700), with no passphrase, so it signs after any restart
+with nobody to ask; if it leaks, that key alone is revoked. Its GPG home
+never asks for a passphrase (`pinentry-mode error` in its `gpg.conf`), so
+no pinentry window opens for it.
+
+- **Make a subkey of my key:** pick one of your secret keys (`gpg -K`).
+  When you save, Telchar runs `gpg --quick-add-key FPR ed25519 sign 1y`
+  in your own GPG home, on this terminal, so your pinentry asks your
+  passphrase. Only the new subkey is exported (`FPR!`), through a pipe,
+  never a file: the agent gets a stub of your primary key (`sec#`) and
+  that subkey's secret, nothing else. Telchar asks your passphrase once
+  more, on the terminal, to take it off the agent's copy (`gpg --passwd`
+  through gpg's loopback). It then prints the command to export your
+  public key, to publish it again where your forge keeps GPG keys, since
+  forges check the subkey through it.
+- **Import a key file:** an armored secret key (`gpg --armor
+  --export-secret-subkeys KEY!` makes one). Its signing key is imported
+  the same way; the file is removed only if you say so.
+
+Either way, before anything of the agent's is written, Telchar checks the
+key by signing a test commit in a throwaway repository with the agent's
+GPG home and git config and no terminal. If that fails, nothing is saved
+(a subkey already made stays in your keyring; Telchar says how to remove
+it). It then sets `user.signingkey SUBKEY!`, `commit.gpgsign true` and
+`tag.gpgSign true` in the agent's git config. Choosing "you sign" later
+removes the agent's GPG home.
+
+On macOS, gpg keeps its sockets in the GPG home, and a socket's path has
+at most 103 bytes, so an agent with a very long name can't have a key
+there; the wizard says so.
 
 ## Its folder
 
@@ -55,6 +186,7 @@ default.
   "name": "worker",
   "repository": "/home/me/code/app",   // none: it works in its workspace
   "provider": "provider",
+  "base_url": "http://gateway.example.invalid:8080", // for Bifrost: its gateway
   "model": "model",
   "effort": "high",
   "agent": "build",
@@ -66,6 +198,7 @@ default.
   "websearch": "off",                  // a web search mode, or "off"
   "sandbox_write": ["~/scratch"],
   "mcp": ["fs"],                       // your MCP servers it gets, by name
+  "mcp_secrets": ["fs"],               // those whose secrets were copied into secrets/
   "skills": ["/home/me/skills"],
   "git": {"name": "Worker", "email": "worker@example.com", "signoff": true},
   "signing": {"by": "user", "profile": {"name": "Me", "email": "me@example.com",
@@ -83,6 +216,13 @@ default.
     config's);
   - `{"by": "agent", "subkey": "FINGERPRINT"}`: it signs with that key
     in its own GPG home.
+- **`base_url`** becomes `providers.PROVIDER.settings.baseURL` in its
+  config.
+- **`mcp_secrets`**: for each of these servers, every `{env:VAR}` and
+  `{file:PATH}` in its definition reads a copy in `secrets/`
+  (`mcp-SERVER-VAR`, or `mcp-SERVER-FILENAME`) instead.
+- **`agent`**: one of yours (from your `telchar.json` or its `agents/`
+  Markdown files) is copied into its config.
 - **Fields a newer Telchar saved** are kept as they are when the answers
   are saved again.
 
@@ -144,7 +284,7 @@ It starts at login, restarts when it fails, and writes to the agent's
 `agent.log`. It passes on the saved `PATH`, a UTF-8 `LANG`, and where your
 data, state and service folders are, so `telchar __agent` finds the agent
 whatever environment the service manager gives it. `telchar headless`
-will install, start, stop and remove it.
+installs, starts, stops and removes it.
 
 ## What no agent can change
 

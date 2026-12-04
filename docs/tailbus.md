@@ -79,8 +79,9 @@ at startup, so nothing it runs sees it, and starts no tailbus client. A
 tailbus MCP server you configure for it yourself is yours to keep.
 
 Headless agents are on the [local bus](bus.md) only, under their own
-name, and answer the sessions on this machine. `telchar headless`, coming
-in 1.0, sets one up and runs it as a login service. To reach one from
+name, and answer the sessions on this machine. [`telchar
+headless`](headless-agents.md#setting-one-up-telchar-headless) sets one
+up and runs it as a login service. To reach one from
 another machine, send to a session that is on tailbus (`tailbus @NAME
 telchar`), and have it pass the work on over the local bus.
 

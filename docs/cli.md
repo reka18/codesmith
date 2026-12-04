@@ -23,6 +23,7 @@ one `PATH` runs; the TUI says the same once as it starts
 | [`worktree`](#telchar-worktree) | Manage git worktrees. |
 | [`mcp`](#telchar-mcp) | MCP server status and OAuth. |
 | [`automation`](#telchar-automation) | Scheduled and event-driven runs. |
+| [`headless`](#telchar-headless) | Set up, change, start, stop and remove headless agents. |
 | [`acp`](#telchar-acp) | Agent Client Protocol for editors. |
 | [`serve`](#telchar-serve) | Local HTTP API. |
 | [`debug`](#telchar-debug) | Inspect config and internals. |
@@ -42,7 +43,7 @@ Opens the [interactive UI](interactive-ui.md).
 | `-w, --worktree[=NAME]` | Start in a new git [worktree](sessions.md#worktrees). |
 | `--auto` | Approve every permission request that no rule denies. |
 | `--read-only` | A [read-only run](permissions.md#read-only-runs): the model may read, search and run read-only git commands, and nothing else, whatever the agent, config or `--auto` say. |
-| `--headless --name NAME` | One long-lived session with no terminal, on the [local bus](bus.md) under `NAME` (lowercase letters, digits and single hyphens, starting with a letter), never on tailbus. It's what a `telchar headless` agent's service runs (coming in 1.0, [D101](../DECISIONLOG.md#d101)), not something to start by hand. It continues the last session that ran under `NAME`; `--session`, `-m`, `--agent`, `--read-only` and `--auto` apply (with `--auto`, a permission no rule denies is approved instead of asking the sender). It takes requests only from your foreground sessions (the interactive UI and phone-started background sessions); a `telchar run`'s is refused. What would ask (a permission, a question) asks the session that sent the request ([details](headless-agents.md#its-asks)). `--name` is required with `--headless` and allowed only with it. If a running session already has `NAME` on the bus, it exits with status 1, saying which. `TAILBUS_AGENT` is taken out of its environment, so nothing it runs sees it. |
+| `--headless --name NAME` | One long-lived session with no terminal, on the [local bus](bus.md) under `NAME` (lowercase letters, digits and single hyphens, starting with a letter), never on tailbus. It's what a [`telchar headless`](#telchar-headless) agent's service runs ([D101](../DECISIONLOG.md#d101)), not something to start by hand. It continues the last session that ran under `NAME`; `--session`, `-m`, `--agent`, `--read-only` and `--auto` apply (with `--auto`, a permission no rule denies is approved instead of asking the sender). It takes requests only from your foreground sessions (the interactive UI and phone-started background sessions); a `telchar run`'s is refused. What would ask (a permission, a question) asks the session that sent the request ([details](headless-agents.md#its-asks)). `--name` is required with `--headless` and allowed only with it. If a running session already has `NAME` on the bus, it exits with status 1, saying which. `TAILBUS_AGENT` is taken out of its environment, so nothing it runs sees it. |
 | `--any-folder` | Start outside a repository without asking (see [below](#starting-outside-a-repository)). Accepted by `run` too. |
 | `--print-logs` | Accepted on every command, but has no effect yet. |
 
@@ -82,6 +83,28 @@ it installs the host's login service, and sets the folders your phone may
 start sessions in, the model and agent they start with, and how many may
 run at once. It lists the background sessions running, to attach to or
 stop. It needs a terminal.
+
+## `telchar headless`
+
+```sh
+telchar headless          # the dashboard; the wizard when there are no agents yet
+telchar headless NAME     # the wizard for NAME: a new agent, or change it
+```
+
+Sets up [headless agents](headless-agents.md): Telchar sessions of your
+own that run at login and work for your foreground sessions over the
+local bus ([D101](../DECISIONLOG.md#d101)). The dashboard lists this
+machine's agents (whether each runs, its model, its folder and how it
+signs); Enter changes one, `n` makes one, `s` starts or stops it, `l`
+shows its log, and `u` removes it (its service, and its folder only when
+you say so). The wizard asks, one screen each: the name, its folder, the
+repository it works in, the provider and its sign-in, model and effort,
+the agent and mode, what it may do without asking, and its git identity
+and signing; then it shows what it will write and the command its
+service runs, and saves only when you press Enter there. See
+[Setting one up](headless-agents.md#setting-one-up-telchar-headless).
+
+It needs a terminal: with none, it says so and exits with status 2.
 
 ## `telchar run`
 

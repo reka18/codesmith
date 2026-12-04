@@ -40,7 +40,7 @@ Who joins:
   opened in the UI. A run never starts a broker, and a run with `--tools`
   or `--no-tools` stays off the bus.
 - **A headless agent** (`telchar --headless --name NAME`, what a
-  [`telchar headless`](headless.md) agent's service runs), under `NAME`,
+  [`telchar headless`](headless-agents.md) agent's service runs), under `NAME`,
   even with the bus turned off in its config. It takes requests only from
   your foreground sessions: the interactive UI, and the background
   sessions the [phone host](background-sessions.md) runs. A request from

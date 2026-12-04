@@ -6,8 +6,7 @@
   config. `telchar __agent NAME`, what its launchd or systemd login
   service runs, gives it its own `HOME`, `GNUPGHOME` when it has a key
   and the saved `PATH`, clears `TAILBUS_AGENT`, and runs the headless
-  session on the local bus whatever config or `TELCHAR_BUS` say. The
-  `telchar headless` wizard that sets them up is coming. See
+  session on the local bus whatever config or `TELCHAR_BUS` say. See
   [Headless agents](docs/headless-agents.md). ([D101](DECISIONLOG.md#d101))
 - **No agent can change the headless agents' folders or services, even
   when allowed.** `agents/` (but each agent's `workspace` and
