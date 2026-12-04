@@ -2155,6 +2155,71 @@ pub fn sandboxed() -> bool {
     }
 }
 
+/// The profile with gpg run as `gpg --lock-never`, for a sign command in
+/// the sandbox (D15, D101). GnuPG 2.4 on Linux takes its keyring's lock
+/// by creating a temporary file in the GPG home's folder, which the
+/// sandbox never lets a command write (it may write only `trustdb.gpg`
+/// and `random_seed` there, and keeps the private keys from it); so
+/// listing the key and signing failed. Signing and verifying only read
+/// the keyring, so the sign command's own gpg skips the locks instead,
+/// and the sandbox stays as it is for every command, this one included.
+/// git takes `gpg.program` as one program, so the flag goes in a
+/// two-line wrapper in a new private temporary folder, removed after.
+pub struct LockFree {
+    profile: Profile,
+    dir: Option<PathBuf>,
+}
+
+impl LockFree {
+    /// `p` as is, or (`lock_never`) through the wrapper.
+    pub fn new(p: &Profile, lock_never: bool) -> Result<LockFree> {
+        if !lock_never {
+            return Ok(LockFree {
+                profile: p.clone(),
+                dir: None,
+            });
+        }
+        let dir =
+            std::env::temp_dir().join(format!("telchar-gpg-{}", crate::paths::random_token(8)));
+        let mut b = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b.create(&dir)
+            .with_context(|| format!("couldn't make {}", dir.display()))?;
+        let wrapper = dir.join("gpg");
+        let program = p.program().to_string_lossy().into_owned();
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o700);
+        let mut f = o.open(&wrapper)?;
+        writeln!(
+            f,
+            "#!/bin/sh\nexec {} --lock-never \"$@\"",
+            sh_quote(&program)
+        )?;
+        drop(f);
+        let mut profile = p.clone();
+        profile.program = Some(wrapper);
+        Ok(LockFree {
+            profile,
+            dir: Some(dir),
+        })
+    }
+
+    pub fn profile(&self) -> &Profile {
+        &self.profile
+    }
+}
+
+impl Drop for LockFree {
+    fn drop(&mut self) {
+        if let Some(d) = &self.dir {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The whole command
 // ---------------------------------------------------------------------------
@@ -2189,6 +2254,18 @@ pub enum Outcome {
 /// confirm, squash or keep, re-sign, verify (restoring on failure), and
 /// return the commands to run next. With `preview`, only show the plan.
 pub fn sign(git: &Git, req: &Request, io: &mut dyn Io, preview: bool) -> Result<Outcome> {
+    sign_with(git, req, io, preview, sandboxed())
+}
+
+/// [`sign`], with `lock_never` saying whether gpg runs without taking
+/// locks (see [`LockFree`]): in the sandbox.
+pub fn sign_with(
+    git: &Git,
+    req: &Request,
+    io: &mut dyn Io,
+    preview: bool,
+    lock_never: bool,
+) -> Result<Outcome> {
     let plan = plan(git, req)?;
     io.say(&plan.preview);
     let ready = plan.ready();
@@ -2204,7 +2281,10 @@ pub fn sign(git: &Git, req: &Request, io: &mut dyn Io, preview: bool) -> Result<
     if plan.blocked(req) {
         bail!("nothing was signed: fix these, or run again with --yes-forbidden to sign anyway")
     }
-    let p = &req.profile;
+    // The profile as gpg runs here: in the sandbox, through a wrapper that
+    // takes no locks. The plan (and its hash) keeps the profile as given.
+    let lock_free = LockFree::new(&req.profile, lock_never)?;
+    let p = lock_free.profile();
     // A key that isn't there fails now, before anyone is asked or edits.
     key_fingerprints(git, p)?;
     let names: Vec<&str> = ready.iter().map(|w| w.name()).collect();

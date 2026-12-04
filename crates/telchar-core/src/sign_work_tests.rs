@@ -1804,3 +1804,124 @@ fn sign_words_take_only_the_command_itself() {
         assert!(sign_words(&w(no)).is_none(), "{no:?}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// gpg without locks, in the sandbox (D15, D101)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_lock_free_wrapper_adds_lock_never_and_passes_everything_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = script(tmp.path(), "my gpg", "printf '%s|' \"$@\"\n");
+    let p = Profile {
+        program: Some(fake.clone()),
+        ..dummy_profile()
+    };
+    // Outside the sandbox: the profile as it is.
+    assert_eq!(LockFree::new(&p, false).unwrap().profile(), &p);
+    let lf = LockFree::new(&p, true).unwrap();
+    let wrapper = lf.profile().program.clone().unwrap();
+    assert_ne!(wrapper, fake);
+    assert_eq!(
+        (lf.profile().name.as_str(), lf.profile().key.as_str()),
+        (p.name.as_str(), p.key.as_str())
+    );
+    let o = Command::new(&wrapper)
+        .args(["--status-fd=2", "-bsau", "KEY", "it's"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "--lock-never|--status-fd=2|-bsau|KEY|it's|"
+    );
+    let dir = wrapper.parent().unwrap().to_path_buf();
+    drop(lf);
+    assert!(!dir.exists(), "the wrapper's folder goes with it");
+}
+
+/// The Linux failure (GnuPG 2.4 in the sandbox), made here: a GPG home
+/// whose folder can't be written, only its trustdb.gpg and random_seed.
+/// With locks, gpg can't list the key; without (as the sign command runs
+/// in the sandbox), it lists it, signs and verifies.
+#[test]
+fn in_a_gpg_home_it_cannot_write_it_signs_without_locks() {
+    let Some(k) = keys() else { return };
+    let f = Fixture::new();
+    let git = test_git();
+    let wt = f.worktree("task");
+    f.commit(&wt, "a", "a", format!("A\n\n{AGENT_SIGNOFF}\n").as_bytes());
+    // Make sure trustdb.gpg and random_seed exist, as files.
+    gpg_in(&k.home, &["--batch", "--check-trustdb"]);
+    use std::os::unix::fs::PermissionsExt;
+    struct Unlock(PathBuf);
+    impl Drop for Unlock {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    std::fs::set_permissions(&k.home, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let _unlock = Unlock(k.home.clone());
+    let p = profile(&k);
+    let locked = key_fingerprints(&git, &p);
+    let lf = LockFree::new(&p, true).unwrap();
+    assert_eq!(key_fingerprints(&git, lf.profile()).unwrap()[0], k.main);
+    let mut req = f.request(p.clone());
+    req.mode = Mode::Keep;
+    let before = f.tip("task");
+    let mut person = says_yes();
+    let out = sign_with(&git, &req, &mut person, false, true)
+        .unwrap_or_else(|e| panic!("{e:#}\n{}", person.said));
+    assert!(matches!(out, Outcome::Signed(_)));
+    assert_ne!(f.tip("task"), before);
+    // Where this gpg takes locks with a temporary file (GnuPG 2.4 on
+    // Linux), the locked listing failed as in CI; elsewhere it may not.
+    if let Err(e) = locked {
+        assert!(format!("{e:#}").contains("isn't in the GPG home"), "{e:#}");
+    }
+    drop(_unlock);
+    let s = show(&f, &k, "task");
+    assert_eq!(
+        (s.status.as_str(), s.signer.as_str()),
+        ("G", k.main.as_str())
+    );
+}
+
+/// The sandbox isn't widened for the sign command: the policy for its GPG
+/// home (the one the shell tool names for the approved command) protects
+/// the private keys and revocation certificates and lets it write only
+/// trustdb.gpg and random_seed, never the folder.
+#[test]
+fn the_approved_commands_gpg_home_keeps_the_sandboxs_limits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap().join("gnupg");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("pubring.kbx"), "").unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let settings = crate::sandbox::Settings::default();
+    let homes = [home.clone()];
+    let pol = crate::sandbox::policy(&crate::sandbox::Inputs {
+        project: Some(project.path()),
+        session_id: "sign-work-tests",
+        settings: &settings,
+        grants: &[],
+        rules: &[],
+        env: None,
+        gpg_homes: &homes,
+    })
+    .unwrap();
+    for secret in ["private-keys-v1.d", "secring.gpg", "openpgp-revocs.d"] {
+        let s = home.join(secret).display().to_string();
+        assert!(pol.protected.contains(&s), "{secret} isn't protected");
+    }
+    assert!(
+        !pol.write.contains(&home),
+        "the GPG folder itself is writable"
+    );
+    let in_home: Vec<&PathBuf> = pol.write.iter().filter(|w| w.starts_with(&home)).collect();
+    assert_eq!(
+        in_home,
+        [&home.join("trustdb.gpg"), &home.join("random_seed")],
+        "{:?}",
+        pol.write
+    );
+}

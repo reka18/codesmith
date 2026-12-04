@@ -184,6 +184,11 @@ async fn a_model_signs_only_the_plan_the_person_approved() {
         jobs.sandbox_decision(),
         telchar_core::sandbox::Decision::Enforce
     ) {
+        // CI's runners sandbox (macOS and Linux with Landlock): there this
+        // test must run, not skip.
+        if std::env::var_os("TELCHAR_REQUIRE_GPG").is_some() {
+            panic!("no sandbox on this runner, so the model-run signing test can't run");
+        }
         eprintln!("skipped: no sandbox here, so a model-run signing is refused by design");
         return;
     }

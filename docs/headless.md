@@ -343,6 +343,14 @@ then uses the approval up. It refuses, changing nothing, when:
   without the sandbox: an approval there could have been forged, so a
   model-run signing needs the sandbox. Run it in your own terminal then.
 
+In the sandbox, the command runs gpg with `--lock-never` (through a
+wrapper it makes for the run): GnuPG 2.4 on Linux takes its keyring's
+lock by writing a temporary file in the GPG home's folder, which the
+sandbox never lets a command write. Listing the key, signing and
+verifying only read the keyring. The sandbox itself isn't widened: the
+command may still write only `trustdb.gpg` and `random_seed` there, and
+the private keys stay out of its reach.
+
 A terminal doesn't count as yours inside the sandbox or in a command
 Telchar's shell tool runs, so a model can't make one (`script`) and
 answer the question itself. A `telchar --headless` agent never gets an
