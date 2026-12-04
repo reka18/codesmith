@@ -321,15 +321,26 @@ Before 1.0, as the bridge removal is a 1.0 change anyway:
 3. Signing: the subkey and import paths, the test commit, and the sign
    command.
 
+## D91's headless tailbus mode is removed
+
+The maintainer decided (2026-12-04) to remove `tailbus @NAME telchar
+--headless`, on both sides, since a headless agent never faces tailbus:
+
+- **Telchar:** `telchar --headless` stays as what the service runs, on the
+  local bus only. It no longer reads `TAILBUS_AGENT` or starts tailbus's
+  client. Docs that point to `tailbus @NAME telchar --headless` (tailbus.md,
+  cli.md, headless.md) point to `telchar headless` instead.
+  `tailbus @NAME telchar` (an interactive session on tailbus) stays.
+- **tailbus:** before its 1.0, it drops the headless-agent service
+  (`src/headless.rs`), `tailbus @NAME --stop` for it, and the README and
+  upgrade note's headless section. Its review skill moves to a one-shot
+  `telchar run --read-only --agent review -m PROVIDER/MODEL -f brief.md
+  --output final` in its throwaway copy: no service, no name, a fresh
+  session every time, and no stop step. tailbus-dev said this suits it
+  better.
+- **sk-work** on stable-mac becomes a `telchar headless` agent (on
+  Bifrost), reached through crucible, a foreground session on tailbus.
+
 ## Open questions
 
-1. **D91's `tailbus @NAME telchar --headless`,** which puts a headless
-   Telchar on tailbus today, contradicts "headless agents never face
-   tailbus":
-   - remove it for 1.0;
-   - or keep it as a separate, hand-made mode, outside the wizard.
-
-   tailbus's review skill uses `telchar --headless --read-only --agent
-   review -m ...`. How it starts that (as a tailbus agent, or as a child
-   process) has been asked; the answer decides whether removing D91's mode
-   breaks it.
+None left. Waiting for the maintainer's approval.

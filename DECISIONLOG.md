@@ -1994,6 +1994,11 @@ Design: [`docs/design/tool-gaps.md`](docs/design/tool-gaps.md).
 <a id="d91"></a>
 ### D91. Telchar as a tailbus peer, interactive or headless (2026-12-03)
 
+> **Partly superseded by [D101](#d101) (2026-12-04):** the headless half
+> goes. A headless Telchar no longer joins tailbus (`tailbus @NAME telchar
+> --headless`); headless agents come from `telchar headless`, on the local
+> bus only. The interactive half (`tailbus @NAME telchar`) stays.
+
 Planned; nothing is built yet. The maintainer wants a headless Telchar agent
 on tailbus with no bridge, one that coordinates with other agents (starts
 conversations, waits for answers, keeps context for hours), and
@@ -2173,6 +2178,11 @@ agent's commits failed to sign:
   tailbus.** It answers only the user's foreground sessions on this
   machine. Other machines reach it through a foreground session that is on
   tailbus. `telchar headless` manages only this machine's agents.
+- **D91's headless tailbus mode is removed, on both sides.** `telchar
+  --headless` no longer joins tailbus. tailbus drops its headless-agent
+  service and docs before its 1.0. Its review skill moves to a one-shot
+  `telchar run --read-only --agent review -m ... -f brief.md --output
+  final`.
 
 Design: [docs/design/headless-agents.md](docs/design/headless-agents.md).
 
