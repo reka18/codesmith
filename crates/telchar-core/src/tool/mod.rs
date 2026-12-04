@@ -261,9 +261,10 @@ pub enum Tool {
     BusSend,
     BusInbox,
     BusWait,
+    BusCancel,
 }
 
-pub const ALL: [Tool; 18] = [
+pub const ALL: [Tool; 19] = [
     Tool::Read,
     Tool::Write,
     Tool::Edit,
@@ -282,6 +283,7 @@ pub const ALL: [Tool; 18] = [
     Tool::BusSend,
     Tool::BusInbox,
     Tool::BusWait,
+    Tool::BusCancel,
 ];
 
 impl Tool {
@@ -305,6 +307,7 @@ impl Tool {
             Tool::BusSend => bus::SEND,
             Tool::BusInbox => bus::INBOX,
             Tool::BusWait => bus::WAIT,
+            Tool::BusCancel => bus::CANCEL,
         }
     }
 
@@ -313,7 +316,7 @@ impl Tool {
     pub fn is_bus(self) -> bool {
         matches!(
             self,
-            Tool::BusPeers | Tool::BusSend | Tool::BusInbox | Tool::BusWait
+            Tool::BusPeers | Tool::BusSend | Tool::BusInbox | Tool::BusWait | Tool::BusCancel
         )
     }
 
@@ -329,6 +332,7 @@ impl Tool {
                 | Tool::BusSend
                 | Tool::BusInbox
                 | Tool::BusWait
+                | Tool::BusCancel
         )
     }
 
@@ -341,6 +345,8 @@ impl Tool {
     pub fn action(self) -> &'static str {
         match self {
             Tool::Write | Tool::Edit | Tool::Patch => "edit",
+            // Calling off a request is sending one more message.
+            Tool::BusCancel => bus::SEND,
             t => t.name(),
         }
     }
@@ -361,7 +367,7 @@ impl Tool {
             Tool::Skill => crate::skill::tool_spec(&[]),
             Tool::Question => crate::question::spec(),
             Tool::Lsp => lsp::spec(),
-            Tool::BusPeers | Tool::BusSend | Tool::BusInbox | Tool::BusWait => {
+            Tool::BusPeers | Tool::BusSend | Tool::BusInbox | Tool::BusWait | Tool::BusCancel => {
                 bus::spec(self.name())
             }
         };
@@ -397,7 +403,8 @@ impl Tool {
             | Tool::BusPeers
             | Tool::BusSend
             | Tool::BusInbox
-            | Tool::BusWait => Err(format!("{} must be run by the session", self.name())),
+            | Tool::BusWait
+            | Tool::BusCancel => Err(format!("{} must be run by the session", self.name())),
         }
     }
 }
@@ -1263,6 +1270,8 @@ pub(crate) mod testing {
     }
 }
 
+#[cfg(test)]
+mod protected_tests;
 #[cfg(test)]
 mod secret_guard_tests;
 

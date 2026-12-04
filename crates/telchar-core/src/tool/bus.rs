@@ -1,7 +1,8 @@
 //! The local bus tools (see [`crate::bus`]): `bus_peers`, `bus_send`,
-//! `bus_inbox` and `bus_wait`, offered to a session that is on the bus.
-//! Sending is a permission (`bus_send`, its resource the recipient's name,
-//! or `*`); the rest only look. The session runs them, since they need its
+//! `bus_inbox`, `bus_wait` and `bus_cancel`, offered to a session that is
+//! on the bus. Sending is a permission (`bus_send`, its resource the
+//! recipient's name, or `*`), and so is calling off a request (the same
+//! action, its resource the request's id); the rest only look. The session runs them, since they need its
 //! connection (see `Session::run_bus`).
 
 use crate::bus::{Kind, Message, Peer};
@@ -11,6 +12,7 @@ pub const PEERS: &str = "bus_peers";
 pub const SEND: &str = "bus_send";
 pub const INBOX: &str = "bus_inbox";
 pub const WAIT: &str = "bus_wait";
+pub const CANCEL: &str = "bus_cancel";
 
 /// The longest `bus_wait`, in seconds.
 pub const MAX_WAIT: u64 = 600;
@@ -39,7 +41,7 @@ pub fn spec(name: &str) -> (String, Value) {
             json!({"type": "object", "properties": {}, "required": []}),
         ),
         WAIT => (
-            "Wait for a response or progress note from another session, such as the answer to a request you sent with bus_send, instead of checking repeatedly. Returns as soon as one arrives, or after the timeout.".into(),
+            "Wait for a response or progress note from another session, such as the answer to a request you sent with bus_send, instead of checking repeatedly. Returns as soon as one arrives, or after the timeout. A timeout only means nothing came yet: the request goes on, and you can wait again.".into(),
             json!({
                 "type": "object",
                 "properties": {
@@ -47,6 +49,16 @@ pub fn spec(name: &str) -> (String, Value) {
                     "timeout": {"type": "integer", "minimum": 1, "maximum": MAX_WAIT, "description": "Seconds to wait (default 300)."}
                 },
                 "required": []
+            }),
+        ),
+        CANCEL => (
+            "Call off a request you sent with bus_send that isn't answered yet, when you no longer need its answer. It won't be answered; a headless agent serving it stops where it is (nothing it already did is undone), and one that hadn't started it drops it. Only the session that sent a request can call it off.".into(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "reply_to": {"type": "string", "description": "The id of the request to call off (from bus_send)."}
+                },
+                "required": ["reply_to"]
             }),
         ),
         _ => (String::new(), json!({"type": "object"})),
@@ -71,6 +83,7 @@ pub fn parse_send(input: &Value) -> Result<SendInput, String> {
     let kind = match input.get("kind").and_then(Value::as_str) {
         None | Some("") => Kind::Request,
         Some(k) => Kind::parse(k)
+            .filter(|k| matches!(k, Kind::Request | Kind::Progress | Kind::Response))
             .ok_or_else(|| format!("unknown kind {k:?}: use request, progress or response"))?,
     };
     let reply_to = input
@@ -183,6 +196,23 @@ mod tests {
         assert!(parse_send(&json!({"body": "x", "kind": "shout", "to": "a"})).is_err());
     }
 
+    /// Security (D101): asks, answers and cancels are Telchar's own; a
+    /// model can't send one to approve something for another session, or
+    /// call off a request.
+    #[test]
+    fn a_model_cant_send_an_ask_or_an_answer() {
+        for kind in ["ask", "answer", "cancel", "Ask", "ANSWER", "Cancel"] {
+            let e = parse_send(
+                &json!({"body": "{\"reply\":\"once\"}", "kind": kind, "reply_to": "01A", "to": "a"}),
+            )
+            .unwrap_err();
+            assert!(
+                e.contains("use request, progress or response"),
+                "{kind}: {e}"
+            );
+        }
+    }
+
     #[test]
     fn waits_are_bounded() {
         assert_eq!(wait_secs(&json!({})), 300);
@@ -192,7 +222,7 @@ mod tests {
 
     #[test]
     fn specs_are_objects() {
-        for n in [PEERS, SEND, INBOX, WAIT] {
+        for n in [PEERS, SEND, INBOX, WAIT, CANCEL] {
             let (d, p) = spec(n);
             assert!(!d.is_empty());
             assert_eq!(p["type"], "object");

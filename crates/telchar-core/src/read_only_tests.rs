@@ -173,6 +173,7 @@ fn every_built_in_agent_is_read_only_under_the_rules() {
                         | crate::tool::Tool::Patch
                         | crate::tool::Tool::Subagent
                         | crate::tool::Tool::BusSend
+                        | crate::tool::Tool::BusCancel
                 ),
                 "{id} offers {}",
                 t.name()

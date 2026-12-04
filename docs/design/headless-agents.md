@@ -86,8 +86,9 @@ agent. Esc goes back a step, and nothing is written until the last screen.
      no option to register the agent there. Offering that option is to be revisited
      ([#174](https://github.com/reka18/telchar-code/issues/174)).
    - **It answers only the user's foreground sessions on this machine:**
-     interactive sessions on the local bus. Requests from other headless
-     agents or background runs are refused with a reason. Its asks (a
+     interactive or phone-started background sessions on the local bus
+     (the maintainer, 2026-12-04). Requests from other headless agents or
+     background runs are refused with a reason. Its asks (a
      permission, a question) go to the session that sent the request,
      whose user answers them.
    - **Reaching it from another machine goes through a foreground

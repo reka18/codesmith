@@ -791,6 +791,45 @@ async fn a_prompt_nobody_answers_times_out() {
     w.stop().await;
 }
 
+/// D101: a prompt asked with a race of the caller's own (an ask from a
+/// headless agent, which it may withdraw) closes here and on the phone
+/// when that race is won first, and the asker gets no answer; one
+/// answered here is the answer, as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_won_by_the_callers_race_closes_everywhere() {
+    let w = W::start(instant()).await;
+    w.stored("ses_a");
+    let tap = w.tap("ses_a").await;
+    let (_p, c) = w.phone(&["ses_a"]).await;
+    let mut e = subscribe(&c, "ses_a").await;
+    let (a, mut terminal) = asker(&tap);
+    tap.turn_start(&Origin::terminal(), Some("x"));
+    let outer: Race<Reply> = Race::new(false);
+    let asking = {
+        let (a, outer) = (a.clone(), outer.clone());
+        std::thread::spawn(move || {
+            a.ask_racing(&edit("a.rs"), Some("worker (headless agent)"), &outer)
+        })
+    };
+    let _shown = terminal.recv().await.unwrap();
+    until(&mut e, "permission").await;
+    assert!(outer.settle(Reply::Reject(None), crate::race::Answerer::timeout()));
+    assert_eq!(asking.join().unwrap(), None);
+    let done = until(&mut e, "prompt_resolved").await;
+    assert_eq!(done["by"]["kind"], "timeout");
+    // Answered here first: that's the answer.
+    let outer: Race<Reply> = Race::new(false);
+    let asking = {
+        let (a, outer) = (a.clone(), outer.clone());
+        std::thread::spawn(move || a.ask_racing(&edit("b.rs"), None, &outer))
+    };
+    let shown = terminal.recv().await.unwrap();
+    shown.send(Reply::Session).unwrap();
+    assert_eq!(asking.join().unwrap(), Some(Reply::Session));
+    assert!(!outer.is_won());
+    w.stop().await;
+}
+
 /// D62: a remote.db a development build left with `watch` grants opens
 /// with them deleted and audited. The device stays paired but has no
 /// grant there: 404 on every route of the session, never control, and the

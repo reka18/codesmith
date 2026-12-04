@@ -402,6 +402,20 @@ impl Model {
         }
     }
 
+    /// Add a rule ahead of the others, once the script is running: for a
+    /// reply that needs something only known by then (an id).
+    pub fn prepend(&self, label: &str, when: M, reply: Reply) {
+        self.state.lock().unwrap().rules.insert(
+            0,
+            Rule {
+                label: label.into(),
+                when,
+                reply,
+                left: None,
+            },
+        );
+    }
+
     /// Every request so far.
     pub fn seen(&self) -> Vec<Seen> {
         self.state.lock().unwrap().seen.clone()
