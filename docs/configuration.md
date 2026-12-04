@@ -1476,6 +1476,9 @@ does in its own terminal ([D96](../DECISIONLOG.md#d96)); set
 { "providers": { "claude-agent": { "settings": { "tools": "telchar" } } } }
 ```
 
+It's read only from the global `telchar.json`: a per-repo file can't
+switch it either way, since it decides whose rules say what runs.
+
 With Claude Code's own tools (`"tools": "claude"`, the default):
 
 - **Claude Code works as in its own terminal:** its built-in tools (Bash,
