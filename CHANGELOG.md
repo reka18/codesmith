@@ -8,21 +8,11 @@ behind it, in
 
 ## Unreleased
 
-- **Claude Code runs its own tools on the Claude Code provider.** Its
-  built-in tools, your plugins, skills, hooks, MCP servers, subagents,
-  slash commands, CLAUDE.md files and permission rules work as in its own
-  terminal. Where it would ask you, Telchar shows the request in its
-  permission dialog (terminal, phone, or headless as an ask to the
-  request's sender), and its questions as Telchar's questions; its tool
-  calls show as tool rows and are kept in the history. Telchar checks
-  only that no call changes the host's files, with a hook Claude Code
-  runs before any rule; a Claude Code that doesn't confirm the hook gets
-  Telchar's tools, with a notice. Claude Code reads its own CLAUDE.md files, so
-  Telchar doesn't add them a second time. `"settings": {"tools": "telchar"}` on
-  the `claude-agent` provider keeps Telchar's tools. See
-  [Claude Agent](docs/configuration.md#claude-agent-your-claude-code-login)
-  and [permissions](docs/permissions.md#claude-codes-own-tools).
-  ([D96](DECISIONLOG.md#d96))
+- **Automations no longer skip a check when the database is busy.** The
+  scheduler's claim of due automations used to fail at once when another
+  Telchar process (or a session) was writing to the session database at
+  that moment, and that whole check was skipped until the next one. It
+  now waits for the other write, as every other write does.
 - **git commands that open an editor finish** instead of failing with
   "Terminal is dumb, but EDITOR unset": with no editor set, shell commands
   get `GIT_EDITOR=true` and `GIT_SEQUENCE_EDITOR=true`, so `commit --amend`,
