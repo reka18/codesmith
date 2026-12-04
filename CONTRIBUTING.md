@@ -41,14 +41,18 @@ on your machine, but that's up to you.
   needs its own folders sets them itself. A check that would ask the
   system (the keychain's lock state, say) takes an override the tests
   set.
-- Update the docs in `docs/` and add a line under the top section of
-  `CHANGELOG.md` for anything a user notices.
+- Update the docs in `docs/`, and for anything a user notices add a
+  changelog entry as a file of its own in [`changes/`](changes/README.md),
+  not in `CHANGELOG.md` ([D102](docs/decisions/d102.md)).
 - If the change carries a decision (a choice someone might later ask "why
-  is it like this?" about), record it in [`DECISIONLOG.md`](DECISIONLOG.md)
-  under the next free id: the decision, the date and the reason, with links
-  to its design doc or pull request. End the changelog entry with a link to
-  it, such as `([D15](DECISIONLOG.md#d15))`. A decision that replaces an
-  older one says so in both entries.
+  is it like this?" about), record it as a file of its own in
+  [`docs/decisions/`](docs/decisions/README.md) under the next free id
+  (D102 on; D1 to D101 are in [`DECISIONLOG.md`](DECISIONLOG.md)): the
+  decision, the date and the reason, with links to its design doc or pull
+  request. End the changelog entry with a link to it, such as
+  `([D102](docs/decisions/d102.md))`. A decision that replaces an older
+  one says so in both.
+- `scripts/changelog.py check` checks both, as CI does.
 
 ## Providers
 

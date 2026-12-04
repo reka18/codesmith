@@ -1,2 +1,6 @@
 /target
 /dist
+
+# Python bytecode (scripts/changelog.py and its tests)
+__pycache__/
+*.pyc

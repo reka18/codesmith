@@ -7,6 +7,10 @@ Why Telchar is the way it is. Each entry records a decision the
 maintainer made, when, the reason, and where the details live. The
 changelog's entries link here, so you can go from "what changed" to "why".
 
+**From D102 on, each decision is a file of its own** in
+[`docs/decisions/`](docs/decisions/README.md)
+([D102](docs/decisions/d102.md)). This file keeps D1 to D101.
+
 If you're asking an AI about this repository, point it at this file first.
 Then the design documents in [`docs/design/`](docs/design/) and the linked
 pull requests have the details.

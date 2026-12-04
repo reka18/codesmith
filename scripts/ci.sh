@@ -17,6 +17,11 @@ done
 
 step() { printf '\n== %s\n' "$*"; }
 
+# Changelog fragments and decision files are well formed (D102).
+step "scripts/changelog.py check"
+python3 -I -B scripts/changelog_test.py
+python3 -I -B scripts/changelog.py check
+
 step "cargo fmt --all --check"
 cargo fmt --all --check
 
