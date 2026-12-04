@@ -446,6 +446,17 @@ pub fn migrate(plan: &Plan, rename: &Rename) -> Report {
     {
         move_dir(place, home, rename, &mut report);
     }
+    // A moved folder keeps its old mode (a mount point, or one made 0755
+    // by hand): the data folder holds logins and sessions, so it's made
+    // private now, not only when the session store opens (#98).
+    if report.moved.iter().any(|(_, to)| to == &plan.data.new) {
+        if let Err(e) = crate::paths::tighten(&plan.data.new) {
+            report.failed.push(format!(
+                "couldn't make {} private: {e}; run chmod 700 on it",
+                show(&plan.data.new)
+            ));
+        }
+    }
     if !foreign(&plan.config_dir, home) && plan.config_dir.is_dir() {
         for (old, new) in OLD_CONFIG_NAMES.iter().zip(crate::config::NAMES) {
             move_file(
