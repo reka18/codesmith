@@ -22,6 +22,7 @@
 #![allow(clippy::needless_doctest_main)]
 
 mod acp;
+mod agent_main;
 #[cfg(unix)]
 mod attach;
 mod bridge_init;
@@ -76,6 +77,9 @@ pub fn main(plugins: Vec<Arc<dyn plugin::Plugin>>) -> ! {
     // service runs.
     #[cfg(unix)]
     telchar_core::host::child_main_if_requested();
+    // And a headless agent (`__agent NAME`, D101), which its login service
+    // runs: its environment is set here, before any thread starts.
+    let agent = agent_main::prepare();
     // Before any thread starts: `serve` alone gets the server token, and no
     // child process inherits it.
     cli::take_server_token();
@@ -87,7 +91,10 @@ pub fn main(plugins: Vec<Arc<dyn plugin::Plugin>>) -> ! {
         .enable_all()
         .build()
         .expect("starting the async runtime");
-    let code = runtime.block_on(cli::entry());
+    let code = match agent {
+        Some(l) => runtime.block_on(agent_main::run(l)),
+        None => runtime.block_on(cli::entry()),
+    };
     drop(runtime);
     std::process::exit(code)
 }

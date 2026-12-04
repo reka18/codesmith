@@ -79,6 +79,7 @@ mod harness;
 mod model;
 
 mod acp;
+mod agents;
 mod attachments;
 mod automation;
 mod background;
