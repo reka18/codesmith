@@ -3462,13 +3462,49 @@ impl CdChain {
 /// The rule "always allow" saves: the command's leading words (see
 /// [`prefix`]) and `*`. When those words include an option the command is
 /// saved exactly: `git -c *` or `make -f *` would allow any config or makefile.
+///
+/// One exception (D99): git's `-c key=value` options before the
+/// subcommand are kept exactly, and the rest is `*`, so an approved
+/// `git -c gpg.program=… commit -m …` covers the next commit message too
+/// (`git -c gpg.program=… commit *`). Any other option before the
+/// subcommand, or a `*` or `?` in a `-c` value, keeps the exact save.
 fn save_pattern(words: &[String], resource: &str) -> String {
     let p = prefix(words);
     if p.iter().skip(1).any(|w| w.starts_with('-')) {
-        resource.to_string()
+        git_config_save(words).unwrap_or_else(|| resource.to_string())
     } else {
         format!("{} *", p.join(" "))
     }
+}
+
+/// `git -c k=v [-c k=v …] <subcommand> *`, when `words` is git with only
+/// `-c` options (each a separate `key=value` word without wildcards)
+/// before a subcommand.
+fn git_config_save(words: &[String]) -> Option<String> {
+    if words.first().map(String::as_str) != Some("git") {
+        return None;
+    }
+    let mut kept = vec!["git".to_string()];
+    let mut i = 1;
+    while words.get(i).map(String::as_str) == Some("-c") {
+        let value = words.get(i + 1)?;
+        if !value.contains('=')
+            || value.starts_with('-')
+            || value.contains(['*', '?', '\'', '"', '\\', '$', '`'])
+            || value.contains(char::is_whitespace)
+        {
+            return None;
+        }
+        kept.push("-c".into());
+        kept.push(value.clone());
+        i += 2;
+    }
+    let sub = words.get(i)?;
+    if i == 1 || sub.starts_with('-') || sub.contains(['*', '?']) || sub.is_empty() {
+        return None;
+    }
+    kept.push(sub.clone());
+    Some(format!("{} *", kept.join(" ")))
 }
 
 fn mark_dynamic(out: &mut Analysis, reason: &str) {
@@ -8262,7 +8298,8 @@ mod tests {
     #[test]
     fn sec_saved_prefixes_stop_at_options() {
         for (src, save) in [
-            ("git -c core.pager=x status", "git -c core.pager=x status"),
+            // git's `-c` options stay exact, the rest is `*` (D99).
+            ("git -c core.pager=x status", "git -c core.pager=x status *"),
             ("npm exec -- foo", "npm exec -- foo"),
             ("make -f evil.mk", "make -f evil.mk"),
             ("git status --short", "git status *"),
@@ -8270,6 +8307,99 @@ mod tests {
             ("cargo test -p x", "cargo test *"),
         ] {
             assert_eq!(full(src).commands[0].1, save, "{src}");
+        }
+    }
+
+    /// D99 (#152): an approved `git -c k=v … <subcommand> …` saves its `-c`
+    /// options exactly and `*` after the subcommand, so a new commit message
+    /// matches; any other option before the subcommand, or a `-c` value
+    /// with a wildcard, quote, expansion or space, keeps the exact save.
+    #[test]
+    fn sec_git_config_options_stay_exact_in_a_save() {
+        for (src, save) in [
+            (
+                "git -c gpg.program=/opt/gpg commit -S -s --amend -m 'one\ntwo'",
+                "git -c gpg.program=/opt/gpg commit *",
+            ),
+            (
+                "git -c a.b=1 -c c.d=2 log --oneline",
+                "git -c a.b=1 -c c.d=2 log *",
+            ),
+            ("git -c a.b=1 status", "git -c a.b=1 status *"),
+            // Exact: another option first, or a value that isn't plain.
+            ("git -C ../x status", "git -C ../x status"),
+            ("git -c a.b=1 -C ../x status", "git -c a.b=1 -C ../x status"),
+            ("git -c a.b=* status", "git -c a.b=* status"),
+            ("git -c 'a.b=x y' status", "git -c 'a.b=x y' status"),
+            ("git -c a.b status", "git -c a.b status"),
+            ("git -c a.b=1 --no-pager log", "git -c a.b=1 --no-pager log"),
+        ] {
+            assert_eq!(full(src).commands[0].1, save, "{src}");
+        }
+        // The saved rule matches the next message, but not another
+        // subcommand, other -c options or none.
+        let rule = "git -c gpg.program=/opt/gpg commit *";
+        let m = |cmd: &str| crate::wildcard::matches(cmd, rule, false);
+        assert!(m(
+            "git -c gpg.program=/opt/gpg commit -m 'another\nmessage'"
+        ));
+        assert!(m("git -c gpg.program=/opt/gpg commit"));
+        assert!(!m("git -c gpg.program=/opt/gpg push"));
+        assert!(!m("git -c gpg.program=/tmp/evil commit -m x"));
+        assert!(!m(
+            "git -c gpg.program=/opt/gpg -c core.pager=rm commit -m x"
+        ));
+        assert!(!m("git commit -m x"));
+    }
+
+    /// A program a `-c` option runs is still its own resource, checked each
+    /// time, whatever the save: generalising the save never hides it.
+    #[test]
+    fn sec_programs_named_by_git_config_are_still_checked() {
+        for (src, program) in [
+            ("git -c gpg.program=/opt/gpg commit -S -m x", "/opt/gpg"),
+            ("git -c alias.x=rm x f", "git rm"),
+        ] {
+            let a = full(src);
+            assert!(
+                a.delegated.iter().any(|(r, _)| r.starts_with(program)),
+                "{src}: {:?}",
+                a.delegated
+            );
+        }
+    }
+
+    /// Bounded property: for random plain `-c` values and subcommands, the
+    /// save always keeps every `-c` pair and the subcommand, in order.
+    #[test]
+    fn git_config_saves_keep_every_pair() {
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let letters = b"abcdefghijklmnopqrstuvwxyz";
+        let word = |n: &mut dyn FnMut() -> u64, len: usize| -> String {
+            (0..len)
+                .map(|_| letters[(n() % 26) as usize] as char)
+                .collect()
+        };
+        for _ in 0..300 {
+            let pairs = 1 + (next() % 3) as usize;
+            let mut cmd = "git".to_string();
+            let mut want = "git".to_string();
+            for _ in 0..pairs {
+                let k = format!("{}.{}", word(&mut next, 3), word(&mut next, 4));
+                let v = word(&mut next, 5);
+                cmd.push_str(&format!(" -c {k}={v}"));
+                want.push_str(&format!(" -c {k}={v}"));
+            }
+            let sub = ["log", "status", "diff", "show"][(next() % 4) as usize];
+            cmd.push_str(&format!(" {sub} --stat"));
+            want.push_str(&format!(" {sub} *"));
+            assert_eq!(full(&cmd).commands[0].1, want, "{cmd}");
         }
     }
 
