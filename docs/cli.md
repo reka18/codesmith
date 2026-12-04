@@ -42,7 +42,8 @@ Opens the [interactive UI](interactive-ui.md).
 | `--prompt TEXT` | Send this prompt as soon as the UI opens. |
 | `-w, --worktree[=NAME]` | Start in a new git [worktree](sessions.md#worktrees). |
 | `--auto` | Approve every permission request that no rule denies. |
-| `--headless` | One long-lived session with no terminal, on tailbus and the local bus. Started by `tailbus @NAME telchar --headless`, not by hand; see [a headless agent on tailbus](tailbus.md#a-headless-agent-on-tailbus). `--session`, `-m` and `--agent` apply. |
+| `--read-only` | A [read-only run](permissions.md#read-only-runs): the model may read, search and run read-only git commands, and nothing else, whatever the agent, config or `--auto` say. |
+| `--headless` | One long-lived session with no terminal, on tailbus and the local bus. Started by `tailbus @NAME telchar --headless`, not by hand; see [a headless agent on tailbus](tailbus.md#a-headless-agent-on-tailbus). `--session`, `-m`, `--agent` and `--read-only` apply. |
 | `--any-folder` | Start outside a repository without asking (see [below](#starting-outside-a-repository)). Accepted by `run` too. |
 | `--print-logs` | Accepted on every command, but has no effect yet. |
 
@@ -107,6 +108,7 @@ telchar run --format json "list the TODOs" | jq .
 | `--format default\|json` | `json` prints one JSON object per event, for scripts. |
 | `--output all\|final` | What the default format prints on stdout. `all` (the default) streams the text of every step. `final` prints only the final answer when the run ends: the last step's text, or the last step's that had any text. Narration between tool calls is left out, while tool activity still goes to stderr. A bridge wants `final`. It can't be combined with `--format json`, which already gives every event. |
 | `--auto` | Approve every permission request that no rule denies. |
+| `--read-only` | A [read-only run](permissions.md#read-only-runs): the model may read, search and run read-only git commands, and nothing else, whatever the agent, config or `--auto` say. |
 | `--thinking` | Show the model's reasoning. |
 | `-c, --continue` | Continue the most recent session in this folder. |
 | `-s, --session ID` | Continue this session. |

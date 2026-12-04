@@ -152,6 +152,45 @@ fn read_only_shell(rules: &mut Vec<Rule>, allowed: &[&str]) {
     }
 }
 
+/// What a read-only run (`--read-only`, D97) allows, whatever the agent:
+/// reading and searching (secret files excepted), web fetch and search,
+/// questions, todos, skills, taking a tailbus request, and in the shell
+/// only the `review` agent's read-only commands. Everything else, edits,
+/// writes, other shell commands, MCP and plugin tools, subagents, jobs and
+/// sending on the bus, is denied. An agent gets them as built-in rules, so
+/// nothing configured widens them; [`crate::permission::Gate`] also checks
+/// them first.
+pub fn read_only_rules() -> Vec<Rule> {
+    let mut rules = vec![Rule::new("*", "*", Effect::Deny)];
+    for action in [
+        "read",
+        "grep",
+        "glob",
+        "lsp",
+        "webfetch",
+        "websearch",
+        "question",
+        "todowrite",
+        "skill",
+        "external_directory",
+        "tailbus_receive",
+    ] {
+        rules.push(Rule::new(action, "*", Effect::Allow));
+    }
+    read_only_shell(&mut rules, REVIEW_SHELL);
+    // Secret files are refused outright, not asked about (the guards'
+    // own exceptions, such as `.env.example`, stay allowed).
+    for g in crate::permission::secret_guards() {
+        let effect = if g.effect == Effect::Allow {
+            Effect::Allow
+        } else {
+            Effect::Deny
+        };
+        rules.push(Rule::new(&g.action, &g.resource, effect));
+    }
+    rules
+}
+
 fn builtin(id: &str) -> Option<Agent> {
     let mut a = Agent {
         id: id.to_string(),
@@ -360,6 +399,12 @@ pub fn resolve(config: &Config, id: &str) -> Option<Agent> {
     agent
         .permissions
         .extend(config.policies.iter().filter_map(|p| p.rule()));
+    // A read-only run (D97) hides what it refuses; the gate enforces it.
+    if crate::permission::read_only() {
+        agent
+            .permissions
+            .extend(read_only_rules().into_iter().map(Rule::into_builtin));
+    }
     Some(agent)
 }
 
