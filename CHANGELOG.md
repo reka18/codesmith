@@ -8,6 +8,9 @@ behind it, in
 
 ## Unreleased
 
+- **The data folder is private as soon as it moves from CodeSmith's,**
+  even when it kept a looser mode across the move (a mount point, or a copy
+  across filesystems), instead of when the session store first opens.
 - **`--read-only`,** for the interactive UI, `--headless` and `telchar
   run`: the model may read, search, fetch web pages and run read-only git
   commands, and nothing else, whatever the agent, config, approvals,
