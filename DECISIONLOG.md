@@ -2088,8 +2088,8 @@ Design: [docs/design/background-sessions.md](docs/design/background-sessions.md)
 <a id="d96"></a>
 ### D96. Claude Code's own tools on the Claude Code route (2026-12-03)
 
-Planned; nothing is built yet. The maintainer's decision, 2026-12-03,
-after tailbus said it's removing its Claude Code bridge for 1.0.
+Approved, being built. The maintainer's decision, 2026-12-03, after
+tailbus said it's removing its Claude Code bridge for 1.0.
 
 - **Claude Code runs its own tools** on the Claude Code provider: its
   built-in tools, and the user's plugins, skills, hooks, MCP servers,
@@ -2110,3 +2110,24 @@ Design: [docs/design/claude-code-tools.md](docs/design/claude-code-tools.md).
 
 - **Why:** moving tailbus bridge users to `telchar --headless` shouldn't
   cost them Claude Code's tools and setup.
+
+<a id="d97"></a>
+### D97. `--read-only`, enforced on every provider (2026-12-03)
+
+Planned. The maintainer's decision, 2026-12-03, after tailbus asked for a
+read-only mode for the headless reviewer its review skill starts.
+
+- **`--read-only`** for the interactive UI, `--headless` and `telchar
+  run`, fixed for the process: nothing in the session loosens it.
+- **What it allows:** reading, searching, web fetch and search, questions
+  and todos, and in the shell only the read-only git commands the `review`
+  agent allows. Edits, writes, other shell commands, MCP tools, jobs,
+  subagents, sending on the bus and secret files are denied.
+- **It holds in [D96](#d96)'s mode too:** Claude Code gets only its reading
+  tools, and Telchar's guard hook checks Bash against the same list and
+  denies MCP and plugin tools.
+
+Design: [docs/design/claude-code-tools.md](docs/design/claude-code-tools.md#read-only-runs-d97).
+
+- **Why:** a reviewer serving another agent should be kept read-only by
+  the runtime, not by its brief.

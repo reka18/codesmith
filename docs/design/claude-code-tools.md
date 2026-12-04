@@ -1,6 +1,6 @@
 # Claude Code's own tools on the Claude Code route (D96)
 
-Status: proposed, for the maintainer's approval. Nothing is built.
+Status: approved by the maintainer, 2026-12-03. Being built.
 
 ## Why
 
@@ -181,8 +181,40 @@ session's prompts are answered from the phone.
    didn't take), the session falls back to Telchar's tools with a notice
    saying why.
 
+## Read-only runs (D97)
+
+tailbus's review skill runs a reviewer as `telchar --headless` in a
+throwaway copy of the change, and needs it kept read-only by the runtime,
+not by its brief. The maintainer decided (2026-12-03) on a `--read-only`
+flag that holds on every provider, D96's mode included.
+
+- **`--read-only`** works for the interactive UI, `--headless` and
+  `telchar run`. It's fixed for the process: nothing in the session
+  (`/permissions`, an agent, config, a phone's answer) loosens it.
+- **On Telchar's tools,** its rules go on top of everything else:
+  - allowed: read, grep, glob, list, webfetch, websearch, question,
+    todos;
+  - the shell only for the read-only git commands the `review` agent
+    allows today (diff, log, show, status and the like, without options
+    that write files or run programs);
+  - denied: edit, write, patch, other shell commands, MCP tools, jobs,
+    subagents, sending on the bus, and reading secret files.
+- **In D96's mode,** Telchar passes Claude Code only its reading tools
+  (`--tools Read,Grep,Glob,WebFetch,WebSearch,TodoWrite,Bash`) and the
+  same guard hook that protects the hosting files also checks, in a
+  read-only run:
+  - Bash, against the same read-only git list;
+  - any MCP or plugin tool, which it denies.
+
+  So the user's allow rules, `bypassPermissions` and subagents can't
+  get round it. If the guard can't be applied, the run falls back to
+  Telchar's tools with the rules above, as for D96.
+- **`-m` and `--agent` with `--headless`:** both already work; their help
+  text says so.
+
 ## Building it
 
-One PR after this design is approved, before 1.0: the mode, the relay, the
-guard, the per-turn snapshots, docs (providers, permissions, remote,
-tailbus) and the changelog.
+Before 1.0, in two PRs: first `--read-only` on Telchar's tools (D97), which
+tailbus's review skill needs now; then D96 (the mode, the relay, the
+guard including the read-only checks, the per-turn snapshots), with docs
+(providers, permissions, remote, tailbus) and the changelog for each.
