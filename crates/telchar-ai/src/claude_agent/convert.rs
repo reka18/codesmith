@@ -2,7 +2,10 @@
 //! `convert-claude-stream`, `usage` and `claude-agent-error`).
 
 use super::tools;
-use crate::{Error, Event, FinishReason, Protocol, Reason, ReasoningMeta, ToolSpec, Usage};
+use crate::{
+    Error, Event, FinishReason, Hosted, HostedResult, Protocol, Reason, ReasoningMeta, ToolSpec,
+    Usage,
+};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -204,9 +207,43 @@ pub struct Converter {
     message_id: String,
     called: bool,
     rate_limit: Option<Value>,
+    /// Claude Code runs its own tools (D96): its calls and results become
+    /// hosted parts.
+    hosted: bool,
+    /// Its calls still waiting for their results: name and input.
+    open: HashMap<String, (String, Value)>,
+}
+
+/// The tools whose results carry a diff worth keeping (`tool_use_result`).
+const DIFFS: &[&str] = &["Edit", "MultiEdit", "Write", "NotebookEdit"];
+
+/// A tool result's content as text: a string, or its text blocks.
+fn result_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .map(|b| match b["type"].as_str() {
+                Some("text") => b["text"].as_str().unwrap_or_default().to_string(),
+                Some("image") => "[image]".to_string(),
+                Some(other) => format!("[{other}]"),
+                None => String::new(),
+            })
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
 }
 
 impl Converter {
+    /// Claude Code's own tool calls as hosted parts (D96).
+    pub fn with_hosted(mut self, on: bool) -> Converter {
+        self.hosted = on;
+        self
+    }
+
     /// For a step that offered `tools`.
     pub fn new(tools: &[ToolSpec]) -> Converter {
         Converter {
@@ -218,6 +255,8 @@ impl Converter {
             message_id: String::new(),
             called: false,
             rate_limit: None,
+            hosted: false,
+            open: HashMap::new(),
         }
     }
 
@@ -328,9 +367,23 @@ impl Converter {
                     if block["type"] != "tool_use" {
                         continue;
                     }
-                    let Some(name) =
-                        tools::original(block["name"].as_str().unwrap_or_default(), &self.tools)
-                    else {
+                    let called = block["name"].as_str().unwrap_or_default();
+                    let Some(name) = tools::original(called, &self.tools) else {
+                        let id = block["id"].as_str().unwrap_or_default().to_string();
+                        if self.hosted
+                            && !called.starts_with(tools::PREFIX)
+                            && !id.is_empty()
+                            && !self.open.contains_key(&id)
+                        {
+                            self.open
+                                .insert(id.clone(), (called.to_string(), block["input"].clone()));
+                            out.push(Ok(Event::HostedCall(Hosted::call(
+                                Protocol::ClaudeAgent,
+                                id,
+                                called,
+                                block["input"].clone(),
+                            ))));
+                        }
                         continue;
                     };
                     self.called = true;
@@ -368,6 +421,27 @@ impl Converter {
                     }
                 }
             }
+            Some("user") if top && self.hosted => {
+                for block in m["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] != "tool_result" {
+                        continue;
+                    }
+                    let id = block["tool_use_id"].as_str().unwrap_or_default();
+                    let Some((name, input)) = self.open.remove(id) else {
+                        continue;
+                    };
+                    let mut value = json!({"output": result_text(&block["content"])});
+                    if DIFFS.contains(&name.as_str()) && m["tool_use_result"].is_object() {
+                        value["detail"] = m["tool_use_result"].clone();
+                    }
+                    let call = Hosted::call(Protocol::ClaudeAgent, id.to_string(), &name, input);
+                    out.push(Ok(Event::HostedResult(call.with(HostedResult {
+                        is_error: block["is_error"] == true,
+                        value,
+                        media: Vec::new(),
+                    }))));
+                }
+            }
             Some("result") => {
                 if m["num_turns"] == 1 {
                     self.usage.result(&m["usage"]);
@@ -383,5 +457,94 @@ impl Converter {
             _ => {}
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod hosted_tests {
+    use super::*;
+
+    fn assistant(content: Value) -> Value {
+        json!({"type": "assistant", "uuid": "u1", "parent_tool_use_id": null,
+            "message": {"id": "msg_1", "content": content, "usage": {}}})
+    }
+
+    fn result_msg(id: &str, content: Value, detail: Value) -> Value {
+        json!({"type": "user", "uuid": "u2", "parent_tool_use_id": null,
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": content}]},
+            "tool_use_result": detail})
+    }
+
+    #[test]
+    fn claude_codes_own_calls_become_hosted_parts_with_their_results() {
+        let telchar = vec![ToolSpec {
+            name: "mcp_tool".into(),
+            description: String::new(),
+            parameters: json!({}),
+            freeform: None,
+        }];
+        let mut c = Converter::new(&telchar).with_hosted(true);
+        let call = assistant(json!([
+            {"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": "/a"}},
+            {"type": "tool_use", "id": "t2", "name": "mcp__telchar__mcp_tool", "input": {}},
+        ]));
+        let ev: Vec<Event> = c.push(&call).into_iter().map(Result::unwrap).collect();
+        assert!(matches!(&ev[0], Event::HostedCall(h) if h.name == "Edit" && h.id == "t1"));
+        assert!(matches!(&ev[1], Event::ToolCall { name, .. } if name == "mcp_tool"));
+        // A repeated message adds nothing.
+        assert!(c
+            .push(&call)
+            .iter()
+            .all(|e| !matches!(e, Ok(Event::HostedCall(_)))));
+        let ev = c.push(&result_msg(
+            "t1",
+            json!([{"type": "text", "text": "done"}]),
+            json!({"structuredPatch": [{"lines": ["-a", "+b"]}]}),
+        ));
+        let Ok(Event::HostedResult(h)) = &ev[0] else {
+            panic!("{ev:?}")
+        };
+        assert_eq!(h.name, "Edit");
+        assert_eq!(h.input, json!({"file_path": "/a"}));
+        let r = h.result.as_ref().unwrap();
+        assert_eq!(r.value["output"], "done");
+        assert_eq!(r.value["detail"]["structuredPatch"][0]["lines"][1], "+b");
+        assert_eq!(h.summary().as_deref(), Some("done"));
+        // A result for no open call, or a subagent's, is ignored.
+        assert!(c
+            .push(&result_msg("t1", json!("x"), json!(null)))
+            .is_empty());
+    }
+
+    #[test]
+    fn without_own_tools_nothing_is_hosted() {
+        let mut c = Converter::new(&[]);
+        let ev = c.push(&assistant(json!([
+            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}])));
+        assert!(ev.iter().all(|e| !matches!(e, Ok(Event::HostedCall(_)))));
+        assert!(c
+            .push(&result_msg("t1", json!("x"), json!(null)))
+            .is_empty());
+    }
+
+    #[test]
+    fn read_results_keep_no_detail_and_errors_are_flagged() {
+        let mut c = Converter::new(&[]).with_hosted(true);
+        c.push(&assistant(json!([
+            {"type": "tool_use", "id": "r", "name": "Read", "input": {"file_path": "/a"}}])));
+        let mut m = result_msg(
+            "r",
+            json!("no such file"),
+            json!({"file": {"content": "big"}}),
+        );
+        m["message"]["content"][0]["is_error"] = json!(true);
+        let ev = c.push(&m);
+        let Ok(Event::HostedResult(h)) = &ev[0] else {
+            panic!()
+        };
+        let r = h.result.as_ref().unwrap();
+        assert!(r.is_error);
+        assert!(r.value.get("detail").is_none());
     }
 }

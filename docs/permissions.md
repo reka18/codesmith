@@ -395,6 +395,44 @@ or `~/.config/systemd/user/telchar-host.service`), and Telchar's own tmux
 beside the binary. A [background session](background-sessions.md)'s
 questions are answered from the phone, so asking wouldn't be enough.
 
+## Claude Code's own tools
+
+On the [Claude Code provider](configuration.md#claude-agent-your-claude-code-login)
+with its own tools (the default, [D96](../DECISIONLOG.md#d96)), Claude
+Code's permission rules decide what runs, not Telchar's: your Claude
+settings' allow, ask and deny rules and your permission mode. Telchar's
+rules, policies, sandbox and secret-file asks don't apply to Claude
+Code's own tools (they still apply to Telchar's tools offered beside
+them, such as its MCP servers).
+
+- **Where Claude Code would ask you,** Telchar asks: the usual dialog
+  in the terminal, on a phone with control of the session, or, headless,
+  an ask to the sender of the request the turn serves. *Once* allows the
+  call; *for this session* adds Claude Code's suggested rule for the
+  rest of its session; *always* lets Claude Code save its suggested rule
+  where it suggested (your Claude settings); *no* refuses it, and stops
+  the turn unless you say why. When Claude Code suggests no rule, only
+  *once* and *no* are offered, as in its own dialog. A phone, or a turn another session
+  started, never answers *always*, and an unanswered phone prompt is
+  refused after `remote.prompt_timeout`.
+- **The host's files stay protected:** Telchar's own hook, which Claude
+  Code runs before any rule and in every mode, denies a call that would
+  change [the host's files](#the-hosts-files): file tools by their path,
+  shell commands (and the commands skills inject) by the paths they name,
+  best effort, and MCP tools by any path in their arguments. `~`,
+  relative paths and symlinks are resolved first. If Claude Code doesn't
+  confirm the hook, the session uses Telchar's tools instead.
+- **`--auto`** answers *once* to every request Claude Code relays.
+  Claude Code's own deny rules, and the guard on the host's files, still
+  hold.
+- **`--read-only`:** Claude Code runs in its own plan mode with only its
+  reading tools (Read, Grep, Glob, WebFetch, WebSearch, TodoWrite), and
+  none of Telchar's tools are offered beside them
+  ([D97](../DECISIONLOG.md#d97)).
+- **Untrusted folders:** Claude Code ignores a project's allow rules in a
+  folder you never trusted in Claude Code, so more requests come to
+  Telchar there. Telchar doesn't mark folders trusted for you.
+
 ## Read-only runs
 
 `--read-only` (for the interactive UI, `--headless` and `telchar run`) keeps

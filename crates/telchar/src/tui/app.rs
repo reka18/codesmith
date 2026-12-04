@@ -2932,6 +2932,7 @@ impl App {
         };
         match self.modal.as_mut().unwrap() {
             Modal::Permission {
+                req,
                 feedback,
                 reply,
                 scroll,
@@ -2944,12 +2945,15 @@ impl App {
                     None
                 };
                 let peer = by.is_some();
+                // Nothing to remember: only once or no are offered (D96).
+                let once_only = req.save.is_empty();
                 let answer = match (bound, k.code) {
                     (Some("permission.allow.once"), _) => Some(Reply::Once),
+                    (Some("permission.allow.always"), _) if once_only => None,
                     // Another session's request: never saved for the project.
                     (Some("permission.allow.always"), _) if peer => Some(Reply::Session),
                     (Some("permission.allow.always"), _) => Some(Reply::Always),
-                    (None, KeyCode::Char('s')) if peer && feedback.is_empty() => {
+                    (None, KeyCode::Char('s')) if peer && !once_only && feedback.is_empty() => {
                         Some(Reply::Session)
                     }
                     (Some(_), _) => Some(Reply::Reject(None)),

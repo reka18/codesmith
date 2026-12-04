@@ -60,7 +60,10 @@ fn start(script: Vec<Step>) -> Env {
 }
 
 fn loaded(dir: &std::path::Path, extra: Value) -> Loaded {
-    let mut v = json!({"model": "claude-agent/haiku", "snapshots": false});
+    // These tests cover Telchar's tools on Claude Code; its own tools
+    // (D96) are covered in `claude_agent_own_tools.rs`.
+    let mut v = json!({"model": "claude-agent/haiku", "snapshots": false,
+        "providers": {"claude-agent": {"settings": {"tools": "telchar"}}}});
     for (k, val) in extra.as_object().unwrap() {
         v[k] = val.clone();
     }

@@ -23,11 +23,13 @@
 
 pub mod catalog;
 pub mod convert;
+pub mod guard;
 pub mod history;
 pub mod probe;
 mod process;
 pub mod query;
 pub mod registry;
+pub mod relay;
 mod session;
 pub mod store;
 pub mod token;
@@ -189,6 +191,25 @@ pub const AGENT_OPTION: &str = "claudeCodeAgent";
 pub const INSTRUCTIONS_OPTION: &str = "claudeCodeInstructions";
 pub const ABORTED_OPTION: &str = "claudeCodeAborted";
 pub const DIRECTORY_OPTION: &str = "claudeCodeDirectory";
+/// Whose tools Claude Code runs (D96): `claude`, its own, or `telchar`
+/// (also when unset), Telchar's. Only a session's own requests (not titles,
+/// summaries or compactions) run Claude Code's own tools.
+pub const TOOLS_OPTION: &str = "claudeCodeTools";
+/// With Claude Code's own tools: a read-only run (D97), Claude Code's plan
+/// mode with only its reading tools.
+pub const READ_ONLY_OPTION: &str = "claudeCodeReadOnly";
+/// With Claude Code's own tools: the paths no tool call may change (D92's
+/// hosting files), each a path or `<path>/*`.
+pub const PROTECTED_OPTION: &str = "claudeCodeProtected";
+/// With Claude Code's own tools: the names of Telchar's tools still
+/// offered (those Claude Code has no own counterpart for: MCP servers
+/// configured in Telchar, plugin tools, the local bus).
+pub const KEEP_OPTION: &str = "claudeCodeKeep";
+
+/// The value of [`TOOLS_OPTION`] for Claude Code's own tools.
+pub const OWN_TOOLS: &str = "claude";
+/// The value of [`TOOLS_OPTION`] for Telchar's tools.
+pub const TELCHAR_TOOLS: &str = "telchar";
 /// Connection timeouts (milliseconds) from `settings.headerTimeout` and
 /// `settings.chunkTimeout`.
 pub const HEADER_TIMEOUT_OPTION: &str = "headerTimeout";
@@ -430,6 +451,27 @@ pub fn agent_request(p: &Provider, req: &Request) -> Result<registry::Request, E
         _ => flat.tools.clone(),
     };
     let o = &req.options;
+    let own = (primary && o.str(TOOLS_OPTION) == Some(OWN_TOOLS)).then(|| query::Own {
+        read_only: o.bool(READ_ONLY_OPTION).unwrap_or(false),
+        protected: o.strings(PROTECTED_OPTION).unwrap_or_default(),
+    });
+    let (tools, fallback_tools) = match &own {
+        Some(own) => {
+            let keep: HashSet<String> = o
+                .strings(KEEP_OPTION)
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            // A read-only run offers none of Telchar's tools.
+            let kept = tools
+                .iter()
+                .filter(|t| !own.read_only && keep.contains(&t.name))
+                .cloned()
+                .collect();
+            (kept, tools)
+        }
+        None => (tools, Vec::new()),
+    };
     let effort = match o.get("effort") {
         None | Some(Value::Null) => None,
         Some(Value::String(e)) if EFFORTS.contains(&e.as_str()) => Some(e.clone()),
@@ -475,6 +517,8 @@ pub fn agent_request(p: &Provider, req: &Request) -> Result<registry::Request, E
             .unwrap_or_default()
             .into_iter()
             .collect::<HashSet<_>>(),
+        own,
+        fallback_tools,
     })
 }
 
@@ -484,9 +528,10 @@ pub fn stream_with(registry: &Registry, request: registry::Request) -> EventStre
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let (cancel, cancelled) = tokio::sync::watch::channel(false);
     let registry = registry.clone();
-    let tools = request.tools.clone();
+    let tools = request.known_tools().to_vec();
+    let own = request.own.is_some();
     tokio::spawn(async move {
-        let mut converter = convert::Converter::new(&tools);
+        let mut converter = convert::Converter::new(&tools).with_hosted(own);
         let events = tx.clone();
         let mut emit = move |m: &Value| {
             for e in converter.push(m) {

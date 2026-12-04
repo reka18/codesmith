@@ -34,10 +34,12 @@
 //!   prewarmed process it cannot use.
 
 use super::catalog::{self, Catalog, State};
+use super::guard::Guard;
 use super::history::{self, Decision, Msg, ReplyPart};
 use super::probe::{self, Probe};
 use super::process::Handler;
-use super::query::{Launch, System};
+use super::query::{Launch, Own, System};
+use super::relay;
 use super::session::{Session, Step};
 use super::store::{Record, Records};
 use super::tools::{self, Outcome, Pending};
@@ -52,6 +54,10 @@ use tokio::sync::watch;
 
 /// The error of a request that was cancelled.
 pub const CANCELLED: &str = "cancelled";
+
+/// Why a session left Claude Code's own tools for Telchar's (D96): its
+/// Claude Code did not register Telchar's guard on the hosting files.
+pub const GUARD_REFUSED: &str = "This Claude Code did not register Telchar's guard on the hosting files, so this session uses Telchar's tools instead of Claude Code's own. Update Claude Code (`claude update`) to use its own tools.";
 
 /// What one model request asks of Claude Code.
 #[derive(Debug, Clone)]
@@ -71,6 +77,12 @@ pub struct Request {
     pub tools: Vec<ToolSpec>,
     /// Tool calls that were stopped rather than run.
     pub aborted: HashSet<String>,
+    /// Claude Code runs its own tools (D96); `tools` then holds only
+    /// Telchar's tools that are not Claude Code's own.
+    pub own: Option<Own>,
+    /// With [`Request::own`], every tool Telchar offers, for a session
+    /// that falls back to Telchar's tools.
+    pub fallback_tools: Vec<ToolSpec>,
 }
 
 impl Request {
@@ -90,14 +102,41 @@ impl Request {
                 .map(|t| json!([t.name, t.description, t.parameters]))
                 .collect::<Vec<_>>(),
             self.directory,
+            self.own.as_ref().map(|o| json!([o.read_only, o.protected])),
         ])
         .to_string()
+    }
+
+    /// The same request on Telchar's tools.
+    pub fn telchar(&self) -> Request {
+        if self.own.is_none() {
+            return self.clone();
+        }
+        Request {
+            own: None,
+            tools: self.fallback_tools.clone(),
+            fallback_tools: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// Every tool name a reply may call: Telchar's whole list in Claude
+    /// Code's own mode (a superset of what it offers), else what it offers.
+    pub fn known_tools(&self) -> &[ToolSpec] {
+        if self.own.is_some() {
+            &self.fallback_tools
+        } else {
+            &self.tools
+        }
     }
 }
 
 struct Live {
     session: Arc<Session>,
     pending: Arc<Pending>,
+    handler: Arc<ChatHandler>,
+    /// Started with Claude Code's own tools.
+    own: bool,
     model: String,
     effort: Option<String>,
     launch: String,
@@ -148,6 +187,8 @@ impl Drop for Slot {
 struct EntryState {
     process: Option<Live>,
     record: Option<Record>,
+    /// Claude Code refused the guard: Telchar's tools from now on.
+    fallback: bool,
 }
 
 #[derive(Default)]
@@ -189,6 +230,9 @@ struct Inner {
     prewarmed: AtomicUsize,
     /// Requests waiting for a slot.
     queued: watch::Sender<usize>,
+    /// Notices for sessions, taken by Telchar's session (the guard's
+    /// fallback).
+    notices: Mutex<HashMap<String, String>>,
 }
 
 /// The registry of running sessions.
@@ -252,11 +296,18 @@ async fn interrupt(st: &mut EntryState) -> Result<(), String> {
     Ok(())
 }
 
-/// Answers Claude Code's hook callbacks and the tool server's messages.
+/// Answers Claude Code's hook callbacks and the tool server's messages,
+/// and with Claude Code's own tools its permission requests.
 struct ChatHandler {
     pending: Arc<Pending>,
     tools: Vec<ToolSpec>,
     cancelled: Mutex<HashSet<String>>,
+    /// Claude Code's own tools (D96): the guard on the hosting files, and
+    /// the folder relative paths resolve against.
+    own: Option<(Guard, PathBuf)>,
+    /// The Telchar session the process serves now, whose relay shows
+    /// Claude Code's prompts.
+    session: Mutex<Option<String>>,
 }
 
 fn mcp(id: &Value, result: Value) -> Value {
@@ -278,6 +329,52 @@ impl Handler for Arc<ChatHandler> {
 }
 
 impl ChatHandler {
+    /// Why the guard refuses a call of Claude Code's own (D96).
+    fn guard_denies(&self, tool: &str, input: &Value) -> Option<String> {
+        let (guard, dir) = self.own.as_ref()?;
+        let cwd = input["cwd"]
+            .as_str()
+            .filter(|c| !c.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dir.clone());
+        guard.check(tool, &input["tool_input"], &cwd)
+    }
+
+    /// Claude Code asks permission, or asks the user a question: shown by
+    /// the session's relay, which blocks until answered.
+    async fn permission(&self, request: &Value) -> Value {
+        let tool = request["tool_name"].as_str().unwrap_or_default();
+        // The guard holds whatever is answered.
+        let check = json!({"tool_input": request["input"]});
+        if let Some(why) = self.guard_denies(tool, &check) {
+            return relay::refusal(request, &why, false);
+        }
+        let session = self.session.lock().unwrap().clone();
+        let Some(r) = session.as_deref().and_then(relay::get) else {
+            return relay::refusal(request, relay::NOBODY, false);
+        };
+        if tool == "AskUserQuestion" {
+            let qs = match relay::questions(&request["input"]) {
+                Ok(q) => q,
+                Err(e) => return relay::refusal(request, &e, false),
+            };
+            let asked = qs.clone();
+            let answers = tokio::task::spawn_blocking(move || r.question(&asked))
+                .await
+                .ok()
+                .flatten();
+            return match answers {
+                Some(a) => relay::answered(request, &qs, &a),
+                None => relay::refusal(request, relay::DISMISSED, true),
+            };
+        }
+        let ask = relay::ask_of(request);
+        let answer = tokio::task::spawn_blocking(move || r.permission(&ask))
+            .await
+            .unwrap_or(relay::Answer::Deny(None));
+        relay::reply(request, &answer)
+    }
+
     async fn answer(&self, request: Value) -> Option<Result<Value, String>> {
         match request["subtype"].as_str() {
             Some("hook_callback") => {
@@ -290,6 +387,16 @@ impl ChatHandler {
                 Some(match input["hook_event_name"].as_str() {
                     Some("PreToolUse") if name.starts_with(tools::PREFIX) => {
                         self.pending.before(id, name).map(|_| json!({}))
+                    }
+                    Some(event @ ("PreToolUse" | "PreSkillShellCommand")) => {
+                        Ok(match self.guard_denies(name, input) {
+                            Some(why) => json!({"hookSpecificOutput": {
+                                "hookEventName": event,
+                                "permissionDecision": "deny",
+                                "permissionDecisionReason": why,
+                            }}),
+                            None => json!({}),
+                        })
                     }
                     Some("PostToolUse") => Ok(match self.pending.after(id) {
                         Some(content) => json!({"hookSpecificOutput": {
@@ -350,6 +457,7 @@ impl ChatHandler {
                     _ => mcp_error(&id, -32601, format!("Method not found: {method}")),
                 }))
             }
+            Some("can_use_tool") if self.own.is_some() => Some(Ok(self.permission(&request).await)),
             // Claude Code asks nothing with `dontAsk`; refuse if it does.
             Some("can_use_tool") => Some(Ok(json!({
                 "behavior": "deny",
@@ -397,6 +505,7 @@ impl Registry {
             started: AtomicUsize::new(0),
             prewarmed: AtomicUsize::new(0),
             queued: watch::channel(0).0,
+            notices: Mutex::default(),
         }))
     }
 
@@ -655,16 +764,35 @@ impl Registry {
         launch.session_id = resume.is_none().then(super::uuid);
         let fresh = resume.is_none();
         launch.resume = resume;
+        launch.own = request.own.clone();
+        let own = request.own.as_ref().map(|o| {
+            let home = launch
+                .env
+                .get("HOME")
+                .filter(|h| !h.is_empty())
+                .map(PathBuf::from)
+                .or_else(dirs::home_dir);
+            let dir = request
+                .directory
+                .clone()
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_default();
+            (Guard::new(&o.protected, home), dir)
+        });
         let handler = Arc::new(ChatHandler {
             pending: pending.clone(),
             tools: request.tools.clone(),
             cancelled: Mutex::default(),
+            own,
+            session: Mutex::new(request.session_id.clone()),
         });
-        let session = Session::start(&launch, Arc::new(handler), Some(Box::new(slot)))?;
+        let session = Session::start(&launch, Arc::new(handler.clone()), Some(Box::new(slot)))?;
         self.0.started.fetch_add(1, Ordering::SeqCst);
         Ok(Live {
             session: Arc::new(session),
             pending,
+            handler,
+            own: request.own.is_some(),
             model: request.model.clone(),
             effort: request.effort.clone(),
             launch: request.launch(),
@@ -967,10 +1095,32 @@ impl Registry {
         entry.idle.fetch_add(1, Ordering::SeqCst);
         entry.used.store(self.tick(), Ordering::SeqCst);
         *entry.active.lock().unwrap() = Some(close_tx);
+        let mut request = request;
         let r = async {
-            let (start, continuation) = self.prepare(&mut st, &request).await?;
-            self.turn(&mut st, &request, start, continuation, emit, &mut cancel)
-                .await
+            loop {
+                if st.fallback {
+                    request = request.telchar();
+                }
+                let (start, continuation) = self.prepare(&mut st, &request).await?;
+                match self
+                    .turn(&mut st, &request, start, continuation, emit, &mut cancel)
+                    .await
+                {
+                    // Claude Code did not take the guard: the session goes
+                    // on with Telchar's tools, and is told why.
+                    Err(e) if e == GUARD_REFUSED && request.own.is_some() => {
+                        st.fallback = true;
+                        if let Some(id) = &request.session_id {
+                            self.0
+                                .notices
+                                .lock()
+                                .unwrap()
+                                .insert(id.clone(), GUARD_REFUSED.to_string());
+                        }
+                    }
+                    r => break r,
+                }
+            }
         }
         .await;
         self.release(&entry, &mut st, &request).await;
@@ -978,6 +1128,12 @@ impl Registry {
         // A waiting request may now stop this process for room.
         self.0.slots.bump();
         r
+    }
+
+    /// A notice for `session_id`'s user, once: why it fell back to
+    /// Telchar's tools.
+    pub fn take_notice(&self, session_id: &str) -> Option<String> {
+        self.0.notices.lock().unwrap().remove(session_id)
     }
 
     fn forget(&self, entry: &Arc<Entry>, request: &Request) {
@@ -1286,6 +1442,15 @@ impl Registry {
                 return Err(e);
             }
         };
+        // Claude Code's own tools run only under Telchar's guard.
+        if st
+            .process
+            .as_ref()
+            .is_some_and(|l| l.own && !l.session.hooks_applied())
+        {
+            stop(st).await;
+            return Err(GUARD_REFUSED.into());
+        }
         // A new process reports its version, login and models, which keeps
         // the model list current without a separate check.
         let live = st.process.as_mut().unwrap();
@@ -1301,6 +1466,8 @@ impl Registry {
         }
         // Controls go before input or parked results.
         let live = st.process.as_mut().unwrap();
+        // A claimed spare served another session's request when it started.
+        *live.handler.session.lock().unwrap() = request.session_id.clone();
         if live.model != request.model {
             live.session.set_model(&request.model).await?;
             live.model = request.model.clone();

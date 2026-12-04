@@ -1319,6 +1319,27 @@ pub fn strip_swap(v: &mut Value, source: &str, ignored: &mut Vec<String>) {
     }
 }
 
+/// Remove `providers.*.settings.tools` from a config document that is not
+/// the global config file, with a warning: it picks whose rules decide what
+/// Claude Code may run (D96), so a repository can't switch it.
+pub fn strip_tools(v: &mut Value, source: &str, warnings: &mut Vec<String>) {
+    let Some(providers) = v.get_mut("providers").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for (id, p) in providers.iter_mut() {
+        let removed = p
+            .get_mut("settings")
+            .and_then(Value::as_object_mut)
+            .and_then(|o| o.remove("tools"))
+            .is_some();
+        if removed {
+            warnings.push(format!(
+                "{source}: providers.{id}.settings.tools is read only from the global telchar.json, so it is ignored here"
+            ));
+        }
+    }
+}
+
 /// Remove `remote` from a config document that is not the global config
 /// file, with a warning: remote access is set only in your own global
 /// config (see [`crate::remote::settings`]), so a project can't turn it
@@ -1442,6 +1463,7 @@ pub fn load_from(cwd: &Path, sources: &Sources) -> Result<Loaded> {
         if !global_file {
             strip_remote(&mut v, &path.display().to_string(), &mut warnings);
             strip_swap(&mut v, &path.display().to_string(), &mut swap_ignored);
+            strip_tools(&mut v, &path.display().to_string(), &mut warnings);
             strip_claude_agent(
                 &mut v,
                 &path.display().to_string(),
@@ -1468,6 +1490,7 @@ pub fn load_from(cwd: &Path, sources: &Sources) -> Result<Loaded> {
         let mut v = parse(text, cwd).context("in $TELCHAR_CONFIG_CONTENT")?;
         strip_remote(&mut v, "$TELCHAR_CONFIG_CONTENT", &mut warnings);
         strip_swap(&mut v, "$TELCHAR_CONFIG_CONTENT", &mut swap_ignored);
+        strip_tools(&mut v, "$TELCHAR_CONFIG_CONTENT", &mut warnings);
         strip_claude_agent(&mut v, "$TELCHAR_CONFIG_CONTENT", &mut claude_agent_ignored);
         take_shell_env(&mut v, "$TELCHAR_CONFIG_CONTENT", false, &mut shell_env);
         shell_env
@@ -3431,6 +3454,41 @@ mod tests {
             l.warnings
         );
         assert!(crate::remote::settings::load_from(&global).unwrap().enabled);
+    }
+
+    /// D96: whose tools Claude Code runs is set only in the global file; a
+    /// per-repo file can't switch it either way, and is warned about.
+    #[test]
+    fn claude_codes_tools_setting_comes_only_from_the_global_config_file() {
+        let (_d, t) = tmp();
+        let (global, project) = (t.join("global"), project(&t));
+        let tools = |v: &str| {
+            format!(
+                r#"{{"providers": {{"claude-agent": {{"settings": {{"tools": "{v}", "headerTimeout": 5}}}}}}}}"#
+            )
+        };
+        write(&global.join("telchar.json"), &tools("telchar"));
+        per_repo(&global, "a.json", &project, &tools("claude"));
+        let l = load_from(&project, &sources(&global)).unwrap();
+        let p = &l.config.providers["claude-agent"];
+        assert_eq!(p.settings.plugin.tools.as_deref(), Some("telchar"));
+        assert!(
+            l.warnings.iter().any(|w| w
+                .contains("providers.claude-agent.settings.tools is read only from the global")),
+            "{:?}",
+            l.warnings
+        );
+        // Without a global setting, a per-repo one still doesn't apply.
+        write(&global.join("telchar.json"), "{}");
+        per_repo(&global, "a.json", &project, &tools("telchar"));
+        let l = load_from(&project, &sources(&global)).unwrap();
+        assert_eq!(
+            l.config
+                .providers
+                .get("claude-agent")
+                .and_then(|p| p.settings.plugin.tools.clone()),
+            None
+        );
     }
 
     // A provider's `swap` runs commands, so only the global config file

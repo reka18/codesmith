@@ -105,6 +105,11 @@ it stops, and appends its output to tailbus's log for the agent.
   local bus refuses it, as in an unattended
   [`telchar run`](headless.md#what-changes-without-a-person): give the
   agent the rules it needs in its config.
+- **On the Claude Code provider,** Claude Code runs its own tools,
+  plugins, skills and hooks, as it does in its own terminal; its
+  permission requests and `AskUserQuestion` questions go to the
+  request's sender the same way (see
+  [Claude Code's own tools](permissions.md#claude-codes-own-tools)).
 - **A cancelled request stops.** When the sender cancels the request a
   turn is serving, the turn stops and nothing is answered; a request
   still waiting is dropped.

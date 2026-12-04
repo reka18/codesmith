@@ -1172,7 +1172,10 @@ POST /v1/sessions/{id}/permissions/{pid}
 | `reject` | Refuse it. An optional `message` (at most 4 KiB) goes to the model as the reason. |
 
 `always`, which saves a rule, is only given at the terminal: it's 400
-`bad_request`, as is any other reply. 200 `{"ok": true}` when this answer
+`bad_request`, as is any other reply. When the `permission` event's `save` is
+empty there's nothing to remember (Claude Code suggested no rule, say):
+offer only `once` and `reject`, as the terminal does; `session` then
+allows just this request. 200 `{"ok": true}` when this answer
 won. Requests the secret-file guards always ask about (reading a `.env`,
 say) are answered the same way.
 
