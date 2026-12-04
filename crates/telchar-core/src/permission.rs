@@ -492,9 +492,9 @@ pub struct Gate {
     /// The session whose request started the turn now running, if another
     /// session's did (shared with clones, so a subagent's asks say so too).
     origin: Arc<Mutex<Option<String>>>,
-    /// What no agent may change, even with approval (D92): checked before
-    /// every rule. Made from [`crate::host::protected_paths`] at the first
-    /// check that needs it.
+    /// What no agent may change, even with approval (D92, D101): checked
+    /// before every rule. Made from [`crate::host::protected_paths`] at
+    /// the first check that needs it.
     protected: Arc<std::sync::OnceLock<telchar_ai::claude_agent::guard::Guard>>,
 }
 
@@ -524,7 +524,8 @@ impl Gate {
     }
 
     /// The refusal when the request would change a protected path (the
-    /// hosting files, D92): an `edit` of one, or letting commands write a
+    /// hosting files, D92; the headless agents' folders and login
+    /// services, D101): an `edit` of one, or letting commands write a
     /// folder that is, lies in or holds one. No rule, approval, grant or
     /// `--auto` lifts it. Only absolute resources are judged: a path in
     /// the project is named relative to it, and its real path is named too
@@ -1066,9 +1067,16 @@ pub fn base_rules() -> Vec<Rule> {
         Rule::new("experimental_image_generate", "*", Effect::Ask),
         Rule::new("experimental_video_generate", "*", Effect::Ask),
     ]);
-    // The host's files (D92): never changed by an agent, approval or not.
-    for p in crate::host::protected_paths() {
-        rules.push(Rule::new("edit", &p, Effect::Deny));
+    // The host's files (D92) and the headless agents' (D101): never
+    // changed by an agent, approval or not (the gate checks them first
+    // too; these show in `telchar debug agents`). A carve-out (`!…`) is
+    // where an agent works, allowed again after the denies.
+    let protected = crate::host::protected_paths();
+    for p in protected.iter().filter(|p| !p.starts_with('!')) {
+        rules.push(Rule::new("edit", p, Effect::Deny));
+    }
+    for p in protected.iter().filter_map(|p| p.strip_prefix('!')) {
+        rules.push(Rule::new("edit", p, Effect::Allow));
     }
     // Reference checkouts are read-only to tools: Telchar runs git in
     // them, and a planted config or hook must not get there.

@@ -37,6 +37,7 @@ fn observer() -> Member {
         pid: std::process::id(),
         busy: false,
         accepts: false,
+        kind: None,
     }
 }
 

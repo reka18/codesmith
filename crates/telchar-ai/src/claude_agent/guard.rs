@@ -1,8 +1,11 @@
 //! The one thing Telchar still checks when Claude Code runs its own tools
 //! ([D96](../../../../DECISIONLOG.md#d96)): no tool call may change the
-//! hosting files D92 protects (`hosting.json`, the host's list and folder,
-//! its login service, Telchar's own tmux), whatever the user's Claude
-//! settings allow, `bypassPermissions` included.
+//! files no agent may change, whatever the user's Claude settings allow,
+//! `bypassPermissions` included. Those are the hosting files D92 protects
+//! (`hosting.json`, the host's list and folder, its login service,
+//! Telchar's own tmux) and the headless agents' folders and login services
+//! (D101). Telchar's own permission gate asks the same [`Guard`] about its
+//! own tools' writes.
 //!
 //! Telchar's in-process `PreToolUse` and `PreSkillShellCommand` hooks ask
 //! [`Guard::check`] about every call Claude Code is about to make, its
@@ -19,23 +22,48 @@
 //! relative to the call's folder, `.` and `..` resolved, and symlinks
 //! followed as far as the path exists, so a symlink to a protected file,
 //! or a path through a symlinked folder, is caught by its real name.
+//!
+//! The entries ([`Guard::new`]) are paths, with three forms besides a
+//! plain path:
+//!
+//! - `<path>/*`: the folder's contents are protected too;
+//! - `<dir>/<name with *>`: every file in `dir` whose name matches (only
+//!   `*`, in the last part): the headless agents' login services;
+//! - `!<path>/*`: a carve-out. What is inside `path` is not protected by a
+//!   protected folder around it (a headless agent's `workspace` and
+//!   `worktrees`, where it works). `path` itself stays protected, and a
+//!   path inside it that resolves to a protected one is still caught.
 
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
-/// One protected path, as written and as resolved.
+/// What one protected entry covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Cover {
+    /// The path itself.
+    Path,
+    /// The path and everything in it (`<path>/*`).
+    Tree,
+    /// The files in the folder whose names match this pattern.
+    Names(String),
+}
+
+/// One protected path (a folder, for [`Cover::Names`]), as written and as
+/// resolved.
 #[derive(Debug, Clone)]
 struct Protected {
     written: PathBuf,
     real: PathBuf,
-    /// Its contents are protected too (`<path>/*`).
-    tree: bool,
+    cover: Cover,
 }
 
 /// The protected paths, ready to check calls against.
 #[derive(Debug, Clone, Default)]
 pub struct Guard {
     protected: Vec<Protected>,
+    /// Carve-outs (`!<path>/*`): folders whose contents a protected
+    /// folder around them doesn't cover; each as written and as resolved.
+    open: Vec<(PathBuf, PathBuf)>,
     home: Option<PathBuf>,
 }
 
@@ -81,72 +109,118 @@ const PATH_KEYS: &[&str] = &[
 /// holds a protected path is enough to change it.
 const REMOVERS: &[&str] = &["rm", "rmdir", "mv", "unlink", "trash", "srm", "shred"];
 
-/// The message a denied call gets.
-pub fn reason(path: &Path) -> String {
+/// Why `path` may not be changed, for any route (Telchar's own tools say
+/// this; Claude Code's get [`reason`]).
+pub fn protected_reason(path: &Path) -> String {
     format!(
-        "Telchar denied this: {} is one of the hosting files no agent may change (D92), whatever the Claude Code permission settings allow.",
+        "{} is protected: it's one of Telchar's hosting files no agent may change (D92), or part of a headless agent (its folder or login service, D101), even with approval.",
         path.display()
     )
 }
 
+/// The message a denied Claude Code call gets.
+pub fn reason(path: &Path) -> String {
+    format!(
+        "Telchar denied this: {} Whatever the Claude Code permission settings allow.",
+        protected_reason(path)
+    )
+}
+
 impl Guard {
-    /// From [`telchar_core::host::protected_paths`]-style entries: each a
-    /// path, and `<path>/*` for a folder's contents.
+    /// From [`telchar_core::host::protected_paths`]-style entries (see the
+    /// module docs for their forms).
     pub fn new(entries: &[String], home: Option<PathBuf>) -> Guard {
         let mut protected: Vec<Protected> = Vec::new();
+        let mut open: Vec<(PathBuf, PathBuf)> = Vec::new();
         for e in entries {
-            let (path, tree) = match e.strip_suffix("/*") {
-                Some(p) => (p, true),
-                None => (e.as_str(), false),
-            };
-            if path.is_empty() {
+            if let Some(rest) = e.strip_prefix('!') {
+                let p = rest.strip_suffix("/*").unwrap_or(rest);
+                if p.is_empty() || p.contains('*') {
+                    continue;
+                }
+                let written = normalize(Path::new(p));
+                let real = real(&written);
+                if !open.iter().any(|(w, _)| *w == written) {
+                    open.push((written, real));
+                }
                 continue;
             }
-            let written = normalize(Path::new(path));
+            let (path, cover) = match e.strip_suffix("/*") {
+                Some(p) => (p.to_string(), Cover::Tree),
+                None => match e.rsplit_once('/') {
+                    Some((dir, name)) if name.contains('*') => {
+                        (dir.to_string(), Cover::Names(name.to_string()))
+                    }
+                    _ => (e.clone(), Cover::Path),
+                },
+            };
+            // A wildcard anywhere else isn't a form this guard reads.
+            if path.is_empty() || path.contains('*') {
+                continue;
+            }
+            let written = normalize(Path::new(&path));
             let real = real(&written);
-            match protected.iter_mut().find(|p| p.written == written) {
-                Some(p) => p.tree |= tree,
+            let same = protected.iter_mut().find(|p| {
+                p.written == written
+                    && match (&p.cover, &cover) {
+                        (Cover::Names(a), Cover::Names(b)) => a == b,
+                        (Cover::Names(_), _) | (_, Cover::Names(_)) => false,
+                        _ => true,
+                    }
+            });
+            match same {
+                Some(p) => {
+                    if cover == Cover::Tree {
+                        p.cover = Cover::Tree;
+                    }
+                }
                 None => protected.push(Protected {
                     written,
                     real,
-                    tree,
+                    cover,
                 }),
             }
         }
-        Guard { protected, home }
+        Guard {
+            protected,
+            open,
+            home,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.protected.is_empty()
     }
 
-    /// Why `path` (absolute) must not be changed: it is, or lies in, a
-    /// protected path. Symlinks and `..` are resolved first.
-    pub fn protects(&self, path: &Path) -> Option<String> {
-        let p = normalize(path);
-        self.hit(&p).map(|hit| reason(&hit.written))
+    /// Whether `c` (absolute, normalized) is inside a carve-out.
+    fn opened(&self, c: &Path) -> bool {
+        self.open
+            .iter()
+            .any(|(w, r)| [w, r].iter().any(|b| c.starts_with(b) && c != b.as_path()))
     }
 
-    /// Why commands must not be let write the folder `dir` (absolute): it
-    /// is, lies in, or holds a protected path.
-    pub fn protects_folder(&self, dir: &Path) -> Option<String> {
-        let p = normalize(dir);
-        self.hit(&p)
-            .or_else(|| self.holds(&p))
-            .map(|hit| reason(&hit.written))
+    /// The protected entry `c` itself is or lies in, judged by this one
+    /// spelling of it.
+    fn covering(&self, c: &Path) -> Option<&Protected> {
+        self.protected.iter().find(|p| {
+            [&p.written, &p.real].iter().any(|base| match &p.cover {
+                Cover::Path => c == base.as_path(),
+                Cover::Tree => c == base.as_path() || (c.starts_with(base) && !self.opened(c)),
+                Cover::Names(pattern) => {
+                    c.parent() == Some(base.as_path())
+                        && c.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| glob(pattern, n))
+                }
+            })
+        })
     }
 
     /// The protected entry `path` (already absolute and normalized) is or
-    /// lies in, if any.
+    /// lies in, if any: as written, or with symlinks resolved.
     fn hit(&self, path: &Path) -> Option<&Protected> {
         let real = real(path);
-        self.protected.iter().find(|p| {
-            [&p.written, &p.real].iter().any(|base| {
-                [path, real.as_path()]
-                    .iter()
-                    .any(|c| *c == base.as_path() || (p.tree && c.starts_with(base)))
-            })
-        })
+        self.covering(path).or_else(|| self.covering(&real))
     }
 
     /// Whether `path` (absolute, normalized) holds a protected path.
@@ -154,11 +228,35 @@ impl Guard {
         let real = real(path);
         self.protected.iter().find(|p| {
             [&p.written, &p.real].iter().any(|base| {
-                [path, real.as_path()]
-                    .iter()
-                    .any(|c| base.starts_with(c) && base.as_path() != *c)
+                [path, real.as_path()].iter().any(|c| match p.cover {
+                    // Removing the folder removes the files it names.
+                    Cover::Names(_) => base.starts_with(c),
+                    _ => base.starts_with(c) && base.as_path() != *c,
+                })
             })
         })
+    }
+
+    /// Why a change to `path` (absolute) is refused, if it is protected:
+    /// for Telchar's own permission gate.
+    pub fn protects(&self, path: &Path) -> Option<String> {
+        if self.is_empty() || !path.is_absolute() {
+            return None;
+        }
+        let p = normalize(path);
+        self.hit(&p).map(|_| protected_reason(&p))
+    }
+
+    /// Why letting commands write anywhere in `folder` (absolute) is
+    /// refused: it is protected, or holds something protected.
+    pub fn protects_folder(&self, folder: &Path) -> Option<String> {
+        if self.is_empty() || !folder.is_absolute() {
+            return None;
+        }
+        let p = normalize(folder);
+        self.hit(&p)
+            .or_else(|| self.holds(&p))
+            .map(|hit| protected_reason(&hit.written))
     }
 
     /// `raw` as Claude Code would use it from `cwd`.
@@ -209,8 +307,8 @@ impl Guard {
         // path-like string anywhere in their input.
         for key in PATH_KEYS {
             if let Some(p) = input[*key].as_str() {
-                if let Some(hit) = self.resolve(p, cwd).and_then(|p| self.hit(&p).cloned()) {
-                    return Some(reason(&hit.written));
+                if let Some(p) = self.resolve(p, cwd).filter(|p| self.hit(p).is_some()) {
+                    return Some(reason(&p));
                 }
             }
         }
@@ -220,8 +318,8 @@ impl Guard {
             if !path_like(s) {
                 continue;
             }
-            if let Some(hit) = self.resolve(s, cwd).and_then(|p| self.hit(&p).cloned()) {
-                return Some(reason(&hit.written));
+            if let Some(p) = self.resolve(s, cwd).filter(|p| self.hit(p).is_some()) {
+                return Some(reason(&p));
             }
         }
         None
@@ -259,8 +357,8 @@ impl Guard {
                 }
             }
             let Some(c) = candidate else { continue };
-            if let Some(hit) = self.hit(&c) {
-                return Some(reason(&hit.written));
+            if self.hit(&c).is_some() {
+                return Some(reason(&c));
             }
             let named = w.contains('/') || w.starts_with('~') || w.starts_with('$') || w == ".";
             if removes && named {
@@ -273,15 +371,19 @@ impl Guard {
         // word, a heredoc, a script passed to an interpreter).
         for p in &self.protected {
             for form in [&p.written, &p.real] {
-                let text = form.display().to_string();
-                if text.len() > 1 && mentions(command, &text, p.tree) {
-                    return Some(reason(&p.written));
-                }
+                let mut texts = vec![form.display().to_string()];
                 if let Some(rel) = self.home.as_deref().and_then(|h| form.strip_prefix(h).ok()) {
                     let rel = rel.display().to_string();
-                    for prefix in ["~/", "$HOME/", "${HOME}/"] {
-                        if !rel.is_empty() && mentions(command, &format!("{prefix}{rel}"), p.tree) {
-                            return Some(reason(&p.written));
+                    if !rel.is_empty() {
+                        for prefix in ["~/", "$HOME/", "${HOME}/"] {
+                            texts.push(format!("{prefix}{rel}"));
+                        }
+                    }
+                }
+                for text in texts {
+                    if text.len() > 1 {
+                        if let Some(at) = self.mentions(command, &text, p, cwd) {
+                            return Some(reason(&at));
                         }
                     }
                 }
@@ -289,19 +391,56 @@ impl Guard {
         }
         None
     }
+
+    /// Whether `command` names `text` (a spelling of `p`'s path) as a
+    /// whole path: not as the start of a longer name (`hosting.json.bak`),
+    /// and going on into it only where `p` protects what's inside (a
+    /// carve-out's contents and names `p`'s pattern doesn't match aren't
+    /// protected). The protected path named.
+    fn mentions(&self, command: &str, text: &str, p: &Protected, cwd: &Path) -> Option<PathBuf> {
+        command.match_indices(text).find_map(|(at, _)| {
+            let after = &command[at + text.len()..];
+            match after.chars().next() {
+                None => (!matches!(p.cover, Cover::Names(_))).then(|| p.written.clone()),
+                Some('/') if p.cover != Cover::Path => {
+                    let end = after
+                        .find(|c: char| c.is_whitespace() || DELIMITERS.contains(&c))
+                        .unwrap_or(after.len());
+                    let token = &command[at..at + text.len() + end];
+                    let c = self.resolve(token, cwd)?;
+                    self.hit(&c).is_some().then_some(c)
+                }
+                Some('/') => None,
+                Some(c) if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') => None,
+                Some(_) => (!matches!(p.cover, Cover::Names(_))).then(|| p.written.clone()),
+            }
+        })
+    }
 }
 
-/// Whether `command` names `path` as a whole path: not as the start of a
-/// longer name (`hosting.json.bak`), but going on into it when its
-/// contents are protected.
-fn mentions(command: &str, path: &str, tree: bool) -> bool {
-    command
-        .match_indices(path)
-        .any(|(at, _)| match command[at + path.len()..].chars().next() {
-            None => true,
-            Some('/') => tree,
-            Some(c) => !(c.is_alphanumeric() || matches!(c, '.' | '-' | '_')),
-        })
+/// What ends a path written in a command line.
+const DELIMITERS: &[char] = &[
+    '\'', '"', '`', ';', '|', '&', '<', '>', '(', ')', '{', '}', ',', '=', '\\',
+];
+
+/// Whether `name` matches `pattern`, where `*` is any run of characters.
+fn glob(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == name;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !name.starts_with(first) || name.len() < first.len() + last.len() || !name.ends_with(last) {
+        return false;
+    }
+    let mut rest = &name[first.len()..name.len() - last.len()];
+    for mid in &parts[1..parts.len() - 1] {
+        match rest.find(mid) {
+            Some(i) => rest = &rest[i + mid.len()..],
+            None => return false,
+        }
+    }
+    true
 }
 
 /// The words of a command line, split at blanks, quotes, operators,
@@ -665,5 +804,283 @@ mod tests {
                 .check("Write", &json!({"file_path": sibling}), &cwd)
                 .is_none());
         }
+    }
+    /// The headless agents' entries (D101): the whole `agents/` tree, the
+    /// carve-outs where each agent works, and the login services by name.
+    struct Agents {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        agents: PathBuf,
+        services: PathBuf,
+        guard: Guard,
+    }
+
+    fn agents_fixture() -> Agents {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let agents = home.join(".local/share/telchar/agents");
+        for sub in ["home/.gnupg", "secrets", "workspace", "worktrees/t1"] {
+            std::fs::create_dir_all(agents.join("a").join(sub)).unwrap();
+        }
+        std::fs::write(agents.join("a/agent.json"), "{}").unwrap();
+        let services = home.join("Library/LaunchAgents");
+        std::fs::create_dir_all(&services).unwrap();
+        let a = agents.display().to_string();
+        let entries = vec![
+            a.clone(),
+            format!("{a}/*"),
+            format!("!{a}/a/workspace/*"),
+            format!("!{a}/a/worktrees/*"),
+            format!(
+                "{}/com.skepticdogsoftware.telchar.agent.*.plist",
+                services.display()
+            ),
+        ];
+        let guard = Guard::new(&entries, Some(home));
+        Agents {
+            _dir: dir,
+            root,
+            agents,
+            services,
+            guard,
+        }
+    }
+
+    #[test]
+    fn an_agents_saved_answers_home_and_secrets_are_denied_and_its_work_folders_are_not() {
+        let f = agents_fixture();
+        let a = f.agents.join("a");
+        for denied in [
+            a.join("agent.json"),
+            a.join("home/.gitconfig"),
+            a.join("home/.config/telchar/telchar.json"),
+            a.join("home/.gnupg/private-keys-v1.d/x.key"),
+            a.join("secrets/key"),
+            a.join("agent.log"),
+            f.agents.join("new-agent/agent.json"),
+            // The work folders themselves (removing them) are protected.
+            a.join("workspace"),
+            a.join("worktrees"),
+            a.clone(),
+            f.agents.clone(),
+        ] {
+            let input = json!({"file_path": denied.display().to_string()});
+            for tool in [
+                "Write",
+                "Edit",
+                "MultiEdit",
+                "NotebookEdit",
+                "mcp__fs__write",
+            ] {
+                assert!(
+                    f.guard.check(tool, &input, &f.root).is_some(),
+                    "{tool} {}",
+                    denied.display()
+                );
+            }
+            assert!(f.guard.protects(&denied).is_some(), "{}", denied.display());
+        }
+        for allowed in [
+            a.join("workspace/notes.md"),
+            a.join("worktrees/t1/src/main.rs"),
+            a.join("worktrees/t2"),
+        ] {
+            let input = json!({"file_path": allowed.display().to_string()});
+            assert!(
+                f.guard.check("Write", &input, &f.root).is_none(),
+                "{}",
+                allowed.display()
+            );
+            assert!(f.guard.protects(&allowed).is_none());
+        }
+    }
+
+    #[test]
+    fn the_agents_login_services_are_denied_by_name_and_other_launch_agents_are_not() {
+        let f = agents_fixture();
+        let s = &f.services;
+        for name in [
+            "com.skepticdogsoftware.telchar.agent.a.plist",
+            "com.skepticdogsoftware.telchar.agent.someone-else.plist",
+        ] {
+            let p = s.join(name).display().to_string();
+            assert!(f
+                .guard
+                .check("Write", &json!({"file_path": p}), &f.root)
+                .is_some());
+            assert!(f
+                .guard
+                .check_command(&format!("echo x > {p}"), &f.root)
+                .is_some());
+            assert!(f
+                .guard
+                .check_command(
+                    "cp evil ~/Library/LaunchAgents/com.skepticdogsoftware.telchar.agent.a.plist",
+                    &f.root
+                )
+                .is_some());
+        }
+        for name in [
+            "com.example.other.plist",
+            "com.skepticdogsoftware.telchar.host.plist.bak",
+        ] {
+            let p = s.join(name).display().to_string();
+            assert!(
+                f.guard
+                    .check("Write", &json!({"file_path": p}), &f.root)
+                    .is_none(),
+                "{p}"
+            );
+        }
+        // Removing the folder removes them.
+        assert!(f
+            .guard
+            .check_command("rm -rf ~/Library/LaunchAgents", &f.root)
+            .is_some());
+        assert!(f
+            .guard
+            .check_command("ls ~/Library/LaunchAgents", &f.root)
+            .is_none());
+    }
+
+    #[test]
+    fn shell_commands_in_an_agents_worktree_run_and_reaching_out_of_it_is_denied() {
+        let f = agents_fixture();
+        let wt = f.agents.join("a/worktrees/t1");
+        let abs = wt.display().to_string();
+        for ok in [
+            "cargo test".to_string(),
+            "echo x > src/lib.rs".to_string(),
+            format!("cd {abs} && git status"),
+            format!("echo x > {abs}/notes.md"),
+            "rm -rf build".to_string(),
+            format!("rm -rf {}", f.agents.join("a/worktrees/t2").display()),
+        ] {
+            assert!(f.guard.check_command(&ok, &wt).is_none(), "{ok}");
+        }
+        for denied in [
+            "echo x > ../../agent.json".to_string(),
+            "echo x >> ../../home/.gitconfig".to_string(),
+            "cd ../.. && echo x > home/.config/telchar/telchar.json".to_string(),
+            "rm -rf ../../..".to_string(),
+            "rm -rf ../../worktrees".to_string(),
+            "cp key ~/.local/share/telchar/agents/a/secrets/key".to_string(),
+            format!("python3 -c 'open(\"{}/../../agent.json\",\"w\")'", abs),
+            format!("echo x > {}/a/home/.gnupg/gpg.conf", f.agents.display()),
+            "mkdir ~/.local/share/telchar/agents/evil".to_string(),
+        ] {
+            assert!(f.guard.check_command(&denied, &wt).is_some(), "{denied}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_in_a_work_folder_to_the_agents_home_is_caught() {
+        let f = agents_fixture();
+        let ws = f.agents.join("a/workspace");
+        std::os::unix::fs::symlink(f.agents.join("a/home"), ws.join("h")).unwrap();
+        std::os::unix::fs::symlink(f.agents.join("a/agent.json"), ws.join("answers")).unwrap();
+        for p in ["h/.gitconfig", "answers"] {
+            let input = json!({"file_path": p});
+            assert!(f.guard.check("Write", &input, &ws).is_some(), "{p}");
+            assert!(f.guard.protects(&ws.join(p)).is_some(), "{p}");
+        }
+        assert!(f
+            .guard
+            .check_command("echo x > h/.gitconfig", &ws)
+            .is_some());
+    }
+
+    #[test]
+    fn a_write_grant_for_a_folder_holding_a_protected_path_is_refused() {
+        let f = agents_fixture();
+        let data = f.agents.parent().unwrap();
+        assert!(f.guard.protects_folder(data).is_some());
+        assert!(f.guard.protects_folder(&f.agents.join("a/home")).is_some());
+        assert!(f.guard.protects_folder(&f.services).is_some());
+        assert!(f
+            .guard
+            .protects_folder(&f.agents.join("a/worktrees/t1"))
+            .is_none());
+        assert!(f.guard.protects_folder(&f.root.join("elsewhere")).is_none());
+        // Relative paths aren't judged here.
+        assert!(f.guard.protects(Path::new("agent.json")).is_none());
+    }
+
+    /// Bounded property: for generated agent names and file names, every
+    /// file an agent's folder holds outside its work folders is denied,
+    /// and every file inside them is allowed, whatever the spelling.
+    #[test]
+    fn property_agent_files_are_denied_and_work_files_allowed_in_every_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let agents = home.join(".local/share/telchar/agents");
+        let names = ["a", "b-2", "x9", "long-agent-name"];
+        let files = ["f", "a.b", "-dash", ".hidden", "deep/er/file"];
+        let mut entries = vec![
+            agents.display().to_string(),
+            format!("{}/*", agents.display()),
+        ];
+        for n in names {
+            for w in ["workspace", "worktrees"] {
+                std::fs::create_dir_all(agents.join(n).join(w)).unwrap();
+                entries.push(format!("!{}/{n}/{w}/*", agents.display()));
+            }
+        }
+        let g = Guard::new(&entries, Some(home.clone()));
+        let cwd = root.clone();
+        for n in names {
+            for f in files {
+                for sub in ["home", "secrets", "home/.gnupg", "home/.config/telchar"] {
+                    let p = agents.join(n).join(sub).join(f);
+                    let rel = p.strip_prefix(&home).unwrap().display().to_string();
+                    for form in [
+                        p.display().to_string(),
+                        format!("~/{rel}"),
+                        format!("$HOME/{rel}"),
+                        format!("{}/{n}/workspace/../{sub}/{f}", agents.display()),
+                    ] {
+                        assert!(
+                            g.check("Write", &json!({"file_path": form}), &cwd)
+                                .is_some(),
+                            "{form}"
+                        );
+                        assert!(
+                            g.check_command(&format!("echo x > {form}"), &cwd).is_some(),
+                            "{form}"
+                        );
+                    }
+                }
+                for w in ["workspace", "worktrees"] {
+                    let p = agents.join(n).join(w).join(f);
+                    let rel = p.strip_prefix(&home).unwrap().display().to_string();
+                    for form in [p.display().to_string(), format!("~/{rel}")] {
+                        assert!(
+                            g.check("Write", &json!({"file_path": form}), &cwd)
+                                .is_none(),
+                            "{form}"
+                        );
+                        assert!(
+                            g.check_command(&format!("echo x > {form}"), &cwd).is_none(),
+                            "{form}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn file_name_patterns_match_only_whole_names() {
+        assert!(glob("a.*.plist", "a.x.plist"));
+        assert!(glob("a.*.plist", "a.x.y.plist"));
+        assert!(!glob("a.*.plist", "a.plist"));
+        assert!(!glob("a.*.plist", "a.x.plist.bak"));
+        assert!(!glob("a.*.plist", "b.x.plist"));
+        assert!(glob("telchar-agent-*.service", "telchar-agent-a.service"));
+        assert!(!glob("telchar-agent-*.service", "telchar-host.service"));
+        assert!(glob("x", "x") && !glob("x", "y"));
     }
 }

@@ -34,12 +34,21 @@ pub struct Registration {
     pub started: i64,
 }
 
+/// What a message is. `ask` and `answer` are Telchar's own (D101): a
+/// headless agent's permission request or question to the session whose
+/// request it's serving, and that session's answer (or the agent's
+/// withdrawal of the ask). `cancel` is a request's sender calling it off.
+/// A model can't send these three (`bus_send`), and a wait for a response
+/// never takes them. See [`super::ask`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Request,
     Progress,
     Response,
+    Ask,
+    Answer,
+    Cancel,
 }
 
 impl Kind {
@@ -48,6 +57,9 @@ impl Kind {
             Kind::Request => "request",
             Kind::Progress => "progress",
             Kind::Response => "response",
+            Kind::Ask => "ask",
+            Kind::Answer => "answer",
+            Kind::Cancel => "cancel",
         }
     }
 
@@ -56,6 +68,9 @@ impl Kind {
             "request" => Some(Kind::Request),
             "progress" => Some(Kind::Progress),
             "response" => Some(Kind::Response),
+            "ask" => Some(Kind::Ask),
+            "answer" => Some(Kind::Answer),
+            "cancel" => Some(Kind::Cancel),
             _ => None,
         }
     }
@@ -69,6 +84,44 @@ impl Kind {
 pub enum Role {
     Session,
     Observer,
+}
+
+/// What kind of session a member is, as it says itself (D101): a headless
+/// agent answers only interactive ones. A member that doesn't say (an
+/// older Telchar, a relay, an observer) is none of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionKind {
+    /// The interactive UI in a terminal: the user's foreground session.
+    Interactive,
+    /// A background session the phone host runs (D92).
+    Background,
+    /// `telchar --headless`, a headless agent among them.
+    Headless,
+    /// `telchar run`, an automation's run included.
+    Run,
+}
+
+impl SessionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SessionKind::Interactive => "interactive",
+            SessionKind::Background => "background",
+            SessionKind::Headless => "headless",
+            SessionKind::Run => "run",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<SessionKind> {
+        [
+            SessionKind::Interactive,
+            SessionKind::Background,
+            SessionKind::Headless,
+            SessionKind::Run,
+        ]
+        .into_iter()
+        .find(|k| k.as_str() == s)
+    }
 }
 
 /// A member as it introduces itself.
@@ -97,6 +150,9 @@ pub struct Member {
     /// replies to what it sent; requests wait for the session to open).
     #[serde(default)]
     pub accepts: bool,
+    /// What kind of session it is, when it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SessionKind>,
 }
 
 /// A live session as peers see it.
@@ -112,6 +168,9 @@ pub struct Peer {
     pub paused: bool,
     /// Unix milliseconds.
     pub joined: i64,
+    /// What kind of session it is, when it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SessionKind>,
 }
 
 /// One message.
@@ -140,6 +199,10 @@ pub struct Message {
     /// mailbox's messages and an older peer's frames still read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// What kind of session the sender said it is when it joined, set by
+    /// the broker (none for a relay or a member that didn't say).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_kind: Option<SessionKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -405,6 +468,7 @@ mod tests {
             hop: 2,
             project: "/p".into(),
             via: Some("tailbus: x@y".into()),
+            from_kind: Some(SessionKind::Interactive),
         };
         let f = Frame::Deliver { message: m.clone() };
         let line = serde_json::to_string(&f).unwrap();

@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS message (
     via TEXT,
     relay_key TEXT,
     state TEXT NOT NULL DEFAULT 'queued',
-    answered INTEGER NOT NULL DEFAULT 0
+    answered INTEGER NOT NULL DEFAULT 0,
+    from_kind TEXT
 );
 CREATE INDEX IF NOT EXISTS message_to ON message (to_session, state);
 CREATE INDEX IF NOT EXISTS message_reply ON message (reply_to);
@@ -83,7 +84,23 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Message> {
         hop: r.get::<_, i64>("hop")? as u32,
         project: r.get("project")?,
         via: r.get("via")?,
+        from_kind: r
+            .get::<_, Option<String>>("from_kind")?
+            .as_deref()
+            .and_then(super::protocol::SessionKind::parse),
     })
+}
+
+/// A mailbox an older broker made has no `from_kind` column (D101): add
+/// it.
+fn add_from_kind(conn: &Connection) -> Result<()> {
+    let has: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('message') WHERE name = 'from_kind'")?
+        .exists([])?;
+    if !has {
+        conn.execute_batch("ALTER TABLE message ADD COLUMN from_kind TEXT")?;
+    }
+    Ok(())
 }
 
 impl Mailbox {
@@ -102,6 +119,7 @@ impl Mailbox {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         conn.execute_batch(SCHEMA)?;
+        add_from_kind(&conn)?;
         Ok(Mailbox { conn })
     }
 
@@ -115,8 +133,8 @@ impl Mailbox {
     pub fn insert(&self, m: &Message, state: State) -> Result<()> {
         self.conn.execute(
             "INSERT INTO message (id, kind, from_session, from_name, to_session, to_name,
-                reply_to, body, sent, hop, project, via, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                reply_to, body, sent, hop, project, via, state, from_kind)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 m.id,
                 m.kind.as_str(),
@@ -130,7 +148,8 @@ impl Mailbox {
                 m.hop as i64,
                 m.project,
                 m.via,
-                state.as_str()
+                state.as_str(),
+                m.from_kind.map(|k| k.as_str())
             ],
         )?;
         Ok(())
@@ -151,7 +170,22 @@ impl Mailbox {
         Ok(())
     }
 
-    /// Mark request `id` answered; false if it already was.
+    /// Message `id`'s state, if it's kept.
+    pub fn state_of(&self, id: &str) -> Result<Option<State>> {
+        let s: Option<String> = self
+            .conn
+            .query_row("SELECT state FROM message WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(s.map(|s| match s.as_str() {
+            "queued" => State::Queued,
+            "delivered" => State::Delivered,
+            _ => State::Acked,
+        }))
+    }
+
+    /// Mark request (or ask) `id` answered; false if it already was.
     pub fn mark_answered(&self, id: &str) -> Result<bool> {
         let n = self.conn.execute(
             "UPDATE message SET answered = 1 WHERE id = ?1 AND answered = 0",
@@ -277,6 +311,7 @@ mod tests {
             hop: 0,
             project: "/p".into(),
             via: None,
+            from_kind: None,
         }
     }
 
@@ -401,5 +436,96 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(dmode & 0o777, 0o700);
+    }
+
+    /// A message's sender kind is kept (D101), and a mailbox an older
+    /// broker made gets the column without losing what it holds.
+    #[test]
+    fn the_senders_kind_is_kept_and_an_older_mailbox_is_upgraded() {
+        use crate::bus::protocol::SessionKind;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("bus/mailbox.db");
+        {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let conn = Connection::open(&path).unwrap();
+            let old = SCHEMA.replace(",\n    from_kind TEXT\n", "\n");
+            assert!(!old.contains("from_kind"));
+            conn.execute_batch(&old).unwrap();
+            conn.execute(
+                "INSERT INTO message (id, kind, from_session, from_name, to_session, to_name, body, sent)
+                 VALUES ('01OLD', 'request', 'a', 'a', 'b', 'b', 'x', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let mb = Mailbox::open(&path).unwrap();
+        assert_eq!(mb.get("01OLD").unwrap().unwrap().from_kind, None);
+        let mut m = msg(Kind::Request, "a", "b", 2);
+        m.from_kind = Some(SessionKind::Interactive);
+        mb.insert(&m, State::Queued).unwrap();
+        assert_eq!(
+            mb.get(&m.id).unwrap().unwrap().from_kind,
+            Some(SessionKind::Interactive)
+        );
+        drop(mb);
+        // Opening it again changes nothing.
+        let mb = Mailbox::open(&path).unwrap();
+        assert_eq!(
+            mb.get(&m.id).unwrap().unwrap().from_kind,
+            Some(SessionKind::Interactive)
+        );
+    }
+    /// Both D101 migrations at once: a mailbox from before either, with
+    /// sessions shared to relays, a relayed message and no `from_kind`
+    /// column, opens with the `share` table gone, the column added and
+    /// its messages and names kept; opening it again changes nothing.
+    #[test]
+    fn a_mailbox_from_before_both_migrations_opens() {
+        use crate::bus::protocol::SessionKind;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("bus/mailbox.db");
+        {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let conn = Connection::open(&path).unwrap();
+            let old = SCHEMA
+                .replace(",\n    from_kind TEXT\n", "\n")
+                .replace("DROP TABLE IF EXISTS share;", "");
+            assert!(!old.contains("from_kind") && !old.contains("TABLE IF EXISTS share"));
+            conn.execute_batch(&old).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE share (name TEXT PRIMARY KEY, session TEXT NOT NULL UNIQUE,
+                    project TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL,
+                    env TEXT NOT NULL DEFAULT '{}');
+                 INSERT INTO share VALUES ('reviewer', 's1', '/p', 1, '{\"HOME\":\"/h\"}');
+                 INSERT INTO name VALUES ('reviewer', 's1', '/p', 1);
+                 INSERT INTO message (id, kind, from_session, from_name, to_session, to_name,
+                    body, sent, relay_key)
+                 VALUES ('01OLD', 'request', 'relay-1', 'tailbus', 's1', 'reviewer', 'x', 1, 'tb-1');",
+            )
+            .unwrap();
+        }
+        for round in 0..2 {
+            let mb = Mailbox::open(&path).unwrap();
+            let shares: i64 = mb
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'share'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(shares, 0, "round {round}");
+            let old = mb.get("01OLD").unwrap().unwrap();
+            assert_eq!((old.from_kind, old.to.as_str()), (None, "s1"));
+            assert_eq!(mb.name_owner("reviewer").unwrap().as_deref(), Some("s1"));
+            let mut m = msg(Kind::Request, "a", "s1", 2 + round);
+            m.from_kind = Some(SessionKind::Background);
+            mb.insert(&m, State::Queued).unwrap();
+            assert_eq!(
+                mb.get(&m.id).unwrap().unwrap().from_kind,
+                Some(SessionKind::Background)
+            );
+            assert_eq!(mb.pending("s1", true).unwrap().len(), 2 + round as usize);
+        }
     }
 }

@@ -1304,14 +1304,33 @@ struct SlotAsker {
     slot: TapSlot,
 }
 
+/// Settle `inner` with `outer`'s answer when `outer` is won first (the
+/// prompt was answered somewhere else again, such as an ask withdrawn by
+/// the agent that sent it), until either is.
+fn follow<T: Clone + Send + 'static>(outer: &Race<T>, inner: &Race<T>) {
+    let (outer, inner) = (outer.clone(), inner.clone());
+    std::thread::spawn(move || loop {
+        if inner.is_won() {
+            return;
+        }
+        if let Some((v, by)) = outer.wait(Duration::from_millis(50)) {
+            inner.settle(v, by);
+            return;
+        }
+    });
+}
+
 impl SlotAsker {
     /// Show `req` here and to the phones; the first answer wins (S9).
-    fn asked(&self, req: &Request, by: Option<&str>) -> Reply {
+    /// With `outer`, a race of the caller's own: `None` when it was won
+    /// first.
+    fn asked(&self, req: &Request, by: Option<&str>, outer: Option<&Race<Reply>>) -> Option<Reply> {
         let tap = self.slot.get();
         if !tap.is_on() {
-            return match by {
-                Some(b) => self.inner.ask_for(req, b),
-                None => self.inner.ask(req),
+            return match (outer, by) {
+                (Some(o), _) => self.inner.ask_racing(req, by, o),
+                (None, Some(b)) => Some(self.inner.ask_for(req, b)),
+                (None, None) => Some(self.inner.ask(req)),
             };
         }
         let id = format!("perm_{}", crate::paths::random_token(16));
@@ -1335,6 +1354,9 @@ impl SlotAsker {
         tap.push(of_child(ev, &child));
         let timeout = tap.prompt_timeout();
         time_out(&race, timeout, Reply::Reject(timeout.map(timeout_reason)));
+        if let Some(o) = outer {
+            follow(o, &race);
+        }
         let mine = self.inner.ask_racing(req, by, &race);
         let (r, who) = resolve(&race, mine, Reply::Reject(None));
         drop(open);
@@ -1343,16 +1365,23 @@ impl SlotAsker {
             "reply": reply_name(&r), "by": answerer_json(&who)}),
             &child,
         ));
-        r
+        if outer.and_then(Race::won).is_some_and(|(_, ow)| ow == who) {
+            return None;
+        }
+        Some(r)
     }
 }
 
 impl Asker for SlotAsker {
     fn ask(&self, req: &Request) -> Reply {
-        self.asked(req, None)
+        self.asked(req, None, None).unwrap_or(Reply::Reject(None))
     }
     fn ask_for(&self, req: &Request, by: &str) -> Reply {
-        self.asked(req, Some(by))
+        self.asked(req, Some(by), None)
+            .unwrap_or(Reply::Reject(None))
+    }
+    fn ask_racing(&self, req: &Request, by: Option<&str>, race: &Race<Reply>) -> Option<Reply> {
+        self.asked(req, by, Some(race))
     }
 }
 
@@ -1361,11 +1390,15 @@ struct SlotQuestioner {
     slot: TapSlot,
 }
 
-impl Questioner for SlotQuestioner {
-    fn ask(&self, prompts: &[Prompt]) -> Option<Vec<Vec<String>>> {
+impl SlotQuestioner {
+    /// As [`SlotAsker::asked`], for questions.
+    fn asked(&self, prompts: &[Prompt], outer: Option<&Race<Answers>>) -> Option<Answers> {
         let tap = self.slot.get();
         if !tap.is_on() {
-            return self.inner.ask(prompts);
+            return match outer {
+                Some(o) => self.inner.ask_racing(prompts, o),
+                None => Some(self.inner.ask(prompts)),
+            };
         }
         let id = format!("q_{}", crate::paths::random_token(16));
         let child = tap.child();
@@ -1383,6 +1416,9 @@ impl Questioner for SlotQuestioner {
             &child,
         ));
         time_out(&race, tap.prompt_timeout(), None);
+        if let Some(o) = outer {
+            follow(o, &race);
+        }
         let mine = self.inner.ask_racing(prompts, &race);
         let (a, who) = resolve(&race, mine, None);
         drop(open);
@@ -1391,7 +1427,19 @@ impl Questioner for SlotQuestioner {
             "reply": a, "by": answerer_json(&who)}),
             &child,
         ));
-        a
+        if outer.and_then(Race::won).is_some_and(|(_, ow)| ow == who) {
+            return None;
+        }
+        Some(a)
+    }
+}
+
+impl Questioner for SlotQuestioner {
+    fn ask(&self, prompts: &[Prompt]) -> Option<Vec<Vec<String>>> {
+        self.asked(prompts, None).flatten()
+    }
+    fn ask_racing(&self, prompts: &[Prompt], race: &Race<Answers>) -> Option<Answers> {
+        self.asked(prompts, Some(race))
     }
     fn ask_form(&self, form: &crate::form::Info) -> Option<Option<crate::form::Answer>> {
         self.inner.ask_form(form)

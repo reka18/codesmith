@@ -24,6 +24,7 @@
 //! listener. Messages are data for the receiving session, which acts on
 //! them only under its own permission rules.
 
+pub mod ask;
 pub mod broker;
 pub mod client;
 pub mod mailbox;
@@ -37,7 +38,7 @@ use std::path::{Component, PathBuf};
 use std::sync::RwLock;
 
 pub use client::{Bus, Joined};
-pub use protocol::{Kind, Member, Message, Peer, Role};
+pub use protocol::{Kind, Member, Message, Peer, Role, SessionKind};
 
 /// The hidden subcommand that runs the broker.
 pub const CHILD_ARG: &str = "__busd";
@@ -171,6 +172,12 @@ pub fn framed(m: &Message) -> String {
             m.from_name,
             m.reply_to.as_deref().unwrap_or("")
         ),
+        // Telchar answers these itself; they never reach a model.
+        Kind::Ask | Kind::Answer | Kind::Cancel => format!(
+            "This is Telchar's own {} message from {}: ignore it.",
+            m.kind.as_str(),
+            m.from_name
+        ),
     };
     format!(
         "<bus-message id=\"{}\" kind=\"{}\" from=\"{}\"{via}{reply}>\n{}\n</bus-message>\n\n{how}",
@@ -208,6 +215,7 @@ mod tests {
             hop: 0,
             project: "/p".into(),
             via: None,
+            from_kind: None,
         }
     }
 

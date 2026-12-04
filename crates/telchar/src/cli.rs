@@ -39,13 +39,14 @@ struct Cli {
     /// Send this prompt as soon as the UI opens.
     #[arg(long)]
     prompt: Option<String>,
-    /// Approve every permission request that isn't denied (interactive UI).
+    /// Approve every permission request that isn't denied (interactive UI
+    /// and --headless).
     #[arg(long)]
     auto: bool,
     /// Run one long-lived session with no terminal, on the local bus
     /// under --name (never on tailbus): what a `telchar headless` agent's
     /// service runs. Continues its last session (or --session).
-    #[arg(long, requires = "name", conflicts_with_all = ["worktree", "continue", "prompt", "auto"])]
+    #[arg(long, requires = "name", conflicts_with_all = ["worktree", "continue", "prompt"])]
     headless: bool,
     /// The --headless agent's name on the local bus: lowercase letters,
     /// digits and single hyphens, starting with a letter.
@@ -1188,6 +1189,8 @@ async fn run(cli: Cli) -> Result<()> {
                     model: cli.model,
                     agent: cli.agent,
                     any_folder: cli.any_folder,
+                    auto: cli.auto,
+                    state_home: None,
                 },
             )
             .await
@@ -4431,7 +4434,7 @@ async fn run_one(cwd: PathBuf, args: RunArgs) -> Result<()> {
     // with another `HOME` its folders aren't the user's), taking replies to
     // what it sends but no requests, which wait for the session to open.
     if telchar_core::bus::enabled(&loaded.config) && narrowed.is_none() {
-        let member = telchar_core::bus::client::session_member(
+        let mut member = telchar_core::bus::client::session_member(
             &session.id,
             session.title.as_deref(),
             &session.cwd.display().to_string(),
@@ -4439,6 +4442,7 @@ async fn run_one(cwd: PathBuf, args: RunArgs) -> Result<()> {
             &session.model_spec,
             false,
         );
+        member.kind = Some(telchar_core::bus::SessionKind::Run);
         let bus = telchar_core::bus::Bus::join(
             member,
             telchar_core::bus::client::Options {

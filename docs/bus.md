@@ -41,8 +41,12 @@ Who joins:
   or `--no-tools` stays off the bus.
 - **A headless agent** (`telchar --headless --name NAME`, what a
   [`telchar headless`](headless.md) agent's service runs), under `NAME`,
-  even with the bus turned off in its config. It takes requests from
-  either of the above and answers each in turn. It never takes another
+  even with the bus turned off in its config. It takes requests only from
+  your foreground sessions: the interactive UI, and the background
+  sessions the [phone host](background-sessions.md) runs. A request from
+  a `telchar run`, another headless agent or a session that doesn't say
+  what it is gets a refusal saying why ([D101](../DECISIONLOG.md#d101)).
+  It answers each in turn. It never takes another
   name: if a running session already has `NAME`, it exits with status 1,
   its log saying which session (and whether it's another headless
   agent).
@@ -64,17 +68,18 @@ session that isn't running can be, with `/bus name`.
 
 ## What the model can do
 
-A session on the bus has four tools:
+A session on the bus has five tools:
 
 | Tool | What it does |
 |---|---|
 | `bus_peers` | Lists the other sessions: name, project folder, agent, model, busy or idle. |
 | `bus_send` | Sends a request, a progress note or a response. `to` is a name, or `*` for every other session in the same project folder (requests only). A response or progress note needs `reply_to`, the request's id. |
 | `bus_inbox` | Lists messages to this session that haven't been handled. |
-| `bus_wait` | Waits up to ten minutes (default five) for a response or progress note, optionally to one request. |
+| `bus_wait` | Waits up to ten minutes (default five) for a response or progress note, optionally to one request. A headless agent's [asks](#a-headless-agents-asks) never come here. A timeout only means nothing came yet: the request goes on. |
+| `bus_cancel` | Calls off a request this session sent that isn't answered yet (`reply_to`, its id): it won't be answered, and a headless agent serving it stops. Only the request's sender can. It needs the same permission as `bus_send`, on the request's id. |
 
 The `plan` agent can use `bus_peers`, `bus_inbox` and `bus_wait` but not
-`bus_send`. Subagents get none of them; their parent session talks for
+`bus_send` or `bus_cancel`. Subagents get none of them; their parent session talks for
 them.
 
 ## When a request arrives
@@ -94,6 +99,46 @@ you stopped it. After an interrupt, any other waiting messages hold until
 A response to a request this session sent also starts a turn, so the
 session can carry on with the work it handed off. A progress note is shown
 but doesn't start one.
+
+## A headless agent's asks
+
+A [headless agent](headless-agents.md) serving a request asks the session
+that sent it, instead of refusing, when a permission would ask or its
+model asks a question ([D101](../DECISIONLOG.md#d101)). Three message
+kinds carry that and calling a request off, all Telchar's own: a model
+can't send them with `bus_send`, and `bus_wait` never returns them.
+
+- **`ask`**, from the agent, with `reply_to` the request. The broker
+  sends it to the request's sender, and refuses one about a request the
+  agent wasn't sent, or has already answered. Its body is JSON: a
+  permission (`{"type": "permission", "action", "resources", "title",
+  "access"}`) or questions (`{"type": "question", "prompts": [...]}`, as
+  the `question` tool takes them).
+- **`answer`**, with `reply_to` the ask. From the session asked, its
+  user's answer: `{"reply": "once" | "session" | "reject", "message"}`
+  for a permission, `{"answers": [[...]]}` for questions, or
+  `{"cancelled": "why"}`. From the agent, `{"withdrawn": "why"}` when it
+  stops waiting (no answer in time, the sender left, or it's stopping),
+  which closes the prompt; a withdrawn ask the sender hasn't been given
+  yet is dropped instead. Each ask takes one answer: the broker refuses a
+  second.
+- **`cancel`**, with `reply_to` a request, from **that request's sender
+  only** (the broker refuses anyone else's, and one for a request already
+  answered). It answers the request, so the agent's own answer is
+  refused after it. A request not yet delivered is dropped; otherwise the
+  agent stops serving it and withdraws an open ask
+  ([details](headless-agents.md#calling-a-request-off)). A session sends
+  one when its model calls `bus_cancel`, and, when you stop a turn (Esc
+  or Ctrl-C), for each request to a headless agent that turn sent and
+  that's still unanswered; earlier turns' requests go on, and a
+  `bus_wait` timing out calls nothing off. The UI sends a cancel only for
+  requests to headless agents. A session that isn't one (the interactive
+  UI) and gets a cancel drops the request if it's still waiting to start,
+  but a turn already serving it goes on.
+
+The sender shows an ask with its own permission prompt or question
+carousel (and on a phone with control of it), whatever it's doing; how
+long the agent waits is in [Headless agents](headless-agents.md#its-asks).
 
 ## Permissions
 

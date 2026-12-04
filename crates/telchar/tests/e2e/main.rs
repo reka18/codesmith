@@ -82,6 +82,8 @@ mod harness;
 mod model;
 
 mod acp;
+mod agent_asks;
+mod agents;
 mod attachments;
 mod auth_elsewhere;
 mod automation;

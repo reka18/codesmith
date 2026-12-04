@@ -23,13 +23,22 @@ impl Runner {
             return;
         }
         let Some(s) = &self.session else { return };
-        let member = client::session_member(
+        let mut member = client::session_member(
             &s.id,
             s.title.as_deref(),
             &s.cwd.display().to_string(),
             &s.agent.id,
             &s.model_spec,
             true,
+        );
+        // Interactive, or background when the phone host runs it (D92):
+        // either may send work to a headless agent (D101).
+        member.kind = Some(
+            if std::env::var_os(telchar_core::host::BACKGROUND_ENV).is_some() {
+                bus::SessionKind::Background
+            } else {
+                bus::SessionKind::Interactive
+            },
         );
         let b = bus::Bus::join(member, client::Options::default());
         if let Some(mut rx) = b.incoming() {
@@ -128,6 +137,42 @@ impl Runner {
                     });
                 }
             }
+            Kind::Ask => self.show_bus_ask(m),
+            Kind::Cancel => {
+                // A request its sender called off: dropped if it's still
+                // waiting here. (A turn already serving it goes on.)
+                let id = m.reply_to.clone().unwrap_or_default();
+                let before = self.bus_queue.len();
+                self.bus_queue.retain(|q| q.id != id);
+                self.app.bus_waiting = self.bus_queue.len();
+                if self.bus_queue.len() != before {
+                    self.app
+                        .notice(format!("⇄ {} called off its request", m.from_name));
+                }
+                if let Some(b) = self.bus.clone() {
+                    let ids = [m.id.clone(), id];
+                    tokio::spawn(async move {
+                        for i in ids {
+                            let _ = b.ack(&i).await;
+                        }
+                    });
+                }
+            }
+            Kind::Answer => {
+                // Only an agent's withdrawal of an ask comes here.
+                if let Some(why) = self.bus_asked.withdraw(&m) {
+                    self.app.notice(format!(
+                        "⇄ {} stopped waiting for your answer: {why}",
+                        m.from_name
+                    ));
+                }
+                if let Some(b) = self.bus.clone() {
+                    let id = m.id.clone();
+                    tokio::spawn(async move {
+                        let _ = b.ack(&id).await;
+                    });
+                }
+            }
             Kind::Request | Kind::Response => {
                 if self.bus_queue.iter().any(|q| q.id == m.id)
                     || self.bus_running.as_ref().is_some_and(|r| r.id == m.id)
@@ -139,6 +184,21 @@ impl Runner {
                 self.bus_next();
             }
         }
+    }
+
+    /// A headless agent serving a request this session sent asks its user
+    /// something (D101): shown with this session's own asker or
+    /// questioner (on a phone with control of it too), whatever this
+    /// session is doing, and the answer sent back. Nothing is saved as a
+    /// rule here.
+    fn show_bus_ask(&mut self, m: Message) {
+        let Some(b) = self.bus.clone() else { return };
+        self.app.notice(format!(
+            "⇄ {} asks you something about your request",
+            m.from_name
+        ));
+        self.bus_asked
+            .show(b, m, self.asker.clone(), self.questioner.clone());
     }
 
     /// Start the next waiting message's turn, if the session is free.

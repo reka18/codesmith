@@ -1201,6 +1201,30 @@ impl Session {
                     None => (format!("No reply arrived in {secs} seconds."), false),
                 }
             }
+            Tool::BusCancel => {
+                let Some(id) = input
+                    .get("reply_to")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return (
+                        "bus_cancel needs reply_to: the id of the request to call off".into(),
+                        true,
+                    );
+                };
+                // Gated like sending: the same action, on the request.
+                if let Err(e) = self.allowed(tb::SEND, id, format!("Call off request {id}")) {
+                    return (e, true);
+                }
+                match bus.cancel(id).await {
+                    Ok(()) => (
+                        format!("Called off request {id}: it won't be answered. A headless agent serving it stops where it is (nothing it did is undone); one that hadn't started it drops it."),
+                        false,
+                    ),
+                    Err(e) => (e, true),
+                }
+            }
             Tool::BusSend => {
                 let s = match tb::parse_send(input) {
                     Ok(s) => s,
@@ -1288,6 +1312,11 @@ impl Session {
     /// process appended since this session last looked (an automation run
     /// sent to it, a turn from another window).
     async fn take_turn(&mut self, sink: &mut dyn Sink) -> Result<Option<store::TurnLease>> {
+        // Requests to headless agents sent from now on are this turn's: a
+        // stopped turn calls off its own (D101).
+        if let Some(b) = &self.bus {
+            b.begin_turn();
+        }
         let Some(path) = self.store.as_ref().and_then(|s| s.path()) else {
             return Ok(None);
         };
