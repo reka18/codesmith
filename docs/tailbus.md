@@ -57,8 +57,8 @@ with its model and who pays for it, and can message it as
 
 ### Questions from an agent working for you
 
-When an agent working on a request your session sent (such as a headless
-Telchar) needs a permission or an answer, it
+When an agent working on a request your session sent (such as another
+Telchar session on tailbus) needs a permission or an answer, it
 asks you: your session shows its permission prompt or question carousel,
 saying which agent asks, and sends your answer back. A permission offers
 allow once, allow for the rest of that agent's session, or reject;
@@ -72,51 +72,16 @@ can still send but takes no requests.
 
 ### A headless agent on tailbus
 
-```sh
-cd ~/agents/coordinator
-tailbus @coordinator telchar --headless
-```
+A headless Telchar agent is never on tailbus
+([D101](../DECISIONLOG.md#d101)). `tailbus @NAME telchar --headless` is
+gone: `telchar --headless` ignores `TAILBUS_AGENT` and starts no tailbus
+client.
 
-tailbus writes a launchd agent (macOS) or a systemd user service
-(Linux) that runs `telchar --headless` in that folder, restarts it if
-it stops, and appends its output to tailbus's log for the agent.
-`tailbus @coordinator --stop` removes it. The agent is then:
-
-- **One long-lived session.** It continues the newest session that ran
-  as `coordinator`, so its context carries over a restart (`--session ID`
-  picks another). Compaction keeps it within the model's window.
-- **On the local bus too,** shared under the same name, so sessions on
-  this machine reach it as `coordinator` without tailbus, and agents on
-  other machines reach it as `coordinator@<machine>`.
-- **It asks the agent that called it.** Requests from either bus wait
-  their turn and are each answered. In a turn serving a tailbus request,
-  a permission that would ask, or a question from the model, goes to the
-  request's sender, whose session shows it to its user (see
-  [questions from an agent](#questions-from-an-agent-working-for-you)).
-  No answer within ten minutes, a rejection, or a turn started from the
-  local bus refuses it, as in an unattended
-  [`telchar run`](headless.md#what-changes-without-a-person): give the
-  agent the rules it needs in its config.
-- **On the Claude Code provider,** Claude Code runs its own tools,
-  plugins, skills and hooks, as it does in its own terminal; its
-  permission requests and `AskUserQuestion` questions go to the
-  request's sender the same way (see
-  [Claude Code's own tools](permissions.md#claude-codes-own-tools)).
-- **A cancelled request stops.** When the sender cancels the request a
-  turn is serving, the turn stops and nothing is answered; a request
-  still waiting is dropped.
-- **It can be kept to reading.** `tailbus @reviewer telchar --headless
-  --read-only` (with `--agent` and `-m` as needed) only reads, searches
-  and runs read-only git commands, whatever its config or the sender's
-  answers say: see [read-only runs](permissions.md#read-only-runs). Its
-  answer is still sent, as its final text.
-- **Quiet.** It prints one line per message to its log, nothing on
-  stdout, and on SIGTERM (the service stopping) it answers the request
-  it was serving that it was shut down, and exits.
-
-Give it its own `HOME` for its config, keys and sessions as for
-[any headless unit](headless.md), and save its key there with `telchar
-auth login --home`.
+Headless agents are on the [local bus](bus.md) only, under their own
+name, and answer the sessions on this machine. `telchar headless`, coming
+in 1.0, sets one up and runs it as a login service. To reach one from
+another machine, send to a session that is on tailbus (`tailbus @NAME
+telchar`), and have it pass the work on over the local bus.
 
 ## A run for another agent
 

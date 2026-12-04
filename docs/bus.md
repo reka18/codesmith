@@ -39,6 +39,10 @@ Who joins:
   for replies, but takes no requests: they wait for the session to be
   opened in the UI. A run never starts a broker, and a run with `--tools`
   or `--no-tools` stays off the bus.
+- **A headless agent** (`telchar --headless --name NAME`, what a
+  [`telchar headless`](headless.md) agent's service runs), under `NAME`,
+  even with the bus turned off in its config. It takes requests from
+  either of the above and answers each in turn.
 
 Sessions served by `telchar serve` or ACP, and automation runs, don't
 join yet.
@@ -133,10 +137,8 @@ session."
 
 | Command | |
 |---|---|
-| `/bus` | This session's name, the other sessions, what's shared and what's waiting. |
+| `/bus` | This session's name, the other sessions, and what's waiting. |
 | `/bus name NAME` | What other sessions call this one. |
-| `/bus share NAME` | Let `telchar bus relay --to NAME` reach this session (see [`telchar bus`](cli.md#telchar-bus)). |
-| `/bus unshare` | Stop that. |
 | `/bus pause` · `/bus resume` | Take no new requests (they wait), and take them again. |
 
 The status line shows the session's name on the bus (`⇄ reviewer`) and how
@@ -149,17 +151,17 @@ telchar bus peers            # the sessions on the bus (--json)
 telchar bus inbox [SESSION]  # what waits for a session (default: this folder's newest; --json)
 ```
 
-Both only look. `telchar bus relay --to NAME` carries one message to a
-session shared as `NAME` and prints its answer (see
-[`telchar bus`](cli.md#telchar-bus)).
+Both only look; there is no command that sends.
 
 ## Reaching a session from tailbus
 
 A Claude Code session, or any other agent on your tailnet, can reach a
 Telchar session that's on tailbus itself: start it with `tailbus @NAME
 telchar` (see [a session on tailbus](tailbus.md#a-session-on-tailbus-no-bridge)).
-tailbus 1.0 has no bridges, so `telchar bridge init` is gone
-([D101](../DECISIONLOG.md#d101)).
+tailbus 1.0 has no bridges, so `telchar bridge init`, `telchar bus relay`
+and `/bus share` are gone ([D101](../DECISIONLOG.md#d101)). A headless
+agent is never on tailbus: other machines reach it through a session that
+is.
 
 ## Limits
 
@@ -191,6 +193,7 @@ your sessions and keys. The boundary is your user account.
 ## Turning it off
 
 Set `"bus": false` in [config](configuration.md), or `TELCHAR_BUS=0` in
-the environment. `TELCHAR_BUS_DIR` puts the bus in another folder (to keep
+the environment. A headless agent ignores both: the bus is how it's
+reached. `TELCHAR_BUS_DIR` puts the bus in another folder (to keep
 two sets of sessions apart), and `TELCHAR_BUS_IDLE_MS` changes how long an
 idle broker waits before it exits.

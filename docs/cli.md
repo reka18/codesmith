@@ -42,7 +42,7 @@ Opens the [interactive UI](interactive-ui.md).
 | `-w, --worktree[=NAME]` | Start in a new git [worktree](sessions.md#worktrees). |
 | `--auto` | Approve every permission request that no rule denies. |
 | `--read-only` | A [read-only run](permissions.md#read-only-runs): the model may read, search and run read-only git commands, and nothing else, whatever the agent, config or `--auto` say. |
-| `--headless` | One long-lived session with no terminal, on tailbus and the local bus. Started by `tailbus @NAME telchar --headless`, not by hand; see [a headless agent on tailbus](tailbus.md#a-headless-agent-on-tailbus). `--session`, `-m`, `--agent` and `--read-only` apply. |
+| `--headless --name NAME` | One long-lived session with no terminal, on the [local bus](bus.md) under `NAME` (lowercase letters, digits and single hyphens, starting with a letter), never on tailbus. It's what a `telchar headless` agent's service runs (coming in 1.0, [D101](../DECISIONLOG.md#d101)), not something to start by hand. It continues the last session that ran under `NAME`; `--session`, `-m`, `--agent` and `--read-only` apply. `--name` is required with `--headless` and allowed only with it. |
 | `--any-folder` | Start outside a repository without asking (see [below](#starting-outside-a-repository)). Accepted by `run` too. |
 | `--print-logs` | Accepted on every command, but has no effect yet. |
 
@@ -428,7 +428,6 @@ The [local bus](bus.md) between sessions on this machine.
 |---|---|
 | `telchar bus peers [--json]` | The sessions on the bus: name, project, agent, model, busy, paused, shared. |
 | `telchar bus inbox [SESSION] [--json]` | The messages waiting for a session (default: the newest one in this folder). |
-| `telchar bus relay --to NAME` | Carry the message on stdin to the session shared as `NAME` and print its answer. `--from` names the sender, `--id` makes a repeat get the first answer, `--offline run` continues a closed session headless (default `refuse`), `--timeout` (seconds, default 3600). |
 
 ## `telchar remote`
 
