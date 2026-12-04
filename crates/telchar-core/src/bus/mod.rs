@@ -37,7 +37,7 @@ use std::path::{Component, PathBuf};
 use std::sync::RwLock;
 
 pub use client::{Bus, Joined};
-pub use protocol::{Kind, Member, Message, Peer, Role};
+pub use protocol::{Kind, Member, Message, Peer, Role, SessionKind};
 
 /// The hidden subcommand that runs the broker.
 pub const CHILD_ARG: &str = "__busd";
@@ -208,6 +208,7 @@ mod tests {
             hop: 0,
             project: "/p".into(),
             via: None,
+            from_kind: None,
         }
     }
 

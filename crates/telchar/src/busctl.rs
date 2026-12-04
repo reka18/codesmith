@@ -66,6 +66,7 @@ fn observer() -> Member {
         pid: std::process::id(),
         busy: false,
         accepts: false,
+        kind: None,
     }
 }
 
@@ -198,6 +199,7 @@ async fn relay(
         pid: std::process::id(),
         busy: false,
         accepts: false,
+        kind: None,
     };
     let b = bus::Bus::join(
         member,
@@ -283,6 +285,7 @@ async fn headless(
         hop: 0,
         project: String::new(),
         via: Some("tailbus".into()),
+        from_kind: None,
     })
     .replace(
         "answer it once with bus_send (kind \"response\", reply_to",

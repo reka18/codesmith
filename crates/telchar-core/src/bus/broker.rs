@@ -689,6 +689,7 @@ fn peers(st: &State) -> Vec<Peer> {
             paused: c.paused,
             joined: c.joined,
             shared: st.mailbox.share_of(&c.member.session).ok().flatten(),
+            kind: c.member.kind,
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -876,6 +877,7 @@ fn send(
                     hop,
                     project: member.project.clone(),
                     via: None,
+                    from_kind: member.kind,
                 };
                 let delivered = store_and_deliver(st, &m, None)?;
                 out.push(json!({"id": m.id, "to": name, "delivered": delivered}));
@@ -919,6 +921,7 @@ fn send(
                 hop: req.hop,
                 project: member.project.clone(),
                 via: None,
+                from_kind: member.kind,
             };
             let delivered = store_and_deliver(st, &m, None)?;
             Ok(json!([{"id": m.id, "to": m.to_name, "delivered": delivered}]))
@@ -1058,6 +1061,7 @@ fn relay(
         hop: 0,
         project: String::new(),
         via: Some("tailbus".into()),
+        from_kind: None,
     };
     store_and_deliver(st, &m, key)?;
     Ok(json!(Relayed {

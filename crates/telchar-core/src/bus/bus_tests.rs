@@ -71,6 +71,7 @@ impl World {
             home: None,
             version: "1.0.0".into(),
             dir: Some(self.dir.clone()),
+            state_home: None,
         }
     }
 
@@ -99,6 +100,7 @@ impl World {
             pid: std::process::id(),
             busy: false,
             accepts: false,
+            kind: None,
         };
         let b = Bus::join(m, self.opts());
         assert!(matches!(b.ready(T).await, Joined::On(_)));
@@ -904,4 +906,50 @@ async fn an_untitled_session_takes_a_name_from_its_title() {
         .await
         .unwrap();
     assert_eq!(n, "mine");
+}
+
+/// What kind of session a sender is travels with its requests and shows
+/// in the peer list (D101): set from what it said when it joined, by the
+/// broker, so a headless agent can answer only foreground sessions.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_requests_sender_kind_comes_from_what_it_said_when_it_joined() {
+    use super::protocol::SessionKind;
+    let w = World::new().await;
+    let join = |id: &str, title: &str, kind: Option<SessionKind>| {
+        let mut m = session_member(id, Some(title), "/p", "build", "fake/m", true);
+        m.kind = kind;
+        let b = Bus::join(m, w.opts());
+        async move {
+            assert!(matches!(b.ready(T).await, Joined::On(_)));
+            b
+        }
+    };
+    let agent = join("ses_h", "Worker", Some(SessionKind::Headless)).await;
+    let fg = join("ses_i", "Foreground", Some(SessionKind::Interactive)).await;
+    let run = join("ses_r", "A run", Some(SessionKind::Run)).await;
+    let old = join("ses_o", "Older", None).await;
+    let mut inbox = agent.incoming().unwrap();
+    for (b, want) in [
+        (&fg, Some(SessionKind::Interactive)),
+        (&run, Some(SessionKind::Run)),
+        (&old, None),
+    ] {
+        b.send("worker", Kind::Request, "hi", None, 0)
+            .await
+            .unwrap();
+        let m = next(&mut inbox).await;
+        assert_eq!(m.from_kind, want, "{}", m.from_name);
+        // The answer carries the agent's own kind back.
+        agent
+            .send("", Kind::Response, "ok", Some(&m.id), 0)
+            .await
+            .unwrap();
+        let got = b.wait(T, Some(&m.id)).await.expect("response");
+        assert_eq!(got.from_kind, Some(SessionKind::Headless));
+    }
+    let peers = fg.peers().await.unwrap();
+    let kind = |n: &str| peers.iter().find(|p| p.name == n).unwrap().kind;
+    assert_eq!(kind("worker"), Some(SessionKind::Headless));
+    assert_eq!(kind("foreground"), Some(SessionKind::Interactive));
+    assert_eq!(kind("older"), None);
 }

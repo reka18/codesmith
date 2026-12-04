@@ -71,6 +71,44 @@ pub enum Role {
     Observer,
 }
 
+/// What kind of session a member is, as it says itself (D101): a headless
+/// agent answers only interactive ones. A member that doesn't say (an
+/// older Telchar, a relay, an observer) is none of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionKind {
+    /// The interactive UI in a terminal: the user's foreground session.
+    Interactive,
+    /// A background session the phone host runs (D92).
+    Background,
+    /// `telchar --headless`, a headless agent among them.
+    Headless,
+    /// `telchar run`, an automation's run included.
+    Run,
+}
+
+impl SessionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SessionKind::Interactive => "interactive",
+            SessionKind::Background => "background",
+            SessionKind::Headless => "headless",
+            SessionKind::Run => "run",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<SessionKind> {
+        [
+            SessionKind::Interactive,
+            SessionKind::Background,
+            SessionKind::Headless,
+            SessionKind::Run,
+        ]
+        .into_iter()
+        .find(|k| k.as_str() == s)
+    }
+}
+
 /// A member as it introduces itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
@@ -97,6 +135,9 @@ pub struct Member {
     /// replies to what it sent; requests wait for the session to open).
     #[serde(default)]
     pub accepts: bool,
+    /// What kind of session it is, when it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SessionKind>,
 }
 
 /// A live session as peers see it.
@@ -115,6 +156,9 @@ pub struct Peer {
     /// The name it's shared to relays as, if it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<String>,
+    /// What kind of session it is, when it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SessionKind>,
 }
 
 /// One message.
@@ -141,6 +185,10 @@ pub struct Message {
     /// Where a relayed request came from (`tailbus: helper@other-mac`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// What kind of session the sender said it is when it joined, set by
+    /// the broker (none for a relay or a member that didn't say).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_kind: Option<SessionKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -467,6 +515,7 @@ mod tests {
             hop: 2,
             project: "/p".into(),
             via: Some("tailbus: x@y".into()),
+            from_kind: Some(SessionKind::Interactive),
         };
         let f = Frame::Deliver { message: m.clone() };
         let line = serde_json::to_string(&f).unwrap();

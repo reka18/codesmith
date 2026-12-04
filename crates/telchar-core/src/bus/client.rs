@@ -51,6 +51,9 @@ pub struct Options {
     pub version: String,
     /// The bus directory, instead of [`super::dir`] (tests).
     pub dir: Option<PathBuf>,
+    /// `XDG_STATE_HOME` for a broker this member starts, so its mailbox is
+    /// the user's (a headless agent's `HOME` is its own, D101).
+    pub state_home: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -61,6 +64,7 @@ impl Default for Options {
             home: None,
             version: env!("CARGO_PKG_VERSION").to_string(),
             dir: None,
+            state_home: None,
         }
     }
 }
@@ -491,6 +495,9 @@ async fn start(
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_CACHE_HOME");
     }
+    if let Some(s) = &opts.state_home {
+        cmd.env("XDG_STATE_HOME", s);
+    }
     {
         use std::os::unix::process::CommandExt;
         // Its own session: no terminal's signals reach it.
@@ -707,6 +714,7 @@ pub fn session_member(
         pid: std::process::id(),
         busy: false,
         accepts,
+        kind: None,
     }
 }
 

@@ -37,13 +37,22 @@ impl Runner {
             return;
         }
         let Some(s) = &self.session else { return };
-        let member = client::session_member(
+        let mut member = client::session_member(
             &s.id,
             s.title.as_deref(),
             &s.cwd.display().to_string(),
             &s.agent.id,
             &s.model_spec,
             true,
+        );
+        // A foreground session, unless the phone host runs it (D92): only
+        // a foreground one may send work to a headless agent (D101).
+        member.kind = Some(
+            if std::env::var_os(telchar_core::host::BACKGROUND_ENV).is_some() {
+                bus::SessionKind::Background
+            } else {
+                bus::SessionKind::Interactive
+            },
         );
         let b = bus::Bus::join(member, client::Options::default());
         if let Some(mut rx) = b.incoming() {

@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS message (
     via TEXT,
     relay_key TEXT,
     state TEXT NOT NULL DEFAULT 'queued',
-    answered INTEGER NOT NULL DEFAULT 0
+    answered INTEGER NOT NULL DEFAULT 0,
+    from_kind TEXT
 );
 CREATE INDEX IF NOT EXISTS message_to ON message (to_session, state);
 CREATE INDEX IF NOT EXISTS message_reply ON message (reply_to);
@@ -86,7 +87,23 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Message> {
         hop: r.get::<_, i64>("hop")? as u32,
         project: r.get("project")?,
         via: r.get("via")?,
+        from_kind: r
+            .get::<_, Option<String>>("from_kind")?
+            .as_deref()
+            .and_then(super::protocol::SessionKind::parse),
     })
+}
+
+/// A mailbox an older broker made has no `from_kind` column (D101): add
+/// it.
+fn add_from_kind(conn: &Connection) -> Result<()> {
+    let has: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('message') WHERE name = 'from_kind'")?
+        .exists([])?;
+    if !has {
+        conn.execute_batch("ALTER TABLE message ADD COLUMN from_kind TEXT")?;
+    }
+    Ok(())
 }
 
 impl Mailbox {
@@ -105,6 +122,7 @@ impl Mailbox {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         conn.execute_batch(SCHEMA)?;
+        add_from_kind(&conn)?;
         Ok(Mailbox { conn })
     }
 
@@ -118,8 +136,8 @@ impl Mailbox {
     pub fn insert(&self, m: &Message, state: State, relay_key: Option<&str>) -> Result<()> {
         self.conn.execute(
             "INSERT INTO message (id, kind, from_session, from_name, to_session, to_name,
-                reply_to, body, sent, hop, project, via, relay_key, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                reply_to, body, sent, hop, project, via, relay_key, state, from_kind)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 m.id,
                 m.kind.as_str(),
@@ -134,7 +152,8 @@ impl Mailbox {
                 m.project,
                 m.via,
                 relay_key,
-                state.as_str()
+                state.as_str(),
+                m.from_kind.map(|k| k.as_str())
             ],
         )?;
         Ok(())
@@ -401,6 +420,7 @@ mod tests {
             hop: 0,
             project: "/p".into(),
             via: None,
+            from_kind: None,
         }
     }
 
@@ -503,5 +523,43 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(dmode & 0o777, 0o700);
+    }
+
+    /// A message's sender kind is kept (D101), and a mailbox an older
+    /// broker made gets the column without losing what it holds.
+    #[test]
+    fn the_senders_kind_is_kept_and_an_older_mailbox_is_upgraded() {
+        use crate::bus::protocol::SessionKind;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("bus/mailbox.db");
+        {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let conn = Connection::open(&path).unwrap();
+            let old = SCHEMA.replace(",\n    from_kind TEXT\n", "\n");
+            assert!(!old.contains("from_kind"));
+            conn.execute_batch(&old).unwrap();
+            conn.execute(
+                "INSERT INTO message (id, kind, from_session, from_name, to_session, to_name, body, sent)
+                 VALUES ('01OLD', 'request', 'a', 'a', 'b', 'b', 'x', 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let mb = Mailbox::open(&path).unwrap();
+        assert_eq!(mb.get("01OLD").unwrap().unwrap().from_kind, None);
+        let mut m = msg(Kind::Request, "a", "b", 2);
+        m.from_kind = Some(SessionKind::Interactive);
+        mb.insert(&m, State::Queued, None).unwrap();
+        assert_eq!(
+            mb.get(&m.id).unwrap().unwrap().from_kind,
+            Some(SessionKind::Interactive)
+        );
+        drop(mb);
+        // Opening it again changes nothing.
+        let mb = Mailbox::open(&path).unwrap();
+        assert_eq!(
+            mb.get(&m.id).unwrap().unwrap().from_kind,
+            Some(SessionKind::Interactive)
+        );
     }
 }
