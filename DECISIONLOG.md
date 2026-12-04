@@ -2169,8 +2169,10 @@ agent's commits failed to sign:
   phone host ([D92](#d92)); not tailbus.
 - **The agent works in git worktrees** of the user's repository, and a
   subkey made for it has no passphrase. Old bridge folders aren't adopted.
-- **The local bus is always on for an agent;** registering it on tailbus
-  is offered when tailbus is detected.
+- **A headless agent is on the local bus only, always on, and never on
+  tailbus.** It answers only the user's foreground sessions on this
+  machine. Other machines reach it through a foreground session that is on
+  tailbus. `telchar headless` manages only this machine's agents.
 
 Design: [docs/design/headless-agents.md](docs/design/headless-agents.md).
 
