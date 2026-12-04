@@ -1,0 +1,634 @@
+//! `telchar headless [NAME]` (D101): the dashboard of this machine's
+//! headless agents, or, with NAME (or no agents yet), the wizard that sets
+//! one up or changes it. See [`dash`], [`wizard`], [`save`] and
+//! [`signing`].
+//!
+//! It needs a terminal: with none it says so and exits with code 2
+//! ([`NoTerminal`]).
+
+pub(crate) mod dash;
+pub(crate) mod save;
+pub(crate) mod signing;
+pub(crate) mod wizard;
+
+use anyhow::{anyhow, Result};
+use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use std::cell::RefCell;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use telchar_core::agent_service::{self, Places};
+use telchar_core::agents::{self, Answers, UserDirs, UserSetup};
+use telchar_core::{config, paths};
+use wizard::{Backend, ModelRow, ProviderRow};
+
+/// `telchar headless`'s arguments.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub(crate) struct HeadlessArgs {
+    /// The agent to set up or change, in the wizard. Without it: the
+    /// dashboard of this machine's agents (the wizard, when there are
+    /// none yet).
+    #[arg(value_name = "NAME")]
+    pub name: Option<String>,
+}
+
+/// `telchar headless` was run with no terminal: exit code 2.
+#[derive(Debug)]
+pub(crate) struct NoTerminal;
+
+impl std::fmt::Display for NoTerminal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "`telchar headless` asks its questions in a terminal, and there is none here: run it from one",
+        )
+    }
+}
+
+impl std::error::Error for NoTerminal {}
+
+/// The exit code for a run with no terminal.
+pub(crate) const NO_TERMINAL_CODE: i32 = 2;
+
+/// How long the test request waits for the agent to come on the bus, and
+/// then for its answer.
+const JOIN_WAIT: Duration = Duration::from_secs(30);
+const ANSWER_WAIT: Duration = Duration::from_secs(180);
+
+/// `telchar headless [NAME]`.
+pub(crate) async fn run(cwd: &Path, args: HeadlessArgs) -> Result<()> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err(NoTerminal.into());
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (cwd, args);
+        Err(anyhow!("headless agents need macOS or Linux"))
+    }
+    #[cfg(unix)]
+    run_here(cwd, args).await
+}
+
+#[cfg(unix)]
+async fn run_here(cwd: &Path, args: HeadlessArgs) -> Result<()> {
+    let real = Real::new(cwd)?;
+    let places = Places::user().map_err(|e| anyhow!(e))?;
+    let runner = agent_service::System;
+    let mut screen = match &args.name {
+        Some(n) => {
+            if !agents::valid_name(n) {
+                return Err(anyhow!(
+                    "{n:?} can't name an agent: use lowercase letters, digits and single dashes, starting with a letter"
+                ));
+            }
+            let existing = if agents::list(&real.root).contains(n) {
+                Some(agents::load(&real.root, n).map_err(|e| anyhow!(e))?)
+            } else {
+                None
+            };
+            Screen::Wizard(
+                Box::new(wizard::Wizard::new(&real, Some(n), existing)),
+                false,
+            )
+        }
+        None if agents::list(&real.root).is_empty() => {
+            Screen::Wizard(Box::new(wizard::Wizard::new(&real, None, None)), true)
+        }
+        None => Screen::Dash,
+    };
+    let mut sys = dash::Agents {
+        root: real.root.clone(),
+        places: places.clone(),
+        runner: &runner,
+        home: real.home.clone(),
+        user_dirs: real.user_dirs.clone(),
+    };
+    let mut d = dash::Dash::new(&sys);
+    let mut term = ratatui::init();
+    let r: Result<()> = async {
+        let mut last = std::time::Instant::now();
+        loop {
+            match &screen {
+                Screen::Dash => term.draw(|f| d.draw(f))?,
+                Screen::Wizard(w, _) => term.draw(|f| w.draw(f, &real))?,
+            };
+            if matches!(screen, Screen::Dash) && last.elapsed() >= Duration::from_secs(2) {
+                d.refresh(&sys);
+                last = std::time::Instant::now();
+            }
+            if !event::poll(Duration::from_millis(500))? {
+                continue;
+            }
+            let Event::Key(k) = event::read()? else {
+                continue;
+            };
+            if k.kind == KeyEventKind::Release {
+                continue;
+            }
+            match &mut screen {
+                Screen::Dash => {
+                    d.page = term
+                        .size()
+                        .map(|s| s.height as usize)
+                        .unwrap_or(24)
+                        .saturating_sub(3);
+                    match d.key(k, &mut sys) {
+                        dash::Action::None => {}
+                        dash::Action::Quit => return Ok(()),
+                        dash::Action::New => {
+                            screen = Screen::Wizard(
+                                Box::new(wizard::Wizard::new(&real, None, None)),
+                                true,
+                            )
+                        }
+                        dash::Action::Edit(name) => match agents::load(&real.root, &name) {
+                            Ok(a) => {
+                                screen = Screen::Wizard(
+                                    Box::new(wizard::Wizard::new(&real, Some(&name), Some(a))),
+                                    true,
+                                )
+                            }
+                            Err(e) => d.note = e,
+                        },
+                    }
+                }
+                Screen::Wizard(w, to_dash) => match w.key(k, &real) {
+                    wizard::Action::None => {}
+                    wizard::Action::Cancel | wizard::Action::Close => {
+                        if !*to_dash {
+                            return Ok(());
+                        }
+                        let name = w.a.name.clone();
+                        screen = Screen::Dash;
+                        d.refresh(&sys);
+                        d.select(&name);
+                    }
+                    wizard::Action::SetupToken => {
+                        ratatui::restore();
+                        let r =
+                            crate::claude_token::create_on_terminal().map_err(|e| format!("{e:#}"));
+                        term = ratatui::init();
+                        term.clear()?;
+                        w.token_made(&real, r);
+                    }
+                    wizard::Action::Save(plan) => {
+                        ratatui::restore();
+                        eprintln!();
+                        let o = save_and_try(&real, &places, &runner, &plan).await;
+                        term = ratatui::init();
+                        term.clear()?;
+                        w.finished(o);
+                    }
+                },
+            }
+        }
+    }
+    .await;
+    ratatui::restore();
+    r
+}
+
+enum Screen {
+    Dash,
+    /// The wizard; `true`: back to the dashboard when it's done.
+    Wizard(Box<wizard::Wizard>, bool),
+}
+
+#[cfg(unix)]
+/// Save `plan` on the terminal (gpg's pinentry and a browser login may
+/// ask there), then send the agent the test request.
+async fn save_and_try(
+    real: &Real,
+    places: &Places,
+    runner: &dyn agent_service::Runner,
+    plan: &save::Plan,
+) -> wizard::Outcome {
+    let env = |k: &str| std::env::var(k).ok();
+    let passphrase = |prompt: &str| crate::cli::read_secret(prompt).map_err(|e| format!("{e:#}"));
+    let say = |m: &str| eprintln!("{}", crate::render::safe(m));
+    let ctx = save::Ctx {
+        root: real.root.clone(),
+        user: real.user.clone(),
+        user_dirs: real.user_dirs.clone(),
+        places: places.clone(),
+        runner,
+        cwd: real.cwd.clone(),
+        user_gpg: real.user_gpg(),
+        terminal: true,
+        env: &env,
+        user_home: real.home.clone(),
+        user_config_dir: real.config_dir.clone(),
+        passphrase: &passphrase,
+        say: &say,
+    };
+    match save::save(&ctx, plan).await {
+        Ok(s) => {
+            eprintln!("Sending {} a test request…", s.answers.name);
+            let answer = agents::try_request(
+                &s.answers.name,
+                agents::TRY_BODY,
+                None,
+                JOIN_WAIT,
+                ANSWER_WAIT,
+            )
+            .await;
+            let log = if answer.is_err() {
+                save::log_tail(&s.layout.log(), 20)
+            } else {
+                String::new()
+            };
+            let mut notes = s.notes;
+            notes.insert(0, format!("Its service: {}", s.service.display()));
+            wizard::Outcome {
+                saved: Ok(notes),
+                answer: Some(answer),
+                log,
+            }
+        }
+        Err(e) => wizard::Outcome {
+            saved: Err(e),
+            answer: None,
+            log: String::new(),
+        },
+    }
+}
+
+/// This machine, for the wizard.
+pub(crate) struct Real {
+    pub root: PathBuf,
+    pub home: PathBuf,
+    pub cwd: PathBuf,
+    pub config_dir: PathBuf,
+    pub user: UserSetup,
+    pub user_dirs: UserDirs,
+    /// An empty folder the agent's config is read from (with its text
+    /// given whole), so no file of anyone's is read along.
+    scratch: PathBuf,
+    /// The models Bifrost listed last, for their effort levels.
+    bifrost: RefCell<Vec<telchar_core::catalog::Model>>,
+}
+
+impl Drop for Real {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.scratch);
+    }
+}
+
+impl Real {
+    fn new(cwd: &Path) -> Result<Real> {
+        let home = paths::account_home()
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .ok_or_else(|| anyhow!("no home folder"))?;
+        let config_dir = paths::config_dir();
+        let text = config::NAMES
+            .iter()
+            .find_map(|n| std::fs::read_to_string(config_dir.join(n)).ok())
+            .unwrap_or_else(|| "{}".into());
+        let user = UserSetup::from_config_text(&text, &config_dir, telchar_core::folder::homes());
+        let user_dirs = UserDirs::here().ok_or_else(|| anyhow!("no home folder"))?;
+        let scratch = paths::new_private_temp_dir("telchar-headless-")?;
+        Ok(Real {
+            root: agents::root(),
+            home,
+            cwd: cwd.to_path_buf(),
+            config_dir,
+            user,
+            user_dirs,
+            scratch,
+            bifrost: RefCell::new(Vec::new()),
+        })
+    }
+
+    fn user_gpg(&self) -> signing::Gpg {
+        let program = self
+            .git_default("gpg.program")
+            .unwrap_or_else(|| "gpg".into());
+        signing::Gpg::new(program, None)
+    }
+
+    /// The config `content` gives, alone.
+    fn config_of(&self, content: &serde_json::Value) -> Option<config::Config> {
+        let sources = config::Sources {
+            global_dir: self.scratch.clone(),
+            file: None,
+            content: Some(content.to_string()),
+            project: false,
+            per_repo: false,
+        };
+        let mut loaded = config::load_from(&self.scratch, &sources).ok()?;
+        let c = &loaded.config.catalog;
+        let options = telchar_core::catalog::Options::resolve(c.fetch, c.url.as_deref());
+        loaded.config.models_dev = Some(telchar_core::catalog::ModelsDev::global(options));
+        Some(loaded.config)
+    }
+
+    /// The config the agent will have with answers `a`.
+    fn agent_config(&self, a: &Answers) -> Option<config::Config> {
+        let name = if agents::valid_name(&a.name) {
+            a.name.as_str()
+        } else {
+            "agent"
+        };
+        let layout = agents::Layout::new(&self.root, name).ok()?;
+        self.config_of(&agents::config_json(a, &layout, &self.user))
+    }
+}
+
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(f))
+}
+
+impl Backend for Real {
+    fn agents(&self) -> Vec<String> {
+        agents::list(&self.root)
+    }
+
+    fn root(&self) -> PathBuf {
+        self.root.clone()
+    }
+
+    fn home(&self) -> PathBuf {
+        self.home.clone()
+    }
+
+    fn check_repository(&self, p: &Path) -> Result<PathBuf, String> {
+        agents::check_repository(p, &self.root, &self.user.homes)?;
+        p.canonicalize()
+            .map_err(|e| format!("{}: {e}", p.display()))
+    }
+
+    fn complete(&self, query: &str) -> Vec<String> {
+        crate::tui::dirs::complete(query, &self.home, &self.home)
+            .into_iter()
+            .map(|(v, _)| v)
+            .filter(|v| v != "..")
+            .collect()
+    }
+
+    fn providers(&self) -> Vec<ProviderRow> {
+        use telchar_core::providers::{signin, verified};
+        let Some(cfg) = self.config_of(&serde_json::json!({"providers": self.user.providers}))
+        else {
+            return Vec::new();
+        };
+        let none = self.scratch.join("auth.json");
+        crate::cli::portable_choices(signin::choices(&cfg, &none, &crate::cli::no_env()), false)
+            .into_iter()
+            .map(|c| ProviderRow {
+                untested: !verified::verified(&c.id),
+                env_var: crate::cli::key_var(&cfg, &c.id),
+                methods: c
+                    .methods
+                    .iter()
+                    .map(|m| wizard::MethodRow {
+                        label: m.label.clone(),
+                        kind: m.kind,
+                    })
+                    .collect(),
+                key_page: c.key_page.map(str::to_string),
+                name: c.name,
+                id: c.id,
+            })
+            .collect()
+    }
+
+    fn bifrost_url(&self) -> String {
+        use telchar_core::providers::{bifrost, process_env};
+        self.config_of(&serde_json::json!({"providers": self.user.providers}))
+            .and_then(|c| c.provider(bifrost::ID))
+            .and_then(|p| bifrost::root(&p.settings, &process_env()))
+            .unwrap_or_default()
+    }
+
+    fn models(&self, a: &Answers, cred: &save::Cred) -> Result<Vec<ModelRow>, String> {
+        use telchar_core::providers::bifrost;
+        let pid = a.provider.clone().ok_or("no provider chosen")?;
+        let cfg = self
+            .agent_config(a)
+            .ok_or("couldn't read the agent's config")?;
+        if pid == bifrost::ID {
+            let key = match cred {
+                save::Cred::Key(k) => Some(k.0.clone()),
+                _ => None,
+            };
+            let urls = cfg
+                .provider(&pid)
+                .and_then(|p| bifrost::urls(&p.settings, &cli_env()).ok().flatten());
+            let (Some(key), Some(urls)) = (key, urls) else {
+                return Err(
+                    "Telchar can list the gateway's models only with a new key: type the model's id".into(),
+                );
+            };
+            let mut m = cfg
+                .resolve_model(&format!("{pid}/_"))
+                .map_err(|e| format!("{e:#}"))?;
+            m.provider.api_key = Some(key.clone());
+            let client = reqwest::Client::new();
+            let data = block_on(bifrost::fetch(&client, &m.provider, &urls)).map_err(|e| {
+                format!(
+                    "couldn't list the gateway's models for this key: {}",
+                    telchar_ai::bifrost::redact(&format!("{e:#}"), Some(&key))
+                )
+            })?;
+            let catalog = cfg.models_dev.as_ref().map(|c| c.catalog());
+            let listed: Vec<telchar_core::catalog::Model> =
+                bifrost::derive(&bifrost::normalize(&data), catalog.as_deref())
+                    .into_iter()
+                    .filter(|m| m.kind == "chat")
+                    .collect();
+            let rows = listed
+                .iter()
+                .map(|m| ModelRow {
+                    id: m.id.clone(),
+                    detail: if m.name != m.id {
+                        m.name.clone()
+                    } else {
+                        String::new()
+                    },
+                })
+                .collect();
+            *self.bifrost.borrow_mut() = listed;
+            return Ok(rows);
+        }
+        Ok(crate::tui::provider_pick::model_items(&cfg, "", &pid)
+            .into_iter()
+            .map(|i| ModelRow {
+                id: i
+                    .id
+                    .strip_prefix(&format!("{pid}/"))
+                    .unwrap_or(&i.id)
+                    .to_string(),
+                detail: i.detail,
+            })
+            .collect())
+    }
+
+    fn efforts(&self, a: &Answers, _cred: &save::Cred) -> Vec<String> {
+        use telchar_core::providers::bifrost;
+        let (Some(pid), Some(model)) = (&a.provider, &a.model) else {
+            return Vec::new();
+        };
+        let Some(cfg) = self.agent_config(a) else {
+            return Vec::new();
+        };
+        let spec = format!("{pid}/{model}");
+        if pid == bifrost::ID {
+            if let Some(m) = self.bifrost.borrow().iter().find(|m| &m.id == model) {
+                let protocol = bifrost::protocol_for(
+                    model,
+                    cfg.provider(pid)
+                        .and_then(|p| p.models.get(model).and_then(|c| c.protocol).or(p.protocol)),
+                );
+                if let Some(v) = bifrost::variants(m, protocol) {
+                    return v.into_iter().map(|v| v.id).collect();
+                }
+            }
+        }
+        let variants = cfg
+            .resolve_model(&spec)
+            .map(|m| m.variants)
+            .unwrap_or_default();
+        crate::tui::effort::levels(&variants)
+    }
+
+    fn env(&self, var: &str) -> Option<String> {
+        std::env::var(var).ok()
+    }
+
+    fn check_token(&self, t: &str) -> Result<String, String> {
+        telchar_ai::claude_agent::token::validate(t)
+    }
+
+    fn agent_choices(&self) -> Vec<String> {
+        let mut v: Vec<String> = ["build", "plan", "review"].map(String::from).to_vec();
+        for (id, def) in &self.user.agents {
+            let sub = def["mode"].as_str() == Some("subagent");
+            let off =
+                def["disabled"].as_bool() == Some(true) || def["disable"].as_bool() == Some(true);
+            if !sub && !off && !v.contains(id) && id != telchar_core::title::AGENT {
+                v.push(id.clone());
+            }
+        }
+        v
+    }
+
+    fn mcp(&self) -> Vec<(String, bool)> {
+        self.user
+            .mcp
+            .iter()
+            .map(|(n, d)| (n.clone(), !agents::secret_refs(n, d).is_empty()))
+            .collect()
+    }
+
+    fn skills(&self) -> Vec<String> {
+        self.user.skills.clone()
+    }
+
+    fn git_default(&self, key: &str) -> Option<String> {
+        git_default(&self.home, key)
+    }
+
+    fn primaries(&self) -> Result<Vec<signing::SecretKey>, String> {
+        self.user_gpg().primaries()
+    }
+
+    fn key_file(&self, p: &Path) -> Result<(), String> {
+        signing::check_key_file(p)
+    }
+
+    fn places(&self) -> Places {
+        Places::user().unwrap_or(Places {
+            os: agent_service::Os::here(),
+            dir: self.home.join("Library/LaunchAgents"),
+            uid: 0,
+        })
+    }
+
+    fn user_dirs(&self) -> UserDirs {
+        self.user_dirs.clone()
+    }
+
+    fn path(&self) -> String {
+        std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())
+    }
+
+    fn has_login(&self, name: &str, provider: &str) -> bool {
+        let Ok(l) = agents::Layout::new(&self.root, name) else {
+            return false;
+        };
+        telchar_core::auth::entry_in(&telchar_core::home::auth_file(&l.home()), provider).is_some()
+    }
+
+    fn secrets_ok(&self, server: &str) -> Result<(), String> {
+        secrets_ok(
+            &self.user,
+            server,
+            &|k| std::env::var(k).ok(),
+            &self.home,
+            &self.config_dir,
+        )
+    }
+}
+
+fn cli_env() -> telchar_core::providers::Env {
+    telchar_core::providers::process_env()
+}
+
+/// Whether every secret MCP server `server` reads can be copied: its
+/// variables set in `env`, its files readable.
+pub(crate) fn secrets_ok(
+    user: &UserSetup,
+    server: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+    home: &Path,
+    config_dir: &Path,
+) -> Result<(), String> {
+    let def = user
+        .mcp
+        .get(server)
+        .ok_or_else(|| format!("there's no MCP server {server} in your config"))?;
+    for r in agents::secret_refs(server, def) {
+        match &r.source {
+            agents::SecretSource::Env(v) => {
+                if env(v).is_none_or(|x| x.trim().is_empty()) {
+                    return Err(format!(
+                        "{server}'s secret ${v} isn't set here, so it can't be copied"
+                    ));
+                }
+            }
+            agents::SecretSource::File(raw) => {
+                let p = match raw.strip_prefix("~/") {
+                    Some(rest) => home.join(rest),
+                    None => config_dir.join(raw),
+                };
+                std::fs::File::open(&p)
+                    .map_err(|e| format!("{server}'s secret file {}: {e}", p.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `key` in the user's global git config, else the system's; never a
+/// repository's.
+pub(crate) fn git_default(home: &Path, key: &str) -> Option<String> {
+    for scope in ["--global", "--system"] {
+        let out = std::process::Command::new("git")
+            .args(["config", scope, "--get", key])
+            .current_dir(home)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !v.is_empty() && !v.chars().any(char::is_control) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+#[path = "mod_tests.rs"]
+mod tests;

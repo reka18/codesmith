@@ -770,7 +770,7 @@ fn a_gateway_url_lands_in_the_providers_settings_and_is_checked() {
         c["providers"]["gateway"]["settings"]["apiKey"],
         "{env:GATEWAY_KEY}"
     );
-    a.check(&w.root, &[w.home.clone()]).unwrap();
+    a.check(&w.root, std::slice::from_ref(&w.home)).unwrap();
     for bad in ["ftp://x", "http://a b", "localhost:1", "http://x\n"] {
         a.base_url = Some(bad.into());
         assert!(a.check(&w.root, &[]).is_err(), "{bad}");

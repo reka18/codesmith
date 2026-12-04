@@ -250,6 +250,9 @@ enum Command {
         #[command(subcommand)]
         what: crate::remotectl::RemoteCmd,
     },
+    /// Headless agents (D101): the dashboard of this machine's agents, or
+    /// with NAME the wizard that sets one up or changes it.
+    Headless(crate::headless_wizard::HeadlessArgs),
     /// Upgrade Telchar to the latest or a specific release.
     #[command(visible_alias = "update")]
     Upgrade {
@@ -1147,6 +1150,10 @@ pub async fn entry() -> i32 {
     let upgrading = matches!(cli.command, Some(Command::Upgrade { .. }));
     match run(cli).await {
         Ok(()) => 0,
+        Err(e) if e.is::<crate::headless_wizard::NoTerminal>() => {
+            eprintln!("{e}");
+            crate::headless_wizard::NO_TERMINAL_CODE
+        }
         Err(e) => {
             // The error can carry a provider's or MCP server's text.
             eprintln!(
@@ -1641,6 +1648,7 @@ async fn run(cli: Cli) -> Result<()> {
         }) => crate::links::run(check).await,
         Some(Command::Debug { what }) => debug(cwd, what),
         Some(Command::Bus { what }) => crate::busctl::run(cwd, what).await,
+        Some(Command::Headless(args)) => crate::headless_wizard::run(&cwd, args).await,
         #[cfg(all(unix, feature = "remote"))]
         Some(Command::Remote { what }) => crate::remotectl::run(what).await,
         Some(Command::Upgrade {
