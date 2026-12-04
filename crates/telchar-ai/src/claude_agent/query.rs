@@ -1,12 +1,14 @@
 //! How `claude` is started (OpenCode's `query-options`): its flags, its
 //! environment and its `initialize` request.
 //!
-//! Claude Code reads none of the user's Claude settings: settings files,
-//! CLAUDE.md files, hooks, MCP servers, skills, auto compaction, auto
-//! memory and its built-in tools are all off, and only Telchar's tools
-//! may run, without Claude Code asking (anything else is refused). The
-//! user's own login is used as Claude Code finds it; Telchar never reads
-//! or passes a credential for it.
+//! With Telchar's tools, Claude Code reads none of the user's Claude
+//! settings: settings files, CLAUDE.md files, hooks, MCP servers, skills,
+//! auto compaction, auto memory and its built-in tools are all off, and
+//! only Telchar's tools may run, without Claude Code asking (anything else
+//! is refused). With its own tools ([`Own`], D96) it runs as in its own
+//! terminal, with the user's settings, and asks Telchar where it would ask
+//! the user. The user's own login is used as Claude Code finds it;
+//! Telchar never reads or passes a credential for it.
 
 use super::tools;
 use crate::ToolSpec;
@@ -42,6 +44,64 @@ pub const ISOLATION: &[(&str, Option<&str>)] = &[
     ("TELCHAR_SERVER_TOKEN", None),
 ];
 
+/// The [`ISOLATION`] entries that turn off Claude Code's own features.
+/// With Claude Code's own tools ([`Own`]) they are left to the user's
+/// setup; the rest (the connection, credentials, token limits, timeouts,
+/// how replies stream back) still apply.
+pub const OWN_FEATURES: &[&str] = &[
+    "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "DISABLE_AUTO_COMPACT",
+    "ENABLE_TOOL_SEARCH",
+    "CLAUDE_CODE_DISABLE_ADVISOR_TOOL",
+];
+
+/// The tools Claude Code keeps in a read-only run (D97): its own
+/// read-only mode, plan mode, with only its reading tools.
+pub const READ_ONLY_TOOLS: &str = "Read,Grep,Glob,WebFetch,WebSearch,TodoWrite";
+
+/// Claude Code running its own tools (D96): its built-in tools, the
+/// user's settings, plugins, skills, hooks, MCP servers and permission
+/// rules, with Telchar's guard on the hosting files.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Own {
+    /// A read-only run: Claude Code's plan mode with its reading tools.
+    pub read_only: bool,
+    /// The paths no tool call may change (D92's hosting files): each a
+    /// path, or `<path>/*` for a folder's contents.
+    pub protected: Vec<String>,
+}
+
+impl Own {
+    /// The `--settings` Claude Code is given: the protected paths as deny
+    /// rules for its file tools, a second layer under Telchar's hook.
+    pub fn settings(&self) -> Value {
+        let mut deny = Vec::new();
+        for p in &self.protected {
+            let rule = match p.strip_suffix("/*") {
+                Some(dir) => format!("{}/**", rule_path(dir)),
+                None => rule_path(p),
+            };
+            for tool in ["Edit", "Write", "NotebookEdit"] {
+                let r = format!("{tool}({rule})");
+                if !deny.contains(&r) {
+                    deny.push(r);
+                }
+            }
+        }
+        json!({"permissions": {"deny": deny}})
+    }
+}
+
+/// A path in Claude Code's rule syntax: an absolute path starts with `//`.
+fn rule_path(p: &str) -> String {
+    if p.starts_with('/') {
+        format!("/{p}")
+    } else {
+        p.to_string()
+    }
+}
+
 /// Names Telchar to Claude Code (which adds it to its user agent), so
 /// requests say honestly which program drove them.
 pub const CLIENT_APP_VAR: &str = "CLAUDE_AGENT_SDK_CLIENT_APP";
@@ -75,6 +135,8 @@ pub struct Launch {
     pub persist: bool,
     pub resume: Option<String>,
     pub session_id: Option<String>,
+    /// Claude Code's own tools instead of Telchar's (D96).
+    pub own: Option<Own>,
 }
 
 impl Launch {
@@ -101,6 +163,9 @@ impl Launch {
         if let Some(r) = &self.resume {
             a.push(format!("--resume={r}"));
         }
+        if let Some(own) = &self.own {
+            return self.own_args(a, own);
+        }
         a.push(format!("--allowedTools={}*", tools::PREFIX));
         a.push("--tools=".into());
         a.push("--setting-sources=".into());
@@ -120,12 +185,43 @@ impl Launch {
         a
     }
 
+    /// Claude Code's own tools: the user's settings, tools, hooks, MCP
+    /// servers and permission mode, with Telchar's tools allowed (Telchar
+    /// checks them itself), Claude Code's permission prompts sent to
+    /// Telchar, and the protected paths denied. A read-only run is Claude
+    /// Code's plan mode with only its reading tools.
+    fn own_args(&self, mut a: Vec<String>, own: &Own) -> Vec<String> {
+        a.push(format!("--allowedTools={}*", tools::PREFIX));
+        a.push("--permission-prompt-tool=stdio".into());
+        if own.read_only {
+            a.push("--permission-mode=plan".into());
+            a.push(format!("--tools={READ_ONLY_TOOLS}"));
+        }
+        if self.chat {
+            a.push("--include-partial-messages".into());
+        }
+        if let Some(s) = &self.session_id {
+            a.push(format!("--session-id={s}"));
+        }
+        if !self.persist {
+            a.push("--no-session-persistence".into());
+        }
+        a.push("--settings".into());
+        a.push(own.settings().to_string());
+        a
+    }
+
     /// The user's environment, then the configured connection, then the
-    /// settings Telchar turns off, later ones winning.
+    /// settings Telchar turns off, later ones winning. With Claude Code's
+    /// own tools, its features ([`OWN_FEATURES`]) are left as the user
+    /// has them.
     pub fn environment(&self) -> BTreeMap<String, String> {
         let mut env = self.env.clone();
         env.extend(self.connection.clone());
         for (k, v) in ISOLATION {
+            if self.own.is_some() && OWN_FEATURES.contains(k) {
+                continue;
+            }
             match v {
                 Some(v) => env.insert(k.to_string(), v.to_string()),
                 None => env.remove(*k),
@@ -141,7 +237,15 @@ impl Launch {
 
     pub fn initialize(&self) -> Value {
         let mut r = json!({"subtype": "initialize"});
-        if self.chat {
+        if self.chat && self.own.is_some() {
+            // The guard runs before every call, its subagents' included; a
+            // failed answer blocks the call rather than let it through.
+            r["hooks"] = json!({
+                "PreToolUse": [{"hookCallbackIds": [HOOK_BEFORE], "onFailure": "block"}],
+                "PostToolUse": [{"hookCallbackIds": [HOOK_AFTER]}],
+                "PreSkillShellCommand": [{"hookCallbackIds": [HOOK_SKILL], "onFailure": "block"}],
+            });
+        } else if self.chat {
             r["hooks"] = json!({
                 "PreToolUse": [{"hookCallbackIds": [HOOK_BEFORE]}],
                 "PostToolUse": [{"hookCallbackIds": [HOOK_AFTER]}],
@@ -166,13 +270,17 @@ impl Launch {
             Some(System::Custom(text)) => r["systemPrompt"] = json!([text]),
             None => r["systemPrompt"] = json!([""]),
         }
-        r["skills"] = json!([]);
+        if self.own.is_none() {
+            r["skills"] = json!([]);
+        }
         r
     }
 }
 
 pub const HOOK_BEFORE: &str = "hook_0";
 pub const HOOK_AFTER: &str = "hook_1";
+/// The guard on the shell commands skills inject (D96).
+pub const HOOK_SKILL: &str = "hook_2";
 
 /// The configured connection as Claude Code's environment: a base URL,
 /// header and stream timeouts, headers and extra body fields. Keys are not
@@ -230,4 +338,161 @@ pub fn utility(system: &str) -> System {
     } else {
         system.to_string()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chat(own: Option<Own>) -> Launch {
+        Launch {
+            executable: "claude".into(),
+            model: Some("m".into()),
+            effort: Some("high".into()),
+            chat: true,
+            persist: true,
+            session_id: Some("s".into()),
+            own,
+            ..Default::default()
+        }
+    }
+
+    fn own(read_only: bool) -> Own {
+        Own {
+            read_only,
+            protected: vec![
+                "/data/telchar/hosting.json".into(),
+                "/data/telchar/host".into(),
+                "/data/telchar/host/*".into(),
+            ],
+        }
+    }
+
+    /// Telchar's tools: exactly the flags and start-up request of before.
+    #[test]
+    fn telchar_mode_is_unchanged() {
+        let l = chat(None);
+        let expected: Vec<String> = [
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--input-format",
+            "stream-json",
+            "--thinking=adaptive",
+            "--thinking-display=summarized",
+            "--effort=high",
+            "--model=m",
+            "--allowedTools=mcp__telchar__*",
+            "--tools=",
+            "--setting-sources=",
+            "--strict-mcp-config",
+            "--permission-mode=dontAsk",
+            "--include-partial-messages",
+            "--session-id=s",
+            "--settings",
+            r#"{"disableAllHooks":true}"#,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(l.args(), expected);
+        let init = l.initialize();
+        assert_eq!(init["skills"], json!([]));
+        assert_eq!(
+            init["hooks"],
+            json!({
+                "PreToolUse": [{"hookCallbackIds": [HOOK_BEFORE]}],
+                "PostToolUse": [{"hookCallbackIds": [HOOK_AFTER]}],
+            })
+        );
+        let env = l.environment();
+        for (k, v) in ISOLATION {
+            assert_eq!(env.get(*k).map(String::as_str), *v, "{k}");
+        }
+    }
+
+    #[test]
+    fn own_mode_never_passes_the_flags_that_turn_claude_code_off() {
+        for read_only in [false, true] {
+            let a = chat(Some(own(read_only))).args();
+            for banned in [
+                "--tools=",
+                "--setting-sources=",
+                "--strict-mcp-config",
+                "--permission-mode=dontAsk",
+            ] {
+                assert!(!a.iter().any(|x| x == banned), "{banned} in {a:?}");
+            }
+            assert!(!a.iter().any(|x| x.contains("disableAllHooks")), "{a:?}");
+            assert!(!a.iter().any(|x| x.starts_with("--setting-sources")));
+            assert!(a.iter().any(|x| x == "--permission-prompt-tool=stdio"));
+            assert!(a.iter().any(|x| x == "--allowedTools=mcp__telchar__*"));
+            let at = a.iter().position(|x| x == "--settings").unwrap();
+            let settings: Value = serde_json::from_str(&a[at + 1]).unwrap();
+            let deny: Vec<&str> = settings["permissions"]["deny"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            for rule in [
+                "Edit(//data/telchar/hosting.json)",
+                "Write(//data/telchar/hosting.json)",
+                "NotebookEdit(//data/telchar/hosting.json)",
+                "Edit(//data/telchar/host)",
+                "Edit(//data/telchar/host/**)",
+            ] {
+                assert!(deny.contains(&rule), "{rule} not in {deny:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_only_run_is_claude_codes_plan_mode_with_its_reading_tools() {
+        let a = chat(Some(own(true))).args();
+        assert!(a.iter().any(|x| x == "--permission-mode=plan"));
+        assert!(a
+            .iter()
+            .any(|x| x == "--tools=Read,Grep,Glob,WebFetch,WebSearch,TodoWrite"));
+        let a = chat(Some(own(false))).args();
+        assert!(!a.iter().any(|x| x.starts_with("--permission-mode")));
+        assert!(!a.iter().any(|x| x.starts_with("--tools")));
+    }
+
+    #[test]
+    fn own_mode_registers_the_guard_and_leaves_claude_codes_features_on() {
+        let l = chat(Some(own(false)));
+        let init = l.initialize();
+        assert!(init.get("skills").is_none(), "skills are Claude Code's own");
+        assert_eq!(
+            init["hooks"]["PreToolUse"],
+            json!([{"hookCallbackIds": [HOOK_BEFORE], "onFailure": "block"}])
+        );
+        assert!(init["hooks"]["PreToolUse"][0].get("matcher").is_none());
+        assert_eq!(
+            init["hooks"]["PreSkillShellCommand"],
+            json!([{"hookCallbackIds": [HOOK_SKILL], "onFailure": "block"}])
+        );
+        let mut user = BTreeMap::new();
+        user.insert("CLAUDE_CODE_SIMPLE".to_string(), "1".to_string());
+        user.insert("TELCHAR_SERVER_TOKEN".to_string(), "t".to_string());
+        let env = Launch { env: user, ..l }.environment();
+        for k in OWN_FEATURES {
+            assert!(!env.contains_key(*k), "{k} is left to the user");
+        }
+        // The rest still applies.
+        assert!(!env.contains_key("CLAUDE_CODE_SIMPLE"));
+        assert!(!env.contains_key("TELCHAR_SERVER_TOKEN"));
+        assert_eq!(env["MAX_MCP_OUTPUT_TOKENS"], "200000");
+        assert_eq!(env["CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK"], "1");
+    }
+
+    #[test]
+    fn a_login_check_never_runs_own_mode_hooks() {
+        let l = Launch {
+            chat: false,
+            ..chat(Some(own(false)))
+        };
+        assert!(l.initialize().get("hooks").is_none());
+    }
 }

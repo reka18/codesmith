@@ -29,6 +29,8 @@ struct State {
     initialized: bool,
     persisted: bool,
     stopping: bool,
+    /// The start-up answer said the hooks it carried were registered.
+    hooks_applied: bool,
 }
 
 /// What a step ended with.
@@ -79,6 +81,9 @@ impl Session {
             let init = launch.initialize();
             tokio::spawn(async move {
                 let r = process.request(init).await.and_then(|init| {
+                    if init["hooks_applied"] == true {
+                        state.lock().unwrap().hooks_applied = true;
+                    }
                     let probe = Probe::from_init(&init);
                     if let Some(e) = version_error(probe.version.as_deref()) {
                         return Err(e);
@@ -150,6 +155,12 @@ impl Session {
     /// conversation, so it belongs to its session for good.
     pub fn used(&self) -> bool {
         self.state.lock().unwrap().turn.is_some()
+    }
+
+    /// Claude Code registered the hooks its start-up request carried
+    /// (`hooks_applied`): the guard of Claude Code's own tools runs.
+    pub fn hooks_applied(&self) -> bool {
+        self.state.lock().unwrap().hooks_applied
     }
 
     pub fn pid(&self) -> Option<u32> {
