@@ -259,6 +259,10 @@ pub struct Answers {
     pub repository: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// The provider's URL, for one with no default host (Bifrost's
+    /// gateway): `providers.PROVIDER.settings.baseURL` in its config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
     /// The model's id at the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -289,6 +293,11 @@ pub struct Answers {
     /// The user's MCP servers it gets, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp: Vec<String>,
+    /// The MCP servers whose secrets were copied into its `secrets`
+    /// folder: their `{env:…}` and `{file:…}` read the copies
+    /// ([`secret_refs`]). The others' are left as written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_secrets: Vec<String>,
     /// Skill folders or catalog URLs it gets (`skills`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
@@ -312,6 +321,7 @@ impl Answers {
             name: name.into(),
             repository: None,
             provider: None,
+            base_url: None,
             model: None,
             effort: None,
             agent: None,
@@ -323,6 +333,7 @@ impl Answers {
             websearch: None,
             sandbox_write: Vec::new(),
             mcp: Vec::new(),
+            mcp_secrets: Vec::new(),
             skills: Vec::new(),
             git: Git::default(),
             signing: Signing::default(),
@@ -411,6 +422,24 @@ impl Answers {
         for m in &self.mcp {
             line("an MCP server name", m)?;
         }
+        for m in &self.mcp_secrets {
+            if !self.mcp.contains(m) {
+                return Err(format!(
+                    "the secrets of {m:?} are copied, but it isn't among its MCP servers"
+                ));
+            }
+        }
+        if let Some(u) = &self.base_url {
+            line("the provider's URL", u)?;
+            if !(u.starts_with("http://") || u.starts_with("https://"))
+                || u.contains(char::is_whitespace)
+            {
+                return Err(format!("the provider's URL {u:?} isn't an http(s) URL"));
+            }
+            if self.provider.is_none() {
+                return Err("a provider URL needs a provider".into());
+            }
+        }
         for s in &self.skills {
             line("a skill", s)?;
         }
@@ -498,13 +527,18 @@ pub fn check_repository(repo: &Path, root: &Path, homes: &[PathBuf]) -> Result<(
     Ok(())
 }
 
-/// What a user has that an agent may be given a copy of: their provider
-/// and MCP server definitions (from their own `telchar.json`), and their
+/// What a user has that an agent may be given a copy of: their provider,
+/// MCP server and agent definitions and skills (from their own
+/// `telchar.json`, and agents from its folder's Markdown files), and their
 /// home folders (which can't be a repository).
 #[derive(Debug, Clone, Default)]
 pub struct UserSetup {
     pub providers: Map<String, Value>,
     pub mcp: Map<String, Value>,
+    /// Agent definitions by id; the chosen one is copied.
+    pub agents: Map<String, Value>,
+    /// The user's own `skills` entries, to pick from.
+    pub skills: Vec<String>,
     pub homes: Vec<PathBuf>,
 }
 
@@ -516,12 +550,109 @@ impl UserSetup {
         let v: Value = crate::config::parse_as(text, base, crate::config::Fill::Literal)
             .unwrap_or(Value::Null);
         let obj = |v: &Value| v.as_object().cloned().unwrap_or_default();
+        let mut agents = obj(&crate::agent::documents(base)["agents"]);
+        for (k, def) in obj(&v["agents"]) {
+            agents.insert(k, def);
+        }
         UserSetup {
             providers: obj(&v["providers"]),
             mcp: obj(&v["mcp"]["servers"]),
+            agents,
+            skills: v["skills"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
             homes,
         }
     }
+}
+
+/// Where an MCP server's secret comes from, as its definition writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretSource {
+    /// `{env:VAR}`: the variable, in the user's environment.
+    Env(String),
+    /// `{file:PATH}`: the file (`~/` is the user's home; relative to the
+    /// user's config folder otherwise).
+    File(String),
+}
+
+/// One secret an MCP server's definition reads, and the file in the
+/// agent's `secrets` folder a copy of it goes in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretRef {
+    /// As written: `{env:VAR}` or `{file:PATH}`.
+    pub placeholder: String,
+    pub source: SecretSource,
+    /// The copy's file name in `secrets/`.
+    pub file: String,
+}
+
+/// The secrets MCP server `server`'s definition `def` reads, each once, in
+/// the order written.
+pub fn secret_refs(server: &str, def: &Value) -> Vec<SecretRef> {
+    let text = def.to_string();
+    let re = regex::Regex::new(r"\{(env|file):([^}]+)\}").unwrap();
+    let mut out: Vec<SecretRef> = Vec::new();
+    let safe = |s: &str| -> String {
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    for c in re.captures_iter(&text) {
+        let placeholder = c[0].to_string();
+        if out.iter().any(|r| r.placeholder == placeholder) {
+            continue;
+        }
+        let (source, file) = if &c[1] == "env" {
+            let var = c[2].to_string();
+            let file = format!("mcp-{}-{}", safe(server), safe(&var));
+            (SecretSource::Env(var), file)
+        } else {
+            let raw = c[2].to_string();
+            let base = Path::new(&raw)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "file".into());
+            let mut file = format!("mcp-{}-{}", safe(server), safe(&base));
+            let mut n = 2;
+            while out.iter().any(|r| r.file == file) {
+                file = format!("mcp-{}-{}-{n}", safe(server), safe(&base));
+                n += 1;
+            }
+            (SecretSource::File(raw), file)
+        };
+        out.push(SecretRef {
+            placeholder,
+            source,
+            file,
+        });
+    }
+    out
+}
+
+/// `def` with every secret it reads replaced by a `{file:…}` of its copy in
+/// `secrets` ([`secret_refs`]).
+pub fn with_copied_secrets(server: &str, def: &Value, secrets: &Path) -> Value {
+    let mut text = def.to_string();
+    for r in secret_refs(server, def) {
+        let to = format!("{{file:{}}}", secrets.join(&r.file).display());
+        // The placeholder sits inside a JSON string, so the path is escaped
+        // as one.
+        let to = serde_json::to_string(&to).unwrap();
+        text = text.replace(&r.placeholder, &to[1..to.len() - 1]);
+    }
+    serde_json::from_str(&text).unwrap_or_else(|_| def.clone())
 }
 
 /// The agent's own `telchar.json`, from its answers and the user's setup:
@@ -550,6 +681,24 @@ pub fn config_json(a: &Answers, layout: &Layout, user: &UserSetup) -> Value {
     if let Some(p) = &a.provider {
         if let Some(def) = user.providers.get(p) {
             providers.insert(p.clone(), def.clone());
+        }
+        if let Some(url) = &a.base_url {
+            let entry = providers.entry(p.clone()).or_insert_with(|| json!({}));
+            if !entry.is_object() {
+                *entry = json!({});
+            }
+            let settings = entry
+                .as_object_mut()
+                .unwrap()
+                .entry("settings".to_string())
+                .or_insert_with(|| json!({}));
+            if !settings.is_object() {
+                *settings = json!({});
+            }
+            settings
+                .as_object_mut()
+                .unwrap()
+                .insert("baseURL".into(), json!(url));
         }
     }
     if let Some(t) = a.claude_tools {
@@ -589,9 +738,25 @@ pub fn config_json(a: &Answers, layout: &Layout, user: &UserSetup) -> Value {
             ),
         );
     }
+    // The user's own agent it runs as is copied in; a built-in one needs
+    // nothing.
+    let mut agents = Map::new();
+    if let Some(ag) = &a.agent {
+        if !crate::agent::BUILTIN.contains(&ag.as_str()) {
+            if let Some(def) = user.agents.get(ag).filter(|d| d.is_object()) {
+                agents.insert(ag.clone(), def.clone());
+            }
+        }
+    }
     if let Some(n) = a.steps {
         let agent = a.agent.clone().unwrap_or_else(|| "build".into());
-        c.insert("agents".into(), json!({ agent: {"steps": n} }));
+        let entry = agents.entry(agent).or_insert_with(|| json!({}));
+        if let Some(o) = entry.as_object_mut() {
+            o.insert("steps".into(), json!(n));
+        }
+    }
+    if !agents.is_empty() {
+        c.insert("agents".into(), Value::Object(agents));
     }
     if let Some(w) = &a.websearch {
         c.insert("websearch".into(), json!({"mode": w}));
@@ -611,7 +776,16 @@ pub fn config_json(a: &Answers, layout: &Layout, user: &UserSetup) -> Value {
     let servers: Map<String, Value> = a
         .mcp
         .iter()
-        .filter_map(|n| user.mcp.get(n).map(|d| (n.clone(), d.clone())))
+        .filter_map(|n| {
+            user.mcp.get(n).map(|d| {
+                let d = if a.mcp_secrets.contains(n) {
+                    with_copied_secrets(n, d, &layout.secrets())
+                } else {
+                    d.clone()
+                };
+                (n.clone(), d)
+            })
+        })
         .collect();
     if !servers.is_empty() {
         c.insert("mcp".into(), json!({"servers": servers}));
@@ -619,7 +793,6 @@ pub fn config_json(a: &Answers, layout: &Layout, user: &UserSetup) -> Value {
     if !a.skills.is_empty() {
         c.insert("skills".into(), json!(a.skills));
     }
-    let _ = layout;
     Value::Object(c)
 }
 
@@ -1000,6 +1173,81 @@ pub fn start_gpg_agent() -> Result<(), String> {
             String::from_utf8_lossy(&out.stderr).trim()
         ))
     }
+}
+
+/// The request `telchar headless` sends a new or changed agent, to show
+/// it answers.
+pub const TRY_BODY: &str = "This is a test from `telchar headless`, which just set you up. Reply with one short sentence saying you're ready; don't use any tools.";
+
+/// Send agent `name` a request on the local bus, as the user's foreground
+/// session at the terminal (`telchar headless` is run by the user there,
+/// so it joins as an interactive session, which the agent serves), and
+/// wait for its answer: first up to `join` for the agent to be on the
+/// bus, then up to `answer` for the response. `dir`: the bus folder
+/// (tests), where a broker must run already: none is started there. On a
+/// timeout the request is called off.
+#[cfg(unix)]
+pub async fn try_request(
+    name: &str,
+    body: &str,
+    dir: Option<PathBuf>,
+    join: std::time::Duration,
+    answer: std::time::Duration,
+) -> Result<String, String> {
+    use crate::bus::{client, Kind, SessionKind};
+    use std::time::{Duration, Instant};
+    let session = client::transient_id("ses_headless");
+    let mut m = client::session_member(&session, Some("telchar headless"), "", "build", "", false);
+    m.kind = Some(SessionKind::Interactive);
+    let b = client::Bus::join(
+        m,
+        client::Options {
+            start: dir.is_none(),
+            reconnect: false,
+            dir,
+            state_home: user_state_dir().parent().map(Path::to_path_buf),
+            ..Default::default()
+        },
+    );
+    if !matches!(
+        b.ready(Duration::from_secs(10)).await,
+        client::Joined::On(_)
+    ) {
+        return Err(format!("couldn't join the local bus ({:?})", b.status()));
+    }
+    let start = Instant::now();
+    loop {
+        let peers = b.peers().await.unwrap_or_default();
+        if peers.iter().any(|p| p.name == name) {
+            break;
+        }
+        if start.elapsed() > join {
+            return Err(format!(
+                "{name} didn't come on the local bus within {} seconds",
+                join.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let sent = b.send(name, Kind::Request, body, None, 0).await?;
+    let id = sent
+        .first()
+        .and_then(|s| s["id"].as_str())
+        .ok_or("the bus didn't take the request")?
+        .to_string();
+    let start = Instant::now();
+    while start.elapsed() < answer {
+        if let Some(r) = b.wait(Duration::from_secs(2), Some(&id)).await {
+            if r.kind == Kind::Response {
+                return Ok(r.body);
+            }
+        }
+    }
+    let _ = b.send(name, Kind::Cancel, "", Some(&id), 0).await;
+    Err(format!(
+        "{name} didn't answer within {} seconds",
+        answer.as_secs()
+    ))
 }
 
 /// What no agent may change of the agents' (see the module docs), as
