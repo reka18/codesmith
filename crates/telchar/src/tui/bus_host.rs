@@ -138,6 +138,26 @@ impl Runner {
                 }
             }
             Kind::Ask => self.show_bus_ask(m),
+            Kind::Cancel => {
+                // A request its sender called off: dropped if it's still
+                // waiting here. (A turn already serving it goes on.)
+                let id = m.reply_to.clone().unwrap_or_default();
+                let before = self.bus_queue.len();
+                self.bus_queue.retain(|q| q.id != id);
+                self.app.bus_waiting = self.bus_queue.len();
+                if self.bus_queue.len() != before {
+                    self.app
+                        .notice(format!("⇄ {} called off its request", m.from_name));
+                }
+                if let Some(b) = self.bus.clone() {
+                    let ids = [m.id.clone(), id];
+                    tokio::spawn(async move {
+                        for i in ids {
+                            let _ = b.ack(&i).await;
+                        }
+                    });
+                }
+            }
             Kind::Answer => {
                 // Only an agent's withdrawal of an ask comes here.
                 if let Some(why) = self.bus_asked.withdraw(&m) {

@@ -19,6 +19,7 @@ agent can change, whom an agent answers, and how it asks.
 - [What no agent can change](#what-no-agent-can-change)
 - [Whom it answers](#whom-it-answers)
 - [Its asks](#its-asks)
+- [Calling a request off](#calling-a-request-off)
 
 ## Its folder
 
@@ -198,19 +199,42 @@ the request**, over the local bus, and its user answers it:
   you're answering it: its terminal, or a phone with control of it.
 - A permission can be allowed once or for the session, or declined with
   a reason. "Always" counts as "for this session": an answer from another
-  session is never saved as a rule. A session approval lasts as long as
-  the agent's session, for every request it serves after.
+  session is never saved as a rule. A session approval is **that
+  sender's**: it covers that session's later requests to the agent, as
+  long as the agent runs, and no other session's. Another session's
+  identical request still asks that session.
+- A sender started with `--auto` answers the agent's asks the way it
+  answers its own: it approves every permission no rule of the agent's
+  denies, without showing a prompt. (It can't answer questions, so they
+  are cancelled.)
 - The agent waits for the answer until the sender's user answers, the
-  sender cancels (dismisses the questions), the sender leaves the bus,
+  sender cancels (dismisses the questions, or calls off the request),
+  the sender leaves the bus,
   the agent is stopped, or `remote.prompt_timeout` in the agent's config
   passes (30 minutes unless set; `0` waits for ever). Anything but an
   answer refuses, and the agent's model is told why. A prompt still open
   then closes, saying the agent stopped waiting.
-- With `"asks": "auto"`, a permission no rule denies is approved without
-  asking; questions still go to the sender.
+- With `"asks": "auto"` (or `telchar --headless --auto`), a permission no
+  rule denies is approved without asking; questions still go to the
+  sender.
 - In a turn no request started (a response to something the agent sent,
   say), what would ask is refused, as in any
   [headless run](headless.md#what-changes-without-a-person).
 
 The agent's own rules come first: what they deny is never asked. The bus
 messages are described in [the bus's docs](bus.md#a-headless-agents-asks).
+
+## Calling a request off
+
+A session calls off a request it sent an agent when it stops waiting for
+the answer: when you stop its turn (Esc or Ctrl-C) while the request is
+unanswered, or when its model's `bus_wait` for it times out. The agent
+then:
+
+- drops the request if it hasn't started it;
+- otherwise stops its turn where it is, withdrawing an open ask (the
+  prompt closes). What the turn already did stays done: nothing is
+  undone;
+- answers nothing; the next request is served as usual.
+
+Only the session that sent a request can call it off.

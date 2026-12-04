@@ -880,7 +880,14 @@ fn send(
                     from_kind: member.kind,
                 };
                 let delivered = store_and_deliver(st, &m)?;
-                out.push(json!({"id": m.id, "to": name, "delivered": delivered}));
+                // What the recipient is, when it's on the bus: a sender
+                // cancels a headless agent's request when it stops waiting.
+                let kind = st
+                    .conns
+                    .values()
+                    .find(|c| c.member.session == session)
+                    .and_then(|c| c.member.kind);
+                out.push(json!({"id": m.id, "to": name, "delivered": delivered, "kind": kind}));
             }
             Ok(json!(out))
         }
@@ -948,6 +955,50 @@ fn send(
                 from_name: my_name.to_string(),
                 to: req.from.clone(),
                 to_name: req.from_name.clone(),
+                reply_to: Some(rid),
+                body,
+                sent: now,
+                hop: req.hop,
+                project: member.project.clone(),
+                via: None,
+                from_kind: member.kind,
+            };
+            let delivered = store_and_deliver(st, &m)?;
+            Ok(json!([{"id": m.id, "to": m.to_name, "delivered": delivered}]))
+        }
+        Kind::Cancel => {
+            // Only a request's sender calls it off, and only before it's
+            // answered: it's answered by the cancel, so the receiver's
+            // answer is refused. One never delivered is dropped with it.
+            let Some(rid) = reply_to else {
+                return Err("a cancel needs reply_to: the request it cancels".into());
+            };
+            let req = st
+                .mailbox
+                .get(&rid)
+                .map_err(|e| format!("{e:#}"))?
+                .filter(|r| r.kind == Kind::Request && r.from == member.session)
+                .ok_or_else(|| format!("no request {rid} was sent by this session"))?;
+            if !st
+                .mailbox
+                .mark_answered(&rid)
+                .map_err(|e| format!("{e:#}"))?
+            {
+                return Err(format!("request {rid} is already answered"));
+            }
+            if st.mailbox.state_of(&rid).ok().flatten() == Some(MsgState::Queued) {
+                let _ = st.mailbox.set_state(&rid, MsgState::Acked);
+                return Ok(
+                    json!([{"id": null, "to": req.to_name, "delivered": false, "dropped": true}]),
+                );
+            }
+            let m = Message {
+                id: new_id(),
+                kind,
+                from: member.session.clone(),
+                from_name: my_name.to_string(),
+                to: req.to.clone(),
+                to_name: req.to_name.clone(),
                 reply_to: Some(rid),
                 body,
                 sent: now,

@@ -75,7 +75,7 @@ A session on the bus has four tools:
 | `bus_peers` | Lists the other sessions: name, project folder, agent, model, busy or idle. |
 | `bus_send` | Sends a request, a progress note or a response. `to` is a name, or `*` for every other session in the same project folder (requests only). A response or progress note needs `reply_to`, the request's id. |
 | `bus_inbox` | Lists messages to this session that haven't been handled. |
-| `bus_wait` | Waits up to ten minutes (default five) for a response or progress note, optionally to one request. A headless agent's [asks](#a-headless-agents-asks) never come here. |
+| `bus_wait` | Waits up to ten minutes (default five) for a response or progress note, optionally to one request. A headless agent's [asks](#a-headless-agents-asks) never come here. Timing out calls off the request to a headless agent it waited for (every one, without `reply_to`). |
 
 The `plan` agent can use `bus_peers`, `bus_inbox` and `bus_wait` but not
 `bus_send`. Subagents get none of them; their parent session talks for
@@ -103,9 +103,9 @@ but doesn't start one.
 
 A [headless agent](headless-agents.md) serving a request asks the session
 that sent it, instead of refusing, when a permission would ask or its
-model asks a question ([D101](../DECISIONLOG.md#d101)). Two message kinds
-carry that, both Telchar's own: a model can't send them with `bus_send`,
-and `bus_wait` never returns them.
+model asks a question ([D101](../DECISIONLOG.md#d101)). Three message
+kinds carry that and calling a request off, all Telchar's own: a model
+can't send them with `bus_send`, and `bus_wait` never returns them.
 
 - **`ask`**, from the agent, with `reply_to` the request. The broker
   sends it to the request's sender, and refuses one about a request the
@@ -121,6 +121,15 @@ and `bus_wait` never returns them.
   which closes the prompt; a withdrawn ask the sender hasn't been given
   yet is dropped instead. Each ask takes one answer: the broker refuses a
   second.
+- **`cancel`**, with `reply_to` a request, from **that request's sender
+  only** (the broker refuses anyone else's, and one for a request already
+  answered). It answers the request, so the agent's own answer is
+  refused after it. A request not yet delivered is dropped; otherwise the
+  agent stops serving it and withdraws an open ask
+  ([details](headless-agents.md#calling-a-request-off)). A session sends
+  one for each request to a headless agent still unanswered when you stop
+  its turn (Esc or Ctrl-C), and for the request a timed-out `bus_wait` was
+  for (each one, without `reply_to`).
 
 The sender shows an ask with its own permission prompt or question
 carousel (and on a phone with control of it), whatever it's doing; how

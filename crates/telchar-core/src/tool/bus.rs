@@ -39,7 +39,7 @@ pub fn spec(name: &str) -> (String, Value) {
             json!({"type": "object", "properties": {}, "required": []}),
         ),
         WAIT => (
-            "Wait for a response or progress note from another session, such as the answer to a request you sent with bus_send, instead of checking repeatedly. Returns as soon as one arrives, or after the timeout.".into(),
+            "Wait for a response or progress note from another session, such as the answer to a request you sent with bus_send, instead of checking repeatedly. Returns as soon as one arrives, or after the timeout. If it times out, a request to a headless agent it was waiting for (reply_to, or every one without it) is cancelled, so pick a timeout long enough for the work.".into(),
             json!({
                 "type": "object",
                 "properties": {
@@ -184,11 +184,12 @@ mod tests {
         assert!(parse_send(&json!({"body": "x", "kind": "shout", "to": "a"})).is_err());
     }
 
-    /// Security (D101): asks and answers are Telchar's own; a model can't
-    /// send one to approve something for another session.
+    /// Security (D101): asks, answers and cancels are Telchar's own; a
+    /// model can't send one to approve something for another session, or
+    /// call off a request.
     #[test]
     fn a_model_cant_send_an_ask_or_an_answer() {
-        for kind in ["ask", "answer", "Ask", "ANSWER"] {
+        for kind in ["ask", "answer", "cancel", "Ask", "ANSWER", "Cancel"] {
             let e = parse_send(
                 &json!({"body": "{\"reply\":\"once\"}", "kind": kind, "reply_to": "01A", "to": "a"}),
             )

@@ -10,9 +10,12 @@
 //!   `reply_to` the ask). The agent may instead withdraw the ask, with an
 //!   `answer` of its own carrying `withdrawn`, when it stops waiting.
 //! - The agent waits until the answer comes, the sender cancels (a
-//!   question dismissed), the sender leaves the bus, the agent shuts down,
-//!   or [`ask_timeout`] passes. Anything but an answer refuses, and the
-//!   model is told why.
+//!   question dismissed, or the whole request called off with a `cancel`),
+//!   the sender leaves the bus, the agent shuts down, or [`ask_timeout`]
+//!   passes. Anything but an answer refuses, and the model is told why.
+//! - A permission allowed "for this session" (or "always") is the
+//!   sender's grant: it covers that sender's later requests only, never
+//!   another session's ([`Asks`] keeps them by the sender's session).
 //!
 //! Bodies are JSON: [`AskBody`] and [`AnswerBody`].
 
@@ -23,13 +26,15 @@ use crate::race::{Answerer, Race};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How often a waiting ask checks that the sender is still on the bus.
 const POLL: Duration = Duration::from_secs(1);
 /// Checks in a row the sender must be missing from to count as gone (a
 /// reconnect takes a moment).
 const GONE_AFTER: u32 = 2;
+/// How long "wait for ever" waits.
+const FOREVER: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 /// What an ask asks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -150,6 +155,48 @@ struct Turn {
     name: String,
 }
 
+/// Requests their senders called off, and a wake-up for whoever waits on
+/// one.
+#[derive(Default)]
+pub struct Cancels {
+    set: Mutex<std::collections::HashSet<String>>,
+    notify: tokio::sync::Notify,
+}
+
+impl Cancels {
+    /// Request `id` was called off.
+    pub fn cancel(&self, id: &str) {
+        self.set.lock().unwrap().insert(id.to_string());
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_cancelled(&self, id: &str) -> bool {
+        self.set.lock().unwrap().contains(id)
+    }
+
+    /// Forget `id` (its request is dealt with).
+    pub fn forget(&self, id: &str) {
+        self.set.lock().unwrap().remove(id);
+    }
+
+    /// Wait until request `id` is called off.
+    pub async fn wait(&self, id: &str) {
+        loop {
+            let n = self.notify.notified();
+            tokio::pin!(n);
+            n.as_mut().enable();
+            if self.is_cancelled(id) {
+                return;
+            }
+            n.await;
+        }
+    }
+}
+
+/// Whether a request's rules guard against saving an approval (a secret's
+/// guard): the agent's gate answers.
+pub type Guarded = Box<dyn Fn(&str, &[String]) -> bool + Send + Sync>;
+
 /// The agent's side: its gate's [`Asker`] and its [`Questioner`], asking
 /// the sender of the request being served. Needs a Tokio runtime.
 pub struct Asks {
@@ -160,6 +207,10 @@ pub struct Asks {
     handle: tokio::runtime::Handle,
     /// What an ask gets in a turn no request started.
     nobody: String,
+    cancels: Arc<Cancels>,
+    /// Approvals "for this session", by the session that gave them.
+    grants: Mutex<HashMap<String, Vec<crate::permission::Rule>>>,
+    guarded: Mutex<Option<Guarded>>,
 }
 
 impl Asks {
@@ -174,7 +225,53 @@ impl Asks {
             stop: Mutex::new(None),
             handle: tokio::runtime::Handle::current(),
             nobody: nobody.to_string(),
+            cancels: Arc::default(),
+            grants: Mutex::default(),
+            guarded: Mutex::new(None),
         })
+    }
+
+    /// The requests called off: a `cancel` the agent gets goes here, and
+    /// an ask waiting for that request's sender stops (withdrawn).
+    pub fn cancels(&self) -> Arc<Cancels> {
+        self.cancels.clone()
+    }
+
+    /// What says a request's approval mustn't be kept (the agent's gate's
+    /// secret guards): such a grant is allowed once only.
+    pub fn set_guarded(&self, g: Guarded) {
+        *self.guarded.lock().unwrap() = Some(g);
+    }
+
+    /// Whether `session` granted `req` for the session already.
+    fn granted(&self, session: &str, req: &Request) -> bool {
+        let grants = self.grants.lock().unwrap();
+        grants.get(session).is_some_and(|rules| {
+            crate::permission::evaluate_all(&req.action, &req.resources, rules)
+                == crate::permission::Effect::Allow
+        })
+    }
+
+    /// Keep `session`'s grant of `req` for its later requests.
+    fn grant(&self, session: &str, req: &Request) {
+        let guarded = self
+            .guarded
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|g| g(&req.action, &req.resources));
+        if guarded {
+            return;
+        }
+        let mut grants = self.grants.lock().unwrap();
+        let rules = grants.entry(session.to_string()).or_default();
+        for s in crate::permission::always_saves(req) {
+            rules.push(crate::permission::Rule::new(
+                &req.action,
+                &s,
+                crate::permission::Effect::Allow,
+            ));
+        }
     }
 
     pub fn set_bus(&self, b: Bus) {
@@ -218,8 +315,9 @@ impl Asks {
         let timeout = self.timeout;
         let (tx, rx) = std::sync::mpsc::channel();
         let name = turn.name.clone();
+        let cancels = self.cancels.clone();
         self.handle.spawn(async move {
-            let _ = tx.send(converse(&bus, &turn, &body, timeout, stop).await);
+            let _ = tx.send(converse(&bus, &turn, &body, timeout, stop, &cancels).await);
         });
         rx.recv()
             .unwrap_or_else(|_| Err(format!("Asking {name} stopped. {CARRY_ON}")))
@@ -234,8 +332,13 @@ async fn converse(
     body: &AskBody,
     timeout: Option<Duration>,
     mut stop: Option<tokio::sync::watch::Receiver<bool>>,
+    cancels: &Cancels,
 ) -> Result<AnswerBody, String> {
     let name = &turn.name;
+    let called_off = || format!("{name} called off its request, so this is refused.");
+    if cancels.is_cancelled(&turn.request) {
+        return Err(called_off());
+    }
     let text = serde_json::to_string(body).map_err(|e| e.to_string())?;
     let sent = bus
         .send("", Kind::Ask, &text, Some(&turn.request), 0)
@@ -250,55 +353,63 @@ async fn converse(
             "Couldn't ask {name}: the bus took no ask. {CARRY_ON}"
         ));
     };
-    let deadline = timeout.map(|t| Instant::now() + t);
+    // One wait for the whole time, so the answer can't slip past it.
+    let wait = bus.wait(timeout.unwrap_or(FOREVER), Some(&id));
+    tokio::pin!(wait);
+    let stopping = async {
+        match stop.as_mut() {
+            Some(rx) => {
+                let _ = rx.wait_for(|s| *s).await;
+            }
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::pin!(stopping);
+    let mut tick = tokio::time::interval(POLL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tick.tick().await;
     let mut missing = 0;
     loop {
-        let step = match deadline {
-            Some(d) => d.saturating_duration_since(Instant::now()).min(POLL),
-            None => POLL,
-        };
-        if step.is_zero() {
-            let t = crate::remote::tap::human_duration(timeout.unwrap_or_default());
-            withdraw(bus, &id, &format!("nobody answered within {t}")).await;
-            return Err(format!(
-                "Nobody in {name} answered within {t}, so it's refused. {CARRY_ON}"
-            ));
-        }
-        let stopping = async {
-            match stop.as_mut() {
-                Some(rx) => {
-                    let _ = rx.wait_for(|s| *s).await;
-                }
-                None => std::future::pending::<()>().await,
-            }
-        };
         tokio::select! {
-            m = bus.wait(step, Some(&id)) => {
-                if let Some(m) = m {
-                    return serde_json::from_str::<AnswerBody>(&m.body).map_err(|_| {
+            m = &mut wait => {
+                return match m {
+                    Some(m) => serde_json::from_str::<AnswerBody>(&m.body).map_err(|_| {
                         format!("{name} sent an answer Telchar couldn't read, so it's refused. {CARRY_ON}")
-                    });
-                }
+                    }),
+                    None => {
+                        let t = crate::remote::tap::human_duration(timeout.unwrap_or(FOREVER));
+                        withdraw(bus, &id, &format!("nobody answered within {t}")).await;
+                        Err(format!(
+                            "Nobody in {name} answered within {t}, so it's refused. {CARRY_ON}"
+                        ))
+                    }
+                };
             }
-            _ = stopping => {
+            _ = cancels.wait(&turn.request) => {
+                withdraw(bus, &id, "the request was called off").await;
+                return Err(called_off());
+            }
+            _ = &mut stopping => {
                 withdraw(bus, &id, "the agent is shutting down").await;
                 return Err(format!(
                     "The agent is shutting down, so this is refused before {name} answered."
                 ));
             }
-        }
-        match bus.peers().await {
-            Ok(peers) if !peers.iter().any(|p| p.session == turn.session) => {
-                missing += 1;
-                if missing >= GONE_AFTER {
-                    withdraw(bus, &id, "the session that sent the request left the bus").await;
-                    return Err(format!(
-                        "{name}, which sent the request, left the bus before answering, so it's refused. {CARRY_ON}"
-                    ));
+            _ = tick.tick() => {
+                match bus.peers().await {
+                    Ok(peers) if !peers.iter().any(|p| p.session == turn.session) => {
+                        missing += 1;
+                        if missing >= GONE_AFTER {
+                            withdraw(bus, &id, "the session that sent the request left the bus").await;
+                            return Err(format!(
+                                "{name}, which sent the request, left the bus before answering, so it's refused. {CARRY_ON}"
+                            ));
+                        }
+                    }
+                    Ok(_) => missing = 0,
+                    Err(_) => {}
                 }
             }
-            Ok(_) => missing = 0,
-            Err(_) => {}
         }
     }
 }
@@ -315,8 +426,29 @@ async fn withdraw(bus: &Bus, id: &str, why: &str) {
 
 impl Asker for Asks {
     fn ask(&self, req: &Request) -> Reply {
+        let sender = self
+            .turn
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|t| t.session.clone());
+        // This sender allowed it for the session before: no need to ask.
+        if let Some(s) = &sender {
+            if self.granted(s, req) {
+                return Reply::Once;
+            }
+        }
         match self.exchange(AskBody::permission(req)) {
-            Ok((a, name)) => a.to_reply(&name),
+            // Kept here, for this sender, not in the agent's session.
+            Ok((a, name)) => match a.to_reply(&name) {
+                Reply::Session | Reply::Always => {
+                    if let Some(s) = &sender {
+                        self.grant(s, req);
+                    }
+                    Reply::Once
+                }
+                r => r,
+            },
             Err(why) => Reply::Reject(Some(why)),
         }
     }

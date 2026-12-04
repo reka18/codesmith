@@ -25,6 +25,9 @@
 //!   headless` agent's asks setting) a permission no rule denies is
 //!   approved instead; questions still go to the sender. In a turn no
 //!   request started, what would ask is refused.
+//! - A request its sender calls off (`cancel`) is dropped if it's still
+//!   waiting, or its turn stops where it is (nothing it did is undone, and
+//!   nothing is answered), withdrawing an open ask.
 //! - It prints one line per message to stderr (the service's log), and
 //!   exits on SIGTERM or Ctrl-C, answering the request it was serving.
 
@@ -124,28 +127,38 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
     };
     let mcp = crate::cli::connect_mcp(&loaded, false).await;
     let asks = bus::ask::Asks::new(bus::ask::ask_timeout(), REFUSAL);
-    let mut s = Session::new(
-        &loaded,
-        cwd.clone(),
-        Options {
-            agent: opts.agent,
-            model: opts.model,
-            resume: resume.clone(),
-            title: Some(format!("{name} (headless)")),
-            parent: None,
-            id: None,
-            questioner: Some(asks.clone()),
-            mcp: Some(mcp.clone()),
-        },
-        if opts.auto {
-            Arc::new(Fixed(Reply::Once))
-        } else {
-            asks.clone()
-        },
-        Some(crate::cli::open_store()?),
-    )?;
-    // Never on tailbus, whatever `TAILBUS_AGENT` says (D101).
-    s.set_tailbus_server(None);
+    // The session, new or continued; made again from the store after a
+    // turn its request's sender called off.
+    let open = |resume: Option<String>| -> Result<Session> {
+        let mut s = Session::new(
+            &loaded,
+            cwd.clone(),
+            Options {
+                agent: opts.agent.clone(),
+                model: opts.model.clone(),
+                resume,
+                title: Some(format!("{name} (headless)")),
+                parent: None,
+                id: None,
+                questioner: Some(asks.clone()),
+                mcp: Some(mcp.clone()),
+            },
+            if opts.auto {
+                Arc::new(Fixed(Reply::Once))
+            } else {
+                asks.clone()
+            },
+            Some(crate::cli::open_store()?),
+        )?;
+        // Never on tailbus, whatever `TAILBUS_AGENT` says (D101).
+        s.set_tailbus_server(None);
+        // A grant for the session that a secret's guard covers is kept
+        // for no one (see `bus::ask`).
+        let gate = s.gate_for_bus();
+        asks.set_guarded(Box::new(move |a, r| gate.guarded(a, r)));
+        Ok(s)
+    };
+    let mut s = open(resume.clone())?;
     store.set_meta(&s.id, META, Some(&name))?;
 
     // A running session that holds the name keeps it: an agent nobody can
@@ -188,7 +201,7 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
             return Err(anyhow::anyhow!(name_taken(&name, holder.as_ref(), &store)));
         }
     }
-    let mut local_rx = b.incoming();
+    let local_rx = b.incoming();
     asks.set_bus(b.clone());
     s.set_bus(Some(b.clone()));
     let local = Some(b);
@@ -206,15 +219,37 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
 
     let mut stop = Shutdown::new()?;
     asks.set_stop(stop.rx.clone());
+    // Cancels are taken as they come, whatever is running; the rest wait
+    // their turn here.
+    let cancels = asks.cancels();
+    let mut work_rx = local_rx.map(|rx| forward_cancels(rx, cancels.clone(), local.clone()));
     loop {
         tokio::select! {
-            m = recv(&mut local_rx) => match m {
+            m = recv(&mut work_rx) => match m {
                 Some(m) => {
-                    if !serve_bus(&mut s, &name, &asks, local.as_ref(), m, &mut stop).await {
-                        break;
+                    if m.kind == BusKind::Request && cancels.is_cancelled(&m.id) {
+                        log(format!("dropped request {} from {}: its sender called it off", m.id, m.from_name));
+                        if let Some(b) = &local {
+                            let _ = b.ack(&m.id).await;
+                        }
+                        cancels.forget(&m.id);
+                        continue;
+                    }
+                    match serve_bus(&mut s, &name, &asks, local.as_ref(), m, &mut stop).await {
+                        Served::Done => {}
+                        Served::Stopping => break,
+                        Served::CalledOff => {
+                            // The turn stopped part way: its work stays as
+                            // it is; the session is read again from the
+                            // store, as the UI does after an interrupt.
+                            let id = s.id.clone();
+                            drop(s);
+                            s = open(Some(id))?;
+                            s.set_bus(local.clone());
+                        }
                     }
                 }
-                None => local_rx = None,
+                None => work_rx = None,
             },
             _ = stop.wait() => break,
         }
@@ -286,6 +321,44 @@ fn name_taken(
     )
 }
 
+/// Pass on the bus's messages but cancels, which mark their requests
+/// called off as they come (acknowledged), so a turn serving one stops
+/// and one still waiting is dropped.
+fn forward_cancels(
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<bus::Message>,
+    cancels: Arc<bus::ask::Cancels>,
+    b: Option<bus::Bus>,
+) -> tokio::sync::mpsc::UnboundedReceiver<bus::Message> {
+    let (tx, out) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(m) = rx.recv().await {
+            if m.kind == BusKind::Cancel {
+                if let Some(r) = &m.reply_to {
+                    log(format!("{} called off request {r}", m.from_name));
+                    cancels.cancel(r);
+                }
+                if let Some(b) = &b {
+                    let _ = b.ack(&m.id).await;
+                }
+                continue;
+            }
+            if tx.send(m).is_err() {
+                break;
+            }
+        }
+    });
+    out
+}
+
+/// How serving a message ended.
+enum Served {
+    Done,
+    /// The agent is shutting down.
+    Stopping,
+    /// Its sender called the request off part way.
+    CalledOff,
+}
+
 /// The next local bus message, or never when there's no bus.
 async fn recv(
     rx: &mut Option<tokio::sync::mpsc::UnboundedReceiver<bus::Message>>,
@@ -304,7 +377,7 @@ async fn serve_bus(
     b: Option<&bus::Bus>,
     m: bus::Message,
     stop: &mut Shutdown,
-) -> bool {
+) -> Served {
     let answer = |text: &'static str| {
         let (b, id, hop) = (b.cloned(), m.id.clone(), m.hop);
         async move {
@@ -321,14 +394,14 @@ async fn serve_bus(
             if let Some(b) = b {
                 bus::ask::decline(b, &m, "a headless agent has nobody to ask").await;
             }
-            return true;
+            return Served::Done;
         }
         // An answer to an ask it stopped waiting for.
         BusKind::Answer => {
             if let Some(b) = b {
                 let _ = b.ack(&m.id).await;
             }
-            return true;
+            return Served::Done;
         }
         _ => {}
     }
@@ -338,7 +411,7 @@ async fn serve_bus(
             m.from_name,
             m.body.lines().next().unwrap_or("")
         ));
-        return true;
+        return Served::Done;
     }
     // Only the user's foreground sessions on this machine (D101).
     if m.kind == BusKind::Request && !serves(m.from_kind) {
@@ -354,7 +427,7 @@ async fn serve_bus(
                 .await;
             let _ = b.ack(&m.id).await;
         }
-        return true;
+        return Served::Done;
     }
     if m.kind == BusKind::Request {
         let gate = s.gate_for_bus();
@@ -371,7 +444,7 @@ async fn serve_bus(
         if let Err(e) = allowed {
             log(format!("refused a local request from {}: {e}", m.from_name));
             answer("Refused by the receiving session.").await;
-            return true;
+            return Served::Done;
         }
     }
     log(format!(
@@ -382,29 +455,58 @@ async fn serve_bus(
     ));
     let mut sink = Quiet;
     asks.begin(&m);
+    let cancels = asks.cancels();
+    let called_off = async {
+        if m.kind == BusKind::Request {
+            cancels.wait(&m.id).await
+        } else {
+            std::future::pending().await
+        }
+    };
     let ended = tokio::select! {
         biased;
-        _ = stop.wait() => None,
-        r = s.prompt_from_bus(&m, &mut sink) => Some(r),
+        _ = stop.wait() => Ended::Stopping,
+        _ = called_off => Ended::CalledOff,
+        r = s.prompt_from_bus(&m, &mut sink) => Ended::Done(r),
     };
     asks.end();
     match ended {
-        Some(r) => {
+        Ended::Done(r) => {
             if let Err(e) = r {
                 log(format!("{} failed: {e:#}", m.id));
             }
             if let Some(b) = b {
                 let _ = b.ack(&m.id).await;
             }
-            true
+            cancels.forget(&m.id);
+            Served::Done
         }
-        None => {
+        // Nothing is answered: the cancel answered it.
+        Ended::CalledOff => {
+            log(format!(
+                "stopped request {}: {} called it off",
+                m.id, m.from_name
+            ));
+            if let Some(b) = b {
+                let _ = b.ack(&m.id).await;
+            }
+            cancels.forget(&m.id);
+            Served::CalledOff
+        }
+        Ended::Stopping => {
             if m.kind == BusKind::Request {
                 answer(SHUTTING_DOWN).await;
             }
-            false
+            Served::Stopping
         }
     }
+}
+
+/// How a turn ended.
+enum Ended<T> {
+    Done(T),
+    Stopping,
+    CalledOff,
 }
 
 /// SIGTERM (a service manager stopping it) or Ctrl-C, watched by a task.

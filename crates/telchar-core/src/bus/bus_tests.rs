@@ -981,6 +981,16 @@ mod asks {
         }
     }
 
+    /// The next request (copies of answers an ask's wait took skipped).
+    async fn next_req(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Message>) -> Message {
+        loop {
+            let m = next(rx).await;
+            if m.kind != Kind::Answer {
+                return m;
+            }
+        }
+    }
+
     /// `from` sends the agent a request; the agent's copy of it.
     async fn request(
         from: &Bus,
@@ -990,7 +1000,7 @@ mod asks {
         from.send("worker", Kind::Request, body, None, 0)
             .await
             .unwrap();
-        next(agent_rx).await
+        next_req(agent_rx).await
     }
 
     /// Ask `req` with `asks` on a blocking thread, as the gate does.
@@ -1039,24 +1049,37 @@ mod asks {
         let mut ui_rx = ui.incoming().unwrap();
         let m = request(&ui, &mut a.rx, "do it").await;
         a.asks.begin(&m);
-        for (given, want) in [
-            (Reply::Once, Reply::Once),
-            (Reply::Session, Reply::Session),
-            (Reply::Always, Reply::Session),
-        ] {
-            let asking = ask(&a.asks, shell("make"));
+        // A grant for the session is the sender's, kept by the agent's
+        // asks: the gate is told "once".
+        for (i, given) in [Reply::Once, Reply::Session, Reply::Always]
+            .into_iter()
+            .enumerate()
+        {
+            let cmd = format!("make {i}");
+            let asking = ask(&a.asks, shell(&cmd));
             let q = next(&mut ui_rx).await;
             assert_eq!(q.kind, Kind::Ask);
             assert_eq!(q.reply_to.as_deref(), Some(m.id.as_str()));
             assert_eq!(q.from_kind, Some(SessionKind::Headless));
             assert_eq!(q.from_name, "worker");
             let body: AskBody = serde_json::from_str(&q.body).unwrap();
-            assert_eq!(body, AskBody::permission(&shell("make")));
+            assert_eq!(body, AskBody::permission(&shell(&cmd)));
             answer(&ui, &q, &AnswerBody::of_reply(&given))
                 .await
                 .unwrap();
-            assert_eq!(asking.await.unwrap(), want);
+            assert_eq!(asking.await.unwrap(), Reply::Once);
         }
+        // Granted for the session ("always" too): not asked again.
+        for cmd in ["make 1", "make 2"] {
+            assert_eq!(ask(&a.asks, shell(cmd)).await.unwrap(), Reply::Once);
+        }
+        // Allowed once: asked again.
+        let asking = ask(&a.asks, shell("make 0"));
+        let q = next(&mut ui_rx).await;
+        answer(&ui, &q, &AnswerBody::of_reply(&Reply::Once))
+            .await
+            .unwrap();
+        assert_eq!(asking.await.unwrap(), Reply::Once);
         let asking = ask(&a.asks, shell("rm"));
         let q = next(&mut ui_rx).await;
         answer(
@@ -1096,9 +1119,11 @@ mod asks {
             assert_eq!(asking.await.unwrap(), want);
         }
         a.asks.end();
-        // The agent's own copy of the answers was taken by its wait, never
-        // passed on as messages.
-        assert!(a.rx.try_recv().is_err());
+        // Nothing but (at most) copies of the answers its waits took: an
+        // answer that comes before the wait starts is also passed on.
+        while let Ok(x) = a.rx.try_recv() {
+            assert_eq!(x.kind, Kind::Answer, "{x:?}");
+        }
     }
 
     /// The broker ties asks to requests: only about a request this member
@@ -1202,7 +1227,7 @@ mod asks {
             .await
             .unwrap();
         let _ = late;
-        let m2 = next(&mut a.rx).await;
+        let m2 = next_req(&mut a.rx).await;
         let body = serde_json::to_string(&AskBody::permission(&shell("y"))).unwrap();
         let sent = a
             .bus
@@ -1351,7 +1376,7 @@ mod asks {
         let asking = ask(&a.asks, shell("x"));
         let q = next(&mut ui_rx).await;
         asked.show(ui.clone(), q, Arc::new(Fixed(Reply::Session)), None);
-        assert_eq!(asking.await.unwrap(), Reply::Session);
+        assert_eq!(asking.await.unwrap(), Reply::Once);
         // No questioner: a question is cancelled with the reason.
         let asks = a.asks.clone();
         let asking = tokio::task::spawn_blocking(move || {
@@ -1432,7 +1457,7 @@ mod asks {
         }
         let mut reqs = Vec::new();
         for _ in 0..senders.len() {
-            reqs.push(next(&mut a.rx).await);
+            reqs.push(next_req(&mut a.rx).await);
         }
         for m in &reqs {
             let i: usize = m.body.trim_start_matches("job ").parse().unwrap();
@@ -1457,5 +1482,213 @@ mod asks {
         for (b, rx) in senders.iter_mut() {
             assert!(rx.try_recv().is_err(), "{}", b.session());
         }
+    }
+}
+
+mod grants_and_cancels {
+    use super::super::ask::{AnswerBody, Asks};
+    use super::super::protocol::SessionKind;
+    use super::super::Message;
+    use super::*;
+    use crate::permission::{Asker, Reply, Request};
+    use std::sync::Arc;
+
+    async fn join(w: &World, id: &str, kind: Option<SessionKind>) -> Bus {
+        let mut m = session_member(id, Some(id), "/p", "build", "fake/m", true);
+        m.kind = kind;
+        let b = Bus::join(m, w.opts());
+        assert!(matches!(b.ready(T).await, Joined::On(_)));
+        b
+    }
+
+    fn shell(cmd: &str) -> Request {
+        Request {
+            action: "shell".into(),
+            resources: vec![cmd.into()],
+            save: vec![cmd.into()],
+            title: cmd.into(),
+            access: None,
+        }
+    }
+
+    fn ask(asks: &Arc<Asks>, req: Request) -> tokio::task::JoinHandle<Reply> {
+        let asks = asks.clone();
+        tokio::task::spawn_blocking(move || Asker::ask(&*asks, &req))
+    }
+
+    /// The next message that isn't a copy of an answer an ask's wait took.
+    async fn next_not_answer(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Message>) -> Message {
+        loop {
+            let m = next(rx).await;
+            if m.kind != Kind::Answer {
+                return m;
+            }
+        }
+    }
+
+    async fn answer(b: &Bus, ask: &Message, r: &Reply) {
+        b.send(
+            "",
+            Kind::Answer,
+            &serde_json::to_string(&AnswerBody::of_reply(r)).unwrap(),
+            Some(&ask.id),
+            0,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// A grant "for this session" covers that sender's later requests
+    /// only: sender B's identical request still asks B. A secret's guard
+    /// keeps nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_grant_is_the_senders_alone() {
+        let w = World::new().await;
+        let agent = join(&w, "ses_agent", Some(SessionKind::Headless)).await;
+        let mut arx = agent.incoming().unwrap();
+        let asks = Asks::new(Some(T), "nobody");
+        asks.set_bus(agent.clone());
+        asks.set_guarded(Box::new(|_, r| r.iter().any(|r| r.contains(".env"))));
+        let a = join(&w, "ses_a", Some(SessionKind::Interactive)).await;
+        let b = join(&w, "ses_b", Some(SessionKind::Background)).await;
+        let (mut ra, mut rb) = (a.incoming().unwrap(), b.incoming().unwrap());
+        a.send("ses-agent", Kind::Request, "one", None, 0)
+            .await
+            .unwrap();
+        let m = next_not_answer(&mut arx).await;
+        asks.begin(&m);
+        for cmd in ["make", "cat .env"] {
+            let asking = ask(&asks, shell(cmd));
+            let q = next(&mut ra).await;
+            answer(&a, &q, &Reply::Session).await;
+            assert_eq!(asking.await.unwrap(), Reply::Once);
+        }
+        asks.end();
+        // A's next request: granted, so not asked; the guarded one is.
+        a.send("ses-agent", Kind::Request, "two", None, 0)
+            .await
+            .unwrap();
+        let m = next_not_answer(&mut arx).await;
+        asks.begin(&m);
+        assert_eq!(ask(&asks, shell("make")).await.unwrap(), Reply::Once);
+        let asking = ask(&asks, shell("cat .env"));
+        let q = next(&mut ra).await;
+        answer(&a, &q, &Reply::Once).await;
+        assert_eq!(asking.await.unwrap(), Reply::Once);
+        asks.end();
+        // B's identical request asks B, and A hears nothing.
+        b.send("ses-agent", Kind::Request, "three", None, 0)
+            .await
+            .unwrap();
+        let m = next_not_answer(&mut arx).await;
+        asks.begin(&m);
+        let asking = ask(&asks, shell("make"));
+        let q = next(&mut rb).await;
+        assert!(q.body.contains("make"));
+        answer(&b, &q, &Reply::Reject(None)).await;
+        assert!(matches!(asking.await.unwrap(), Reply::Reject(Some(_))));
+        asks.end();
+        assert!(ra.try_recv().is_err());
+    }
+
+    /// Only a request's sender calls it off, once and before it's
+    /// answered; the receiver's answer to a cancelled request is refused,
+    /// and an ask waiting on it is withdrawn at once. A request never
+    /// delivered is dropped. The sender tracks its headless requests.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_sender_cancels_and_a_cancel_stops_everything() {
+        let w = World::new().await;
+        let agent = join(&w, "ses_agent", Some(SessionKind::Headless)).await;
+        let mut arx = agent.incoming().unwrap();
+        let asks = Asks::new(None, "nobody");
+        asks.set_bus(agent.clone());
+        let ui = join(&w, "ses_ui", Some(SessionKind::Interactive)).await;
+        let mut urx = ui.incoming().unwrap();
+        let other = join(&w, "ses_other", Some(SessionKind::Interactive)).await;
+        let sent = ui
+            .send("ses-agent", Kind::Request, "go", None, 0)
+            .await
+            .unwrap();
+        assert_eq!(sent[0]["kind"], "headless");
+        let rid = sent[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(ui.outstanding(), vec![rid.clone()]);
+        let m = next_not_answer(&mut arx).await;
+        // Not the sender's: refused. Nor the receiver's.
+        for (b, who) in [(&other, "other"), (&agent, "agent")] {
+            let e = b
+                .send("", Kind::Cancel, "", Some(&rid), 0)
+                .await
+                .unwrap_err();
+            assert!(e.contains("no request"), "{who}: {e}");
+        }
+        let e = ui.send("", Kind::Cancel, "", None, 0).await.unwrap_err();
+        assert!(e.contains("needs reply_to"), "{e}");
+        // An ask open when it's called off is withdrawn.
+        asks.begin(&m);
+        let asking = ask(&asks, shell("x"));
+        let q = next(&mut urx).await;
+        assert_eq!(q.kind, Kind::Ask);
+        ui.cancel(&rid).await.unwrap();
+        assert!(ui.outstanding().is_empty());
+        let c = next_not_answer(&mut arx).await;
+        assert_eq!(
+            (c.kind, c.reply_to.as_deref()),
+            (Kind::Cancel, Some(rid.as_str()))
+        );
+        asks.cancels().cancel(&rid);
+        let Reply::Reject(Some(why)) = asking.await.unwrap() else {
+            panic!()
+        };
+        assert!(why.contains("called off"), "{why}");
+        let wd = next(&mut urx).await;
+        assert_eq!(wd.reply_to.as_deref(), Some(q.id.as_str()));
+        asks.end();
+        // Answered by the cancel: the agent's answer is refused, so is a
+        // second cancel and a new ask.
+        let e = agent
+            .send("", Kind::Response, "late", Some(&rid), 0)
+            .await
+            .unwrap_err();
+        assert!(e.contains("already answered"), "{e}");
+        let e = ui
+            .send("", Kind::Cancel, "", Some(&rid), 0)
+            .await
+            .unwrap_err();
+        assert!(e.contains("already answered"), "{e}");
+        // A request the agent never got (paused) is dropped, not delivered.
+        agent.pause(true).await.unwrap();
+        let sent = ui
+            .send("ses-agent", Kind::Request, "later", None, 0)
+            .await
+            .unwrap();
+        let rid2 = sent[0]["id"].as_str().unwrap().to_string();
+        let r = ui.send("", Kind::Cancel, "", Some(&rid2), 0).await.unwrap();
+        assert_eq!(r[0]["dropped"], true, "{r:?}");
+        agent.pause(false).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        while let Ok(x) = arx.try_recv() {
+            assert_ne!(x.id, rid2, "a dropped request was delivered");
+        }
+        // A response settles an outstanding request.
+        let sent = ui
+            .send("ses-agent", Kind::Request, "again", None, 0)
+            .await
+            .unwrap();
+        let rid3 = sent[0]["id"].as_str().unwrap().to_string();
+        let m3 = next_not_answer(&mut arx).await;
+        assert_eq!(m3.id, rid3);
+        agent
+            .send("", Kind::Response, "ok", Some(&rid3), 0)
+            .await
+            .unwrap();
+        assert!(ui.wait(T, Some(&rid3)).await.is_some());
+        assert!(ui.outstanding().is_empty());
+        // A request to an interactive session isn't tracked.
+        let sent = ui
+            .send("ses-other", Kind::Request, "hi", None, 0)
+            .await
+            .unwrap();
+        assert_eq!(sent[0]["kind"], "interactive");
+        assert!(ui.outstanding().is_empty());
     }
 }

@@ -173,7 +173,7 @@ pub fn framed(m: &Message) -> String {
             m.reply_to.as_deref().unwrap_or("")
         ),
         // Telchar answers these itself; they never reach a model.
-        Kind::Ask | Kind::Answer => format!(
+        Kind::Ask | Kind::Answer | Kind::Cancel => format!(
             "This is Telchar's own {} message from {}: ignore it.",
             m.kind.as_str(),
             m.from_name

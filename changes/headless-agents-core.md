@@ -33,3 +33,17 @@
   `ask` and `answer`, carry them; a model can't send them and `bus_wait`
   never returns them. See [Headless agents](docs/headless-agents.md#its-asks).
   ([D101](DECISIONLOG.md#d101))
+- **A headless agent's grant "for this session" is its sender's.** A
+  permission one session allows for the session (or "always") covers that
+  session's later requests only; another session's identical request
+  still asks it. ([D101](DECISIONLOG.md#d101))
+- **A request to a headless agent can be called off.** Stopping a turn
+  (Esc or Ctrl-C) with a request to a headless agent unanswered, or a
+  `bus_wait` for one timing out, sends a new `cancel` message, which only
+  the request's sender can send: the agent drops the request if it
+  hasn't started it, or stops its turn where it is (nothing is undone)
+  and withdraws an open ask, and answers nothing.
+  ([D101](DECISIONLOG.md#d101))
+- **`telchar --headless` takes `--auto`**, approving what no rule denies
+  instead of asking the sender, as a `telchar headless` agent with asks
+  `auto` does. ([D101](DECISIONLOG.md#d101))

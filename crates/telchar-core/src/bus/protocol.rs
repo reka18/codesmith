@@ -37,8 +37,9 @@ pub struct Registration {
 /// What a message is. `ask` and `answer` are Telchar's own (D101): a
 /// headless agent's permission request or question to the session whose
 /// request it's serving, and that session's answer (or the agent's
-/// withdrawal of the ask). A model can't send them (`bus_send`), and a
-/// wait for a response never takes them. See [`super::ask`].
+/// withdrawal of the ask). `cancel` is a request's sender calling it off.
+/// A model can't send these three (`bus_send`), and a wait for a response
+/// never takes them. See [`super::ask`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -47,6 +48,7 @@ pub enum Kind {
     Response,
     Ask,
     Answer,
+    Cancel,
 }
 
 impl Kind {
@@ -57,6 +59,7 @@ impl Kind {
             Kind::Response => "response",
             Kind::Ask => "ask",
             Kind::Answer => "answer",
+            Kind::Cancel => "cancel",
         }
     }
 
@@ -67,6 +70,7 @@ impl Kind {
             "response" => Some(Kind::Response),
             "ask" => Some(Kind::Ask),
             "answer" => Some(Kind::Answer),
+            "cancel" => Some(Kind::Cancel),
             _ => None,
         }
     }

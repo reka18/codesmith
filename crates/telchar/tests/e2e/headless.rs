@@ -130,9 +130,16 @@ pub(crate) struct Agent {
 }
 
 pub(crate) fn start(e: &Env, name: &str, vars: &[(&str, &str)]) -> Agent {
+    start_with(e, name, &[], vars)
+}
+
+/// [`start`], with more flags.
+pub(crate) fn start_with(e: &Env, name: &str, flags: &[&str], vars: &[(&str, &str)]) -> Agent {
     // Truncated by a restart under the same name: only this run's lines.
     let log = e.root.join(format!("headless-{name}.log"));
-    let mut c = e.command(&["--headless", "--name", name]);
+    let mut args = vec!["--headless", "--name", name];
+    args.extend_from_slice(flags);
+    let mut c = e.command(&args);
     c.envs(vars.iter().copied())
         .stderr(std::fs::File::create(&log).unwrap());
     Agent {
@@ -339,8 +346,10 @@ async fn headless_needs_a_name_the_local_bus_takes() {
     // `--name` is only for `--headless`.
     let out = e.run(&["--name", "api"]).await;
     assert_eq!(out.code, Some(2), "{}", out.both());
-    // And it's no interactive flag's partner.
-    let out = e.run(&["--headless", "--name", "api", "--auto"]).await;
+    // Nor an interactive-only flag's partner.
+    let out = e
+        .run(&["--headless", "--name", "api", "--prompt", "hi"])
+        .await;
     assert_eq!(out.code, Some(2), "{}", out.both());
 }
 

@@ -411,3 +411,261 @@ async fn the_ui_shows_an_agents_ask_as_its_permission_prompt() {
     );
     agent.stop().await;
 }
+
+/// `--headless --auto` runs, and approves what no rule denies instead of
+/// asking the sender, as `__agent` does with asks `auto`.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_auto_approves_without_asking() {
+    let e = Env::new();
+    let a = outside(&e, "a.txt", "alpha-secret");
+    let script = reads(Script::new().titled("Headless"), "r", "Read it", &a, 1);
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({}));
+    let agent = crate::headless::start_with(&e, "api", &["--auto"], &[]);
+    agent.wait_for("started as api").await;
+    let ui = member(&e, "ses_ui", Some(SessionKind::Interactive)).await;
+    let mut rx = ui.incoming().unwrap();
+    let id = send(&ui, "api", "Read it").await;
+    assert_eq!(response(&ui, &id).await, "Done.");
+    assert!(results(&m, "r").contains("alpha-secret"));
+    while let Ok(x) = rx.try_recv() {
+        assert!(x.kind != Kind::Ask, "asked: {x:?}");
+    }
+    let (out, said) = agent.stop().await;
+    assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
+}
+
+/// A grant "for this session" is the sender's: its later request isn't
+/// asked again, but another sender's identical one asks that sender.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_grant_covers_only_its_sender() {
+    let e = Env::new();
+    let a = outside(&e, "a.txt", "alpha-secret");
+    let script = reads(Script::new().titled("Headless"), "r", "Read it", &a, 1);
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({}));
+    let agent = start(&e, "api", &[]);
+    agent.wait_for("started as api").await;
+    let one = member(&e, "ses_one", Some(SessionKind::Interactive)).await;
+    let two = member(&e, "ses_two", Some(SessionKind::Interactive)).await;
+    let (mut r1, mut r2) = (one.incoming().unwrap(), two.incoming().unwrap());
+    let id = send(&one, "api", "Read it").await;
+    let ask = next(&mut r1, Kind::Ask).await;
+    reply(&one, &ask, &AnswerBody::of_reply(&Answer::Session)).await;
+    assert_eq!(response(&one, &id).await, "Done.");
+    // The same sender again: not asked.
+    let id = send(&one, "api", "Read it").await;
+    assert_eq!(response(&one, &id).await, "Done.");
+    while let Ok(x) = r1.try_recv() {
+        assert!(x.kind != Kind::Ask, "asked again: {x:?}");
+    }
+    // Another sender: asked, and its "no" holds.
+    let id = send(&two, "api", "Read it").await;
+    let ask = next(&mut r2, Kind::Ask).await;
+    reply(&two, &ask, &AnswerBody::of_reply(&Answer::Reject(None))).await;
+    response(&two, &id).await;
+    let r = results(&m, "r");
+    assert!(r.contains("declined") && !r.contains("alpha-secret"), "{r}");
+    agent.stop().await;
+}
+
+/// A request its sender calls off mid-turn: the turn stops where it is
+/// (what it wrote stays), nothing is answered, and the agent serves the
+/// next request. Only the sender may call it off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_called_off_mid_turn_stops_and_keeps_its_work() {
+    let e = Env::new();
+    let made = e.project.join("made.txt");
+    let script = Script::new()
+        .titled("Headless")
+        .always(
+            "write",
+            M::tools().and(M::prompt("Make it")).and(M::step(0)),
+            Reply::call(
+                "write",
+                json!({"path": made.display().to_string(), "content": "half done"}),
+            ),
+        )
+        .always(
+            "stall",
+            M::tools().and(M::prompt("Make it")).and(M::step(1)),
+            Reply::text("Working").then_stall(),
+        )
+        .always("next", M::prompt("Next one"), Reply::text("Next done."));
+    let m = Model::start(script).await;
+    e.config(
+        &m.url,
+        json!({"permissions": [{"action": "edit", "resource": "*", "effect": "allow"}]}),
+    );
+    let agent = start(&e, "api", &[]);
+    agent.wait_for("started as api").await;
+    let ui = member(&e, "ses_ui", Some(SessionKind::Interactive)).await;
+    let other = member(&e, "ses_other", Some(SessionKind::Interactive)).await;
+    let id = send(&ui, "api", "Make it").await;
+    assert_eq!(ui.outstanding(), vec![id.clone()]);
+    let t0 = Instant::now();
+    while m.by("stall").is_empty() {
+        assert!(t0.elapsed() < T, "never got to the stall");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Security: someone else can't call it off.
+    let e2 = other
+        .send("", Kind::Cancel, "", Some(&id), 0)
+        .await
+        .unwrap_err();
+    assert!(e2.contains("no request"), "{e2}");
+    ui.cancel(&id).await.unwrap();
+    agent.wait_for(&format!("stopped request {id}")).await;
+    // No rollback, and no answer.
+    assert_eq!(std::fs::read_to_string(&made).unwrap(), "half done");
+    assert!(ui.wait(Duration::from_secs(2), Some(&id)).await.is_none());
+    // It goes on serving.
+    let next_id = send(&ui, "api", "Next one").await;
+    assert_eq!(response(&ui, &next_id).await, "Next done.");
+    let (out, said) = agent.stop().await;
+    assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
+}
+
+/// Called off while an ask is open: the ask is withdrawn (the sender's
+/// prompt closes) and nothing is answered. Called off while still
+/// waiting behind another request: dropped, never started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_withdraws_an_open_ask_and_drops_a_waiting_request() {
+    let e = Env::new();
+    let a = outside(&e, "a.txt", "alpha-secret");
+    let script = reads(Script::new().titled("Headless"), "r", "Read it", &a, 1)
+        .always(
+            "slow",
+            M::prompt("Take your time"),
+            Reply::text("Thinking").then_stall(),
+        )
+        .always(
+            "queued",
+            M::prompt("Queued job"),
+            Reply::text("Should not run."),
+        );
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({"remote": {"prompt_timeout": 0}}));
+    let agent = start(&e, "api", &[]);
+    agent.wait_for("started as api").await;
+    let ui = member(&e, "ses_ui", Some(SessionKind::Interactive)).await;
+    let mut rx = ui.incoming().unwrap();
+    let id = send(&ui, "api", "Read it").await;
+    let ask = next(&mut rx, Kind::Ask).await;
+    ui.cancel(&id).await.unwrap();
+    let w = next(&mut rx, Kind::Answer).await;
+    assert_eq!(w.reply_to.as_deref(), Some(ask.id.as_str()));
+    assert!(w.body.contains("called off"), "{}", w.body);
+    agent.wait_for(&format!("stopped request {id}")).await;
+    assert!(ui.wait(Duration::from_secs(1), Some(&id)).await.is_none());
+    assert!(!results(&m, "r").contains("alpha-secret"));
+
+    // Busy with one request, another waits; called off, it never runs.
+    let two = member(&e, "ses_two", Some(SessionKind::Background)).await;
+    let slow = send(&ui, "api", "Take your time").await;
+    let t0 = Instant::now();
+    while m.by("slow").is_empty() {
+        assert!(t0.elapsed() < T);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let queued = send(&two, "api", "Queued job").await;
+    two.cancel(&queued).await.unwrap();
+    ui.cancel(&slow).await.unwrap();
+    agent.wait_for(&format!("dropped request {queued}")).await;
+    assert!(m.by("queued").is_empty(), "a called-off request ran");
+    assert!(two
+        .wait(Duration::from_secs(1), Some(&queued))
+        .await
+        .is_none());
+    agent.stop().await;
+}
+
+/// Stopping the UI's turn (Esc) while it waits on a headless agent's
+/// answer calls the request off: the agent stops serving it.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_the_uis_turn_calls_off_its_request() {
+    let e = Env::new();
+    let script = Script::new()
+        .titled("Session")
+        .always(
+            "slow",
+            M::prompt("Take your time"),
+            Reply::text("Thinking").then_stall(),
+        )
+        .always(
+            "ui-send",
+            M::tools().and(M::prompt("ask-api")).and(M::step(0)),
+            Reply::call("bus_send", json!({"to": "api", "body": "Take your time"})),
+        )
+        .always(
+            "ui-wait",
+            M::tools().and(M::prompt("ask-api")).and(M::step(1)),
+            Reply::call("bus_wait", json!({"timeout": 300})),
+        );
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({}));
+    let agent = start(&e, "api", &[]);
+    agent.wait_for("started as api").await;
+    let Some(mut ui) = crate::tui::Ui::start(&e, "") else {
+        agent.stop().await;
+        return;
+    };
+    ui.wait_for("/help for commands").await;
+    ui.send(b"ask-api\r").await;
+    let t0 = Instant::now();
+    while m.by("slow").is_empty() || m.by("ui-wait").is_empty() {
+        assert!(t0.elapsed() < T, "never waited");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    ui.send(b"\x1b").await;
+    ui.wait_for("cancelled 1 request to headless agents").await;
+    agent.wait_for("called it off").await;
+    agent.stop().await;
+}
+
+/// The model's own `bus_wait` timing out calls off the request it waited
+/// for, and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bus_wait_timing_out_calls_off_its_request() {
+    let e = Env::new();
+    let script = Script::new()
+        .titled("Session")
+        .always(
+            "slow",
+            M::prompt("Take your time"),
+            Reply::text("Thinking").then_stall(),
+        )
+        .always(
+            "ui-send",
+            M::tools().and(M::prompt("ask-api")).and(M::step(0)),
+            Reply::call("bus_send", json!({"to": "api", "body": "Take your time"})),
+        )
+        .always(
+            "ui-wait",
+            M::tools().and(M::prompt("ask-api")).and(M::step(1)),
+            Reply::call("bus_wait", json!({"timeout": 2})),
+        )
+        .always(
+            "ui-done",
+            M::tools().and(M::prompt("ask-api")).and(M::step(2)),
+            Reply::text("Gave up."),
+        );
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({}));
+    let agent = start(&e, "api", &[]);
+    agent.wait_for("started as api").await;
+    let Some(mut ui) = crate::tui::Ui::start(&e, "") else {
+        agent.stop().await;
+        return;
+    };
+    ui.wait_for("/help for commands").await;
+    ui.send(b"ask-api\r").await;
+    ui.wait_for("Gave up.").await;
+    let r = results(&m, "ui-done");
+    assert!(
+        r.contains("No reply arrived in 2 seconds") && r.contains("is cancelled"),
+        "{r}"
+    );
+    agent.wait_for("called it off").await;
+    agent.stop().await;
+}

@@ -1198,7 +1198,29 @@ impl Session {
                     .filter(|s| !s.is_empty());
                 match bus.wait(Duration::from_secs(secs), re).await {
                     Some(m) => (tb::describe_message(&m), false),
-                    None => (format!("No reply arrived in {secs} seconds."), false),
+                    None => {
+                        // A headless agent's request this wait was for is
+                        // called off: nobody waits for its answer now (D101).
+                        let waited: Vec<String> = bus
+                            .outstanding()
+                            .into_iter()
+                            .filter(|id| re.is_none_or(|r| r == id))
+                            .collect();
+                        let mut cancelled = Vec::new();
+                        for id in waited {
+                            if bus.cancel(&id).await.is_ok() {
+                                cancelled.push(id);
+                            }
+                        }
+                        let mut out = format!("No reply arrived in {secs} seconds.");
+                        if !cancelled.is_empty() {
+                            out.push_str(&format!(
+                                " The request to the headless agent ({}) is cancelled, so it won't be answered; send it again if you still need it.",
+                                cancelled.join(", ")
+                            ));
+                        }
+                        (out, false)
+                    }
                 }
             }
             Tool::BusSend => {

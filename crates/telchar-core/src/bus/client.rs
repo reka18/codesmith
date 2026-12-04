@@ -82,6 +82,9 @@ struct Inner {
     incoming_tx: mpsc::UnboundedSender<Message>,
     incoming_rx: Mutex<Option<mpsc::UnboundedReceiver<Message>>>,
     seen: Mutex<VecDeque<String>>,
+    /// Requests this member sent headless agents, not yet answered: what
+    /// it cancels when it stops waiting (D101).
+    outstanding: Mutex<std::collections::HashSet<String>>,
 }
 
 /// A member's handle; clones share one connection.
@@ -111,6 +114,7 @@ impl Bus {
             incoming_tx,
             incoming_rx: Mutex::new(Some(incoming_rx)),
             seen: Mutex::new(VecDeque::new()),
+            outstanding: Mutex::new(Default::default()),
         });
         tokio::spawn(run(Arc::downgrade(&inner), rx));
         Bus { inner }
@@ -196,7 +200,58 @@ impl Bus {
                 hop,
             })
             .await?;
-        Ok(v.as_array().cloned().unwrap_or_default())
+        let sent = v.as_array().cloned().unwrap_or_default();
+        if kind == Kind::Cancel {
+            if let Some(r) = reply_to {
+                self.inner.outstanding.lock().unwrap().remove(r);
+            }
+        }
+        if kind == Kind::Request {
+            let mut o = self.inner.outstanding.lock().unwrap();
+            for s in &sent {
+                if s["kind"] == "headless" {
+                    if let Some(id) = s["id"].as_str() {
+                        o.insert(id.to_string());
+                    }
+                }
+            }
+        }
+        Ok(sent)
+    }
+
+    /// The requests this member sent headless agents that aren't answered
+    /// yet (nor cancelled).
+    pub fn outstanding(&self) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .inner
+            .outstanding
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Call off request `id`, which this member sent: a headless agent
+    /// serving it stops, and one still waiting is dropped.
+    pub async fn cancel(&self, id: &str) -> Result<(), String> {
+        self.inner.outstanding.lock().unwrap().remove(id);
+        self.send("", Kind::Cancel, "", Some(id), 0)
+            .await
+            .map(|_| ())
+    }
+
+    /// Call off every request in [`Bus::outstanding`]: those cancelled.
+    pub async fn cancel_outstanding(&self) -> Vec<String> {
+        let mut done = Vec::new();
+        for id in self.outstanding() {
+            if self.cancel(&id).await.is_ok() {
+                done.push(id);
+            }
+        }
+        done
     }
 
     pub async fn inbox(&self, session: Option<&str>) -> Result<Vec<Message>, String> {
@@ -278,6 +333,7 @@ impl Bus {
         // One that came before the wait began, and is still unhandled.
         if let Ok(pending) = self.inbox(None).await {
             if let Some(m) = pending.into_iter().find(|m| takes(reply_to, m)) {
+                settled(&self.inner, &m);
                 self.inner
                     .waiters
                     .lock()
@@ -335,10 +391,19 @@ fn remember(inner: &Inner, id: &str) -> bool {
 /// model's `bus_wait` never sees them (D101).
 fn takes(reply_to: Option<&str>, m: &Message) -> bool {
     match m.kind {
-        Kind::Request | Kind::Ask => false,
+        Kind::Request | Kind::Ask | Kind::Cancel => false,
         Kind::Answer => reply_to.is_some() && m.reply_to.as_deref() == reply_to,
         Kind::Progress | Kind::Response => {
             reply_to.is_none_or(|r| m.reply_to.as_deref() == Some(r))
+        }
+    }
+}
+
+/// A response settles the outstanding request it answers.
+fn settled(inner: &Inner, m: &Message) {
+    if m.kind == Kind::Response {
+        if let Some(r) = &m.reply_to {
+            inner.outstanding.lock().unwrap().remove(r);
         }
     }
 }
@@ -348,6 +413,7 @@ fn dispatch(inner: &Inner, m: Message) {
     if !remember(inner, &m.id) {
         return;
     }
+    settled(inner, &m);
     if m.kind != Kind::Request {
         let mut waiters = inner.waiters.lock().unwrap();
         let i = waiters

@@ -39,13 +39,14 @@ struct Cli {
     /// Send this prompt as soon as the UI opens.
     #[arg(long)]
     prompt: Option<String>,
-    /// Approve every permission request that isn't denied (interactive UI).
+    /// Approve every permission request that isn't denied (interactive UI
+    /// and --headless).
     #[arg(long)]
     auto: bool,
     /// Run one long-lived session with no terminal, on the local bus
     /// under --name (never on tailbus): what a `telchar headless` agent's
     /// service runs. Continues its last session (or --session).
-    #[arg(long, requires = "name", conflicts_with_all = ["worktree", "continue", "prompt", "auto"])]
+    #[arg(long, requires = "name", conflicts_with_all = ["worktree", "continue", "prompt"])]
     headless: bool,
     /// The --headless agent's name on the local bus: lowercase letters,
     /// digits and single hyphens, starting with a letter.
@@ -1188,7 +1189,7 @@ async fn run(cli: Cli) -> Result<()> {
                     model: cli.model,
                     agent: cli.agent,
                     any_folder: cli.any_folder,
-                    auto: false,
+                    auto: cli.auto,
                     state_home: None,
                 },
             )
