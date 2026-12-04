@@ -42,11 +42,15 @@ struct Cli {
     /// Approve every permission request that isn't denied (interactive UI).
     #[arg(long)]
     auto: bool,
-    /// Run one long-lived session with no terminal, on tailbus and the
-    /// local bus: started as `tailbus @NAME telchar --headless`, which
-    /// writes the service. Continues its last session (or --session).
-    #[arg(long, conflicts_with_all = ["worktree", "continue", "prompt", "auto"])]
+    /// Run one long-lived session with no terminal, on the local bus
+    /// under --name (never on tailbus): what a `telchar headless` agent's
+    /// service runs. Continues its last session (or --session).
+    #[arg(long, requires = "name", conflicts_with_all = ["worktree", "continue", "prompt", "auto"])]
     headless: bool,
+    /// The --headless agent's name on the local bus: lowercase letters,
+    /// digits and single hyphens, starting with a letter.
+    #[arg(long, requires = "headless", value_parser = headless_name)]
+    name: Option<String>,
     /// Start outside a repository without asking, even in the home folder
     /// or `/` with no terminal to confirm.
     #[arg(long, global = true, env = "TELCHAR_ANY_FOLDER", action = clap::ArgAction::SetTrue, value_parser = clap::builder::FalseyValueParser::new())]
@@ -57,6 +61,15 @@ struct Cli {
     /// --headless and `telchar run`.
     #[arg(long, global = true)]
     read_only: bool,
+}
+
+/// `--name`: a name the local bus takes.
+fn headless_name(s: &str) -> std::result::Result<String, String> {
+    if telchar_core::bus::protocol::valid_name(s) {
+        Ok(s.to_string())
+    } else {
+        Err("not a local bus name: use lowercase letters, digits and single hyphens, starting with a letter".into())
+    }
 }
 
 #[derive(Subcommand)]
@@ -1169,6 +1182,8 @@ async fn run(cli: Cli) -> Result<()> {
             crate::headless::run(
                 cwd,
                 crate::headless::Opts {
+                    // clap requires `--name` with `--headless`.
+                    name: cli.name.unwrap_or_default(),
                     session: cli.session,
                     model: cli.model,
                     agent: cli.agent,
