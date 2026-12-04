@@ -2148,3 +2148,25 @@ Design: [docs/design/claude-code-tools.md](docs/design/claude-code-tools.md#read
 
 - **Why:** a reviewer serving another agent should be kept read-only by
   the runtime, not by its brief.
+
+<a id="d101"></a>
+### D101. `telchar headless`: a wizard for headless agents, signing optional (2026-12-04)
+
+Proposed. The maintainer's decisions, 2026-12-04, after a headless
+agent's commits failed to sign:
+
+- **`telchar headless` starts a wizard of its own** for a headless
+  agent: provider, model, effort, and everything a foreground session can
+  set, so nobody has to look up arguments.
+- **The default: the agent commits unsigned and the foreground signs.**
+  `telchar headless sign` shows the agent's commits and diff, and on the
+  user's yes re-signs them with the user's key and pushes.
+- **Giving the agent a key is an option**, made from a subkey of the
+  user's key or imported from a file.
+- **Telchar runs each agent with its own login service,** as it runs the
+  phone host ([D92](#d92)); not tailbus.
+
+Design: [docs/design/headless-agents.md](docs/design/headless-agents.md).
+
+- **Why:** setting up signing by hand is where headless agents break, and
+  tailbus 1.0 removed the bridges `telchar bridge init` set up.
