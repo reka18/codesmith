@@ -180,21 +180,52 @@ telchar headless sign NAME [BRANCH]
 ```
 
 For an agent that commits unsigned, run from the user's own terminal or
-foreground session:
+foreground session. It's shaped on how the maintainer's foreground agent
+signs a headless agent's work today (asked 2026-12-04): unsigned commits
+in a worktree, then a long string of `-c` flags (GPG home, `gpg.program`,
+key, name, email) on every commit and rebase. Forget one and the commit
+is unsigned or has the wrong identity. Then separate checks for the
+signature, identity, sign-off, forbidden terms and a clean tree.
 
-1. It finds the agent's unpushed branches: those of its worktrees, in the
-   user's repository (or `BRANCH`).
-2. It shows each branch's commits, `git diff --stat`, and the diff in the
-   pager.
-3. On the user's yes, it re-signs them with the user's own git config and
-   key, rewriting only those commits: `git rebase --force-rebase
-   --gpg-sign` onto their base.
-4. It checks every commit with `git log --format='%G?'`, then pushes the
-   branch. With `--no-push`, it stops before pushing.
+**Who signs: a signing profile.** The wizard's "you sign" step saves who
+signs this agent's work: name, email, key, GPG home and `gpg.program`.
+These default to the user's own git config, and can differ per agent, for
+example a client's email and a separate GPG home. The sign command passes
+them to every git command it runs, so nothing is left out.
+
+What it does:
+
+1. **Finds the work:** the agent's unpushed branches, in its worktrees
+   (or `BRANCH`), each against its base. A worktree with uncommitted
+   changes or leftover files (a `.commitmsg`) is reported, not signed.
+2. **Shows it:** each branch's commits, `git diff --stat`, and the diff in
+   the pager.
+3. **Scans it:** the diff and commit messages are checked against
+   forbidden terms: the user's list (`headless.forbidden`, patterns, set
+   per agent or globally), plus AI attribution trailers (`Co-Authored-By`
+   naming a model, session links). A hit is shown and stops the signing
+   until the user fixes it or says to go on.
+4. **Optionally squashes:** "keep the commits" or "squash into one".
+   Squashing opens `$EDITOR` with the commits' messages joined, for a
+   message that describes the final change rather than the fixups.
+5. **Re-signs as the profile.** Every commit gets the profile as author
+   and committer, a single `Signed-off-by` line for the profile when the
+   agent used `-s` (the agent's own line is replaced, never duplicated),
+   and the profile's signature. The author date is kept when commits stay
+   separate.
+6. **Verifies it all at once:** each commit is `G`, by the profile's key,
+   with the profile's name and email and one sign-off, and the worktree is
+   clean. Anything else and the branch is left as it was.
+7. **Then:** prints the push and PR commands (`git push -u origin BRANCH`,
+   `gh pr create --draft ...`), or runs them; see [open
+   questions](#open-questions).
 
 A foreground model may run it: a built-in rule makes it always ask, in
-every agent and under `--auto`. So the user approves each signing, and
-the diff is in the prompt.
+every agent and under `--auto`. So the user approves each signing, with
+the diff in the prompt.
+
+Later, not first: re-signing a stack of dependent branches after a
+rebase, with `--force-with-lease` on each.
 
 ### What no agent can change
 
@@ -262,6 +293,8 @@ Before 1.0, as the bridge removal is a 1.0 change anyway:
 
 ## Open questions
 
-1. **The sign command's name and steps:** `telchar headless sign NAME`
-   (proposed). The steps wait on how the maintainer's foreground session
-   signs a headless agent's work today, which has been asked.
+1. **After verifying, the sign command:**
+   - **prints the push and PR commands** for the user to run. This is what
+     the maintainer's foreground agent asked for;
+   - **or pushes and opens a draft PR itself.**
+2. **Squash by default,** or keep the agent's commits by default.
