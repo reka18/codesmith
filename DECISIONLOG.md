@@ -2148,3 +2148,23 @@ Design: [docs/design/claude-code-tools.md](docs/design/claude-code-tools.md#read
 
 - **Why:** a reviewer serving another agent should be kept read-only by
   the runtime, not by its brief.
+
+<a id="d99"></a>
+### D99. "Always" on `git -c …` saves past the message (2026-12-03)
+
+The maintainer's decision, 2026-12-03, on issue #152: in a bridge run, an
+approved `git -c gpg.program=… commit` asked again for every new commit
+message, because a command with an option before its subcommand is saved
+exactly.
+
+- **git's `-c key=value` options before the subcommand are kept exactly,
+  and the rest is `*`:** `git -c gpg.program=/opt/gpg commit *`.
+- **Still exact:** any other option before the subcommand (`-C`,
+  `--git-dir`, `--no-pager`), and a `-c` value with a wildcard, quote,
+  expansion or space.
+- **Nothing it runs is hidden:** a program a `-c` option names
+  (`gpg.program`, an alias, a pager) is its own resource, checked every
+  time.
+- **Like Claude Code's prefix rules** (`Bash(git commit:*)`), with the part
+  that can run a program pinned.
+
