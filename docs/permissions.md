@@ -422,6 +422,9 @@ them, such as its MCP servers).
   best effort, and MCP tools by any path in their arguments. `~`,
   relative paths and symlinks are resolved first. If Claude Code doesn't
   confirm the hook, the session uses Telchar's tools instead.
+- **`--auto`** answers *once* to every request Claude Code relays.
+  Claude Code's own deny rules, and the guard on the host's files, still
+  hold.
 - **`--read-only`:** Claude Code runs in its own plan mode with only its
   reading tools (Read, Grep, Glob, WebFetch, WebSearch, TodoWrite), and
   none of Telchar's tools are offered beside them
