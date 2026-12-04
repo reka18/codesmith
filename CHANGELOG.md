@@ -14,6 +14,9 @@ behind it, in
   a turn tells it to stop trying, and a fourth ends the turn. See
   [headless](docs/headless.md#what-changes-without-a-person).
   ([D100](DECISIONLOG.md#d100))
+- **The data folder is private as soon as it moves from CodeSmith's,**
+  even when it kept a looser mode across the move (a mount point, or a copy
+  across filesystems), instead of when the session store first opens.
 - **`--read-only`,** for the interactive UI, `--headless` and `telchar
   run`: the model may read, search, fetch web pages and run read-only git
   commands, and nothing else, whatever the agent, config, approvals,

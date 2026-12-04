@@ -1195,3 +1195,49 @@ fn an_old_daemons_runtime_folders_are_guarded_and_protected() {
         }
     }
 }
+
+/// #98: a data folder that keeps a loose mode across the move (a mount
+/// point, or a folder made 0755 by hand) is private as soon as it's moved,
+/// before anything opens the session store; the files in it keep theirs.
+#[cfg(unix)]
+#[test]
+fn a_moved_data_folder_is_private_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    for (rename, how) in [
+        (&plain_rename as &Rename, "rename"),
+        (&cross_fs as &Rename, "copy"),
+    ] {
+        let h = Home::new();
+        h.old_install();
+        let old = h.p(".local/share/codesmith");
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o755)).unwrap();
+        let notes = old.join("notes.txt");
+        fs::write(&notes, "n").unwrap();
+        fs::set_permissions(&notes, fs::Permissions::from_mode(0o644)).unwrap();
+        let r = migrate(&h.plan(), rename);
+        assert!(r.failed.is_empty(), "{how}: {r:?}");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&h.p(".local/share/telchar")), 0o700, "{how}");
+        assert_eq!(mode(&h.p(".local/share/telchar/notes.txt")), 0o644, "{how}");
+        // The config folder isn't touched by this.
+        assert!(h.has(".config/telchar"));
+    }
+}
+
+/// Nothing moved, nothing changed: an existing Telchar data folder with its
+/// own mode is left alone here (the store tightens it when it opens).
+#[cfg(unix)]
+#[test]
+fn a_data_folder_that_didnt_move_keeps_its_mode_here() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    let new = h.p(".local/share/telchar");
+    fs::create_dir_all(&new).unwrap();
+    fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).unwrap();
+    let r = migrate(&h.plan(), &plain_rename);
+    assert!(r.is_empty(), "{r:?}");
+    assert_eq!(
+        fs::metadata(&new).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+}
