@@ -109,6 +109,10 @@ pub enum Ev {
     Compacted(u64, u64),
     StepEnd(Usage),
     Permission(Request, oneshot::Sender<Reply>),
+    /// A permission prompt that says who is asking: another session that
+    /// started the turn, or a headless agent serving this session's
+    /// request (D101).
+    PermissionBy(Request, String, oneshot::Sender<Reply>),
     Question(Vec<Prompt>, oneshot::Sender<Answers>),
     /// Leave, confirmed (D93).
     Leave(super::leave::Leave),
@@ -376,6 +380,14 @@ enum Waited<T> {
     Elsewhere(String),
 }
 
+/// The event showing `req`, as asked by `by` when given.
+fn permission_ev(req: &Request, by: Option<&str>, tx: oneshot::Sender<Reply>) -> Ev {
+    match by {
+        Some(b) => Ev::PermissionBy(req.clone(), b.to_string(), tx),
+        None => Ev::Permission(req.clone(), tx),
+    }
+}
+
 impl Asker for ChanPrompter {
     fn ask(&self, req: &Request) -> Reply {
         let (tx, rx) = oneshot::channel();
@@ -387,10 +399,19 @@ impl Asker for ChanPrompter {
         self.wait(rx).unwrap_or(Reply::Reject(None))
     }
 
-    fn ask_racing(&self, req: &Request, _by: Option<&str>, race: &Race<Reply>) -> Option<Reply> {
+    fn ask_for(&self, req: &Request, by: &str) -> Reply {
         let (tx, rx) = oneshot::channel();
         if self.stopping.load(Ordering::SeqCst)
-            || self.tx.send(Ev::Permission(req.clone(), tx)).is_err()
+            || self.tx.send(permission_ev(req, Some(by), tx)).is_err()
+        {
+            return Reply::Reject(None);
+        }
+        self.wait(rx).unwrap_or(Reply::Reject(None))
+    }
+
+    fn ask_racing(&self, req: &Request, by: Option<&str>, race: &Race<Reply>) -> Option<Reply> {
+        let (tx, rx) = oneshot::channel();
+        if self.stopping.load(Ordering::SeqCst) || self.tx.send(permission_ev(req, by, tx)).is_err()
         {
             return Some(Reply::Reject(None));
         }
@@ -491,6 +512,45 @@ mod tests {
         };
         reply.send(Reply::Once).unwrap();
         assert!(matches!(asking.join().unwrap(), Reply::Once));
+    }
+
+    // Who is asking travels with the prompt (D101): another session that
+    // started the turn, or a headless agent asking about this session's
+    // request; a prompt of the session's own says nobody.
+    #[test]
+    fn a_prompt_says_who_asks() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let p = Arc::new(ChanPrompter::new(tx));
+        let asking = {
+            let p = p.clone();
+            std::thread::spawn(move || Asker::ask_for(&*p, &req(), "api (headless agent)"))
+        };
+        let Some(Ev::PermissionBy(_, by, reply)) = rx.blocking_recv() else {
+            panic!("no prompt saying who asks");
+        };
+        assert_eq!(by, "api (headless agent)");
+        reply.send(Reply::Session).unwrap();
+        assert!(matches!(asking.join().unwrap(), Reply::Session));
+        let race: Race<Reply> = Race::new(false);
+        let asking = {
+            let (p, race) = (p.clone(), race.clone());
+            std::thread::spawn(move || Asker::ask_racing(&*p, &req(), Some("worker"), &race))
+        };
+        let Some(Ev::PermissionBy(_, by, reply)) = rx.blocking_recv() else {
+            panic!("no prompt saying who asks");
+        };
+        assert_eq!(by, "worker");
+        reply.send(Reply::Once).unwrap();
+        assert_eq!(asking.join().unwrap(), Some(Reply::Once));
+        let asking = {
+            let p = p.clone();
+            std::thread::spawn(move || Asker::ask(&*p, &req()))
+        };
+        let Some(Ev::Permission(_, reply)) = rx.blocking_recv() else {
+            panic!("a prompt of its own names nobody");
+        };
+        reply.send(Reply::Once).unwrap();
+        asking.join().unwrap();
     }
 
     // A phone answering first: the asker stops asking, its receiver is

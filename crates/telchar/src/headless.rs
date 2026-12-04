@@ -17,9 +17,14 @@
 //!   a session that doesn't say what it is) is refused with the reason,
 //!   and never starts a turn.
 //! - Requests queue and run one at a time, each answered.
-//! - Nobody is there to approve anything: a permission that would ask is
-//!   refused, as in an unattended `telchar run`, unless `auto` (a `telchar
-//!   headless` agent's asks setting) approves what no rule denies.
+//! - What would ask (a permission, a question) asks the session whose
+//!   request it's serving, over the local bus, and waits for its user's
+//!   answer ([`telchar_core::bus::ask`]): until it comes, the sender
+//!   cancels or leaves the bus, the agent stops, or `remote.prompt_timeout`
+//!   passes, refusing on anything but an answer. With `auto` (a `telchar
+//!   headless` agent's asks setting) a permission no rule denies is
+//!   approved instead; questions still go to the sender. In a turn no
+//!   request started, what would ask is refused.
 //! - It prints one line per message to stderr (the service's log), and
 //!   exits on SIGTERM or Ctrl-C, answering the request it was serving.
 
@@ -118,6 +123,7 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
         None => store.latest_with_meta(META, &name)?,
     };
     let mcp = crate::cli::connect_mcp(&loaded, false).await;
+    let asks = bus::ask::Asks::new(bus::ask::ask_timeout(), REFUSAL);
     let mut s = Session::new(
         &loaded,
         cwd.clone(),
@@ -128,13 +134,13 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
             title: Some(format!("{name} (headless)")),
             parent: None,
             id: None,
-            questioner: None,
+            questioner: Some(asks.clone()),
             mcp: Some(mcp.clone()),
         },
         if opts.auto {
             Arc::new(Fixed(Reply::Once))
         } else {
-            Arc::new(Fixed(Reply::Reject(Some(REFUSAL.into()))))
+            asks.clone()
         },
         Some(crate::cli::open_store()?),
     )?;
@@ -183,6 +189,7 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
         }
     }
     let mut local_rx = b.incoming();
+    asks.set_bus(b.clone());
     s.set_bus(Some(b.clone()));
     let local = Some(b);
     log(format!(
@@ -198,11 +205,12 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
     ));
 
     let mut stop = Shutdown::new()?;
+    asks.set_stop(stop.rx.clone());
     loop {
         tokio::select! {
             m = recv(&mut local_rx) => match m {
                 Some(m) => {
-                    if !serve_bus(&mut s, &name, local.as_ref(), m, &mut stop).await {
+                    if !serve_bus(&mut s, &name, &asks, local.as_ref(), m, &mut stop).await {
                         break;
                     }
                 }
@@ -292,6 +300,7 @@ async fn recv(
 async fn serve_bus(
     s: &mut Session,
     name: &str,
+    asks: &bus::ask::Asks,
     b: Option<&bus::Bus>,
     m: bus::Message,
     stop: &mut Shutdown,
@@ -305,6 +314,24 @@ async fn serve_bus(
             }
         }
     };
+    match m.kind {
+        // An ask from a session this agent sent a request: nobody here
+        // can answer it.
+        BusKind::Ask => {
+            if let Some(b) = b {
+                bus::ask::decline(b, &m, "a headless agent has nobody to ask").await;
+            }
+            return true;
+        }
+        // An answer to an ask it stopped waiting for.
+        BusKind::Answer => {
+            if let Some(b) = b {
+                let _ = b.ack(&m.id).await;
+            }
+            return true;
+        }
+        _ => {}
+    }
     if m.kind == BusKind::Progress {
         log(format!(
             "progress from {}: {}",
@@ -354,11 +381,13 @@ async fn serve_bus(
         m.from_name
     ));
     let mut sink = Quiet;
+    asks.begin(&m);
     let ended = tokio::select! {
         biased;
         _ = stop.wait() => None,
         r = s.prompt_from_bus(&m, &mut sink) => Some(r),
     };
+    asks.end();
     match ended {
         Some(r) => {
             if let Err(e) = r {

@@ -124,12 +124,12 @@ impl Bus {
 }
 
 /// A headless agent named `name`, its log in a file read as it's written.
-struct Agent {
+pub(crate) struct Agent {
     child: tokio::process::Child,
     log: PathBuf,
 }
 
-fn start(e: &Env, name: &str, vars: &[(&str, &str)]) -> Agent {
+pub(crate) fn start(e: &Env, name: &str, vars: &[(&str, &str)]) -> Agent {
     // Truncated by a restart under the same name: only this run's lines.
     let log = e.root.join(format!("headless-{name}.log"));
     let mut c = e.command(&["--headless", "--name", name]);
@@ -142,11 +142,11 @@ fn start(e: &Env, name: &str, vars: &[(&str, &str)]) -> Agent {
 }
 
 impl Agent {
-    fn said(&self) -> String {
+    pub(crate) fn said(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
 
-    async fn wait_for(&self, text: &str) {
+    pub(crate) async fn wait_for(&self, text: &str) {
         let start = Instant::now();
         while !self.said().contains(text) {
             assert!(
@@ -159,7 +159,7 @@ impl Agent {
     }
 
     /// SIGTERM, as a service manager stops it; its exit and its log.
-    async fn stop(self) -> (Out, String) {
+    pub(crate) async fn stop(self) -> (Out, String) {
         let pid = self.child.id().unwrap() as i32;
         unsafe { kill(pid, 15) };
         let out = finish(self.child).await;
@@ -344,8 +344,11 @@ async fn headless_needs_a_name_the_local_bus_takes() {
     assert_eq!(out.code, Some(2), "{}", out.both());
 }
 
+/// D101: a permission that would ask asks the sender (its asks are
+/// covered in `agent_asks`); declined there, it's refused and the model
+/// is told so.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_permission_that_would_ask_is_refused_headless() {
+async fn a_permission_that_would_ask_asks_the_sender_and_a_decline_refuses_it() {
     let e = Env::new();
     let outside = e.root.join("outside.txt");
     std::fs::write(&outside, "secret").unwrap();
@@ -365,7 +368,27 @@ async fn a_permission_that_would_ask_is_refused_headless() {
     e.config(&m.url, json!({}));
     let agent = start(&e, "api", &[]);
     agent.wait_for("started as api").await;
-    let a = ask(&e, "api", "Read it").await;
+    let ui = member(&e, "ses_ui", Some(SessionKind::Interactive)).await;
+    let mut rx = ui.incoming().unwrap();
+    let id = send(&ui, "api", "Read it").await;
+    let ask = tokio::time::timeout(Duration::from_secs(60), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ask.kind, lbus::Kind::Ask);
+    let no = telchar::core::bus::ask::AnswerBody::of_reply(
+        &telchar::core::permission::Reply::Reject(None),
+    );
+    ui.send(
+        "",
+        lbus::Kind::Answer,
+        &serde_json::to_string(&no).unwrap(),
+        Some(&ask.id),
+        0,
+    )
+    .await
+    .unwrap();
+    let a = response(&ui, &id).await;
     assert!(a.contains("Couldn't read it."), "{a}");
     agent.stop().await;
     let results: Vec<String> = m
@@ -374,7 +397,7 @@ async fn a_permission_that_would_ask_is_refused_headless() {
         .flat_map(crate::model::results)
         .collect();
     assert!(
-        results.iter().any(|r| r.contains("headless agent")),
+        results.iter().any(|r| r.contains("declined this")),
         "{results:?}"
     );
     assert!(!results.iter().any(|r| r.contains("secret")), "{results:?}");

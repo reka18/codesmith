@@ -266,8 +266,9 @@ impl Bus {
     }
 
     /// Wait up to `timeout` for a response or progress note (to `reply_to`
-    /// when given). It's handled once taken: acknowledged, and not also
-    /// passed to [`Bus::incoming`].
+    /// when given), or, with `reply_to` an ask's id, its answer. It's
+    /// handled once taken: acknowledged, and not also passed to
+    /// [`Bus::incoming`].
     pub async fn wait(&self, timeout: Duration, reply_to: Option<&str>) -> Option<Message> {
         let (tx, rx) = oneshot::channel();
         self.inner.waiters.lock().unwrap().push(Waiter {
@@ -276,9 +277,7 @@ impl Bus {
         });
         // One that came before the wait began, and is still unhandled.
         if let Ok(pending) = self.inbox(None).await {
-            if let Some(m) = pending.into_iter().find(|m| {
-                m.kind != Kind::Request && reply_to.is_none_or(|r| m.reply_to.as_deref() == Some(r))
-            }) {
+            if let Some(m) = pending.into_iter().find(|m| takes(reply_to, m)) {
                 self.inner
                     .waiters
                     .lock()
@@ -330,6 +329,20 @@ fn remember(inner: &Inner, id: &str) -> bool {
     true
 }
 
+/// Whether a wait for replies (to `reply_to` when given) takes `m`: a
+/// response or progress note, or an answer to exactly the ask it waits
+/// on. An ask, and an answer to anything else, go to `incoming`, so a
+/// model's `bus_wait` never sees them (D101).
+fn takes(reply_to: Option<&str>, m: &Message) -> bool {
+    match m.kind {
+        Kind::Request | Kind::Ask => false,
+        Kind::Answer => reply_to.is_some() && m.reply_to.as_deref() == reply_to,
+        Kind::Progress | Kind::Response => {
+            reply_to.is_none_or(|r| m.reply_to.as_deref() == Some(r))
+        }
+    }
+}
+
 /// Give a delivered message to a waiter for it, else to `incoming`.
 fn dispatch(inner: &Inner, m: Message) {
     if !remember(inner, &m.id) {
@@ -337,12 +350,9 @@ fn dispatch(inner: &Inner, m: Message) {
     }
     if m.kind != Kind::Request {
         let mut waiters = inner.waiters.lock().unwrap();
-        let i = waiters.iter().position(|w| {
-            !w.tx.is_closed()
-                && w.reply_to
-                    .as_deref()
-                    .is_none_or(|r| m.reply_to.as_deref() == Some(r))
-        });
+        let i = waiters
+            .iter()
+            .position(|w| !w.tx.is_closed() && takes(w.reply_to.as_deref(), &m));
         if let Some(i) = i {
             let w = waiters.remove(i);
             if let Err(m) = w.tx.send(m) {

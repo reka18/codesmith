@@ -958,6 +958,61 @@ impl App {
     }
 
     /// A prompt appeared or was replaced: keys wait out the guard (S10).
+    /// Show permission prompt `req`, said to be asked by `by` when
+    /// another session started the turn or a headless agent asks.
+    fn permission(
+        &mut self,
+        req: Request,
+        reply: tokio::sync::oneshot::Sender<Reply>,
+        by: Option<String>,
+    ) {
+        self.asks += 1;
+        // Prompts come in order with the events, so the asker is
+        // the innermost running subagent, when one runs.
+        let from = self.children.last().map(|c| {
+            let agent = if c.agent.is_empty() {
+                "subagent".to_string()
+            } else {
+                format!("{} subagent", c.agent)
+            };
+            format!("{agent} · {}", c.title)
+        });
+        // The asking tool is the latest one still running.
+        let diff = if req.action != "edit" {
+            None
+        } else if let Some(sub) = self.sub() {
+            sub.tools
+                .iter()
+                .rev()
+                .find(|t| t.result.is_none())
+                .and_then(|t| t.diff.clone())
+        } else {
+            self.entries
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    Entry::Tool(t) if t.result.is_none() && !t.forming => Some(t.diff.clone()),
+                    _ => None,
+                })
+                .flatten()
+        };
+        let from = match (&by, from) {
+            (Some(b), Some(f)) => Some(format!("requested by {b} · {f}")),
+            (Some(b), None) => Some(format!("requested by {b}")),
+            (None, f) => f,
+        };
+        self.modal = Some(Modal::Permission {
+            req,
+            reply: Some(reply),
+            feedback: String::new(),
+            diff,
+            from,
+            by,
+            scroll: Default::default(),
+        });
+        self.guard();
+    }
+
     fn guard(&mut self) {
         self.guard_until = Some(std::time::Instant::now() + self.prompt_guard);
     }
@@ -1519,55 +1574,10 @@ impl App {
                 self.context = u.input + u.cache_read + u.cache_write + u.output;
             }
             Ev::Permission(req, reply) => {
-                self.asks += 1;
-                // Prompts come in order with the events, so the asker is
-                // the innermost running subagent, when one runs.
-                let from = self.children.last().map(|c| {
-                    let agent = if c.agent.is_empty() {
-                        "subagent".to_string()
-                    } else {
-                        format!("{} subagent", c.agent)
-                    };
-                    format!("{agent} · {}", c.title)
-                });
-                // The asking tool is the latest one still running.
-                let diff = if req.action != "edit" {
-                    None
-                } else if let Some(sub) = self.sub() {
-                    sub.tools
-                        .iter()
-                        .rev()
-                        .find(|t| t.result.is_none())
-                        .and_then(|t| t.diff.clone())
-                } else {
-                    self.entries
-                        .iter()
-                        .rev()
-                        .find_map(|e| match e {
-                            Entry::Tool(t) if t.result.is_none() && !t.forming => {
-                                Some(t.diff.clone())
-                            }
-                            _ => None,
-                        })
-                        .flatten()
-                };
                 let by = self.bus_origin.clone();
-                let from = match (&by, from) {
-                    (Some(b), Some(f)) => Some(format!("requested by {b} · {f}")),
-                    (Some(b), None) => Some(format!("requested by {b}")),
-                    (None, f) => f,
-                };
-                self.modal = Some(Modal::Permission {
-                    req,
-                    reply: Some(reply),
-                    feedback: String::new(),
-                    diff,
-                    from,
-                    by,
-                    scroll: Default::default(),
-                });
-                self.guard();
+                self.permission(req, reply, by);
             }
+            Ev::PermissionBy(req, by, reply) => self.permission(req, reply, Some(by)),
             Ev::PromptClosed { by } => self.prompt_closed(&by),
             Ev::Question(prompts, reply) => {
                 let form = super::form::Form::questions(&prompts);

@@ -137,6 +137,22 @@ impl Runner {
                     });
                 }
             }
+            Kind::Ask => self.show_bus_ask(m),
+            Kind::Answer => {
+                // Only an agent's withdrawal of an ask comes here.
+                if let Some(why) = self.bus_asked.withdraw(&m) {
+                    self.app.notice(format!(
+                        "⇄ {} stopped waiting for your answer: {why}",
+                        m.from_name
+                    ));
+                }
+                if let Some(b) = self.bus.clone() {
+                    let id = m.id.clone();
+                    tokio::spawn(async move {
+                        let _ = b.ack(&id).await;
+                    });
+                }
+            }
             Kind::Request | Kind::Response => {
                 if self.bus_queue.iter().any(|q| q.id == m.id)
                     || self.bus_running.as_ref().is_some_and(|r| r.id == m.id)
@@ -148,6 +164,21 @@ impl Runner {
                 self.bus_next();
             }
         }
+    }
+
+    /// A headless agent serving a request this session sent asks its user
+    /// something (D101): shown with this session's own asker or
+    /// questioner (on a phone with control of it too), whatever this
+    /// session is doing, and the answer sent back. Nothing is saved as a
+    /// rule here.
+    fn show_bus_ask(&mut self, m: Message) {
+        let Some(b) = self.bus.clone() else { return };
+        self.app.notice(format!(
+            "⇄ {} asks you something about your request",
+            m.from_name
+        ));
+        self.bus_asked
+            .show(b, m, self.asker.clone(), self.questioner.clone());
     }
 
     /// Start the next waiting message's turn, if the session is free.

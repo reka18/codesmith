@@ -170,7 +170,22 @@ impl Mailbox {
         Ok(())
     }
 
-    /// Mark request `id` answered; false if it already was.
+    /// Message `id`'s state, if it's kept.
+    pub fn state_of(&self, id: &str) -> Result<Option<State>> {
+        let s: Option<String> = self
+            .conn
+            .query_row("SELECT state FROM message WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(s.map(|s| match s.as_str() {
+            "queued" => State::Queued,
+            "delivered" => State::Delivered,
+            _ => State::Acked,
+        }))
+    }
+
+    /// Mark request (or ask) `id` answered; false if it already was.
     pub fn mark_answered(&self, id: &str) -> Result<bool> {
         let n = self.conn.execute(
             "UPDATE message SET answered = 1 WHERE id = ?1 AND answered = 0",

@@ -10,7 +10,7 @@ machine over the [local bus](bus.md). Each one has its own folder, its own
 them, is coming. This page describes the pieces it builds on, which are
 in place now: the agent's folder, its saved answers (`agent.json`), what
 its service runs (`telchar __agent NAME`), the service itself, what no
-agent can change, and whom an agent answers.
+agent can change, whom an agent answers, and how it asks.
 
 - [Its folder](#its-folder)
 - [Its answers: `agent.json`](#its-answers-agentjson)
@@ -18,6 +18,7 @@ agent can change, and whom an agent answers.
 - [Its login service](#its-login-service)
 - [What no agent can change](#what-no-agent-can-change)
 - [Whom it answers](#whom-it-answers)
+- [Its asks](#its-asks)
 
 ## Its folder
 
@@ -184,7 +185,32 @@ alone, so it keeps your own sessions apart, not someone else's.
 Reaching an agent from another machine goes through a foreground session
 there that is on tailbus: the agent itself is never on the network.
 
-**Not yet:** an agent's asks (a permission, a question) don't reach the
-session that sent the request yet. With `"asks": "sender"`, what would ask
-is refused, as in any [headless run](headless.md#what-changes-without-a-person);
-`"asks": "auto"` approves what no rule denies.
+## Its asks
+
+What would ask while an agent serves a request (a permission, or a
+question it asks with the `question` tool) goes to **the session that sent
+the request**, over the local bus, and its user answers it:
+
+- The interactive UI shows it as its usual permission prompt or question
+  carousel, headed **requested by `NAME` (headless agent)** and saying
+  it's about your request, whatever the session is doing (waiting for
+  the agent's answer, say). A background session shows it wherever
+  you're answering it: its terminal, or a phone with control of it.
+- A permission can be allowed once or for the session, or declined with
+  a reason. "Always" counts as "for this session": an answer from another
+  session is never saved as a rule. A session approval lasts as long as
+  the agent's session, for every request it serves after.
+- The agent waits for the answer until the sender's user answers, the
+  sender cancels (dismisses the questions), the sender leaves the bus,
+  the agent is stopped, or `remote.prompt_timeout` in the agent's config
+  passes (30 minutes unless set; `0` waits for ever). Anything but an
+  answer refuses, and the agent's model is told why. A prompt still open
+  then closes, saying the agent stopped waiting.
+- With `"asks": "auto"`, a permission no rule denies is approved without
+  asking; questions still go to the sender.
+- In a turn no request started (a response to something the agent sent,
+  say), what would ask is refused, as in any
+  [headless run](headless.md#what-changes-without-a-person).
+
+The agent's own rules come first: what they deny is never asked. The bus
+messages are described in [the bus's docs](bus.md#a-headless-agents-asks).

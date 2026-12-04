@@ -75,7 +75,7 @@ A session on the bus has four tools:
 | `bus_peers` | Lists the other sessions: name, project folder, agent, model, busy or idle. |
 | `bus_send` | Sends a request, a progress note or a response. `to` is a name, or `*` for every other session in the same project folder (requests only). A response or progress note needs `reply_to`, the request's id. |
 | `bus_inbox` | Lists messages to this session that haven't been handled. |
-| `bus_wait` | Waits up to ten minutes (default five) for a response or progress note, optionally to one request. |
+| `bus_wait` | Waits up to ten minutes (default five) for a response or progress note, optionally to one request. A headless agent's [asks](#a-headless-agents-asks) never come here. |
 
 The `plan` agent can use `bus_peers`, `bus_inbox` and `bus_wait` but not
 `bus_send`. Subagents get none of them; their parent session talks for
@@ -98,6 +98,33 @@ you stopped it. After an interrupt, any other waiting messages hold until
 A response to a request this session sent also starts a turn, so the
 session can carry on with the work it handed off. A progress note is shown
 but doesn't start one.
+
+## A headless agent's asks
+
+A [headless agent](headless-agents.md) serving a request asks the session
+that sent it, instead of refusing, when a permission would ask or its
+model asks a question ([D101](../DECISIONLOG.md#d101)). Two message kinds
+carry that, both Telchar's own: a model can't send them with `bus_send`,
+and `bus_wait` never returns them.
+
+- **`ask`**, from the agent, with `reply_to` the request. The broker
+  sends it to the request's sender, and refuses one about a request the
+  agent wasn't sent, or has already answered. Its body is JSON: a
+  permission (`{"type": "permission", "action", "resources", "title",
+  "access"}`) or questions (`{"type": "question", "prompts": [...]}`, as
+  the `question` tool takes them).
+- **`answer`**, with `reply_to` the ask. From the session asked, its
+  user's answer: `{"reply": "once" | "session" | "reject", "message"}`
+  for a permission, `{"answers": [[...]]}` for questions, or
+  `{"cancelled": "why"}`. From the agent, `{"withdrawn": "why"}` when it
+  stops waiting (no answer in time, the sender left, or it's stopping),
+  which closes the prompt; a withdrawn ask the sender hasn't been given
+  yet is dropped instead. Each ask takes one answer: the broker refuses a
+  second.
+
+The sender shows an ask with its own permission prompt or question
+carousel (and on a phone with control of it), whatever it's doing; how
+long the agent waits is in [Headless agents](headless-agents.md#its-asks).
 
 ## Permissions
 

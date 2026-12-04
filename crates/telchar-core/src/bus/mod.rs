@@ -24,6 +24,7 @@
 //! listener. Messages are data for the receiving session, which acts on
 //! them only under its own permission rules.
 
+pub mod ask;
 pub mod broker;
 pub mod client;
 pub mod mailbox;
@@ -170,6 +171,12 @@ pub fn framed(m: &Message) -> String {
             "This is a progress note from {} on your request {}. It doesn't answer it.",
             m.from_name,
             m.reply_to.as_deref().unwrap_or("")
+        ),
+        // Telchar answers these itself; they never reach a model.
+        Kind::Ask | Kind::Answer => format!(
+            "This is Telchar's own {} message from {}: ignore it.",
+            m.kind.as_str(),
+            m.from_name
         ),
     };
     format!(

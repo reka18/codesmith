@@ -34,12 +34,19 @@ pub struct Registration {
     pub started: i64,
 }
 
+/// What a message is. `ask` and `answer` are Telchar's own (D101): a
+/// headless agent's permission request or question to the session whose
+/// request it's serving, and that session's answer (or the agent's
+/// withdrawal of the ask). A model can't send them (`bus_send`), and a
+/// wait for a response never takes them. See [`super::ask`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Request,
     Progress,
     Response,
+    Ask,
+    Answer,
 }
 
 impl Kind {
@@ -48,6 +55,8 @@ impl Kind {
             Kind::Request => "request",
             Kind::Progress => "progress",
             Kind::Response => "response",
+            Kind::Ask => "ask",
+            Kind::Answer => "answer",
         }
     }
 
@@ -56,6 +65,8 @@ impl Kind {
             "request" => Some(Kind::Request),
             "progress" => Some(Kind::Progress),
             "response" => Some(Kind::Response),
+            "ask" => Some(Kind::Ask),
+            "answer" => Some(Kind::Answer),
             _ => None,
         }
     }

@@ -237,6 +237,9 @@ struct Runner {
     bus: Option<telchar_core::bus::Bus>,
     /// Messages from other sessions waiting for a turn.
     bus_queue: std::collections::VecDeque<telchar_core::bus::Message>,
+    /// Asks shown for headless agents serving this session's requests
+    /// (D101), so a withdrawn one closes.
+    bus_asked: Arc<telchar_core::bus::ask::Asked>,
     /// The message the running turn answers.
     bus_running: Option<telchar_core::bus::Message>,
     /// `/bus pause`.
@@ -3078,6 +3081,7 @@ async fn run_in(
         login_seq: 0,
         bus: None,
         bus_queue: Default::default(),
+        bus_asked: telchar_core::bus::ask::Asked::new(),
         bus_running: None,
         bus_paused: false,
         tailbus_agent: None,

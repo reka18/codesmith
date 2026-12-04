@@ -20,5 +20,16 @@
   say what kind they are when they join the local bus (interactive,
   background, headless or run), and a request to a headless agent from
   anything but an interactive session or a background session the phone
-  started is refused with the reason.
+  started is refused with the reason. That holds for every
+  `telchar --headless`, so a `telchar run` can no longer send one work.
+  ([D101](DECISIONLOG.md#d101))
+- **A headless agent's asks go to the session that sent the request.** A
+  permission that would ask, or a question its model asks, is shown in
+  that session as its usual prompt or carousel, saying which agent asks
+  (on a phone with control of a background session too), and the answer
+  goes back over the local bus. No answer in time
+  (`remote.prompt_timeout`), the sender leaving or the agent stopping
+  refuses, and the model is told why. Two new local bus message kinds,
+  `ask` and `answer`, carry them; a model can't send them and `bus_wait`
+  never returns them. See [Headless agents](docs/headless-agents.md#its-asks).
   ([D101](DECISIONLOG.md#d101))
