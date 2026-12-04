@@ -2084,3 +2084,26 @@ Design: [docs/design/background-sessions.md](docs/design/background-sessions.md)
 - **Why:** a session lives only while a terminal or editor holds it, so a
   phone can't reopen a closed one or start one away from the Mac. The
   Mac's owner decides, at the Mac, where a phone may start work.
+
+<a id="d96"></a>
+### D96. Claude Code's own tools on the Claude Code route (2026-12-03)
+
+Planned; nothing is built yet. The maintainer's decision, 2026-12-03,
+after tailbus said it's removing its Claude Code bridge for 1.0.
+
+- **Claude Code runs its own tools** on the Claude Code provider: its
+  built-in tools, and the user's plugins, skills, hooks, MCP servers,
+  subagents, slash commands and CLAUDE.md. Not chosen: Telchar reading
+  Claude's setup for every model, or serving Claude Code's tools to other
+  models.
+- **Telchar doesn't check the calls:** the user's Claude settings decide
+  what runs, and Claude Code's prompts and questions are relayed to the
+  terminal, the phone, or (headless) the tailbus sender.
+- **Except the hosting files** [D92](#d92) protects, which Telchar
+  controls itself, whatever the user's Claude settings allow.
+- **Before 1.0.**
+
+Design: [docs/design/claude-code-tools.md](docs/design/claude-code-tools.md).
+
+- **Why:** moving tailbus bridge users to `telchar --headless` shouldn't
+  cost them Claude Code's tools and setup.
