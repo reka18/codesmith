@@ -324,7 +324,9 @@ Before 1.0, as the bridge removal is a 1.0 change anyway:
 ## D91's headless tailbus mode is removed
 
 The maintainer decided (2026-12-04) to remove `tailbus @NAME telchar
---headless`, on both sides, since a headless agent never faces tailbus:
+--headless`, on both sides, since a headless agent never faces tailbus.
+Whether to bring it back after 1.0 is
+[#175](https://github.com/reka18/telchar-code/issues/175):
 
 - **Telchar:** `telchar --headless` stays as what the service runs, on the
   local bus only. It no longer reads `TAILBUS_AGENT` or starts tailbus's
