@@ -1,4 +1,4 @@
-- **`telchar headless sign` signs a headless agent's work.** For an
+- **`telchar headless sign NAME` signs a headless agent's work.** For an
   agent that commits unsigned in worktrees of your repository: it finds
   each branch against its base (reporting, not signing, dirty worktrees,
   leftover files, empty, pushed and merging branches), shows the plan
@@ -9,7 +9,9 @@
   the agent's, verifies signature, key, identity and sign-off (putting
   every branch back on any failure), and prints the push and PR commands
   without running them. `--preview` shows the plan and changes nothing.
-  Until named agents arrive, it takes `--repo` and `--worktrees`. See
+  `NAME` is a headless agent: its repository, worktrees folder and saved
+  signing profile are used (flags, `--repo` and `--worktrees` override
+  them), and an agent that signs with its own key is refused. See
   [signing an agent's work](docs/headless.md#signing-an-agents-work-telchar-headless-sign).
   ([D101](DECISIONLOG.md#d101))
 - **A model may run `telchar headless sign`; your answer to its prompt

@@ -1925,3 +1925,177 @@ fn the_approved_commands_gpg_home_keeps_the_sandboxs_limits() {
         pol.write
     );
 }
+
+// ---------------------------------------------------------------------------
+// NAME: a `telchar headless` agent
+// ---------------------------------------------------------------------------
+
+/// Save agent `name` in `root`, working in `repo` (or its workspace),
+/// signed as `signing`.
+fn save_agent(root: &Path, name: &str, repo: Option<&Path>, signing: crate::agents::Signing) {
+    let mut a = crate::agents::Answers::new(name);
+    a.repository = repo.map(Path::to_path_buf);
+    a.signing = signing;
+    crate::agents::save(
+        root,
+        &a,
+        crate::agents::Mode::New,
+        &crate::agents::UserSetup::default(),
+    )
+    .unwrap();
+}
+
+fn words(w: &[&str]) -> Args {
+    Args::parse(&w.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap()
+}
+
+#[test]
+fn a_name_resolves_the_agents_repository_worktrees_and_profile() {
+    let f = Fixture::new();
+    let git = test_git();
+    let agents = f.root.join("agents");
+    save_agent(
+        &agents,
+        "sk-work",
+        Some(&f.repo),
+        crate::agents::Signing::User {
+            profile: crate::agents::Profile {
+                name: Some("Client Signer".into()),
+                email: Some("client@example.invalid".into()),
+                key: Some("0123456789ABCDEF".into()),
+                gnupghome: Some("/somewhere/gnupg".into()),
+                program: Some("/somewhere/gpg".into()),
+            },
+        },
+    );
+    let r = words(&["sk-work", "task-7"])
+        .request_in(&git, &f.root, false, &agents)
+        .unwrap();
+    assert_eq!(r.repo, f.repo);
+    assert_eq!(r.worktrees, agents.join("sk-work").join("worktrees"));
+    assert_eq!(r.branch.as_deref(), Some("task-7"));
+    assert_eq!(
+        r.profile,
+        Profile {
+            name: "Client Signer".into(),
+            email: "client@example.invalid".into(),
+            key: "0123456789ABCDEF".into(),
+            gnupghome: Some("/somewhere/gnupg".into()),
+            program: Some("/somewhere/gpg".into()),
+        }
+    );
+    // Flags win over what the agent saved; --repo and --worktrees too.
+    let r = words(&[
+        "sk-work",
+        "--email",
+        "other@example.invalid",
+        "--worktrees",
+        "/elsewhere",
+    ])
+    .request_in(&git, &f.root, false, &agents)
+    .unwrap();
+    assert_eq!(r.profile.email, "other@example.invalid");
+    assert_eq!(r.profile.name, "Client Signer");
+    assert_eq!(r.worktrees, PathBuf::from("/elsewhere"));
+    assert_eq!(r.branch, None);
+    // An empty saved profile falls back to the user's git config (none
+    // here) and flags.
+    save_agent(
+        &agents,
+        "plain",
+        Some(&f.repo),
+        crate::agents::Signing::default(),
+    );
+    let e = words(&["plain"])
+        .request_in(&git, &f.root, false, &agents)
+        .unwrap_err();
+    assert!(e.to_string().contains("no signer name"), "{e}");
+}
+
+#[test]
+fn a_named_agents_work_is_found_in_its_worktrees_folder() {
+    let f = Fixture::new();
+    let git = test_git();
+    let agents = f.root.join("agents");
+    save_agent(
+        &agents,
+        "sk-work",
+        Some(&f.repo),
+        crate::agents::Signing::User {
+            profile: crate::agents::Profile {
+                name: Some("Signer Person".into()),
+                email: Some("signer@example.invalid".into()),
+                key: Some("ABCDEF0123456789".into()),
+                ..Default::default()
+            },
+        },
+    );
+    // The agent's worktree, in its own folder.
+    let wts = agents.join("sk-work").join("worktrees");
+    std::fs::create_dir_all(&wts).unwrap();
+    let wt = wts.join("task");
+    fx(
+        &f.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "task",
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    f.commit(&wt, "a", "a", b"A\n");
+    let mut req = words(&["sk-work", "task", "--keep"])
+        .request_in(&git, &f.root, false, &agents)
+        .unwrap();
+    req.interactive = false;
+    let p = plan(&git, &req).unwrap();
+    assert_eq!(p.ready().len(), 1);
+    assert!(p
+        .preview
+        .contains("Sign as Signer Person <signer@example.invalid>"));
+    assert!(p.preview.contains("task ("), "{}", p.preview);
+}
+
+#[test]
+fn an_agent_with_its_own_key_or_none_or_no_repository_is_refused() {
+    let f = Fixture::new();
+    let git = test_git();
+    let agents = f.root.join("agents");
+    save_agent(
+        &agents,
+        "keyed",
+        Some(&f.repo),
+        crate::agents::Signing::Agent {
+            subkey: "FEDCBA9876543210".into(),
+        },
+    );
+    let e = words(&["keyed"])
+        .request_in(&git, &f.root, false, &agents)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("signs its own commits") && e.contains("FEDCBA9876543210"),
+        "{e}"
+    );
+    // Unknown, or not a name at all.
+    let e = words(&["nobody"])
+        .request_in(&git, &f.root, false, &agents)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("no agent called nobody"), "{e}");
+    let e = words(&["Not_A_Name"])
+        .request_in(&git, &f.root, false, &agents)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("can't name an agent"), "{e}");
+    // An agent in its workspace has no branches to sign.
+    save_agent(&agents, "loner", None, crate::agents::Signing::default());
+    let e = words(&["loner"])
+        .request_in(&git, &f.root, false, &agents)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("workspace"), "{e}");
+}

@@ -1456,6 +1456,8 @@ pub fn next_commands(repo: &Path, branch: &str, base_ref: &str) -> Vec<String> {
 pub struct Args {
     pub name: Option<String>,
     pub branch: Option<String>,
+    /// `--branch`: the branch, when NAME is left out.
+    pub branch_flag: Option<String>,
     pub repo: Option<PathBuf>,
     pub worktrees: Option<PathBuf>,
     pub keep: bool,
@@ -1515,6 +1517,7 @@ impl Args {
             };
             match flag {
                 "--repo" => a.repo = Some(value(flag)?.into()),
+                "--branch" => a.branch_flag = Some(value(flag)?),
                 "--worktrees" => a.worktrees = Some(value(flag)?.into()),
                 "--base" => a.base = Some(value(flag)?),
                 "--forbid" => a.forbid.push(value(flag)?),
@@ -1546,8 +1549,8 @@ impl Args {
         let mut p = positionals.into_iter();
         a.name = p.next();
         a.branch = p.next();
-        if a.repo.is_some() != a.worktrees.is_some() {
-            bail!("--repo and --worktrees go together");
+        if a.branch.is_some() && a.branch_flag.is_some() {
+            bail!("give the branch once: BRANCH or --branch");
         }
         if a.message.is_some() && a.message_file.is_some() {
             bail!("give -m or --message-file, not both");
@@ -1560,6 +1563,23 @@ impl Args {
     /// The profile is filled in from the user's own git config where
     /// flags leave it out ([`user_config`]), and `GNUPGHOME`.
     pub fn request(&self, git: &Git, cwd: &Path, interactive: bool) -> Result<Request> {
+        self.request_in(git, cwd, interactive, &crate::agents::root())
+    }
+
+    /// [`Args::request`] with the agents in `agents` (tests).
+    ///
+    /// NAME is the agent: its `agent.json` gives the repository, the
+    /// worktrees folder (its `worktrees/`) and the signing profile, where
+    /// flags don't. `--repo` and `--worktrees` override them; with both,
+    /// NAME may be left out. Profile fields left empty everywhere come from
+    /// the user's own git config ([`user_config`]) and `GNUPGHOME`.
+    pub fn request_in(
+        &self,
+        git: &Git,
+        cwd: &Path,
+        interactive: bool,
+        agents: &Path,
+    ) -> Result<Request> {
         let at = |p: &Path| {
             if p.is_absolute() {
                 p.to_path_buf()
@@ -1567,49 +1587,83 @@ impl Args {
                 cwd.join(p)
             }
         };
-        let (repo, worktrees, branch) = match (&self.repo, &self.worktrees) {
-            (Some(r), Some(w)) => {
-                let branch = match (&self.name, &self.branch) {
-                    (Some(_), Some(_)) => bail!(
-                        "with --repo and --worktrees, give only the branch: agent names come with `telchar headless`"
+        let (agent_repo, agent_worktrees, saved) = match &self.name {
+            Some(n) => {
+                let a = crate::agents::load(agents, n).map_err(|e| anyhow!("{e}"))?;
+                let saved = match &a.signing {
+                    crate::agents::Signing::User { profile } => profile.clone(),
+                    crate::agents::Signing::Agent { subkey } => bail!(
+                        "the agent {n} signs its own commits, with its subkey {subkey}: there's nothing for you to re-sign"
                     ),
-                    (b, None) | (None, b) => b.clone(),
                 };
-                (at(r), at(w), branch)
+                let layout = crate::agents::Layout::new(agents, n).map_err(|e| anyhow!("{e}"))?;
+                (a.repository.clone(), Some(layout.worktrees()), saved)
             }
-            _ => match &self.name {
-                Some(n) => bail!(
-                    "can't find the agent {n:?} yet: named agents come with `telchar headless`; \
-                     pass --repo PATH --worktrees DIR [BRANCH]"
-                ),
-                None => bail!("say whose work to sign: --repo PATH --worktrees DIR [BRANCH]"),
-            },
+            None => (None, None, crate::agents::Profile::default()),
         };
+        let repo = match (&self.repo, agent_repo, &self.name) {
+            (Some(r), _, _) => at(r),
+            (None, Some(r), _) => r,
+            (None, None, Some(n)) => bail!(
+                "the agent {n} works in its own workspace, not in worktrees of a repository: there's no branch to sign"
+            ),
+            (None, None, None) => {
+                bail!("say whose work to sign: NAME (an agent), or --repo PATH --worktrees DIR")
+            }
+        };
+        let worktrees = match (&self.worktrees, agent_worktrees) {
+            (Some(w), _) => at(w),
+            (None, Some(w)) => w,
+            (None, None) => {
+                bail!("say where the worktrees are: NAME (an agent), or --worktrees DIR")
+            }
+        };
+        if self.branch.is_some() && self.branch_flag.is_some() {
+            bail!("give the branch once: BRANCH or --branch");
+        }
+        let branch = self.branch.clone().or_else(|| self.branch_flag.clone());
         let from_config = |key: &str| user_config(git, &repo, key);
         let name = self
             .signer_name
             .clone()
+            .or_else(|| saved.name.clone().filter(|s| !s.is_empty()))
             .or_else(|| from_config("user.name"))
             .ok_or_else(|| anyhow!("no signer name: pass --name or set git's user.name"))?;
         let email = self
             .email
             .clone()
+            .or_else(|| saved.email.clone().filter(|s| !s.is_empty()))
             .or_else(|| from_config("user.email"))
             .ok_or_else(|| anyhow!("no signer email: pass --email or set git's user.email"))?;
         let key = self
             .key
             .clone()
+            .or_else(|| saved.key.clone().filter(|s| !s.is_empty()))
             .or_else(|| from_config("user.signingkey"))
             .ok_or_else(|| anyhow!("no signing key: pass --key or set git's user.signingkey"))?;
         let gnupghome = self
             .gnupghome
             .clone()
             .map(|g| at(&g))
+            .or_else(|| {
+                saved
+                    .gnupghome
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            })
             .or_else(|| std::env::var_os("GNUPGHOME").map(PathBuf::from))
             .filter(|p| !p.as_os_str().is_empty());
         let program = self
             .gpg_program
             .clone()
+            .or_else(|| {
+                saved
+                    .program
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            })
             .or_else(|| from_config("gpg.program").map(PathBuf::from));
         let message =
             match (&self.message, &self.message_file) {
@@ -1662,6 +1716,7 @@ pub fn previews(words: &[String]) -> bool {
     const VALUED: &[&str] = &[
         "--repo",
         "--worktrees",
+        "--branch",
         "--base",
         "--forbid",
         "--name",

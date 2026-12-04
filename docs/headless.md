@@ -242,15 +242,18 @@ The unit won't push unsigned commits itself.
 ### Signing an agent's work: `telchar headless sign`
 
 ```sh
-telchar headless sign --repo PATH --worktrees DIR [BRANCH]
+telchar headless sign NAME [BRANCH]
 ```
 
 For an agent that commits unsigned in git worktrees of your repository
-and never pushes ([D101](../DECISIONLOG.md#d101)). `PATH` is the
-repository, `DIR` the folder holding the agent's worktrees, and `BRANCH`
-signs only that branch. (`telchar headless sign NAME`, by the agent's
-name, comes with `telchar headless`, which saves each agent's repository,
-worktrees and signing profile.) Run it yourself in a terminal, or let
+and never pushes ([D101](../DECISIONLOG.md#d101)). `NAME` is a
+[headless agent](headless-agents.md): its `agent.json` gives the
+repository, the folder of its worktrees and the signing profile, and
+`BRANCH` signs only that branch. An agent that signs with its own key
+(`"signing": {"by": "agent", ...}`) is refused: there's nothing to
+re-sign. `--repo PATH` and `--worktrees DIR` override the agent's; with
+both, `NAME` may be left out (`--branch BRANCH` then names the branch).
+Run it yourself in a terminal, or let
 your foreground agent run it: you then approve the plan in its permission
 prompt ([below](#when-a-model-runs-it)).
 
@@ -292,10 +295,11 @@ It:
    commit -s`) any of the branch's commits, a single `Signed-off-by` line
    for you on each, in place of the agent's. The files are exactly the
    agent's. Name, email, key and `gpg.program` come from `--name`,
-   `--email`, `--key` and `--gpg-program`, else your global git config
+   `--email`, `--key` and `--gpg-program`, else the agent's saved
+   signing profile, else your global git config
    (`user.name`, `user.email`, `user.signingkey`, `gpg.program`), never
    the repository's, which the agent can write; the GPG home is
-   `--gnupghome`, else `$GNUPGHOME`. They're passed to every git command
+   `--gnupghome`, else the profile's, else `$GNUPGHOME`. They're passed to every git command
    it runs, so nothing else in your config matters. The repository's
    hooks and the programs its config names don't run.
 7. **Verifies it all:** each commit's signature is good (`G` or `U`) and

@@ -11,9 +11,10 @@
 //!   ([`sign_work::Approvals`]). The squash message then comes from `-m`
 //!   or `--message-file`.
 //!
-//! Until the agents module lands, an agent's NAME can't be resolved to its
-//! repository, worktrees folder and profile: pass `--repo` and
-//! `--worktrees`, and the profile flags.
+//! NAME is a `telchar headless` agent: its `agent.json` gives the
+//! repository, its worktrees folder and the signing profile. `--repo`,
+//! `--worktrees` and the profile flags override them; with `--repo` and
+//! `--worktrees`, NAME may be left out (`--branch` then names the branch).
 
 use anyhow::{anyhow, Context, Result};
 use std::io::{IsTerminal, Read, Write};
@@ -31,19 +32,27 @@ pub(crate) enum HeadlessCmd {
 
 #[derive(clap::Args, Debug, Clone, Default)]
 pub(crate) struct SignArgs {
-    /// The agent whose work to sign. Named agents come with `telchar
-    /// headless`; until then, pass --repo and --worktrees (and the branch,
-    /// if any, as the only argument).
+    /// The agent whose work to sign (as `telchar headless` saved it: its
+    /// repository, worktrees and signing profile). May be left out with
+    /// --repo and --worktrees.
     #[arg(value_name = "NAME")]
     name: Option<String>,
     /// Sign only this branch.
     #[arg(value_name = "BRANCH")]
     branch: Option<String>,
-    /// The repository the agent works in.
-    #[arg(long, value_name = "PATH", requires = "worktrees")]
+    /// Sign only this branch (for when NAME is left out).
+    #[arg(
+        long = "branch",
+        value_name = "BRANCH",
+        id = "branch_flag",
+        conflicts_with = "branch"
+    )]
+    branch_flag: Option<String>,
+    /// The repository (default: the agent's).
+    #[arg(long, value_name = "PATH")]
     repo: Option<PathBuf>,
-    /// The folder holding the agent's worktrees of --repo.
-    #[arg(long, value_name = "DIR", requires = "repo")]
+    /// The folder holding the worktrees (default: the agent's).
+    #[arg(long, value_name = "DIR")]
     worktrees: Option<PathBuf>,
     /// Keep each branch's commits instead of squashing them into one.
     #[arg(long)]
@@ -99,6 +108,7 @@ impl SignArgs {
         Args {
             name: self.name.clone(),
             branch: self.branch.clone(),
+            branch_flag: self.branch_flag.clone(),
             repo: self.repo.clone(),
             worktrees: self.worktrees.clone(),
             keep: self.keep,
@@ -260,17 +270,25 @@ mod tests {
     }
 
     fn request(a: &SignArgs) -> Result<sign_work::Request> {
-        a.args().request(&Git::new(), Path::new("/"), true)
+        // No agents here: an empty folder stands in for theirs.
+        let none = tempfile::tempdir().unwrap();
+        a.args().request_in(
+            &Git::new(),
+            Path::new("/"),
+            true,
+            &none.path().join("agents"),
+        )
     }
 
     #[test]
-    fn the_one_argument_with_repo_is_the_branch() {
+    fn without_a_name_the_overrides_and_branch_flag_say_it_all() {
         let a = parse(&[
             "sign",
             "--repo",
             "/r",
             "--worktrees",
             "/w",
+            "--branch",
             "task-1",
             "--name",
             "S",
@@ -285,39 +303,13 @@ mod tests {
             (r.repo, r.worktrees, r.branch.as_deref()),
             (PathBuf::from("/r"), PathBuf::from("/w"), Some("task-1"))
         );
-        let a = parse(&["sign", "--repo", "/r", "--worktrees", "/w", "a", "b"]).unwrap();
-        assert!(request(&a)
-            .unwrap_err()
-            .to_string()
-            .contains("only the branch"));
-    }
-
-    #[test]
-    fn a_name_alone_says_named_agents_are_not_here_yet() {
-        let e = request(&parse(&["sign", "sk-work"]).unwrap())
+        assert!(parse(&["sign", "x", "b", "--branch", "c"]).is_err());
+        let e = request(&parse(&["sign"]).unwrap()).unwrap_err().to_string();
+        assert!(e.contains("NAME"), "{e}");
+        let e = request(&parse(&["sign", "--repo", "/r"]).unwrap())
             .unwrap_err()
             .to_string();
-        assert!(e.contains("sk-work") && e.contains("--repo"), "{e}");
-        let e = request(&parse(&["sign"]).unwrap()).unwrap_err().to_string();
-        assert!(e.contains("--repo"), "{e}");
-    }
-
-    #[test]
-    fn repo_and_worktrees_come_together() {
-        assert!(parse(&["sign", "--repo", "/r"]).is_err());
-        assert!(parse(&["sign", "--worktrees", "/w"]).is_err());
-        assert!(parse(&[
-            "sign",
-            "--repo",
-            "/r",
-            "--worktrees",
-            "/w",
-            "-m",
-            "x",
-            "--message-file",
-            "f"
-        ])
-        .is_err());
+        assert!(e.contains("--worktrees"), "{e}");
     }
 
     #[test]
@@ -459,6 +451,9 @@ mod tests {
             &["--repo", "/r", "--worktrees", "/w", "--", "--preview"],
             &["sk-work"],
             &["sk-work", "task"],
+            &["--repo", "/r", "--worktrees", "/w", "--branch", "t"],
+            &["--repo=/r", "--worktrees", "/w", "--branch=t", "--keep"],
+            &["sk-work", "--repo", "/elsewhere"],
         ];
         for c in cases {
             let mut argv = vec!["sign"];
@@ -470,8 +465,8 @@ mod tests {
         }
         // What clap refuses, the shell tool's reading refuses too.
         let bad: &[&[&str]] = &[
-            &["--repo", "/r"],
             &["--repo", "/r", "--worktrees", "/w", "--yes"],
+            &["a", "b", "--branch", "c"],
             &["--repo", "/r", "--worktrees", "/w", "--keep=1"],
             &["--repo", "/r", "--worktrees", "/w", "a", "b", "c"],
             &[
