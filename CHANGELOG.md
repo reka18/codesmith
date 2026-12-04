@@ -13,6 +13,14 @@ behind it, in
   get `GIT_EDITOR=true` and `GIT_SEQUENCE_EDITOR=true`, so `commit --amend`,
   `rebase --continue` and `rebase -i` take what git prepared. See
   [tools](docs/tools.md). ([D98](DECISIONLOG.md#d98))
+- **`--read-only`,** for the interactive UI, `--headless` and `telchar
+  run`: the model may read, search, fetch web pages and run read-only git
+  commands, and nothing else, whatever the agent, config, approvals,
+  `--auto` or answers say. Only the tools it may use are offered. For a
+  reviewer that serves other agents, such as tailbus's review skill. The
+  help now says `-m` and `--agent` work with `--headless` (they did). See
+  [read-only runs](docs/permissions.md#read-only-runs).
+  ([D97](DECISIONLOG.md#d97))
 - **Your phone can start, reopen and stop background sessions.** With
   the host set up in `telchar configure`, the phone starts a session in
   an allowed folder (or one under it, which it can browse), with an

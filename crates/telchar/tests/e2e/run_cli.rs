@@ -716,3 +716,134 @@ async fn gpt_5_patches_files_and_undo_restores_them() {
     assert_eq!(e.read("old.txt"), "obsolete\n");
     assert!(!e.path("notes/fix.md").exists(), "{}", undo.both());
 }
+
+/// `--read-only` (D97): with config allowing everything and `--auto`
+/// approving every ask, the model still can't write, edit or run a
+/// command that changes anything; reading and read-only git still work.
+#[tokio::test(flavor = "multi_thread")]
+async fn read_only_refuses_writes_whatever_config_and_auto_say() {
+    need_git!();
+    let e = Env::new();
+    project(&e);
+    let go = M::tools().and(M::prompt("look around"));
+    let m = Model::start(
+        Script::new()
+            .titled("Look")
+            .then(
+                "write",
+                go.clone().and(M::step(0)),
+                Reply::call("write", json!({"path": "made.txt", "content": "x"})),
+            )
+            .then(
+                "edit",
+                go.clone().and(M::step(1)),
+                Reply::call(
+                    "edit",
+                    json!({"path": "add.sh", "oldString": "$1 - $2", "newString": "$1 + $2"}),
+                ),
+            )
+            .then(
+                "touch",
+                go.clone().and(M::step(2)),
+                Reply::call(
+                    "shell",
+                    json!({"command": "touch touched.txt", "description": "mark"}),
+                ),
+            )
+            .then(
+                "redirect",
+                go.clone().and(M::step(3)),
+                Reply::call(
+                    "shell",
+                    json!({"command": "git log --oneline > log.txt", "description": "log"}),
+                ),
+            )
+            .then(
+                "log",
+                go.clone().and(M::step(4)),
+                Reply::call(
+                    "shell",
+                    json!({"command": "git log --oneline", "description": "log"}),
+                ),
+            )
+            .then(
+                "read",
+                go.clone().and(M::step(5)),
+                Reply::call("read", json!({"path": "add.sh"})),
+            )
+            .then("done", go.and(M::step(6)), Reply::text("Looked.")),
+    )
+    .await;
+    e.config(
+        &m.url,
+        json!({"permissions": [{"action": "*", "resource": "*", "effect": "allow"}]}),
+    );
+
+    let out = e
+        .run(&[
+            "run",
+            "--read-only",
+            "--auto",
+            "--format",
+            "json",
+            "look around",
+        ])
+        .await;
+    out.ok();
+    let results: Vec<Value> = out
+        .events()
+        .into_iter()
+        .filter(|e| e["type"] == "tool_result")
+        .collect();
+    assert_eq!(results.len(), 6, "{}", out.both());
+    for (i, what) in ["write", "edit", "touch", "redirect"].iter().enumerate() {
+        assert_eq!(results[i]["is_error"], true, "{what} refused: {results:?}");
+    }
+    assert!(!e.path("made.txt").exists());
+    assert!(!e.path("touched.txt").exists());
+    assert!(!e.path("log.txt").exists());
+    assert_eq!(e.read("add.sh"), BUGGY);
+    assert_eq!(results[4]["is_error"], false, "{results:?}");
+    assert!(results[4]["output"]
+        .as_str()
+        .unwrap()
+        .contains("add calculator"));
+    assert_eq!(results[5]["is_error"], false, "{results:?}");
+    assert_eq!(out.text(), "Looked.");
+
+    // Only the reading tools are offered.
+    let first = &m.steps()[0];
+    let offered = model::tools(first);
+    for t in ["read", "grep", "glob", "shell"] {
+        assert!(offered.contains(&t.to_string()), "{t} offered: {offered:?}");
+    }
+    for t in ["write", "edit", "patch", "subagent"] {
+        assert!(!offered.contains(&t.to_string()), "{t} hidden: {offered:?}");
+    }
+    // The shell refusal says why.
+    let seen = model::results(&m.by("log")[0]);
+    assert!(seen.iter().any(|s| s.contains("read-only")), "{seen:?}");
+
+    // Without the flag the same config lets it write.
+    let m2 = Model::start(
+        Script::new()
+            .titled("Write")
+            .then(
+                "write",
+                M::tools().and(M::prompt("write it")).and(M::step(0)),
+                Reply::call("write", json!({"path": "made.txt", "content": "x"})),
+            )
+            .then(
+                "done",
+                M::tools().and(M::prompt("write it")).and(M::step(1)),
+                Reply::text("Wrote."),
+            ),
+    )
+    .await;
+    e.config(
+        &m2.url,
+        json!({"permissions": [{"action": "*", "resource": "*", "effect": "allow"}]}),
+    );
+    e.run(&["run", "--format", "json", "write it"]).await.ok();
+    assert!(e.path("made.txt").exists());
+}

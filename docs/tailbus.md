@@ -108,6 +108,11 @@ it stops, and appends its output to tailbus's log for the agent.
 - **A cancelled request stops.** When the sender cancels the request a
   turn is serving, the turn stops and nothing is answered; a request
   still waiting is dropped.
+- **It can be kept to reading.** `tailbus @reviewer telchar --headless
+  --read-only` (with `--agent` and `-m` as needed) only reads, searches
+  and runs read-only git commands, whatever its config or the sender's
+  answers say: see [read-only runs](permissions.md#read-only-runs). Its
+  answer is still sent, as its final text.
 - **Quiet.** It prints one line per message to its log, nothing on
   stdout, and on SIGTERM (the service stopping) it answers the request
   it was serving that it was shut down, and exits.
