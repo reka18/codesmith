@@ -163,6 +163,15 @@ git diff | telchar run "review this change"
   finds the objective met, Plan mode for the `plan` agent, and the
   `telchar` tool for model search and worktrees.
 
+### Coming soon
+
+- **Other vendors' own agents.** On the `claude-agent` provider, Telchar
+  runs Claude Code itself, with its own tools, settings and protection
+  ([D96](DECISIONLOG.md#d96)). OpenAI, Google Gemini and xAI are reached
+  through their APIs with Telchar's tools for now. Running their own
+  agents the same way (OpenAI's Codex CLI, Google's Gemini CLI, and xAI's
+  if it has one) comes after 1.0.
+
 The full guide is in [docs/](docs/README.md), with
 [configuration](docs/configuration.md), [CLI](docs/cli.md) and
 [troubleshooting](docs/troubleshooting.md) references.
