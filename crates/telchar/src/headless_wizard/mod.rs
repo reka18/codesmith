@@ -22,8 +22,13 @@ use telchar_core::agents::{self, Answers, UserDirs, UserSetup};
 use telchar_core::{config, paths};
 use wizard::{Backend, ModelRow, ProviderRow};
 
-/// `telchar headless`'s arguments.
+/// `telchar headless`'s arguments: an optional NAME. `telchar headless
+/// sign` (#181) joins as a subcommand beside it: a `#[command(subcommand)]
+/// what: Option<HeadlessCmd>` field here, and `run`'s caller dispatches on
+/// it, so `telchar headless [NAME]` and `telchar headless sign …` are one
+/// command.
 #[derive(clap::Args, Debug, Clone, Default)]
+#[command(args_conflicts_with_subcommands = true)]
 pub(crate) struct HeadlessArgs {
     /// The agent to set up or change, in the wizard. Without it: the
     /// dashboard of this machine's agents (the wizard, when there are

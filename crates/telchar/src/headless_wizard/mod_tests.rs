@@ -43,3 +43,10 @@ fn no_terminal_is_its_own_error_with_exit_code_two() {
     assert!(e.to_string().contains("run it from one"));
     assert_eq!(NO_TERMINAL_CODE, 2);
 }
+
+#[test]
+fn the_help_names_the_agent_argument() {
+    let h = crate::cli::help(&["headless"]);
+    assert!(h.contains("NAME"), "{h}");
+    assert!(h.contains("dashboard"), "{h}");
+}
