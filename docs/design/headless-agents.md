@@ -1,7 +1,7 @@
 # Setting up headless agents: `telchar headless` (D101)
 
-Status: proposed, 2026-12-04. Waiting for the maintainer's approval. The
-four decisions below are his; the rest is proposed.
+Status: planned; being built. Approved by the maintainer 2026-12-04
+(design #173 merged). The four decisions below are his.
 
 ## Why
 
@@ -346,4 +346,4 @@ Whether to bring it back after 1.0 is
 
 ## Open questions
 
-None left. Waiting for the maintainer's approval.
+None left. Approved by the maintainer 2026-12-04 (design #173 merged).

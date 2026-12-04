@@ -25,7 +25,6 @@ one `PATH` runs; the TUI says the same once as it starts
 | [`automation`](#telchar-automation) | Scheduled and event-driven runs. |
 | [`acp`](#telchar-acp) | Agent Client Protocol for editors. |
 | [`serve`](#telchar-serve) | Local HTTP API. |
-| [`bridge`](#telchar-bridge) | Set up a tailbus bridge that runs Telchar. |
 | [`debug`](#telchar-debug) | Inspect config and internals. |
 | [`upgrade`](#telchar-upgrade) | Upgrade to the latest or a given release. |
 
@@ -43,7 +42,7 @@ Opens the [interactive UI](interactive-ui.md).
 | `-w, --worktree[=NAME]` | Start in a new git [worktree](sessions.md#worktrees). |
 | `--auto` | Approve every permission request that no rule denies. |
 | `--read-only` | A [read-only run](permissions.md#read-only-runs): the model may read, search and run read-only git commands, and nothing else, whatever the agent, config or `--auto` say. |
-| `--headless` | One long-lived session with no terminal, on tailbus and the local bus. Started by `tailbus @NAME telchar --headless`, not by hand; see [a headless agent on tailbus](tailbus.md#a-headless-agent-on-tailbus). `--session`, `-m`, `--agent` and `--read-only` apply. |
+| `--headless --name NAME` | One long-lived session with no terminal, on the [local bus](bus.md) under `NAME` (lowercase letters, digits and single hyphens, starting with a letter), never on tailbus. It's what a `telchar headless` agent's service runs (coming in 1.0, [D101](../DECISIONLOG.md#d101)), not something to start by hand. It continues the last session that ran under `NAME`; `--session`, `-m`, `--agent` and `--read-only` apply. `--name` is required with `--headless` and allowed only with it. If a running session already has `NAME` on the bus, it exits with status 1, saying which. `TAILBUS_AGENT` is taken out of its environment, so nothing it runs sees it. |
 | `--any-folder` | Start outside a repository without asking (see [below](#starting-outside-a-repository)). Accepted by `run` too. |
 | `--print-logs` | Accepted on every command, but has no effect yet. |
 
@@ -54,15 +53,15 @@ starting in a subfolder of a repository is fine. Outside any repository
 the folder itself is the project: the model sees everything under it, and
 undo snapshots all of it. So the UI and `telchar run` warn first:
 
-| Where | At a terminal | With no terminal (a bridge, a script) |
+| Where | At a terminal | With no terminal (a service, a script) |
 |---|---|---|
 | A repository, or a folder in one | Nothing. | Nothing. |
 | Any other folder | Asks `Start here anyway? [y/N]`. A yes is remembered for that folder. | A warning on stderr, then it runs. |
 | Your home folder, or `/` | Asks every time, and never snapshots it. | Refused, before anything is sent. |
 
 `telchar run` asks on the terminal even when its message is piped in.
-"Your home folder" is both `$HOME` and your account's home, so a tailbus
-bridge that sets its own `HOME` and starts in yours is still refused.
+"Your home folder" is both `$HOME` and your account's home, so a run
+that's given its own `HOME` and starts in yours is still refused.
 
 `--any-folder` (or `TELCHAR_ANY_FOLDER=1`) skips the question and the
 refusal. `"repo_warning": false` in your own config turns off the warning
@@ -106,7 +105,7 @@ telchar run --format json "list the TODOs" | jq .
 | `--agent ID` | Agent to use (otherwise `default_agent`, else `build`). `plan` is read-only. |
 | `-f, --file PATH` | Attach a file (repeatable). Text goes into the message, and images, PDFs and videos are sent for the model to see. Every file is checked before anything is sent: a missing file, a folder, a FIFO or other special file, or a file over 20 MiB stops the run (exit 1), naming the file and why. A symlink is followed and its target checked. A [secret file](permissions.md#secret-files), or a symlink to one, stops the run too, even with `--auto`, unless an allow rule in your config names it. |
 | `--format default\|json` | `json` prints one JSON object per event, for scripts. |
-| `--output all\|final` | What the default format prints on stdout. `all` (the default) streams the text of every step. `final` prints only the final answer when the run ends: the last step's text, or the last step's that had any text. Narration between tool calls is left out, while tool activity still goes to stderr. A bridge wants `final`. It can't be combined with `--format json`, which already gives every event. |
+| `--output all\|final` | What the default format prints on stdout. `all` (the default) streams the text of every step. `final` prints only the final answer when the run ends: the last step's text, or the last step's that had any text. Narration between tool calls is left out, while tool activity still goes to stderr. A program reading the answer wants `final`. It can't be combined with `--format json`, which already gives every event. |
 | `--auto` | Approve every permission request that no rule denies. |
 | `--read-only` | A [read-only run](permissions.md#read-only-runs): the model may read, search and run read-only git commands, and nothing else, whatever the agent, config or `--auto` say. |
 | `--thinking` | Show the model's reasoning. |
@@ -123,16 +122,15 @@ telchar run --format json "list the TODOs" | jq .
 
 The message can come on stdin alone (`echo "review this" | telchar
 run`). `TELCHAR_DB` points a run at another session database, so a
-program running Telchar for others, such as a [tailbus bridge](tailbus.md),
-keeps those sessions apart from yours, and `-c` continues the latest one
+program running Telchar for others (see [a run for another
+agent](tailbus.md#a-run-for-another-agent)) keeps those sessions apart from yours, and `-c` continues the latest one
 there.
 
 **The run's session id.** Every `--usage-log` line (`step`, `tool` and
 `run`) has a `session` field, and so does the `done` event that ends
 `--format json`, also when the model fails or the run is interrupted
 (the first Ctrl-C or SIGTERM).
-That's the supported way for a program running Telchar, such as a
-bridge, to learn which session a run used, to continue it with `-s` or
+That's the supported way for a program running Telchar to learn which session a run used, to continue it with `-s` or
 audit it with `session export`. The `>` line on stderr names it too, but
 it's meant for people. A run that fails before it sends anything (an
 unknown model, a `-f` file it can't take, a usage log it can't open, `-c`
@@ -295,7 +293,7 @@ global config. It does not change your default model: use `--model` or
 ```sh
 telchar auth login             # pick a provider from a list (in a terminal)
 telchar auth login PROVIDER    # prompts without echo, or reads stdin
-telchar auth login PROVIDER --home DIR     # into another home's auth store (a bridge's)
+telchar auth login PROVIDER --home DIR     # into another home's auth store
 telchar auth login PROVIDER --to-file PATH # the key or token alone, in a 0600 file
 telchar auth list              # where each provider's key comes from
 telchar auth logout PROVIDER
@@ -305,8 +303,8 @@ Without a provider, `auth login` is the [sign-in picker](getting-started.md#sign
 in the terminal: a numbered list of providers with their state, then the
 provider's ways in (a browser or device login, a key read without echo,
 Claude Code's login, …) and **Sign out** for a saved login. Its last row,
-**For a bridge or another home…**, runs [`bridge init`](#telchar-bridge)
-or the picker again with `--home` or `--to-file`. Without an interactive
+**For another home or a file…**, runs the picker again with `--home` or
+`--to-file`. Without an interactive
 terminal it asks nothing: it prints each provider with its state and the
 command that signs in to it, and exits with an error. Flags other than
 `--home` and `--to-file` need a provider.
@@ -321,8 +319,8 @@ command that signs in to it, and exits with an error. Flags other than
 | `--cli` | `azure`: use Azure CLI (`az login`) tokens instead of a key. |
 | `--project ID`, `--location L` | `google-vertex`: Application Default Credentials in this project (location default `global`). |
 | `--field KEY=VALUE` | Another answer the login asks for, such as `accountId=…` for Cloudflare (asked in the terminal otherwise). |
-| `--home DIR` | Save the login in another Telchar home's auth store (`DIR/.local/share/telchar/auth.json`), such as a [tailbus bridge's](tailbus.md#signing-in-for-a-bridge-by-hand) `home`, reading that home's config rather than yours or a project's. `DIR` must exist and can't be your own home. No default model is chosen for you, and `claude-agent` takes a token (as with `--token`). At a terminal, a key can be taken from an environment variable you name. |
-| `--to-file PATH` | Write the key (or for `claude-agent` a Claude Code token) to `PATH` alone, created 0600 in an owner-only folder and never through a symlink, and print the `secrets` line a tailbus bridge reads it with (`FIREWORKS_API_KEY = "PATH"`, `CLAUDE_CODE_OAUTH_TOKEN = …`). Only a key or a token: an OAuth login, or a key that needs other answers, needs `--home`. An existing file is replaced only after a yes at a terminal. |
+| `--home DIR` | Save the login in another Telchar home's auth store (`DIR/.local/share/telchar/auth.json`), such as the `HOME` a [headless run](headless.md#its-own-home-and-config) is given, reading that home's config rather than yours or a project's. `DIR` must exist and can't be your own home. No default model is chosen for you, and `claude-agent` takes a token (as with `--token`). At a terminal, a key can be taken from an environment variable you name. |
+| `--to-file PATH` | Write the key (or for `claude-agent` a Claude Code token) to `PATH` alone, created 0600 in an owner-only folder and never through a symlink, and name the environment variable a run reads it from (`FIREWORKS_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`). Only a key or a token: an OAuth login, or a key that needs other answers, needs `--home`. An existing file is replaced only after a yes at a terminal. |
 
 Keys are saved in the data folder's `auth.json`, readable only by you.
 Config and environment variables take precedence over saved keys. See
@@ -422,35 +420,14 @@ A local HTTP API that always requires a bearer token. Without `--token` (or
 used, and it is generated on first use. Any host other than loopback requires
 an explicit `--token`. See [local server](local-server.md).
 
-## `telchar bridge`
-
-```sh
-telchar bridge init NAME [--dir DIR]
-```
-
-Sets up a [tailbus bridge](tailbus.md#setting-up-a-bridge-telchar-bridge-init)
-named `NAME` (lowercase letters, digits and hyphens, as tailbus takes),
-asking in the terminal: headless (`telchar run` for each message) or a
-relay to a shared session; for a headless one, where it works, a provider,
-a sign-in made for the bridge (a key or Claude Code token in a 0600 file
-under the bridge's `secrets`, or an OAuth login in its home), a model and
-an effort from the model's own levels. It writes the bridge's folder
-(`DIR`, by default `bridges/NAME` in the data folder: `home`, `workspace`,
-`secrets`), tries the bridge exactly as tailbus runs it, prints the
-`[bridges.NAME]` table, and asks before adding it to tailbus's
-`config.toml` and before running `tailbus bridge install NAME`. It never
-changes a bridge already in that file, never prints a key, and without a
-terminal writes nothing.
-
 ## `telchar bus`
 
 The [local bus](bus.md) between sessions on this machine.
 
 | Command | |
 |---|---|
-| `telchar bus peers [--json]` | The sessions on the bus: name, project, agent, model, busy, paused, shared. |
+| `telchar bus peers [--json]` | The sessions on the bus: name, project, agent, model, busy, paused. |
 | `telchar bus inbox [SESSION] [--json]` | The messages waiting for a session (default: the newest one in this folder). |
-| `telchar bus relay --to NAME` | Carry the message on stdin to the session shared as `NAME` and print its answer: what a [tailbus bridge](tailbus.md) runs. `--from` names the sender, `--id` makes a repeat get the first answer, `--offline run` continues a closed session headless (default `refuse`), `--timeout` (seconds, default 3600). |
 
 ## `telchar remote`
 

@@ -61,13 +61,13 @@ impl Kind {
     }
 }
 
-/// What joins: a session, a relay carrying one tailbus message, or an
-/// observer (`telchar bus peers`) that only looks.
+/// What joins: a session, or an observer (`telchar bus peers`) that only
+/// looks. (A relay, which carried one tailbus message, went with tailbus's
+/// bridges, D101: an older one joining is refused as a bad hello.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Session,
-    Relay,
     Observer,
 }
 
@@ -113,7 +113,7 @@ impl SessionKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
     pub role: Role,
-    /// The session id (a relay's or observer's own, made up).
+    /// The session id (an observer's own, made up).
     pub session: String,
     /// The name asked for with `/bus name`; otherwise the broker picks one
     /// from `title`.
@@ -153,9 +153,6 @@ pub struct Peer {
     pub paused: bool,
     /// Unix milliseconds.
     pub joined: i64,
-    /// The name it's shared to relays as, if it is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shared: Option<String>,
     /// What kind of session it is, when it says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<SessionKind>,
@@ -183,6 +180,8 @@ pub struct Message {
     #[serde(default)]
     pub project: String,
     /// Where a relayed request came from (`tailbus: helper@other-mac`).
+    /// Nothing sets it since relays went (D101); kept so an older
+    /// mailbox's messages and an older peer's frames still read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
     /// What kind of session the sender said it is when it joined, set by
@@ -243,25 +242,6 @@ pub enum Request {
     Pause {
         on: bool,
     },
-    /// Open this session to relays as `name`.
-    Share {
-        name: String,
-        /// Where the sharing process keeps its config, keys and sessions
-        /// ([`SHARE_ENV`]), so a relay's headless run continues the
-        /// session as it would.
-        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-        env: std::collections::BTreeMap<String, String>,
-    },
-    Unshare,
-    /// Relay only: carry a message to the session shared as `share`. `key`
-    /// (the tailbus message id) makes a repeat find the first.
-    Relay {
-        share: String,
-        body: String,
-        via: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        key: Option<String>,
-    },
     /// Stop the broker (a newer Telchar taking over). Sent as a first
     /// line with `token`, or later on a welcomed connection.
     Shutdown {
@@ -306,48 +286,6 @@ pub enum Frame {
     Bye {
         reason: String,
     },
-}
-
-/// What answering a relay says.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Relayed {
-    /// The request's id, when it was delivered or queued for a live session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    /// Whether the shared session is running now.
-    pub live: bool,
-    pub session: String,
-    pub project: String,
-    pub name: String,
-    /// Where the sharing process kept its folders ([`SHARE_ENV`]).
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub env: std::collections::BTreeMap<String, String>,
-}
-
-/// The variables a share records: where Telchar keeps config, keys and
-/// sessions. Only these, and only absolute paths, are kept or applied.
-pub const SHARE_ENV: [&str; 6] = [
-    "HOME",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_STATE_HOME",
-    "XDG_CACHE_HOME",
-    "TELCHAR_DB",
-];
-
-/// `env` cut to [`SHARE_ENV`] names with absolute values.
-pub fn share_env(
-    env: &std::collections::BTreeMap<String, String>,
-) -> std::collections::BTreeMap<String, String> {
-    env.iter()
-        .filter(|(k, v)| {
-            SHARE_ENV.contains(&k.as_str())
-                && std::path::Path::new(v.as_str()).is_absolute()
-                && !v.contains('\0')
-                && v.len() < 4096
-        })
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
 }
 
 /// Unix milliseconds now.

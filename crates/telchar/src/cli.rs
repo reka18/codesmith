@@ -42,11 +42,15 @@ struct Cli {
     /// Approve every permission request that isn't denied (interactive UI).
     #[arg(long)]
     auto: bool,
-    /// Run one long-lived session with no terminal, on tailbus and the
-    /// local bus: started as `tailbus @NAME telchar --headless`, which
-    /// writes the service. Continues its last session (or --session).
-    #[arg(long, conflicts_with_all = ["worktree", "continue", "prompt", "auto"])]
+    /// Run one long-lived session with no terminal, on the local bus
+    /// under --name (never on tailbus): what a `telchar headless` agent's
+    /// service runs. Continues its last session (or --session).
+    #[arg(long, requires = "name", conflicts_with_all = ["worktree", "continue", "prompt", "auto"])]
     headless: bool,
+    /// The --headless agent's name on the local bus: lowercase letters,
+    /// digits and single hyphens, starting with a letter.
+    #[arg(long, requires = "headless", value_parser = headless_name)]
+    name: Option<String>,
     /// Start outside a repository without asking, even in the home folder
     /// or `/` with no terminal to confirm.
     #[arg(long, global = true, env = "TELCHAR_ANY_FOLDER", action = clap::ArgAction::SetTrue, value_parser = clap::builder::FalseyValueParser::new())]
@@ -57,6 +61,15 @@ struct Cli {
     /// --headless and `telchar run`.
     #[arg(long, global = true)]
     read_only: bool,
+}
+
+/// `--name`: a name the local bus takes.
+fn headless_name(s: &str) -> std::result::Result<String, String> {
+    if telchar_core::bus::protocol::valid_name(s) {
+        Ok(s.to_string())
+    } else {
+        Err("not a local bus name: use lowercase letters, digits and single hyphens, starting with a letter".into())
+    }
 }
 
 #[derive(Subcommand)]
@@ -236,13 +249,6 @@ enum Command {
         #[command(subcommand)]
         what: crate::remotectl::RemoteCmd,
     },
-    /// Set up a tailbus bridge that hands other agents' messages to
-    /// Telchar: a headless `telchar run`, or a relay to a session you
-    /// have open.
-    Bridge {
-        #[command(subcommand)]
-        what: crate::bridge_init::BridgeCmd,
-    },
     /// Upgrade Telchar to the latest or a specific release.
     #[command(visible_alias = "update")]
     Upgrade {
@@ -306,7 +312,7 @@ struct RunArgs {
     #[arg(long, value_enum, default_value_t = Format::Default)]
     format: Format,
     /// What the default format prints on stdout: every step's text
-    /// (`all`), or only the final answer (`final`), as a bridge wants.
+    /// (`all`), or only the final answer (`final`), for a program reading it.
     #[arg(long, value_enum, default_value_t = Output::All)]
     output: Output,
     /// Approve every permission request that isn't denied.
@@ -712,13 +718,13 @@ enum AuthCmd {
         #[arg(long)]
         token: bool,
         /// Save the login in another Telchar home's auth store (the
-        /// `home` a tailbus bridge runs Telchar with), not your own. The
-        /// folder must exist and can't be your own home.
+        /// `HOME` a headless run is given), not your own. The folder must
+        /// exist and can't be your own home.
         #[arg(long, value_name = "DIR", conflicts_with = "to_file")]
         home: Option<PathBuf>,
         /// Write the key, or a Claude Code token for claude-agent, to this
-        /// file (created readable only by you) instead of an auth store: a
-        /// tailbus bridge's `secrets` reads it. An existing file is
+        /// file (created readable only by you) instead of an auth store,
+        /// for a run to read into its variable. An existing file is
         /// replaced only when you say so at a terminal; a symlink never is.
         #[arg(long, value_name = "PATH")]
         to_file: Option<PathBuf>,
@@ -1176,6 +1182,8 @@ async fn run(cli: Cli) -> Result<()> {
             crate::headless::run(
                 cwd,
                 crate::headless::Opts {
+                    // clap requires `--name` with `--headless`.
+                    name: cli.name.unwrap_or_default(),
                     session: cli.session,
                     model: cli.model,
                     agent: cli.agent,
@@ -1632,7 +1640,6 @@ async fn run(cli: Cli) -> Result<()> {
         Some(Command::Bus { what }) => crate::busctl::run(cwd, what).await,
         #[cfg(all(unix, feature = "remote"))]
         Some(Command::Remote { what }) => crate::remotectl::run(what).await,
-        Some(Command::Bridge { what }) => crate::bridge_init::run_cmd(&cwd, what).await,
         Some(Command::Upgrade {
             target,
             method,
@@ -2134,7 +2141,7 @@ struct PluginLogin {
     home: Option<PathBuf>,
 }
 
-/// The config a login reads: another home's (`--home`, a bridge's), or
+/// The config a login reads: another home's (`--home`), or
 /// the one for `cwd`.
 pub(crate) fn login_config(
     cwd: &std::path::Path,
@@ -2825,9 +2832,9 @@ fn pick_index(answer: &str, ids: &[&str]) -> Option<usize> {
 pub(crate) enum Target {
     /// Your own auth store.
     Own,
-    /// Another home's auth store (`--home`), such as a tailbus bridge's.
+    /// Another home's auth store (`--home`).
     Home(PathBuf),
-    /// A file of its own (`--to-file`), for a bridge's `secrets`.
+    /// A file of its own (`--to-file`).
     File(PathBuf),
 }
 
@@ -2889,7 +2896,7 @@ fn own_config(cwd: &std::path::Path) -> Result<config::Loaded> {
     )
 }
 
-/// No environment: what a tailbus bridge's run sees of yours.
+/// No environment: what a run in another home sees of yours.
 pub(crate) fn no_env() -> telchar_core::providers::Env {
     Arc::new(|_: &str| None)
 }
@@ -2930,8 +2937,8 @@ pub(crate) fn portable_choices(
         .collect()
 }
 
-/// The environment variable a run reads `provider`'s key from, which a
-/// bridge's `secrets` names: Claude Code's token variable for claude-agent.
+/// The environment variable a run reads `provider`'s key from: Claude
+/// Code's token variable for claude-agent.
 pub(crate) fn key_var(c: &config::Config, provider: &str) -> Option<String> {
     if provider == telchar_core::providers::claude_agent::ID {
         return Some(telchar_ai::claude_agent::token::VAR.to_string());
@@ -3031,8 +3038,7 @@ pub(crate) fn save_to_file(
     );
     if let Some(v) = var {
         done.push_str(&format!(
-            "\nA tailbus bridge reads it with this in its table:\n  [bridges.NAME.secrets]\n  {v} = {}",
-            crate::bridge_init::toml_str(&path.display().to_string())
+            "\nA run reads it from the {v} environment variable."
         ));
     }
     Ok(done)
@@ -3060,14 +3066,14 @@ fn file_login(
             .and_then(|f| f.fields.iter().find(|f| f.required))
         {
             return Err(anyhow!(
-                "{provider}'s login asks for {} beside the key, which a file can't hold: use --home DIR to save it in a bridge's home",
+                "{provider}'s login asks for {} beside the key, which a file can't hold: use --home DIR to save it in another home",
                 f.key
             ));
         }
         let methods = signin::methods(provider, &p, &no_env());
         if !methods.is_empty() && !methods.iter().any(|m| m.kind == signin::Kind::Key) {
             return Err(anyhow!(
-                "{provider} doesn't sign in with a key, and --to-file takes a key or a Claude Code token: use --home DIR to save its login in a bridge's home"
+                "{provider} doesn't sign in with a key, and --to-file takes a key or a Claude Code token: use --home DIR to save its login in another home"
             ));
         }
     }
@@ -3092,7 +3098,7 @@ fn file_login(
 /// `telchar auth login` without a provider: the sign-in picker in the
 /// terminal (a numbered list), or the list and how to sign in when there
 /// is no terminal to ask in. For your own auth store it ends with a way
-/// to sign in for a bridge or another home.
+/// to sign in for another home or a file.
 async fn login_picker(cwd: &std::path::Path, target: &Target) -> Result<()> {
     use telchar_core::providers::{self, signin};
     let (loaded, file, env) = match target {
@@ -3290,29 +3296,21 @@ async fn login_picker(cwd: &std::path::Path, target: &Target) -> Result<()> {
 }
 
 /// The sign-in picker's row for signing in elsewhere.
-pub(crate) const ELSEWHERE_LABEL: &str = "For a bridge or another home…";
+pub(crate) const ELSEWHERE_LABEL: &str = "For another home or a file…";
 
-/// The sign-in picker's ways to sign in elsewhere: a whole tailbus
-/// bridge, a login in another home, or a key in a file.
+/// The sign-in picker's ways to sign in elsewhere: a login in another
+/// home, or a key in a file.
 async fn elsewhere_picker(cwd: &std::path::Path) -> Result<()> {
-    eprintln!("  1. Set up a tailbus bridge (telchar bridge init)");
-    eprintln!("  2. Save a login in another Telchar home, such as a bridge's (--home)");
-    eprintln!(
-        "  3. Write a key or Claude Code token to a file, for a bridge's secrets (--to-file)"
-    );
+    eprintln!("  1. Save a login in another Telchar home (--home)");
+    eprintln!("  2. Write a key or Claude Code token to a file (--to-file)");
     let answer = read_line("Which (number): ")?.unwrap_or_default();
     match answer.trim() {
         "1" => {
-            let name = read_line("Bridge name (lowercase letters, digits and hyphens): ")?
-                .unwrap_or_default();
-            crate::bridge_init::run(cwd, &name, None).await
-        }
-        "2" => {
             let dir = read_line("The home folder (it must exist): ")?.unwrap_or_default();
             let h = telchar_core::home::resolve(&absolute(cwd, std::path::Path::new(&dir)), cwd)?;
             Box::pin(login_picker(cwd, &Target::Home(h))).await
         }
-        "3" => {
+        "2" => {
             let file = read_line("The file to write it to: ")?.unwrap_or_default();
             if file.trim().is_empty() {
                 return Err(anyhow!("no file entered"));
@@ -4430,7 +4428,7 @@ async fn run_one(cwd: PathBuf, args: RunArgs) -> Result<()> {
         }
     };
     // On the bus if a broker is already running (a run never starts one:
-    // under a bridge its folders aren't the user's), taking replies to
+    // with another `HOME` its folders aren't the user's), taking replies to
     // what it sends but no requests, which wait for the session to open.
     if telchar_core::bus::enabled(&loaded.config) && narrowed.is_none() {
         let member = telchar_core::bus::client::session_member(

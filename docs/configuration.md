@@ -1070,9 +1070,9 @@ telchar run -m bifrost/openai/gpt-4o "hello"
 }
 ```
 
-For a headless run (a tailbus bridge, CI), put this in the global config
-(`~/.config/telchar/telchar.json`, or the bridge home's) or set the two
-variables; `telchar bridge init` offers Bifrost and asks for the URL.
+For a headless run (CI, a script), put this in the global config
+(`~/.config/telchar/telchar.json`, or the run's own home's) or set the two
+variables.
 
 - **The key** goes in `x-bf-vk` on every request: inference, the model
   list and the quota read. `settings.apiKeyHeader` sends it in another
@@ -1214,7 +1214,7 @@ variables; `telchar bridge init` offers Bifrost and asks for the URL.
   `<base>/v1/models`, the URL 0.6.0 read it from; with another
   `modelsURL` it isn't. The kept list is used only when the fetch at the start
   fails, and the session says so. With no list saved for the key either,
-  a Bifrost model is refused (in `telchar run -m`, a bridge's run, and
+  a Bifrost model is refused (in `telchar run -m`, a headless run, and
   choosing one in the terminal UI, `serve` or ACP), with an error saying
   the gateway at your URL couldn't be reached to list the models the key
   allows and that there's no saved list yet: check the URL, the key and
@@ -1495,7 +1495,7 @@ With Claude Code's own tools (`"tools": "claude"`, the default):
   next step.
 - **Its permission rules decide what runs.** Where Claude Code would ask
   you, Telchar shows the request in its permission dialog (on a phone
-  and, headless, as an ask to the request's sender too): once, for this
+  too; a headless agent refuses it): once, for this
   session, always (Claude Code saves its own suggested rule where it
   suggested), or no. A phone, or a turn another session started, never
   answers "always". Its `AskUserQuestion` questions come up as Telchar's
@@ -2503,10 +2503,10 @@ Idle cost is negligible: on a 100,000-file tree, see
 | `TELCHAR_DISABLE_CLAUDE_CODE_SKILLS` | Don't read `.claude/skills` only. |
 | `TELCHAR_DB` | The session database (default `<data>/telchar.db`). |
 | `TELCHAR_ANY_FOLDER` | `1` is `--any-folder`: start outside a repository, even in the home folder or `/`, without asking. |
-| `TELCHAR_BUS` | `0` keeps this process off the [local bus](bus.md). |
+| `TELCHAR_BUS` | `0` keeps this process off the [local bus](bus.md). A headless agent (`--headless`) stays on it. |
 | `TELCHAR_BUS_DIR` | The local bus's folder (an absolute path), instead of `telchar-bus-<uid>` in the runtime folder. |
 | `TELCHAR_BUS_IDLE_MS` | How long an idle bus broker waits before it exits (default 60000). |
-| `TELCHAR_RELAY_HOME` | The home folder `telchar bus relay` acts in, instead of the one in the user database. |
+| `TELCHAR_RELAY_HOME` | The home folder Telchar takes as your own (in the sign-in advice a run in another `HOME` prints), instead of the one in the user database. |
 | `TELCHAR_REPO_CLONE_GITHUB_BASE_URL` | Clone GitHub [references](#references) from this base URL instead of `https://github.com/`. |
 | `XDG_DATA_HOME` | The data folder is `$XDG_DATA_HOME/telchar`, else `~/.local/share/telchar`. |
 | `XDG_CACHE_HOME` | The cache folder (the models.dev catalog) is `$XDG_CACHE_HOME/telchar`, else `~/.cache/telchar`. |

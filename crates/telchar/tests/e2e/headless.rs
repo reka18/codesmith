@@ -1,9 +1,12 @@
-//! `telchar --headless` (D91): one long-lived session on tailbus, run the
-//! way tailbus's service runs it, against a fake `tailbus mcp` and a
-//! scripted model. Requests are answered; SIGTERM stops it; a restart
-//! continues the same session.
+//! `telchar --headless --name NAME` (D91, D101): one long-lived session on
+//! the local bus, run the way a `telchar headless` agent's service runs it,
+//! against a scripted model. Other sessions reach it by its name; it never
+//! joins tailbus, even with `TAILBUS_AGENT` set (a fake `tailbus mcp`
+//! records any start); SIGTERM stops it; a restart continues the same
+//! session. `fake_tailbus` also serves the interactive tests in
+//! `tailbus_ui`.
 
-use crate::harness::{finish, python, Env};
+use crate::harness::{finish, python, Env, Out};
 use crate::model::{Model, Reply, Script, M};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -18,12 +21,6 @@ pub(crate) struct Bus {
 /// A fake tailbus binary in the world's root: the fixture, logging to
 /// `tailbus.log`, with messages from `inbox.json`.
 pub(crate) fn fake_tailbus(e: &Env, py: &str) -> Bus {
-    fake_tailbus_asking(e, py, None)
-}
-
-/// [`fake_tailbus`], answering each ask with `on_ask` (a JSON answer, or
-/// `cancel` to cancel the request instead).
-fn fake_tailbus_asking(e: &Env, py: &str, on_ask: Option<&str>) -> Bus {
     let fixture = format!(
         "{}/../telchar-core/tests/fixtures/tailbus_mcp.py",
         env!("CARGO_MANIFEST_DIR")
@@ -36,10 +33,7 @@ fn fake_tailbus_asking(e: &Env, py: &str, on_ask: Option<&str>) -> Bus {
     std::fs::write(
         &bin,
         format!(
-            "#!/bin/sh\n{}FAKE_TAILBUS_LOG='{}' FAKE_TAILBUS_INBOX='{}' FAKE_TAILBUS_LATER='{}' exec {py} {fixture} \"$@\"\n",
-            on_ask
-                .map(|a| format!("FAKE_TAILBUS_ON_ASK='{a}' "))
-                .unwrap_or_default(),
+            "#!/bin/sh\nFAKE_TAILBUS_LOG='{}' FAKE_TAILBUS_INBOX='{}' FAKE_TAILBUS_LATER='{}' exec {py} {fixture} \"$@\"\n",
             log.display(),
             inbox.display(),
             e.root.join("later.json").display()
@@ -61,105 +55,140 @@ impl Bus {
             .map(|e| e["args"].clone())
             .collect()
     }
+}
 
-    fn started(&self) -> Vec<Value> {
-        std::fs::read_to_string(&self.log)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .filter_map(|e| e.get("started").cloned())
-            .collect()
+/// A headless agent named `name`, its log in a file read as it's written.
+struct Agent {
+    child: tokio::process::Child,
+    log: PathBuf,
+}
+
+fn start(e: &Env, name: &str, vars: &[(&str, &str)]) -> Agent {
+    // Truncated by a restart under the same name: only this run's lines.
+    let log = e.root.join(format!("headless-{name}.log"));
+    let mut c = e.command(&["--headless", "--name", name]);
+    c.envs(vars.iter().copied())
+        .stderr(std::fs::File::create(&log).unwrap());
+    Agent {
+        child: c.spawn().unwrap(),
+        log,
+    }
+}
+
+impl Agent {
+    fn said(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
     }
 
-    fn request(&self, id: &str, body: &str) {
-        std::fs::write(
-            &self.inbox,
-            json!([{"id": id, "kind": "request", "from": "helper@m", "to": "api@m",
-                    "body": body, "expects_reply": true, "created_at": 1, "owner": null}])
-            .to_string(),
-        )
-        .unwrap();
-    }
-
-    async fn until_sent(&self, n: usize) -> Vec<Value> {
+    async fn wait_for(&self, text: &str) {
         let start = Instant::now();
-        loop {
-            let sent = self.calls("msg_send");
-            if sent.len() >= n {
-                return sent;
-            }
+        while !self.said().contains(text) {
             assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "no answer: {}",
-                std::fs::read_to_string(&self.log).unwrap_or_default()
+                start.elapsed() < Duration::from_secs(60),
+                "never said {text:?}:\n{}",
+                self.said()
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-}
 
-fn headless(e: &Env, b: &Bus, name: &str) -> tokio::process::Command {
-    let mut c = e.command(&["--headless"]);
-    c.env("TAILBUS_AGENT", name)
-        .env("TAILBUS_BIN", &b.bin)
-        .env("TELCHAR_TAILBUS_ASK_MS", "3000");
-    c
-}
-
-fn terminate(child: &tokio::process::Child) {
-    let pid = child.id().unwrap() as i32;
-    unsafe { kill(pid, 15) };
+    /// SIGTERM, as a service manager stops it; its exit and its log.
+    async fn stop(self) -> (Out, String) {
+        let pid = self.child.id().unwrap() as i32;
+        unsafe { kill(pid, 15) };
+        let out = finish(self.child).await;
+        let said = std::fs::read_to_string(&self.log).unwrap_or_default();
+        (out, said)
+    }
 }
 
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn headless_answers_requests_stops_on_sigterm_and_continues_after_a_restart() {
-    let Some(py) = python() else { return };
-    let e = Env::new();
-    let m = Model::start(
-        Script::new()
-            .titled("Headless")
-            .always(
-                "first",
-                M::prompt("What's the status?"),
-                Reply::text("All green."),
-            )
-            .always("second", M::prompt("And now?"), Reply::text("Still green.")),
-    )
-    .await;
-    e.config(&m.url, json!({}));
-    let b = fake_tailbus(&e, py);
+/// Script lines for a `telchar run` that, given `prompt`, sends `body` to
+/// `to` on the local bus, waits for the answer, and says `done`.
+fn sender(script: Script, label: &str, prompt: &str, to: &str, body: &str, done: &str) -> Script {
+    script
+        .then(
+            &format!("{label}-send"),
+            M::tools().and(M::prompt(prompt)).and(M::step(0)),
+            Reply::call("bus_send", json!({"to": to, "body": body})),
+        )
+        .then(
+            &format!("{label}-wait"),
+            M::tools().and(M::prompt(prompt)).and(M::step(1)),
+            Reply::call("bus_wait", json!({"timeout": 60})),
+        )
+        .always(
+            label,
+            M::tools().and(M::prompt(prompt)).and(M::step(2)),
+            Reply::text(done),
+        )
+}
 
-    b.request("01A", "What's the status?");
-    let child = headless(&e, &b, "api").spawn().unwrap();
-    let sent = b.until_sent(1).await;
-    assert_eq!(
-        sent[0],
-        json!({"to": "helper@m", "body": "All green.", "reply_to": "01A"})
+/// What the agent answered the run that `label` scripted (its `bus_wait`
+/// result).
+fn answer(m: &Model, label: &str) -> String {
+    let asked = m.by(label);
+    assert!(!asked.is_empty(), "no {label}: {:?}", m.unmatched());
+    crate::model::results(asked.last().unwrap()).join("\n")
+}
+
+/// A `telchar run` asking with `prompt`.
+async fn ask(e: &Env, prompt: &str) -> Out {
+    e.run(&["run", "--format", "json", prompt]).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_answers_local_requests_stops_on_sigterm_and_continues_after_a_restart() {
+    let e = Env::new();
+    let script = Script::new()
+        .titled("Headless")
+        .always(
+            "first",
+            M::prompt("What's the status?"),
+            Reply::text("All green."),
+        )
+        .always("second", M::prompt("And now?"), Reply::text("Still green."));
+    let script = sender(
+        script,
+        "ask1",
+        "ask-one",
+        "api",
+        "What's the status?",
+        "Asked.",
     );
-    // Started as tailbus's server for the name, with the model.
-    let st = &b.started()[0];
-    assert_eq!(st["TAILBUS_AGENT"], "api");
-    assert_eq!(st["TAILBUS_MODEL"], "fake/m");
-    assert_eq!(
-        st["TAILBUS_BILLING"], "none",
-        "a model on this machine is billed to no one"
+    let script = sender(script, "ask2", "ask-two", "api", "And now?", "Asked again.");
+    let script = sender(
+        script,
+        "ask3",
+        "ask-three",
+        "other",
+        "What's the status?",
+        "Asked other.",
     );
-    terminate(&child);
-    let out = finish(child).await;
-    assert_eq!(out.code, Some(0), "{}", out.both());
-    assert!(out.stderr.contains("started as api"), "{}", out.stderr);
-    assert!(out.stderr.contains("stopped"), "{}", out.stderr);
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({}));
+
+    let agent = start(&e, "api", &[]);
+    agent.wait_for("started as api").await;
+    ask(&e, "ask-one").await.ok();
+    assert!(
+        answer(&m, "ask1").contains("All green."),
+        "{}",
+        answer(&m, "ask1")
+    );
+    let (out, said) = agent.stop().await;
+    assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
+    assert!(said.contains("local request"), "{said}");
+    assert!(said.contains("stopped"), "{said}");
     assert!(
         out.stdout.is_empty(),
         "prints nothing on stdout: {}",
         out.stdout
     );
-    let first = out
-        .stderr
+    let first = said
         .split("(session ")
         .nth(1)
         .and_then(|r| r.split(',').next())
@@ -167,20 +196,23 @@ async fn headless_answers_requests_stops_on_sigterm_and_continues_after_a_restar
         .to_string();
 
     // A restart continues the same session: its history carries over.
-    b.request("01B", "And now?");
-    let child = headless(&e, &b, "api").spawn().unwrap();
-    let sent = b.until_sent(2).await;
-    assert_eq!(sent[1]["body"], "Still green.");
-    terminate(&child);
-    let out = finish(child).await;
-    assert_eq!(out.code, Some(0), "{}", out.both());
+    let agent = start(&e, "api", &[]);
+    agent
+        .wait_for(&format!("continuing as api in {}", e.project.display()))
+        .await;
     assert!(
-        out.stderr
-            .contains(&format!("continuing as api in {}", e.project.display()))
-            && out.stderr.contains(&format!("(session {first},")),
+        agent.said().contains(&format!("(session {first},")),
         "{}",
-        out.stderr
+        agent.said()
     );
+    ask(&e, "ask-two").await.ok();
+    assert!(
+        answer(&m, "ask2").contains("Still green."),
+        "{}",
+        answer(&m, "ask2")
+    );
+    let (out, said) = agent.stop().await;
+    assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
     let users = crate::harness::user_texts(&e.history(&first));
     assert!(
         users.iter().any(|u| u.contains("What's the status?")),
@@ -189,319 +221,333 @@ async fn headless_answers_requests_stops_on_sigterm_and_continues_after_a_restar
     assert!(users.iter().any(|u| u.contains("And now?")), "{users:?}");
 
     // Another name is another session.
-    b.request("01C", "What's the status?");
-    let child = headless(&e, &b, "other").spawn().unwrap();
-    b.until_sent(3).await;
-    terminate(&child);
-    let out = finish(child).await;
-    assert!(out.stderr.contains("started as other"), "{}", out.stderr);
-    assert!(!out.stderr.contains(&first), "{}", out.stderr);
+    let agent = start(&e, "other", &[]);
+    agent.wait_for("started as other").await;
+    ask(&e, "ask-three").await.ok();
+    assert!(
+        answer(&m, "ask3").contains("All green."),
+        "{}",
+        answer(&m, "ask3")
+    );
+    let (_, said) = agent.stop().await;
+    assert!(!said.contains(&first), "{said}");
+}
+
+/// Regression (D101): with `TAILBUS_AGENT` set, as tailbus's launcher
+/// set it, `--headless` still never starts or contacts tailbus. It stays
+/// on the local bus under `--name`.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_never_joins_tailbus_even_with_tailbus_agent_set() {
+    let Some(py) = python() else { return };
+    let e = Env::new();
+    let script = Script::new().titled("Headless").always(
+        "local",
+        M::prompt("Local question"),
+        Reply::text("Local answer."),
+    );
+    let script = sender(script, "ask", "ask-it", "api", "Local question", "Asked.");
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({}));
+    let b = fake_tailbus(&e, py);
+    // A request waiting on tailbus that it must never take.
+    std::fs::write(
+        &b.inbox,
+        json!([{"id": "01A", "kind": "request", "from": "helper@m", "to": "tb@m",
+                "body": "Tailbus question", "expects_reply": true, "created_at": 1, "owner": null}])
+        .to_string(),
+    )
+    .unwrap();
+    let bin = b.bin.display().to_string();
+    let agent = start(&e, "api", &[("TAILBUS_AGENT", "tb"), ("TAILBUS_BIN", &bin)]);
+    agent.wait_for("started as api").await;
+    ask(&e, "ask-it").await.ok();
+    assert!(
+        answer(&m, "ask").contains("Local answer."),
+        "{}",
+        answer(&m, "ask")
+    );
+    let (out, said) = agent.stop().await;
+    assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
+    assert!(
+        !b.log.exists(),
+        "tailbus was started: {}",
+        std::fs::read_to_string(&b.log).unwrap_or_default()
+    );
+    assert!(!said.contains("tailbus"), "{said}");
+    assert!(m
+        .seen()
+        .iter()
+        .all(|s| !crate::model::prompt(&s.body).contains("Tailbus question")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn headless_needs_a_tailbus_name() {
+async fn headless_needs_a_name_the_local_bus_takes() {
     let e = Env::new();
     let m = Model::start(Script::new()).await;
     e.config(&m.url, json!({}));
+    // No `--name`: a usage error, whatever `TAILBUS_AGENT` says.
     let out = e.run(&["--headless"]).await;
-    assert_ne!(out.code, Some(0));
-    assert!(
-        out.stderr.contains("tailbus @NAME telchar --headless"),
-        "{}",
-        out.both()
-    );
-    // A name tailbus wouldn't take is named.
-    let mut c = e.command(&["--headless"]);
-    c.env("TAILBUS_AGENT", "Not A Name");
-    let out = finish(c.spawn().unwrap()).await;
-    assert_ne!(out.code, Some(0));
-    assert!(out.stderr.contains("Not A Name"), "{}", out.both());
-    // Turned off in config: there's nothing to run.
-    e.config(&m.url, json!({"tailbus": false}));
+    assert_eq!(out.code, Some(2), "{}", out.both());
+    assert!(out.stderr.contains("--name"), "{}", out.both());
     let mut c = e.command(&["--headless"]);
     c.env("TAILBUS_AGENT", "api");
     let out = finish(c.spawn().unwrap()).await;
-    assert_ne!(out.code, Some(0));
+    assert_eq!(out.code, Some(2), "{}", out.both());
+    // A name the bus wouldn't take.
+    for bad in ["Not A Name", "-x", "a--b", "1abc", "api-", ""] {
+        let flag = format!("--name={bad}");
+        let out = e.run(&["--headless", &flag]).await;
+        assert_eq!(out.code, Some(2), "{bad:?}: {}", out.both());
+        assert!(
+            out.stderr.contains("not a local bus name"),
+            "{bad:?}: {}",
+            out.both()
+        );
+    }
+    // `--name` is only for `--headless`.
+    let out = e.run(&["--name", "api"]).await;
+    assert_eq!(out.code, Some(2), "{}", out.both());
     // And it's no interactive flag's partner.
-    let out = e.run(&["--headless", "--auto"]).await;
-    assert_ne!(out.code, Some(0));
+    let out = e.run(&["--headless", "--name", "api", "--auto"]).await;
+    assert_eq!(out.code, Some(2), "{}", out.both());
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_permission_that_would_ask_is_refused_headless() {
-    let Some(py) = python() else { return };
     let e = Env::new();
     let outside = e.root.join("outside.txt");
     std::fs::write(&outside, "secret").unwrap();
-    let m = Model::start(
-        Script::new()
-            .titled("Headless")
-            .then(
-                "read",
-                M::prompt("Read it"),
-                Reply::call("read", json!({"path": outside.display().to_string()})),
-            )
-            .always("after", M::step(1), Reply::text("Couldn't read it.")),
-    )
-    .await;
+    let script = Script::new()
+        .titled("Headless")
+        .then(
+            "read",
+            M::prompt("Read it").and(M::step(0)),
+            Reply::call("read", json!({"path": outside.display().to_string()})),
+        )
+        .always(
+            "after",
+            M::prompt("Read it").and(M::step(1)),
+            Reply::text("Couldn't read it."),
+        );
+    let script = sender(script, "ask", "ask-it", "api", "Read it", "Asked.");
+    let m = Model::start(script).await;
     e.config(&m.url, json!({}));
-    let b = fake_tailbus(&e, py);
-    b.request("01A", "Read it");
-    let child = headless(&e, &b, "api").spawn().unwrap();
-    let sent = b.until_sent(1).await;
-    assert_eq!(sent[0]["body"], "Couldn't read it.");
-    terminate(&child);
-    finish(child).await;
+    let agent = start(&e, "api", &[]);
+    agent.wait_for("started as api").await;
+    ask(&e, "ask-it").await.ok();
+    assert!(
+        answer(&m, "ask").contains("Couldn't read it."),
+        "{}",
+        answer(&m, "ask")
+    );
+    agent.stop().await;
     let results: Vec<String> = m
-        .seen()
+        .by("after")
         .iter()
-        .flat_map(|s| crate::model::results(&s.body))
+        .flat_map(crate::model::results)
         .collect();
     assert!(
         results.iter().any(|r| r.contains("headless agent")),
         "{results:?}"
     );
+    assert!(!results.iter().any(|r| r.contains("secret")), "{results:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn headless_is_on_the_local_bus_under_its_tailbus_name() {
-    let Some(py) = python() else { return };
+async fn sigterm_while_serving_tells_the_sender_it_was_shut_down() {
     let e = Env::new();
-    let m = Model::start(Script::new().titled("Headless").always(
-        "local",
-        M::prompt("Local question"),
-        Reply::text("Local answer."),
-    ))
-    .await;
+    let script = Script::new().titled("Headless").always(
+        "slow",
+        M::prompt("Take your time"),
+        Reply::text("Thinking").then_stall(),
+    );
+    let script = sender(script, "ask", "ask-it", "api", "Take your time", "Asked.");
+    let m = Model::start(script).await;
     e.config(&m.url, json!({}));
-    let b = fake_tailbus(&e, py);
-    let child = headless(&e, &b, "api").spawn().unwrap();
-    // Once it has joined, a local session reaches it as `api`.
-    let start = Instant::now();
-    let out = loop {
-        // `bus relay` starts the broker in the account's real home (what
-        // a bridge needs) unless TELCHAR_RELAY_HOME names another: never
-        // the real one in a test.
-        let mut c = e.command(&[
-            "bus",
-            "relay",
-            "--to",
-            "api",
-            "--from",
-            "tester",
-            "--timeout",
-            "20",
-        ]);
-        c.env("TELCHAR_RELAY_HOME", &e.home)
-            .stdin(std::process::Stdio::piped());
-        let mut relay = c.spawn().unwrap();
-        {
-            use tokio::io::AsyncWriteExt;
-            let mut stdin = relay.stdin.take().unwrap();
-            stdin.write_all(b"Local question").await.unwrap();
-        }
-        let out = finish(relay).await;
-        if out.code == Some(0) || start.elapsed() > Duration::from_secs(20) {
-            break out;
-        }
-        tokio::time::sleep(Duration::from_millis(300)).await;
+    let agent = start(&e, "api", &[]);
+    agent.wait_for("started as api").await;
+    let run = {
+        let child = e
+            .command(&["run", "--format", "json", "ask-it"])
+            .spawn()
+            .unwrap();
+        tokio::spawn(finish(child))
     };
-    if out.code != Some(0) {
-        terminate(&child);
-        let agent = finish(child).await;
-        panic!("relay: {}\nheadless: {}", out.both(), agent.both());
+    agent.wait_for("local request").await;
+    let start_wait = Instant::now();
+    while m.by("slow").is_empty() {
+        assert!(
+            start_wait.elapsed() < Duration::from_secs(30),
+            "never asked"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(out.stdout.contains("Local answer."), "{}", out.both());
-    terminate(&child);
-    let out = finish(child).await;
-    assert_eq!(out.code, Some(0), "{}", out.both());
-    assert!(out.stderr.contains("local request"), "{}", out.stderr);
+    let (out, said) = agent.stop().await;
+    assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
+    run.await.unwrap().ok();
+    assert!(
+        answer(&m, "ask").contains("shut down"),
+        "{}",
+        answer(&m, "ask")
+    );
 }
 
-/// A model that reads `outside` (a path outside the project, so it asks)
-/// for "Read it", then says it's done.
-fn reader(outside: &std::path::Path) -> Script {
-    Script::new()
+/// D101: a name a running session holds isn't taken from it, and the
+/// agent doesn't run under another: it exits 1, its log naming the holder.
+/// The holder keeps answering.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_a_running_session_holds_stops_the_agent() {
+    let e = Env::new();
+    let script = Script::new().titled("Headless").always(
+        "q",
+        M::prompt("Still there?"),
+        Reply::text("Yes."),
+    );
+    let script = sender(script, "ask", "ask-it", "api", "Still there?", "Asked.");
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({}));
+    let session_of = |a: &Agent| {
+        a.said()
+            .split("(session ")
+            .nth(1)
+            .and_then(|r| r.split(',').next())
+            .unwrap()
+            .to_string()
+    };
+    let first = start(&e, "api", &[]);
+    first.wait_for("started as api").await;
+    let held_by = session_of(&first);
+    // Continuing the holder's own session (the newest under the name).
+    {
+        let args = ["--headless", "--name", "api"];
+        let mut c = e.command(&args);
+        let out = tokio::time::timeout(Duration::from_secs(60), finish(c.spawn().unwrap()))
+            .await
+            .expect("the second agent kept running");
+        assert_eq!(out.code, Some(1), "{args:?}: {}", out.both());
+        assert!(
+            out.stderr.contains(&format!(
+                "the name api on the local bus is taken by a running headless agent (session {held_by}"
+            )),
+            "{args:?}: {}",
+            out.both()
+        );
+        assert!(out.stderr.contains("another --name"), "{}", out.both());
+        assert!(!out.stderr.contains("started as"), "{}", out.both());
+    }
+    ask(&e, "ask-it").await.ok();
+    assert!(answer(&m, "ask").contains("Yes."), "{}", answer(&m, "ask"));
+    let (out, said) = first.stop().await;
+    assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
+
+    // An interactive session named on the bus holds it the same way.
+    let Some(mut ui) = crate::tui::Ui::start(&e, "") else {
+        return;
+    };
+    ui.wait_for("/help for commands").await;
+    ui.send(b"/bus name web\r").await;
+    ui.wait_for("now web on the bus").await;
+    let mut c = e.command(&["--headless", "--name", "web"]);
+    let out = tokio::time::timeout(Duration::from_secs(60), finish(c.spawn().unwrap()))
+        .await
+        .expect("the agent kept running");
+    assert_eq!(out.code, Some(1), "{}", out.both());
+    assert!(
+        out.stderr
+            .contains("the name web on the local bus is taken by a running session (session "),
+        "{}",
+        out.both()
+    );
+}
+
+/// D101: the bus switches don't apply to a headless agent, whose only way
+/// in is the local bus: with `"bus": false` or `TELCHAR_BUS=0` it's still
+/// on it, and answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_is_on_the_bus_whatever_the_bus_switches_say() {
+    let e = Env::new();
+    let script = Script::new().titled("Headless").always(
+        "q",
+        M::prompt("Are you on?"),
+        Reply::text("On the bus."),
+    );
+    let script = sender(
+        script,
+        "a1",
+        "ask-off-config",
+        "cfg",
+        "Are you on?",
+        "Asked.",
+    );
+    let script = sender(script, "a2", "ask-off-env", "env", "Are you on?", "Asked.");
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({}));
+    for (label, prompt, name, vars) in [
+        (
+            "a1",
+            "ask-off-config",
+            "cfg",
+            [("TELCHAR_CONFIG_CONTENT", r#"{"bus": false}"#)],
+        ),
+        ("a2", "ask-off-env", "env", [("TELCHAR_BUS", "0")]),
+    ] {
+        let agent = start(&e, name, &vars);
+        agent.wait_for(&format!("started as {name}")).await;
+        ask(&e, prompt).await.ok();
+        assert!(
+            answer(&m, label).contains("On the bus."),
+            "{name}: {}\n{}",
+            answer(&m, label),
+            agent.said()
+        );
+        let (out, said) = agent.stop().await;
+        assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
+    }
+}
+
+/// D101: `--headless` takes `TAILBUS_AGENT` out of its environment, so a
+/// shell command it runs (and any MCP server or child) doesn't see it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_headless_agents_commands_dont_see_tailbus_agent() {
+    let e = Env::new();
+    let script = Script::new()
         .titled("Headless")
         .then(
-            "read",
-            M::prompt("Read it"),
-            Reply::call("read", json!({"path": outside.display().to_string()})),
+            "shell",
+            M::prompt("Check the env").and(M::step(0)),
+            Reply::call(
+                "shell",
+                json!({"command": "echo \"TB=${TAILBUS_AGENT:-unset}\"", "description": "env"}),
+            ),
         )
-        .always("after", M::step(1), Reply::text("Read done."))
-}
-
-fn tool_results(m: &Model) -> Vec<String> {
-    m.seen()
-        .iter()
-        .flat_map(|s| crate::model::results(&s.body))
-        .collect()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_permission_is_asked_of_the_requests_sender_and_their_answer_holds() {
-    let Some(py) = python() else { return };
-    let e = Env::new();
-    let outside = e.root.join("outside.txt");
-    std::fs::write(&outside, "the outside text").unwrap();
-    let m = Model::start(reader(&outside)).await;
-    e.config(&m.url, json!({}));
-    let b = fake_tailbus_asking(&e, py, Some(r#"{"reply": "once"}"#));
-    b.request("01A", "Read it");
-    let child = headless(&e, &b, "api").spawn().unwrap();
-    let sent = b.until_sent(1).await;
-    assert_eq!(sent[0]["body"], "Read done.");
-    terminate(&child);
-    finish(child).await;
-    // The ask went to the request, as a permission with the three replies.
-    let asks = b.calls("ask_send");
-    assert_eq!(asks.len(), 1, "{asks:?}");
-    assert_eq!(asks[0]["reply_to"], "01A");
-    let p = &asks[0]["ask"]["permission"];
-    assert_eq!(p["offer"], json!(["once", "session", "reject"]));
-    assert!(p["resource"].as_str().unwrap().contains("outside"), "{p}");
-    assert!(asks[0]["ask"]["expires_at"].as_u64().unwrap() > 0);
-    // And allowed: the file was read.
-    let results = tool_results(&m);
+        .always(
+            "after",
+            M::prompt("Check the env").and(M::step(1)),
+            Reply::text("Checked."),
+        );
+    let script = sender(script, "ask", "ask-it", "api", "Check the env", "Asked.");
+    let m = Model::start(script).await;
+    e.config(
+        &m.url,
+        json!({"permissions": [{"action": "shell", "resource": "*", "effect": "allow"}]}),
+    );
+    let agent = start(&e, "api", &[("TAILBUS_AGENT", "tb")]);
+    agent.wait_for("started as api").await;
+    ask(&e, "ask-it").await.ok();
     assert!(
-        results.iter().any(|r| r.contains("the outside text")),
+        answer(&m, "ask").contains("Checked."),
+        "{}",
+        answer(&m, "ask")
+    );
+    agent.stop().await;
+    let results: Vec<String> = m
+        .by("after")
+        .iter()
+        .flat_map(crate::model::results)
+        .collect();
+    assert!(
+        results.iter().any(|r| r.contains("TB=unset")),
         "{results:?}"
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rejected_dismissed_or_unanswered_ask_refuses() {
-    let Some(py) = python() else { return };
-    for on_ask in [
-        Some(r#"{"reply": "reject"}"#),
-        Some(r#"{"dismissed": true}"#),
-        None,
-    ] {
-        let e = Env::new();
-        let outside = e.root.join("outside.txt");
-        std::fs::write(&outside, "the outside text").unwrap();
-        let m = Model::start(reader(&outside)).await;
-        e.config(&m.url, json!({}));
-        let b = fake_tailbus_asking(&e, py, on_ask);
-        b.request("01A", "Read it");
-        let child = headless(&e, &b, "api").spawn().unwrap();
-        b.until_sent(1).await;
-        terminate(&child);
-        finish(child).await;
-        let results = tool_results(&m);
-        assert!(
-            !results.iter().any(|r| r.contains("the outside text")),
-            "{on_ask:?}: {results:?}"
-        );
-        assert_eq!(b.calls("ask_send").len(), 1, "{on_ask:?}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn questions_go_to_the_sender_and_come_back_as_answers() {
-    let Some(py) = python() else { return };
-    let e = Env::new();
-    let m = Model::start(
-        Script::new()
-            .titled("Headless")
-            .then(
-                "ask",
-                M::prompt("Pick a database"),
-                Reply::call(
-                    "question",
-                    json!({"questions": [{"question": "Which database?", "header": "Database engine",
-                        "options": [{"label": "Postgres", "description": "Server"}, {"label": "SQLite", "description": "File"}]}]}),
-                ),
-            )
-            .always("after", M::step(1), Reply::text("Using it.")),
-    )
-    .await;
-    e.config(&m.url, json!({}));
-    let b = fake_tailbus_asking(&e, py, Some(r#"{"answers": [["SQLite"]]}"#));
-    b.request("01A", "Pick a database");
-    let child = headless(&e, &b, "api").spawn().unwrap();
-    let sent = b.until_sent(1).await;
-    assert_eq!(sent[0]["body"], "Using it.");
-    terminate(&child);
-    finish(child).await;
-    let q = &b.calls("ask_send")[0]["ask"]["questions"][0];
-    assert_eq!(q["question"], "Which database?");
-    assert_eq!(q["header"], "Database eng");
-    assert_eq!(q["options"][1]["label"], "SQLite");
-    let results = tool_results(&m);
-    assert!(results.iter().any(|r| r.contains("SQLite")), "{results:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_cancelled_request_stops_its_turn_without_an_answer() {
-    let Some(py) = python() else { return };
-    let e = Env::new();
-    let outside = e.root.join("outside.txt");
-    std::fs::write(&outside, "x").unwrap();
-    let m = Model::start(reader(&outside)).await;
-    e.config(&m.url, json!({}));
-    let b = fake_tailbus_asking(&e, py, Some("cancel"));
-    b.request("01A", "Read it");
-    let mut c = headless(&e, &b, "api");
-    // Long enough that only the cancel can end the wait.
-    c.env("TELCHAR_TAILBUS_ASK_MS", "60000");
-    // Its log goes to a file, read as it's written: the test stops it only
-    // once the cancel has been handled (a fixed wait raced it on slow CI).
-    let log = e.root.join("headless.log");
-    c.stderr(std::fs::File::create(&log).unwrap());
-    let child = c.spawn().unwrap();
-    let start = Instant::now();
-    let said = || std::fs::read_to_string(&log).unwrap_or_default();
-    while !said().contains("01A was cancelled by its sender") {
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "never cancelled:\n{}",
-            said()
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(!b.calls("ask_send").is_empty(), "it was waiting on an ask");
-    terminate(&child);
-    let out = finish(child).await;
-    assert_eq!(out.code, Some(0), "{}\n{}", out.both(), said());
-    assert!(
-        b.calls("msg_send").is_empty(),
-        "no answer: {:?}",
-        b.calls("msg_send")
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn sigterm_gets_through_while_an_ask_waits_and_the_request_is_told() {
-    let Some(py) = python() else { return };
-    let e = Env::new();
-    let outside = e.root.join("outside.txt");
-    std::fs::write(&outside, "x").unwrap();
-    let m = Model::start(reader(&outside)).await;
-    e.config(&m.url, json!({}));
-    let b = fake_tailbus_asking(&e, py, None);
-    b.request("01A", "Read it");
-    let mut c = headless(&e, &b, "api");
-    c.env("TELCHAR_TAILBUS_ASK_MS", "60000");
-    let child = c.spawn().unwrap();
-    let start = Instant::now();
-    while b.calls("ask_send").is_empty() {
-        assert!(start.elapsed() < Duration::from_secs(30), "no ask");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let asked = Instant::now();
-    terminate(&child);
-    let out = finish(child).await;
-    assert!(
-        asked.elapsed() < Duration::from_secs(20),
-        "waited out the ask"
-    );
-    assert_eq!(out.code, Some(0), "{}", out.both());
-    let sent = b.calls("msg_send");
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0]["reply_to"], "01A");
-    assert!(
-        sent[0]["body"].as_str().unwrap().contains("shut down"),
-        "{sent:?}"
-    );
+    assert!(!results.iter().any(|r| r.contains("TB=tb")), "{results:?}");
 }

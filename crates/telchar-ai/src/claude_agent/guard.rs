@@ -113,7 +113,7 @@ const REMOVERS: &[&str] = &["rm", "rmdir", "mv", "unlink", "trash", "srm", "shre
 /// this; Claude Code's get [`reason`]).
 pub fn protected_reason(path: &Path) -> String {
     format!(
-        "{} is protected: no agent may change Telchar's hosting files (D92) or its headless agents' folders and login services (D101), even with approval.",
+        "{} is protected: it's one of Telchar's hosting files no agent may change (D92), or part of a headless agent (its folder or login service, D101), even with approval.",
         path.display()
     )
 }

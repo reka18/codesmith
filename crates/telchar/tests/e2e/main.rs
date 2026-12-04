@@ -36,8 +36,11 @@
 //! - `run_bridge`: `run` as a headless agent for a bridge: the prompt on
 //!   stdin alone, `--effort`, `--tools`, `--no-tools`, `--no-mcp`,
 //!   `--usage-log`.
-//! - `bridge`: signing in for a tailbus bridge (`auth login --home` and
-//!   `--to-file`) and `bridge init` in a pseudo-terminal.
+//! - `auth_elsewhere`: signing in for another home or a file (`auth login
+//!   --home` and `--to-file`), and `bridge` and `bus relay` as unknown
+//!   commands (D101).
+//! - `headless`: `--headless --name` on the local bus only, never on
+//!   tailbus (D101).
 //! - `bifrost`: `run` on a fake Bifrost gateway: its model list per key,
 //!   request ids, the usage log's costs and run total, and a gateway that
 //!   serves only Bifrost's integration routes.
@@ -81,10 +84,10 @@ mod model;
 mod acp;
 mod agents;
 mod attachments;
+mod auth_elsewhere;
 mod automation;
 mod background;
 mod bifrost;
-mod bridge;
 mod catalog;
 mod configure;
 mod context;

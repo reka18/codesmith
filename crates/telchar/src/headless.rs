@@ -1,39 +1,66 @@
-//! `telchar --headless` (D91): one long-lived session with no terminal and
-//! no UI, on tailbus under the name tailbus's launcher gave it
-//! (`tailbus @NAME telchar --headless`, which also writes the launchd or
-//! systemd service), and on the local bus under the same name.
+//! `telchar --headless --name NAME` (D91, D101): one long-lived session
+//! with no terminal and no UI, on the local bus under `NAME`. `telchar
+//! headless` sets it up and its service runs it. It never joins tailbus:
+//! `TAILBUS_AGENT` is taken out of its environment at startup, so neither
+//! it nor anything it starts sees it, and tailbus's MCP client isn't
+//! started. (A tailbus MCP server configured by hand is left alone.)
 //!
+//! - It stops (exit 1) if a running session already holds the name,
+//!   saying which.
 //! - It continues the newest session that ran under the name, unless
 //!   `--session` picks one, so its context carries over a restart.
-//! - Requests from either bus queue and run one at a time, each answered.
+//! - It's on the local bus whatever `"bus"` or `TELCHAR_BUS` say: that's
+//!   the only way to reach it.
+//! - Requests queue and run one at a time, each answered.
 //! - Nobody is there to approve anything: a permission that would ask is
 //!   refused, as in an unattended `telchar run`.
 //! - It prints one line per message to stderr (the service's log), and
 //!   exits on SIGTERM or Ctrl-C, answering the request it was serving.
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use std::path::PathBuf;
 use std::sync::Arc;
 use telchar_core::bus::{self, client, Kind as BusKind};
 use telchar_core::config;
-use telchar_core::permission::Request;
+use telchar_core::permission::{Fixed, Reply, Request};
 use telchar_core::session::{Options, Session, Sink};
-use telchar_core::tailbus_asks::{self as asks, Asks};
-use telchar_core::tailbus_peer::{self as peer, Kind};
 
-/// The session meta key a headless session's tailbus name is kept under.
+/// The session meta key a headless session's name is kept under. Its
+/// value is the name D91 took from tailbus, so an agent keeps its session
+/// when it moves to `--name` with the same name.
 pub(crate) const META: &str = "tailbus_agent";
 
 /// What a request in progress is told when the agent shuts down.
 const SHUTTING_DOWN: &str =
     "The agent was shut down before it finished this request. Send it again once it's back.";
 
+/// What a permission that would ask is answered with: nobody is there.
+const REFUSAL: &str = "This is a headless agent: nobody here can approve this request, so it's refused. Do without it, or say in your answer what you couldn't do.";
+
 /// `telchar --headless`'s options.
 pub(crate) struct Opts {
+    /// The agent's name on the local bus (`--name`, a valid bus name).
+    pub name: String,
     pub session: Option<String>,
     pub model: Option<String>,
     pub agent: Option<String>,
     pub any_folder: bool,
+}
+
+/// Take `TAILBUS_AGENT` out of this process's environment when it runs
+/// `--headless`, so no tool, MCP server or child it starts sees it (D101).
+/// Call it before any other thread starts: changing the environment races
+/// with threads reading it.
+pub(crate) fn drop_tailbus_agent() {
+    if headless_args(std::env::args_os().skip(1)) {
+        std::env::remove_var(telchar_core::tailbus_peer::AGENT_ENV);
+    }
+}
+
+/// Whether `args` (without the program) run `--headless`: the flag before
+/// any `--`.
+fn headless_args(args: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    args.take_while(|a| a != "--").any(|a| a == "--headless")
 }
 
 /// A turn's output: nothing is shown.
@@ -51,33 +78,13 @@ fn log(line: impl AsRef<str>) {
 pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
     crate::cli::folder_check(&cwd, opts.any_folder)?;
     let loaded = config::load(&cwd)?;
-    let name = peer::agent(loaded.config.tailbus)
-        .map_err(|e| anyhow!(e))?
-        .ok_or_else(|| {
-            anyhow!("--headless runs a session on tailbus: start it with `tailbus @NAME telchar --headless`")
-        })?;
+    let name = opts.name;
     let store = crate::cli::open_store()?;
     let resume = match opts.session {
         Some(id) => Some(id),
         None => store.latest_with_meta(META, &name)?,
     };
     let mcp = crate::cli::connect_mcp(&loaded, false).await;
-    // Questions go to the sender of the request a turn serves (D91).
-    let server = peer::server_name(loaded.config.tailbus, &loaded.config.mcp.servers)
-        .unwrap_or_else(|| peer::SERVER.to_string());
-    let mut ask = Asks::new(
-        mcp.clone(),
-        server.clone(),
-        tokio::runtime::Handle::current(),
-    );
-    // How long an ask waits for its answer: tests make it short.
-    if let Some(ms) = std::env::var("TELCHAR_TAILBUS_ASK_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-    {
-        ask = ask.with_wait(std::time::Duration::from_millis(ms));
-    }
-    let asker = Arc::new(asks::Asker(ask.clone()));
     let mut s = Session::new(
         &loaded,
         cwd.clone(),
@@ -88,55 +95,52 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
             title: Some(format!("{name} (headless)")),
             parent: None,
             id: None,
-            questioner: Some(asker.clone()),
+            questioner: None,
             mcp: Some(mcp.clone()),
         },
-        asker,
+        Arc::new(Fixed(Reply::Reject(Some(REFUSAL.into())))),
         Some(crate::cli::open_store()?),
     )?;
+    // Never on tailbus, whatever `TAILBUS_AGENT` says (D101).
+    s.set_tailbus_server(None);
     store.set_meta(&s.id, META, Some(&name))?;
-    let billing = s.tailbus_billing();
-    peer::join(
-        &mcp,
-        &loaded.config.mcp.servers,
-        &name,
-        &billing,
-        &s.model_spec,
-    )
-    .await
-    .map_err(|e| anyhow!("tailbus: {e}"))?;
-    s.set_tailbus_server(Some(server.clone()));
-    let (wtx, waited) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(peer::wait_loop(mcp.clone(), server, wtx));
-    let (mut tailbus, mut cancels, cancelled) = route(waited, ask.clone());
 
-    // The local bus, under the same name when it's one the bus takes.
-    let mut local = None;
-    let mut local_rx = None;
-    if bus::enabled(&loaded.config) {
-        let member = client::session_member(
-            &s.id,
-            s.title.as_deref(),
-            &cwd.display().to_string(),
-            &s.agent.id,
-            &s.model_spec,
-            true,
-        );
-        let b = bus::Bus::join(member, client::Options::default());
-        if bus::protocol::valid_name(&name) {
-            let (b, name) = (b.clone(), name.clone());
-            tokio::spawn(async move {
-                if let Err(e) = b.share(&name).await {
-                    log(format!(
-                        "couldn't take the name {name} on the local bus: {e}"
-                    ));
-                }
-            });
-        }
-        local_rx = b.incoming();
-        s.set_bus(Some(b.clone()));
-        local = Some(b);
+    // A running session that holds the name keeps it: an agent nobody can
+    // reach by its name is no use, so it stops, saying who has it. (Looked
+    // at first: an agent continuing its own session, still running in
+    // another process, would be refused the session, not the name.)
+    if let Some(holder) = holder_of(&name).await {
+        return Err(anyhow::anyhow!(name_taken(&name, Some(&holder), &store)));
     }
+
+    // The local bus, under its name: always, as it's how it's reached.
+    // Sessions reach it by this name (`bus_send` to it).
+    let mut member = client::session_member(
+        &s.id,
+        s.title.as_deref(),
+        &cwd.display().to_string(),
+        &s.agent.id,
+        &s.model_spec,
+        true,
+    );
+    member.name = Some(name.clone());
+    let b = bus::Bus::join(member, client::Options::default());
+    // One that took the name since gets it, and the bus gives this one
+    // another: stop the same way.
+    if let bus::Joined::On(got) = b.ready(std::time::Duration::from_secs(10)).await {
+        if got != name {
+            let holder = b
+                .peers()
+                .await
+                .ok()
+                .and_then(|p| p.into_iter().find(|p| p.name == name));
+            drop(b);
+            return Err(anyhow::anyhow!(name_taken(&name, holder.as_ref(), &store)));
+        }
+    }
+    let mut local_rx = b.incoming();
+    s.set_bus(Some(b.clone()));
+    let local = Some(b);
     log(format!(
         "{} as {name} in {} (session {}, model {})",
         if resume.is_some() {
@@ -149,26 +153,9 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
         s.model_spec
     ));
 
-    let mut stop = Shutdown::new(ask.clone())?;
+    let mut stop = Shutdown::new()?;
     loop {
         tokio::select! {
-            e = tailbus.recv() => match e {
-                Some(peer::Event::Message(m)) => {
-                    if cancelled.lock().unwrap().remove(&m.id) {
-                        log(format!("{} was cancelled by its sender before it started", m.id));
-                        continue;
-                    }
-                    let turn = Turn { ask: &ask, cancels: &mut cancels, stop: &mut stop };
-                    if !serve_tailbus(&mut s, *m, turn).await {
-                        break;
-                    }
-                }
-                Some(peer::Event::Paused(why)) => log(format!("tailbus: {why}")),
-                Some(peer::Event::TooOld) => log(peer::TOO_OLD),
-                // The loop only ends when it's too old; the local bus may
-                // still bring requests.
-                None => {}
-            },
             m = recv(&mut local_rx) => match m {
                 Some(m) => {
                     if !serve_bus(&mut s, local.as_ref(), m, &mut stop).await {
@@ -188,6 +175,65 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
     Ok(())
 }
 
+/// The running session called `name` on the local bus, if a broker runs
+/// and one is.
+async fn holder_of(name: &str) -> Option<telchar_core::bus::protocol::Peer> {
+    let b = bus::Bus::join(
+        telchar_core::bus::protocol::Member {
+            role: telchar_core::bus::protocol::Role::Observer,
+            session: client::transient_id("observer"),
+            name: None,
+            title: None,
+            project: String::new(),
+            agent: String::new(),
+            model: String::new(),
+            pid: std::process::id(),
+            busy: false,
+            accepts: false,
+            kind: None,
+        },
+        client::Options {
+            start: false,
+            reconnect: false,
+            ..Default::default()
+        },
+    );
+    if !matches!(
+        b.ready(std::time::Duration::from_secs(2)).await,
+        bus::Joined::On(_)
+    ) {
+        return None;
+    }
+    b.peers().await.ok()?.into_iter().find(|p| p.name == name)
+}
+
+/// Why the agent can't run as `name`: `holder`, a running session (a
+/// headless agent if its session ran under a name), has it.
+fn name_taken(
+    name: &str,
+    holder: Option<&telchar_core::bus::protocol::Peer>,
+    store: &telchar_core::store::Store,
+) -> String {
+    let who = match holder {
+        Some(p) => {
+            let kind = match store.meta(&p.session, META).ok().flatten() {
+                Some(_) => "headless agent",
+                None => "session",
+            };
+            let project = if p.project.is_empty() {
+                String::new()
+            } else {
+                format!(", in {}", p.project)
+            };
+            format!("a running {kind} (session {}{project})", p.session)
+        }
+        None => "another running session".to_string(),
+    };
+    format!(
+        "the name {name} on the local bus is taken by {who}: stop it, or give this agent another --name"
+    )
+}
+
 /// The next local bus message, or never when there's no bus.
 async fn recv(
     rx: &mut Option<tokio::sync::mpsc::UnboundedReceiver<bus::Message>>,
@@ -196,137 +242,6 @@ async fn recv(
         Some(rx) => rx.recv().await,
         None => std::future::pending().await,
     }
-}
-
-/// What a tailbus turn watches besides the session.
-struct Turn<'a> {
-    ask: &'a Asks,
-    cancels: &'a mut tokio::sync::mpsc::UnboundedReceiver<String>,
-    stop: &'a mut Shutdown,
-}
-
-type Cancelled = Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
-
-/// Split what tailbus delivers: answers to this session's asks go to the
-/// asks waiting for them, cancels to the turn they stop (and a set, for
-/// requests not started yet), the rest to the main loop.
-fn route(
-    mut rx: tokio::sync::mpsc::UnboundedReceiver<peer::Event>,
-    ask: Arc<Asks>,
-) -> (
-    tokio::sync::mpsc::UnboundedReceiver<peer::Event>,
-    tokio::sync::mpsc::UnboundedReceiver<String>,
-    Cancelled,
-) {
-    let (tx, out) = tokio::sync::mpsc::unbounded_channel();
-    let (ctx, cancels) = tokio::sync::mpsc::unbounded_channel();
-    let cancelled: Cancelled = Default::default();
-    let set = cancelled.clone();
-    tokio::spawn(async move {
-        while let Some(e) = rx.recv().await {
-            if let peer::Event::Message(m) = &e {
-                if ask.deliver(m) {
-                    continue;
-                }
-                if m.kind == Kind::Cancel {
-                    if let Some(id) = m.reply_to.clone() {
-                        // A turn waiting on an ask for it stops waiting.
-                        if ask.serving().as_deref() == Some(id.as_str()) {
-                            ask.abandon();
-                        }
-                        set.lock().unwrap().insert(id.clone());
-                        let _ = ctx.send(id);
-                    }
-                    continue;
-                }
-                if m.kind == Kind::Ask {
-                    // A headless agent has nobody to show it to: it expires.
-                    log(format!(
-                        "an ask from {} can't be shown here (headless); it will expire",
-                        m.from
-                    ));
-                    continue;
-                }
-            }
-            if tx.send(e).is_err() {
-                return;
-            }
-        }
-    });
-    (out, cancels, cancelled)
-}
-
-/// Wait until request `id` is cancelled by its sender.
-async fn cancelled_req(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>, id: &str) {
-    while let Some(c) = rx.recv().await {
-        if c == id {
-            return;
-        }
-    }
-    std::future::pending::<()>().await
-}
-
-/// Run a tailbus message's turn. `false` when the agent is shutting down.
-async fn serve_tailbus(s: &mut Session, m: peer::Incoming, t: Turn<'_>) -> bool {
-    let Turn { ask, cancels, stop } = t;
-    if !peer::starts_turn(&m.kind) {
-        let first = m.body.lines().next().unwrap_or("");
-        log(format!("{} from {}: {first}", m.kind.as_str(), m.from));
-        return true;
-    }
-    if m.kind == Kind::Request {
-        if let Err(e) = s.tailbus_allows(&m) {
-            log(format!("refused a request from {}: {e}", m.from));
-            s.answer_tailbus(&m, "Refused by the receiving agent.")
-                .await;
-            return true;
-        }
-    }
-    log(format!("{} {} from {}", m.kind.as_str(), m.id, m.from));
-    if m.kind == Kind::Request {
-        ask.serve(Some(m.id.clone()));
-    }
-    let mut sink = Quiet;
-    // Stopping and cancelling come first: either also ends a waiting ask,
-    // after which the turn could otherwise finish first.
-    let ended = tokio::select! {
-        biased;
-        _ = stop.wait() => Ended::Stopping,
-        _ = cancelled_req(cancels, &m.id) => Ended::Cancelled,
-        r = s.prompt_from_tailbus(&m, &mut sink) => Ended::Done(r),
-    };
-    ask.serve(None);
-    match ended {
-        Ended::Done(Ok(())) => {
-            log(format!("done with {}", m.id));
-            true
-        }
-        Ended::Done(Err(e)) => {
-            log(format!("{} failed: {e:#}", m.id));
-            true
-        }
-        // tailbus refuses an answer to a cancelled request: none is sent.
-        Ended::Cancelled => {
-            s.mark_tailbus_answered(&m.id);
-            log(format!(
-                "{} was cancelled by its sender; its turn stopped",
-                m.id
-            ));
-            true
-        }
-        Ended::Stopping => {
-            if m.kind == Kind::Request {
-                s.answer_tailbus(&m, SHUTTING_DOWN).await;
-            }
-            false
-        }
-    }
-}
-
-enum Ended {
-    Done(anyhow::Result<()>),
-    Cancelled,
-    Stopping,
 }
 
 /// Run a local bus message's turn. `false` when the agent is shutting down.
@@ -402,14 +317,13 @@ async fn serve_bus(
     }
 }
 
-/// SIGTERM (a service manager stopping it) or Ctrl-C. A task watches for
-/// it, so it also ends any ask a turn is blocked on.
+/// SIGTERM (a service manager stopping it) or Ctrl-C, watched by a task.
 struct Shutdown {
     rx: tokio::sync::watch::Receiver<bool>,
 }
 
 impl Shutdown {
-    fn new(ask: Arc<Asks>) -> Result<Shutdown> {
+    fn new() -> Result<Shutdown> {
         #[cfg(unix)]
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         let (tx, rx) = tokio::sync::watch::channel(false);
@@ -422,12 +336,30 @@ impl Shutdown {
             #[cfg(not(unix))]
             let _ = tokio::signal::ctrl_c().await;
             let _ = tx.send(true);
-            ask.abandon();
         });
         Ok(Shutdown { rx })
     }
 
     async fn wait(&mut self) {
         let _ = self.rx.wait_for(|stop| *stop).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::headless_args;
+
+    fn args(a: &[&str]) -> bool {
+        headless_args(a.iter().map(std::ffi::OsString::from))
+    }
+
+    #[test]
+    fn only_a_headless_run_drops_tailbus_agent() {
+        assert!(args(&["--headless", "--name", "a"]));
+        assert!(args(&["--name", "a", "--headless"]));
+        assert!(!args(&[]));
+        assert!(!args(&["run", "hi"]));
+        assert!(!args(&["--headless-x"]));
+        assert!(!args(&["run", "--", "--headless"]));
     }
 }

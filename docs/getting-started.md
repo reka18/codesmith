@@ -85,7 +85,7 @@ codesmith` and the `cargo install` above. The first run of `telchar` moves <!-- 
 left for you: `CODESMITH_*` variables to rename `TELCHAR_*` (1.0 still <!-- REMOVE-IN-1.1 (D76) -->
 reads them, with a warning), scripts and editor settings that run
 `codesmith`, config rules naming it (1.0 applies them to `telchar` too, <!-- REMOVE-IN-1.1 (D76) -->
-with a warning), tailbus bridges ([kind](tailbus.md#by-hand)), and a
+with a warning), tailbus bridges ([kind](tailbus.md)), and a
 repository's `.codesmith/` folder (`git mv .codesmith .telchar`; 1.0 still <!-- REMOVE-IN-1.1 (D76) -->
 reads it, with a notice). From 1.1 the old names are ignored.
 
@@ -254,8 +254,7 @@ pasted URLs never reach the prompt, the model or the transcript, and are
 never drawn. Without a terminal, `telchar auth login` prints the list and
 the command for each provider instead (see [`telchar auth`](cli.md#telchar-auth)).
 
-The list ends with **For a bridge or another home…**: setting up a
-[tailbus bridge](tailbus.md) with `telchar bridge init`, a login saved in
+The list ends with **For another home or a file…**: a login saved in
 another Telchar home (`--home DIR`), or a key or Claude Code token
 written to a file of its own (`--to-file PATH`). From `/login` these run
 in the terminal, and the UI comes back when they're done.

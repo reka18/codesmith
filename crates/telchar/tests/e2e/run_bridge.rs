@@ -363,7 +363,8 @@ async fn a_run_with_no_key_fails_at_once_and_says_how_to_give_it_one() {
         out.both()
     );
     assert!(!out.stderr.contains("HOME="), "{}", out.both());
-    assert!(out.stderr.contains("telchar bridge init"), "{}", out.both());
+    // `telchar bridge init` is gone (D101): nothing points at it.
+    assert!(!out.stderr.contains("bridge"), "{}", out.both());
     assert!(out.stderr.contains("auth.json"), "{}", out.both());
     assert!(
         started.elapsed() < std::time::Duration::from_secs(5),

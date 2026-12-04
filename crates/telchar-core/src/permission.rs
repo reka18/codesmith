@@ -512,21 +512,24 @@ impl Gate {
         }
     }
 
-    /// Judge writes against `entries` (in [`crate::host::protected_paths`]
+    /// Judge changes against `entries` (in [`crate::host::protected_paths`]
     /// form) instead of this process's protected paths (tests).
     pub fn set_protected(&mut self, entries: &[String]) {
-        let g = telchar_ai::claude_agent::guard::Guard::new(entries, dirs::home_dir());
         let lock = std::sync::OnceLock::new();
-        let _ = lock.set(g);
+        let _ = lock.set(telchar_ai::claude_agent::guard::Guard::new(
+            entries,
+            dirs::home_dir(),
+        ));
         self.protected = Arc::new(lock);
     }
 
     /// The refusal when the request would change a protected path (the
-    /// hosting files, D92; the headless agents' folders and services,
-    /// D101): an `edit` of one, or letting commands write a folder that is
-    /// or holds one. No rule, approval, grant or `--auto` lifts it. Only
-    /// absolute resources are judged (a path inside the project is named
-    /// relative to it, and its real path is named too when it differs).
+    /// hosting files, D92; the headless agents' folders and login
+    /// services, D101): an `edit` of one, or letting commands write a
+    /// folder that is, lies in or holds one. No rule, approval, grant or
+    /// `--auto` lifts it. Only absolute resources are judged: a path in
+    /// the project is named relative to it, and its real path is named too
+    /// when it differs.
     fn protected_refusal(
         &self,
         action: &str,
@@ -544,11 +547,13 @@ impl Gate {
             )
         });
         resources.iter().find_map(|r| {
-            let p = std::path::Path::new(r);
+            let dir = r.strip_suffix("/*").unwrap_or(r);
+            let p = std::path::Path::new(dir);
+            if !p.is_absolute() {
+                return None;
+            }
             let why = if folder {
-                // A folder is asked about as `<folder>/*`.
-                let dir = r.strip_suffix("/*").unwrap_or(r);
-                guard.protects_folder(std::path::Path::new(dir))
+                guard.protects_folder(p)
             } else {
                 guard.protects(p)
             };

@@ -1,10 +1,9 @@
 //! The broker and its clients together: a real broker on a Unix socket in
-//! a temporary directory, members joining it as sessions, relays and
-//! observers.
+//! a temporary directory, members joining it as sessions and observers.
 
 use super::broker::{self, Limits};
 use super::client::{self, session_member, transient_id, Bus, Change, Options};
-use super::protocol::{Kind, Member, Role, MAX_BODY, MAX_HOPS};
+use super::protocol::{Kind, Role, MAX_BODY, MAX_HOPS};
 use super::Joined;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -85,25 +84,6 @@ impl World {
             "{:?}",
             b.status()
         );
-        b
-    }
-
-    async fn relay(&self) -> Bus {
-        let m = Member {
-            role: Role::Relay,
-            session: transient_id("relay"),
-            name: None,
-            title: None,
-            project: String::new(),
-            agent: String::new(),
-            model: String::new(),
-            pid: std::process::id(),
-            busy: false,
-            accepts: false,
-            kind: None,
-        };
-        let b = Bus::join(m, self.opts());
-        assert!(matches!(b.ready(T).await, Joined::On(_)));
         b
     }
 
@@ -465,83 +445,6 @@ async fn pausing_holds_requests_until_resumed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_relay_reaches_a_shared_session_and_gets_its_answer() {
-    let w = World::new().await;
-    let s = w.session("ses_s", "Reviewer", "/p").await;
-    let mut si = s.incoming().unwrap();
-    let r = w.relay().await;
-    // Not shared yet.
-    let e = r
-        .relay("reviewer", "hi", "helper@other-mac", None)
-        .await
-        .unwrap_err();
-    assert!(e.contains("no session is shared as reviewer"), "{e}");
-    s.share("reviewer").await.unwrap();
-    assert_eq!(
-        s.peers().await.unwrap()[0].shared.as_deref(),
-        Some("reviewer")
-    );
-    let got = r
-        .relay("reviewer", "please look", "helper@other-mac", Some("tb1"))
-        .await
-        .unwrap();
-    assert!(got.live);
-    let id = got.id.unwrap();
-    let req = next(&mut si).await;
-    assert_eq!(req.id, id);
-    assert_eq!(req.from_name, "helper@other-mac");
-    assert_eq!(req.via.as_deref(), Some("tailbus"));
-    s.send("", Kind::Response, "all good", Some(&id), 0)
-        .await
-        .unwrap();
-    let ans = r.wait(T, Some(&id)).await.unwrap();
-    assert_eq!(ans.body, "all good");
-
-    // tailbus delivering the same message again: the same answer, no new
-    // request.
-    let r2 = w.relay().await;
-    let again = r2
-        .relay("reviewer", "please look", "helper@other-mac", Some("tb1"))
-        .await
-        .unwrap();
-    assert_eq!(again.id.as_deref(), Some(id.as_str()));
-    let ans = r2.wait(T, Some(&id)).await.unwrap();
-    assert_eq!(ans.body, "all good");
-    assert!(tokio::time::timeout(Duration::from_millis(200), si.recv())
-        .await
-        .is_err());
-
-    // A relay can't send requests of its own, or share.
-    assert!(r
-        .send("reviewer", Kind::Request, "x", None, 0)
-        .await
-        .is_err());
-    assert!(r.share("x").await.is_err());
-    // Unsharing closes it.
-    assert!(s.unshare().await.unwrap());
-    assert!(r.relay("reviewer", "x", "v", None).await.is_err());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_relay_to_a_shared_session_that_is_closed_says_so() {
-    let w = World::new().await;
-    let s = w.session("ses_s", "Reviewer", "/proj").await;
-    s.share("reviewer").await.unwrap();
-    drop(s);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let r = w.relay().await;
-    let got = r.relay("reviewer", "x", "v", None).await.unwrap();
-    assert!(!got.live);
-    assert_eq!(got.id, None);
-    assert_eq!(got.session, "ses_s");
-    assert_eq!(got.project, "/proj");
-    // Another session can't take a shared name.
-    let t = w.session("ses_t", "Other", "/p").await;
-    let e = t.share("reviewer").await.unwrap_err();
-    assert!(e.contains("another session is shared"), "{e}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn an_observer_looks_but_cant_send() {
     let w = World::new().await;
     let a = w.session("ses_a", "A", "/p").await;
@@ -852,29 +755,6 @@ async fn a_broker_records_its_mailbox_for_the_next_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_share_records_only_absolute_folder_variables() {
-    let w = World::new().await;
-    let s = w.session("ses_s", "Reviewer", "/p").await;
-    s.share("reviewer").await.unwrap();
-    drop(s);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let r = w.relay().await;
-    let got = r.relay("reviewer", "x", "v", None).await.unwrap();
-    for (k, v) in &got.env {
-        assert!(super::protocol::SHARE_ENV.contains(&k.as_str()), "{k}");
-        assert!(Path::new(v).is_absolute(), "{k}={v}");
-    }
-    let mut raw = std::collections::BTreeMap::new();
-    raw.insert("HOME".to_string(), "/home/me".to_string());
-    raw.insert("PATH".to_string(), "/bin".to_string());
-    raw.insert("XDG_DATA_HOME".to_string(), "relative".to_string());
-    raw.insert("LD_PRELOAD".to_string(), "/evil.so".to_string());
-    let kept = super::protocol::share_env(&raw);
-    assert_eq!(kept.len(), 1);
-    assert_eq!(kept["HOME"], "/home/me");
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn an_untitled_session_takes_a_name_from_its_title() {
     let w = World::new().await;
     let a = Bus::join(
@@ -952,4 +832,122 @@ async fn a_requests_sender_kind_comes_from_what_it_said_when_it_joined() {
     assert_eq!(kind("worker"), Some(SessionKind::Headless));
     assert_eq!(kind("foreground"), Some(SessionKind::Interactive));
     assert_eq!(kind("older"), None);
+}
+
+/// A raw connection: the hello for `member` (JSON), then the broker's
+/// first line.
+async fn raw(
+    w: &World,
+    member: &str,
+) -> (
+    tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>,
+    tokio::net::unix::OwnedWriteHalf,
+    String,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let reg = broker::read_registration(&w.dir).unwrap();
+    let s = tokio::net::UnixStream::connect(w.dir.join(super::SOCKET))
+        .await
+        .unwrap();
+    let (r, mut wr) = s.into_split();
+    let l = format!(
+        "{{\"op\":\"hello\",\"protocol\":{},\"version\":\"1.0.0\",\"token\":\"{}\",\"member\":{member}}}\n",
+        super::protocol::PROTOCOL,
+        reg.token
+    );
+    wr.write_all(l.as_bytes()).await.unwrap();
+    let mut r = tokio::io::BufReader::new(r);
+    let mut first = String::new();
+    tokio::time::timeout(T, r.read_line(&mut first))
+        .await
+        .unwrap()
+        .unwrap();
+    (r, wr, first)
+}
+
+/// D101: an older Telchar's `share`, `unshare` or `relay` gets an error
+/// reply and its connection stays: the next request is answered. A line
+/// that isn't a request still ends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_clients_removed_requests_get_an_error_and_the_connection_stays() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let w = World::new().await;
+    let (mut r, mut wr, first) = raw(
+        &w,
+        r#"{"role":"session","session":"ses_old","accepts":true}"#,
+    )
+    .await;
+    assert!(first.contains("\"welcome\""), "{first}");
+    for (rid, req) in [
+        (
+            1,
+            r#"{"rid":1,"op":"share","name":"reviewer","env":{"HOME":"/h"}}"#,
+        ),
+        (2, r#"{"rid":2,"op":"unshare"}"#),
+        (
+            3,
+            r#"{"rid":3,"op":"relay","share":"reviewer","body":"hi","via":"x"}"#,
+        ),
+    ] {
+        wr.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+        let mut l = String::new();
+        tokio::time::timeout(T, r.read_line(&mut l))
+            .await
+            .unwrap()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+        assert_eq!(v["t"], "reply", "{l}");
+        assert_eq!(v["rid"], rid, "{l}");
+        assert_eq!(v["ok"], false, "{l}");
+        assert!(v["error"].as_str().unwrap().contains("can't take a"), "{l}");
+    }
+    // Still connected: peers answers, and shows no shared name.
+    wr.write_all(b"{\"rid\":4,\"op\":\"peers\"}\n")
+        .await
+        .unwrap();
+    let mut l = String::new();
+    tokio::time::timeout(T, r.read_line(&mut l))
+        .await
+        .unwrap()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+    assert_eq!(
+        (v["rid"].as_u64(), v["ok"].as_bool()),
+        (Some(4), Some(true)),
+        "{l}"
+    );
+    assert_eq!(v["data"][0]["session"], "ses_old", "{l}");
+    assert!(v["data"][0].get("shared").is_none(), "{l}");
+    // Not a request at all: the connection ends.
+    wr.write_all(b"not json\n").await.unwrap();
+    let mut l = String::new();
+    tokio::time::timeout(T, r.read_line(&mut l))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(l.contains("bad request"), "{l}");
+}
+
+/// D101: an older Telchar's relay is refused when it joins, and the bus
+/// carries on for everyone else.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_relay_is_refused() {
+    let w = World::new().await;
+    let (_r, _w, first) = raw(&w, r#"{"role":"relay","session":"relay-1"}"#).await;
+    assert!(first.contains("bad hello"), "{first}");
+    let a = w.session("ses_a", "Alpha", "/p").await;
+    assert_eq!(a.peers().await.unwrap().len(), 1);
+}
+
+/// A newer broker's peer list read by this client, and an older broker's
+/// with the `shared` field this one dropped: both parse.
+#[test]
+fn peers_from_an_older_or_newer_broker_parse() {
+    let old = serde_json::json!([{"name": "a", "session": "s", "project": "/p", "agent": "build",
+        "model": "m", "busy": false, "accepts": true, "paused": false, "joined": 1,
+        "shared": "reviewer"}]);
+    let p: Vec<super::protocol::Peer> = serde_json::from_value(old).unwrap();
+    assert_eq!(p[0].name, "a");
+    let back = serde_json::to_value(&p).unwrap();
+    assert!(back[0].get("shared").is_none(), "{back}");
 }

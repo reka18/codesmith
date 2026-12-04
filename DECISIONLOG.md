@@ -2226,7 +2226,8 @@ retried a refused call for about 45 minutes).
 <a id="d101"></a>
 ### D101. `telchar headless`: a wizard for headless agents, signing optional (2026-12-04)
 
-Proposed. The maintainer's decisions, 2026-12-04, after a headless
+Planned; being built. Approved by the maintainer 2026-12-04 (design #173
+merged). The maintainer's decisions, 2026-12-04, after a headless
 agent's commits failed to sign:
 
 - **`telchar headless` starts a wizard of its own** for a headless

@@ -1,6 +1,6 @@
 //! The broker's store (SQLite, written by the broker alone): messages
-//! until they are handled or expire, the name each session holds, and the
-//! sessions shared to relays. Everything a broker accepts is here before it
+//! until they are handled or expire, and the name each session holds.
+//! Everything a broker accepts is here before it
 //! is acknowledged, so a broker that dies loses nothing it said it took.
 
 use super::protocol::{Kind, Message};
@@ -41,13 +41,10 @@ CREATE TABLE IF NOT EXISTS name (
     project TEXT NOT NULL DEFAULT '',
     seen INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS share (
-    name TEXT PRIMARY KEY,
-    session TEXT NOT NULL UNIQUE,
-    project TEXT NOT NULL DEFAULT '',
-    created INTEGER NOT NULL,
-    env TEXT NOT NULL DEFAULT '{}'
-);
+-- Sessions shared to relays, gone with tailbus's bridges (D101). A
+-- mailbox from before keeps its rows only until this runs. `relay_key`
+-- above stays, unused, so an older broker can still open the file.
+DROP TABLE IF EXISTS share;
 ";
 
 pub struct Mailbox {
@@ -133,11 +130,11 @@ impl Mailbox {
         Ok(Mailbox { conn })
     }
 
-    pub fn insert(&self, m: &Message, state: State, relay_key: Option<&str>) -> Result<()> {
+    pub fn insert(&self, m: &Message, state: State) -> Result<()> {
         self.conn.execute(
             "INSERT INTO message (id, kind, from_session, from_name, to_session, to_name,
-                reply_to, body, sent, hop, project, via, relay_key, state, from_kind)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                reply_to, body, sent, hop, project, via, state, from_kind)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 m.id,
                 m.kind.as_str(),
@@ -151,7 +148,6 @@ impl Mailbox {
                 m.hop as i64,
                 m.project,
                 m.via,
-                relay_key,
                 state.as_str(),
                 m.from_kind.map(|k| k.as_str())
             ],
@@ -166,49 +162,10 @@ impl Mailbox {
             .optional()?)
     }
 
-    /// The message a relay carried with `key`.
-    pub fn by_key(&self, key: &str) -> Result<Option<Message>> {
-        Ok(self
-            .conn
-            .query_row("SELECT * FROM message WHERE relay_key = ?1", [key], row)
-            .optional()?)
-    }
-
-    /// The response to request `id`, if one was sent.
-    pub fn response_to(&self, id: &str) -> Result<Option<Message>> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT * FROM message WHERE reply_to = ?1 AND kind = 'response'",
-                [id],
-                row,
-            )
-            .optional()?)
-    }
-
     pub fn set_state(&self, id: &str, state: State) -> Result<()> {
         self.conn.execute(
             "UPDATE message SET state = ?2 WHERE id = ?1",
             params![id, state.as_str()],
-        )?;
-        Ok(())
-    }
-
-    /// Point a request's replies at another sender session (a relay that
-    /// replaced the one that carried it).
-    pub fn set_from(&self, id: &str, session: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE message SET from_session = ?2 WHERE id = ?1",
-            params![id, session],
-        )?;
-        Ok(())
-    }
-
-    /// Address message `id` to another session, to be delivered again.
-    pub fn set_to(&self, id: &str, session: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE message SET to_session = ?2, state = 'queued' WHERE id = ?1",
-            params![id, session],
         )?;
         Ok(())
     }
@@ -263,15 +220,13 @@ impl Mailbox {
     }
 
     /// Drop messages older than [`KEEP_MS`] and names unused for
-    /// [`NAME_MS`] (a shared session's name is kept while it is shared).
+    /// [`NAME_MS`].
     pub fn prune(&self, now: i64) -> Result<usize> {
         let n = self
             .conn
             .execute("DELETE FROM message WHERE sent < ?1", [now - KEEP_MS])?;
-        self.conn.execute(
-            "DELETE FROM name WHERE seen < ?1 AND session NOT IN (SELECT session FROM share)",
-            [now - NAME_MS],
-        )?;
+        self.conn
+            .execute("DELETE FROM name WHERE seen < ?1", [now - NAME_MS])?;
         Ok(n)
     }
 
@@ -320,85 +275,6 @@ impl Mailbox {
         )?;
         Ok(())
     }
-
-    // --- shares ---
-
-    /// Share `session` as `name`, replacing its earlier share. Refused when
-    /// another session has that name shared.
-    pub fn share(&self, session: &str, name: &str, project: &str, now: i64) -> Result<bool> {
-        self.share_with(session, name, project, now, &Default::default())
-    }
-
-    /// [`Mailbox::share`], recording where the sharing process keeps its
-    /// folders.
-    pub fn share_with(
-        &self,
-        session: &str,
-        name: &str,
-        project: &str,
-        now: i64,
-        env: &std::collections::BTreeMap<String, String>,
-    ) -> Result<bool> {
-        if let Some((other, _)) = self.shared(name)? {
-            if other != session {
-                return Ok(false);
-            }
-        }
-        let env = serde_json::to_string(&super::protocol::share_env(env))?;
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM share WHERE session = ?1", [session])?;
-        tx.execute(
-            "INSERT INTO share (name, session, project, created, env) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![name, session, project, now, env],
-        )?;
-        tx.commit()?;
-        Ok(true)
-    }
-
-    /// The folders the session shared as `name` recorded.
-    pub fn share_env(&self, name: &str) -> Result<std::collections::BTreeMap<String, String>> {
-        let raw: Option<String> = self
-            .conn
-            .query_row("SELECT env FROM share WHERE name = ?1", [name], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        Ok(raw
-            .and_then(|r| serde_json::from_str(&r).ok())
-            .map(|e| super::protocol::share_env(&e))
-            .unwrap_or_default())
-    }
-
-    pub fn unshare(&self, session: &str) -> Result<bool> {
-        Ok(self
-            .conn
-            .execute("DELETE FROM share WHERE session = ?1", [session])?
-            == 1)
-    }
-
-    /// The session shared as `name`, and its project.
-    pub fn shared(&self, name: &str) -> Result<Option<(String, String)>> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT session, project FROM share WHERE name = ?1",
-                [name],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?)
-    }
-
-    /// The name `session` is shared as.
-    pub fn share_of(&self, session: &str) -> Result<Option<String>> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT name FROM share WHERE session = ?1",
-                [session],
-                |r| r.get(0),
-            )
-            .optional()?)
-    }
 }
 
 #[cfg(test)]
@@ -430,7 +306,7 @@ mod tests {
         let mut ids = vec![];
         for i in 0..5 {
             let m = msg(Kind::Request, "a", "b", i);
-            mb.insert(&m, State::Queued, None).unwrap();
+            mb.insert(&m, State::Queued).unwrap();
             ids.push(m.id);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -451,7 +327,7 @@ mod tests {
     fn a_request_is_answered_once() {
         let mb = Mailbox::memory().unwrap();
         let m = msg(Kind::Request, "a", "b", 1);
-        mb.insert(&m, State::Queued, None).unwrap();
+        mb.insert(&m, State::Queued).unwrap();
         assert!(!mb.answered(&m.id).unwrap());
         assert!(mb.mark_answered(&m.id).unwrap());
         assert!(!mb.mark_answered(&m.id).unwrap());
@@ -472,19 +348,51 @@ mod tests {
         assert_eq!(mb.name_of("s1").unwrap(), None);
     }
 
+    /// D101: a mailbox from before, with sessions shared to relays and a
+    /// relayed message, opens; the `share` table is dropped, and the
+    /// messages and names are kept.
     #[test]
-    fn shares_belong_to_one_session() {
-        let mb = Mailbox::memory().unwrap();
-        assert!(mb.share("s1", "reviewer", "/p", 1).unwrap());
-        assert!(!mb.share("s2", "reviewer", "/q", 1).unwrap(), "taken");
-        assert!(
-            mb.share("s1", "critic", "/p", 2).unwrap(),
-            "re-sharing renames"
-        );
-        assert_eq!(mb.shared("reviewer").unwrap(), None);
-        assert_eq!(mb.share_of("s1").unwrap().as_deref(), Some("critic"));
-        assert!(mb.unshare("s1").unwrap());
-        assert!(!mb.unshare("s1").unwrap());
+    fn an_old_mailbox_with_shares_still_opens() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("bus").join("mailbox.db");
+        {
+            let mb = Mailbox::open(&path).unwrap();
+            mb.set_name("s1", "reviewer", "/p", 1).unwrap();
+            mb.insert(&msg(Kind::Request, "a", "s1", 1), State::Queued)
+                .unwrap();
+        }
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE share (name TEXT PRIMARY KEY, session TEXT NOT NULL UNIQUE,
+                    project TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL,
+                    env TEXT NOT NULL DEFAULT '{}');
+                 INSERT INTO share VALUES ('reviewer', 's1', '/p', 1, '{\"HOME\":\"/h\"}');
+                 UPDATE message SET relay_key = 'tb-1';",
+            )
+            .unwrap();
+        }
+        let mb = Mailbox::open(&path).unwrap();
+        let tables: i64 = mb
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'share'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 0, "the share table is dropped");
+        assert_eq!(mb.name_owner("reviewer").unwrap().as_deref(), Some("s1"));
+        assert_eq!(mb.pending("s1", true).unwrap().len(), 1);
+        // Names prune as before, with no share table to keep one.
+        mb.prune(NAME_MS + 2).unwrap();
+        assert_eq!(mb.name_owner("reviewer").unwrap(), None);
+        // The old message expired with it; a new one, with no relay key,
+        // goes in as before.
+        assert!(mb.pending("s1", true).unwrap().is_empty());
+        let m = msg(Kind::Request, "a", "s1", NAME_MS + 3);
+        mb.insert(&m, State::Queued).unwrap();
+        assert_eq!(mb.pending("s1", true).unwrap()[0].id, m.id);
     }
 
     #[test]
@@ -493,21 +401,11 @@ mod tests {
         let now = 10 * KEEP_MS;
         let old = msg(Kind::Request, "a", "b", now - KEEP_MS - 1);
         let new = msg(Kind::Request, "a", "b", now - 1);
-        mb.insert(&old, State::Queued, None).unwrap();
-        mb.insert(&new, State::Queued, None).unwrap();
+        mb.insert(&old, State::Queued).unwrap();
+        mb.insert(&new, State::Queued).unwrap();
         assert_eq!(mb.prune(now).unwrap(), 1);
         assert!(mb.get(&old.id).unwrap().is_none());
         assert!(mb.get(&new.id).unwrap().is_some());
-    }
-
-    #[test]
-    fn relay_keys_are_unique() {
-        let mb = Mailbox::memory().unwrap();
-        let a = msg(Kind::Request, "r1", "b", 1);
-        mb.insert(&a, State::Queued, Some("k")).unwrap();
-        let b = msg(Kind::Request, "r2", "b", 2);
-        assert!(mb.insert(&b, State::Queued, Some("k")).is_err());
-        assert_eq!(mb.by_key("k").unwrap().unwrap().id, a.id);
     }
 
     #[test]
@@ -549,7 +447,7 @@ mod tests {
         assert_eq!(mb.get("01OLD").unwrap().unwrap().from_kind, None);
         let mut m = msg(Kind::Request, "a", "b", 2);
         m.from_kind = Some(SessionKind::Interactive);
-        mb.insert(&m, State::Queued, None).unwrap();
+        mb.insert(&m, State::Queued).unwrap();
         assert_eq!(
             mb.get(&m.id).unwrap().unwrap().from_kind,
             Some(SessionKind::Interactive)
@@ -561,5 +459,58 @@ mod tests {
             mb.get(&m.id).unwrap().unwrap().from_kind,
             Some(SessionKind::Interactive)
         );
+    }
+    /// Both D101 migrations at once: a mailbox from before either, with
+    /// sessions shared to relays, a relayed message and no `from_kind`
+    /// column, opens with the `share` table gone, the column added and
+    /// its messages and names kept; opening it again changes nothing.
+    #[test]
+    fn a_mailbox_from_before_both_migrations_opens() {
+        use crate::bus::protocol::SessionKind;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("bus/mailbox.db");
+        {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let conn = Connection::open(&path).unwrap();
+            let old = SCHEMA
+                .replace(",\n    from_kind TEXT\n", "\n")
+                .replace("DROP TABLE IF EXISTS share;", "");
+            assert!(!old.contains("from_kind") && !old.contains("TABLE IF EXISTS share"));
+            conn.execute_batch(&old).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE share (name TEXT PRIMARY KEY, session TEXT NOT NULL UNIQUE,
+                    project TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL,
+                    env TEXT NOT NULL DEFAULT '{}');
+                 INSERT INTO share VALUES ('reviewer', 's1', '/p', 1, '{\"HOME\":\"/h\"}');
+                 INSERT INTO name VALUES ('reviewer', 's1', '/p', 1);
+                 INSERT INTO message (id, kind, from_session, from_name, to_session, to_name,
+                    body, sent, relay_key)
+                 VALUES ('01OLD', 'request', 'relay-1', 'tailbus', 's1', 'reviewer', 'x', 1, 'tb-1');",
+            )
+            .unwrap();
+        }
+        for round in 0..2 {
+            let mb = Mailbox::open(&path).unwrap();
+            let shares: i64 = mb
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'share'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(shares, 0, "round {round}");
+            let old = mb.get("01OLD").unwrap().unwrap();
+            assert_eq!((old.from_kind, old.to.as_str()), (None, "s1"));
+            assert_eq!(mb.name_owner("reviewer").unwrap().as_deref(), Some("s1"));
+            let mut m = msg(Kind::Request, "a", "s1", 2 + round);
+            m.from_kind = Some(SessionKind::Background);
+            mb.insert(&m, State::Queued).unwrap();
+            assert_eq!(
+                mb.get(&m.id).unwrap().unwrap().from_kind,
+                Some(SessionKind::Background)
+            );
+            assert_eq!(mb.pending("s1", true).unwrap().len(), 2 + round as usize);
+        }
     }
 }

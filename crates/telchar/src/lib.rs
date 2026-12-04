@@ -25,7 +25,6 @@ mod acp;
 mod agent_main;
 #[cfg(unix)]
 mod attach;
-mod bridge_init;
 mod busctl;
 mod claude_token;
 mod cli;
@@ -84,6 +83,8 @@ pub fn main(plugins: Vec<Arc<dyn plugin::Plugin>>) -> ! {
     // child process inherits it.
     cli::take_server_token();
     cli::take_shell_handoff();
+    // And a headless agent drops `TAILBUS_AGENT`, never on tailbus (D101).
+    headless::drop_tailbus_agent();
     let mut all = plugin::builtin();
     all.extend(plugins);
     plugin::install(all);

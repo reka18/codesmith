@@ -174,9 +174,7 @@ usually holds credentials:
   variable. In a run tailbus starts as a headless bridge, whose `HOME` is
   the bridge's own, the store is found from your account's home folder and
   from the run's `TMPDIR`, which tailbus puts in it; that run's own `TMPDIR`
-  and the attachments its message names stay open to it. A relay's shared
-  session isn't that run, so the attachments a relayed message names ask
-  (see [tailbus](tailbus.md#a-session-you-have-open)).
+  and the attachments its message names stay open to it.
 
 Shell commands that read secrets out of the macOS keychain ask the same
 way: `security find-generic-password`, `security find-internet-password`,
@@ -415,8 +413,8 @@ Code's own tools (they still apply to Telchar's tools offered beside
 them, such as its MCP servers).
 
 - **Where Claude Code would ask you,** Telchar asks: the usual dialog
-  in the terminal, on a phone with control of the session, or, headless,
-  an ask to the sender of the request the turn serves. *Once* allows the
+  in the terminal, or on a phone with control of the session; a headless
+  agent has nobody to ask and refuses it. *Once* allows the
   call; *for this session* adds Claude Code's suggested rule for the
   rest of its session; *always* lets Claude Code save its suggested rule
   where it suggested (your Claude settings); *no* refuses it, and stops
