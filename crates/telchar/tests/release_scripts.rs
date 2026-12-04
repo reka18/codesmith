@@ -385,7 +385,7 @@ const REMOVED_NAMES: &[&str] = &[
 
 /// Names that count only as a whole word, because they are short: the
 /// maintainer's first name, as the inline test strings had it.
-const REMOVED_WORDS: &[&str] = &["yar"];
+const REMOVED_WORDS: &[&str] = &["yar", "elbicurc"];
 
 /// The mobile app team's test data, copied byte for byte and pinned
 /// (`crates/telchar-core/src/remote/testdata/README.md`), which still has

@@ -30,10 +30,10 @@ struct Cli {
     /// Continue the session with this id (interactive UI).
     #[arg(short, long)]
     session: Option<String>,
-    /// Model as provider/model (interactive UI).
+    /// Model as provider/model (interactive UI and --headless).
     #[arg(short, long)]
     model: Option<String>,
-    /// Agent to start with (interactive UI).
+    /// Agent to start with (interactive UI and --headless).
     #[arg(long)]
     agent: Option<String>,
     /// Send this prompt as soon as the UI opens.
@@ -51,6 +51,12 @@ struct Cli {
     /// or `/` with no terminal to confirm.
     #[arg(long, global = true, env = "TELCHAR_ANY_FOLDER", action = clap::ArgAction::SetTrue, value_parser = clap::builder::FalseyValueParser::new())]
     any_folder: bool,
+    /// A read-only run: the model may read, search, fetch web pages and
+    /// run read-only git commands, and nothing else, whatever the agent,
+    /// config, approvals or answers say. For the interactive UI,
+    /// --headless and `telchar run`.
+    #[arg(long, global = true)]
+    read_only: bool,
 }
 
 #[derive(Subcommand)]
@@ -1115,6 +1121,9 @@ pub async fn entry() -> i32 {
         }
     }
     let cli = Cli::parse();
+    if cli.read_only {
+        telchar_core::permission::set_read_only();
+    }
     // The first run after CodeSmith: move its folders (D76), before REMOVE-IN-1.1 (D76)
     // anything reads them. The TUI shows what this says on its own screen.
     // REMOVE-IN-1.1 (D76): remove.
