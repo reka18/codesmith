@@ -488,22 +488,42 @@ impl Asker for Auto {
 
 /// Shell commands only a person may approve, in every agent and under
 /// `--auto` (D101): `telchar headless sign`, which signs an agent's work
-/// with the user's key, and with it the whole `telchar headless` group, so
-/// a subcommand the scan can't read (`telchar headless $x`) is caught too.
-/// No rule, saved approval, plugin or `--auto` answers for them; the
-/// prompt always goes to a person, and "always" saves nothing.
+/// with the user's key, by name or path, after global flags, and the
+/// forms the scan can't read (`telchar headless $x`, `telchar $x`, `$t
+/// headless sign`). No rule, saved approval, plugin or `--auto` answers
+/// for them; the prompt always goes to a person, and "always" saves
+/// nothing. `--preview`, which changes nothing, is left out (see
+/// [`person_only`]); so is the rest of `telchar headless` (its wizard
+/// needs a terminal anyway).
 pub fn person_only_patterns() -> Vec<String> {
     let mut out = Vec::new();
     for at in ["", "*/"] {
-        for p in ["telchar headless*", "telchar * headless*"] {
+        for p in [
+            "telchar headless sign*",
+            "telchar * headless sign*",
+            "telchar headless $*",
+            "telchar headless `*",
+            "telchar headless \"$*",
+            "telchar $*",
+            "telchar `*",
+            "telchar \"$*",
+        ] {
             out.push(format!("{at}{p}"));
         }
+    }
+    for p in [
+        "$* headless sign*",
+        "`* headless sign*",
+        "\"$* headless sign*",
+    ] {
+        out.push(p.to_string());
     }
     out
 }
 
 /// Whether a request is one only a person may approve
-/// ([`person_only_patterns`]).
+/// ([`person_only_patterns`]): a plain `telchar headless sign --preview`
+/// (its words fully read, nothing computed) isn't.
 pub fn person_only(action: &str, resources: &[String]) -> bool {
     static PATTERNS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     if action != "shell" {
@@ -512,7 +532,17 @@ pub fn person_only(action: &str, resources: &[String]) -> bool {
     let patterns = PATTERNS.get_or_init(person_only_patterns);
     resources
         .iter()
-        .any(|r| patterns.iter().any(|p| wildcard::matches(r, p, false)))
+        .any(|r| patterns.iter().any(|p| wildcard::matches(r, p, false)) && !plain_preview(r))
+}
+
+/// A command that is exactly `telchar headless sign ... --preview`, with
+/// nothing the shell computes.
+fn plain_preview(command: &str) -> bool {
+    if command.contains(['$', '`', ';', '|', '&', '<', '>', '(', ')', '\n']) {
+        return false;
+    }
+    let words = crate::tool::shell::shell_words(command);
+    crate::sign_work::sign_words(&words).is_some_and(crate::sign_work::previews)
 }
 
 #[derive(Debug)]
@@ -1166,11 +1196,6 @@ pub fn base_rules() -> Vec<Rule> {
         ));
     }
     rules.extend(secret_guards());
-    // `telchar headless sign` always asks a person (see [`person_only`]):
-    // the rule shows it; the gate enforces it whatever else is configured.
-    for p in person_only_patterns() {
-        rules.push(Rule::new("shell", &p, Effect::Ask).into_guard());
-    }
     rules.extend([
         // Generating images and videos spends money with the provider: ask.
         Rule::new("experimental_image_generate", "*", Effect::Ask),
@@ -2690,19 +2715,27 @@ mod person_only_tests {
         for yes in [
             "telchar headless sign",
             "telchar headless sign --keep main",
-            "telchar headless",
             "telchar headless $x",
+            "telchar $x sign",
+            "$t headless sign",
             "/opt/bin/telchar headless sign",
             "telchar --any-folder headless sign",
+            // `--preview` after `--` is a branch name, not a preview.
+            "telchar headless sign --repo r --worktrees w -- --preview",
+            "telchar headless sign --preview --nope",
+            "telchar headless sign --preview=yes",
         ] {
             assert!(person_only("shell", &[yes.into()]), "{yes}");
         }
         for no in [
             "telchar run hello",
+            "telchar headless",
             "telchar --headless --name sk",
             "echo telchar headless sign",
             "cat docs/telchar-headless.md",
             "git log",
+            "telchar headless sign --repo r --worktrees w --preview",
+            "/opt/bin/telchar headless sign --preview --keep",
         ] {
             assert!(!person_only("shell", &[no.into()]), "{no}");
         }
@@ -2716,17 +2749,14 @@ mod person_only_tests {
     }
 
     #[test]
-    fn base_rules_show_the_rule() {
-        let rules = base_rules();
-        for p in person_only_patterns() {
-            assert!(rules
-                .iter()
-                .any(|r| r.action == "shell" && r.resource == p && r.effect == Effect::Ask));
-        }
-        assert_eq!(
-            evaluate("shell", "telchar headless sign", &base_rules()),
-            Effect::Ask
-        );
+    fn the_gate_asks_for_it_whatever_the_rules_say() {
+        let g = Gate::new(allow_everything(), Arc::new(Fixed(Reply::Reject(None))));
+        assert!(!g.allows("shell", &["telchar headless sign".into()]));
+        // A plain preview changes nothing: the rules decide.
+        assert!(g.allows(
+            "shell",
+            &["telchar headless sign --repo r --worktrees w --preview".into()]
+        ));
     }
 
     #[test]

@@ -1,17 +1,24 @@
 //! `telchar headless sign` (D101): the command line around
-//! [`telchar_core::sign_work`]. It gives the core a terminal to confirm on
-//! (a person's act: there is no `--yes`), a pager for the diff, and
-//! `$EDITOR` for squash messages, and fills the signing profile from flags
-//! or the user's own git config.
+//! [`telchar_core::sign_work`].
+//!
+//! Two ways to the go-ahead, and no `--yes`:
+//! - a person at a terminal confirms the plan there (a pager shows the
+//!   diff, `$EDITOR` writes a squash message unless one is given);
+//! - otherwise (a model's command: no terminal, a terminal inside the
+//!   sandbox, or one the shell tool started), only a single-use approval
+//!   bound to the plan signs: Telchar's shell tool gives one to this one
+//!   process once the person approves the plan in its permission prompt
+//!   ([`sign_work::Approvals`]). The squash message then comes from `-m`
+//!   or `--message-file`.
 //!
 //! Until the agents module lands, an agent's NAME can't be resolved to its
 //! repository, worktrees folder and profile: pass `--repo` and
 //! `--worktrees`, and the profile flags.
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, Context, Result};
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
-use telchar_core::sign_work::{self, Git, Io, Mode, Profile, Request};
+use telchar_core::sign_work::{self, Args, Git, Io, Plan};
 
 #[derive(clap::Subcommand)]
 pub(crate) enum HeadlessCmd {
@@ -67,6 +74,47 @@ pub(crate) struct SignArgs {
     /// The gpg program (default: your global git gpg.program, else gpg).
     #[arg(long, value_name = "PROGRAM")]
     gpg_program: Option<PathBuf>,
+    /// The squash message (instead of the editor; needed without a
+    /// terminal).
+    #[arg(
+        short = 'm',
+        long,
+        value_name = "MESSAGE",
+        conflicts_with = "message_file"
+    )]
+    message: Option<String>,
+    /// A file holding the squash message.
+    #[arg(long, value_name = "FILE")]
+    message_file: Option<PathBuf>,
+    /// Show the plan (branches, commits, diff --stat, scan, message) and
+    /// change nothing.
+    #[arg(long)]
+    preview: bool,
+}
+
+impl SignArgs {
+    /// The core's arguments (the shell tool reads a command into the same,
+    /// with [`Args::parse`]; a test keeps the two readings the same).
+    pub(crate) fn args(&self) -> Args {
+        Args {
+            name: self.name.clone(),
+            branch: self.branch.clone(),
+            repo: self.repo.clone(),
+            worktrees: self.worktrees.clone(),
+            keep: self.keep,
+            base: self.base.clone(),
+            forbid: self.forbid.clone(),
+            yes_forbidden: self.yes_forbidden,
+            signer_name: self.signer_name.clone(),
+            email: self.email.clone(),
+            key: self.key.clone(),
+            gnupghome: self.gnupghome.clone(),
+            gpg_program: self.gpg_program.clone(),
+            message: self.message.clone(),
+            message_file: self.message_file.clone(),
+            preview: self.preview,
+        }
+    }
 }
 
 /// Run `telchar headless ...`.
@@ -74,96 +122,50 @@ pub(crate) fn run(what: HeadlessCmd) -> Result<()> {
     match what {
         HeadlessCmd::Sign(args) => {
             let git = Git::new();
-            let req = request(&git, &args)?;
-            let mut io = Terminal;
-            sign_work::sign(&git, &req, &mut io).map(|_| ())
+            let person = person_here();
+            let cwd = std::env::current_dir()?;
+            let a = args.args();
+            let req = a.request(&git, &cwd, person)?;
+            let mut io = Terminal { person };
+            sign_work::sign(&git, &req, &mut io, a.preview).map(|_| ())
         }
     }
 }
 
-/// The repository, worktrees folder and branch the arguments name.
-fn target(args: &SignArgs) -> Result<(PathBuf, PathBuf, Option<String>)> {
-    match (&args.repo, &args.worktrees) {
-        (Some(repo), Some(wt)) => {
-            // Without a name to resolve, the one argument is the branch.
-            let branch = match (&args.name, &args.branch) {
-                (Some(_), Some(_)) => bail!(
-                    "with --repo and --worktrees, give only the branch: agent names come with `telchar headless`"
-                ),
-                (b, None) | (None, b) => b.clone(),
-            };
-            Ok((repo.clone(), wt.clone(), branch))
-        }
-        _ => match &args.name {
-            Some(n) => Err(anyhow!(
-                "can't find the agent {n:?} yet: named agents come with `telchar headless`; \
-                 pass --repo PATH --worktrees DIR [BRANCH]"
-            )),
-            None => Err(anyhow!(
-                "say whose work to sign: --repo PATH --worktrees DIR [BRANCH]"
-            )),
-        },
-    }
+/// Whether a person is at a terminal here: there is one, and this isn't a
+/// command Telchar's shell tool runs for a model (its marker, or the
+/// sandbox, which a model can't leave: a terminal made with `script`
+/// inside it is still the model's).
+fn person_here() -> bool {
+    person_here_given(
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .is_ok(),
+        std::env::var_os(sign_work::SHELL_TOOL_VAR).is_some(),
+        sign_work::sandboxed(),
+    )
 }
 
-/// The sign request: the arguments, with the profile filled in from the
-/// user's own (global or system) git config where flags leave it out.
-fn request(git: &Git, args: &SignArgs) -> Result<Request> {
-    let (repo, worktrees, branch) = target(args)?;
-    let from_config = |key: &str| sign_work::user_config(git, &repo, key);
-    let name = args
-        .signer_name
-        .clone()
-        .or_else(|| from_config("user.name"))
-        .ok_or_else(|| anyhow!("no signer name: pass --name or set git's user.name"))?;
-    let email = args
-        .email
-        .clone()
-        .or_else(|| from_config("user.email"))
-        .ok_or_else(|| anyhow!("no signer email: pass --email or set git's user.email"))?;
-    let key = args
-        .key
-        .clone()
-        .or_else(|| from_config("user.signingkey"))
-        .ok_or_else(|| anyhow!("no signing key: pass --key or set git's user.signingkey"))?;
-    let gnupghome = args
-        .gnupghome
-        .clone()
-        .or_else(|| std::env::var_os("GNUPGHOME").map(PathBuf::from))
-        .filter(|p| !p.as_os_str().is_empty());
-    let program = args
-        .gpg_program
-        .clone()
-        .or_else(|| from_config("gpg.program").map(PathBuf::from));
-    Ok(Request {
-        repo,
-        worktrees,
-        branch,
-        base: args.base.clone(),
-        mode: if args.keep { Mode::Keep } else { Mode::Squash },
-        forbidden: args.forbid.clone(),
-        yes_forbidden: args.yes_forbidden,
-        profile: Profile {
-            name,
-            email,
-            key,
-            gnupghome,
-            program,
-        },
-    })
+fn person_here_given(tty: bool, shell_tool: bool, sandboxed: bool) -> bool {
+    tty && !shell_tool && !sandboxed
 }
 
 /// What the person sees and answers on: stdout, a pager, `$EDITOR`, and
-/// `/dev/tty` for the confirmation.
-struct Terminal;
+/// `/dev/tty` for the confirmation; or, with no person here, the
+/// approval Telchar's shell tool gave.
+struct Terminal {
+    person: bool,
+}
 
 /// Only a typed yes signs.
 fn yes(line: &str) -> bool {
     matches!(line.trim(), "y" | "Y" | "yes" | "Yes" | "YES")
 }
 
-/// What the command says when there's no terminal to confirm on.
-pub(crate) const NO_TERMINAL: &str = "signing needs a person to confirm it on a terminal, and there's none here: nothing was signed. Run `telchar headless sign` in your own terminal.";
+/// What the command says when there's neither a person nor an approval.
+pub(crate) const NO_APPROVAL: &str = "signing needs a person to approve it: in their own terminal, or in the permission prompt when a model runs this command through Telchar's shell tool. There's neither here, so nothing was signed.";
 
 impl Io for Terminal {
     fn say(&mut self, text: &str) {
@@ -173,7 +175,7 @@ impl Io for Terminal {
 
     fn show_diff(&mut self, branch: &str, diff: &[u8]) {
         let text = crate::render::safe(&String::from_utf8_lossy(diff));
-        if !std::io::stdout().is_terminal() {
+        if !self.person || !std::io::stdout().is_terminal() {
             println!("{text}");
             return;
         }
@@ -197,12 +199,19 @@ impl Io for Terminal {
         }
     }
 
-    fn confirm(&mut self, question: &str) -> Result<bool> {
+    fn confirm(&mut self, question: &str, plan: &Plan) -> Result<bool> {
+        if !self.person {
+            let id = std::env::var(sign_work::APPROVAL_VAR).map_err(|_| anyhow!(NO_APPROVAL))?;
+            sign_work::Approvals::system()
+                .claim(&Git::new(), &plan.repo, &id, &plan.hash)
+                .context("nothing was signed")?;
+            return Ok(true);
+        }
         let mut tty = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open("/dev/tty")
-            .map_err(|_| anyhow!(NO_TERMINAL))?;
+            .map_err(|_| anyhow!(NO_APPROVAL))?;
         write!(tty, "{} [y/N] ", crate::render::safe(question))?;
         tty.flush()?;
         let mut line = Vec::new();
@@ -233,6 +242,8 @@ fn editor() -> String {
 mod tests {
     use super::*;
     use clap::Parser;
+    use std::path::Path;
+    use telchar_core::sign_work::{Mode, Profile};
 
     #[derive(Parser)]
     struct T {
@@ -248,18 +259,34 @@ mod tests {
         })
     }
 
+    fn request(a: &SignArgs) -> Result<sign_work::Request> {
+        a.args().request(&Git::new(), Path::new("/"), true)
+    }
+
     #[test]
     fn the_one_argument_with_repo_is_the_branch() {
-        let a = parse(&["sign", "--repo", "/r", "--worktrees", "/w", "task-1"]).unwrap();
-        let (r, w, b) = target(&a).unwrap();
+        let a = parse(&[
+            "sign",
+            "--repo",
+            "/r",
+            "--worktrees",
+            "/w",
+            "task-1",
+            "--name",
+            "S",
+            "--email",
+            "s@example.invalid",
+            "--key",
+            "ABCD",
+        ])
+        .unwrap();
+        let r = request(&a).unwrap();
         assert_eq!(
-            (r, w, b.as_deref()),
+            (r.repo, r.worktrees, r.branch.as_deref()),
             (PathBuf::from("/r"), PathBuf::from("/w"), Some("task-1"))
         );
-        let a = parse(&["sign", "--repo", "/r", "--worktrees", "/w"]).unwrap();
-        assert_eq!(target(&a).unwrap().2, None);
         let a = parse(&["sign", "--repo", "/r", "--worktrees", "/w", "a", "b"]).unwrap();
-        assert!(target(&a)
+        assert!(request(&a)
             .unwrap_err()
             .to_string()
             .contains("only the branch"));
@@ -267,10 +294,11 @@ mod tests {
 
     #[test]
     fn a_name_alone_says_named_agents_are_not_here_yet() {
-        let a = parse(&["sign", "sk-work"]).unwrap();
-        let e = target(&a).unwrap_err().to_string();
+        let e = request(&parse(&["sign", "sk-work"]).unwrap())
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("sk-work") && e.contains("--repo"), "{e}");
-        let e = target(&parse(&["sign"]).unwrap()).unwrap_err().to_string();
+        let e = request(&parse(&["sign"]).unwrap()).unwrap_err().to_string();
         assert!(e.contains("--repo"), "{e}");
     }
 
@@ -278,14 +306,26 @@ mod tests {
     fn repo_and_worktrees_come_together() {
         assert!(parse(&["sign", "--repo", "/r"]).is_err());
         assert!(parse(&["sign", "--worktrees", "/w"]).is_err());
+        assert!(parse(&[
+            "sign",
+            "--repo",
+            "/r",
+            "--worktrees",
+            "/w",
+            "-m",
+            "x",
+            "--message-file",
+            "f"
+        ])
+        .is_err());
     }
 
     #[test]
     fn there_is_no_yes_flag() {
-        for flag in ["--yes", "-y", "--no-confirm", "--force"] {
+        for flag in ["--yes", "-y", "--no-confirm", "--force", "--approval"] {
             assert!(
                 parse(&["sign", "--repo", "/r", "--worktrees", "/w", flag]).is_err(),
-                "{flag} must not exist: confirming stays a person's act"
+                "{flag} must not exist: the go-ahead stays a person's"
             );
         }
     }
@@ -298,6 +338,17 @@ mod tests {
         for l in ["", "n", "no", "yess", "sure", "ye"] {
             assert!(!yes(l), "{l:?}");
         }
+    }
+
+    #[test]
+    fn a_terminal_is_a_persons_only_outside_the_shell_tool_and_the_sandbox() {
+        assert!(person_here_given(true, false, false));
+        assert!(!person_here_given(false, false, false));
+        assert!(!person_here_given(true, true, false), "the shell tool's");
+        assert!(
+            !person_here_given(true, false, true),
+            "a terminal made in the sandbox"
+        );
     }
 
     #[test]
@@ -326,7 +377,7 @@ mod tests {
             "main",
         ])
         .unwrap();
-        let r = request(&Git::new(), &a).unwrap();
+        let r = request(&a).unwrap();
         assert_eq!(
             r.profile,
             Profile {
@@ -343,10 +394,114 @@ mod tests {
         assert_eq!(r.base.as_deref(), Some("main"));
     }
 
+    /// The shell tool reads a command's arguments with `Args::parse`, the
+    /// command line with clap: they must agree, or an approved plan
+    /// wouldn't match the command's (it then refuses, but it shouldn't).
+    #[test]
+    fn the_shell_tools_reading_matches_the_command_lines() {
+        let cases: &[&[&str]] = &[
+            &["--repo", "/r", "--worktrees", "/w"],
+            &["--repo=/r", "--worktrees=/w", "task"],
+            &[
+                "--repo",
+                "/r",
+                "--worktrees",
+                "/w",
+                "--keep",
+                "--base",
+                "origin/dev",
+            ],
+            &[
+                "--repo",
+                "/r",
+                "--worktrees",
+                "/w",
+                "-m",
+                "Subject\n\nBody",
+                "t",
+            ],
+            &["--repo", "/r", "--worktrees", "/w", "--message", "x"],
+            &[
+                "--repo",
+                "/r",
+                "--worktrees",
+                "/w",
+                "--message-file",
+                "m.txt",
+                "--preview",
+            ],
+            &[
+                "--repo",
+                "/r",
+                "--worktrees",
+                "/w",
+                "--forbid",
+                "a",
+                "--forbid=b",
+                "--yes-forbidden",
+            ],
+            &[
+                "--repo",
+                "/r",
+                "--worktrees",
+                "/w",
+                "--name",
+                "S",
+                "--email",
+                "s@example.invalid",
+                "--key",
+                "K",
+                "--gnupghome",
+                "/g",
+                "--gpg-program",
+                "/p",
+            ],
+            &["--repo", "/r", "--worktrees", "/w", "--", "--preview"],
+            &["sk-work"],
+            &["sk-work", "task"],
+        ];
+        for c in cases {
+            let mut argv = vec!["sign"];
+            argv.extend_from_slice(c);
+            let by_clap = parse(&argv).unwrap_or_else(|e| panic!("{c:?}: {e}")).args();
+            let words: Vec<String> = c.iter().map(|s| s.to_string()).collect();
+            let by_core = Args::parse(&words).unwrap_or_else(|e| panic!("{c:?}: {e}"));
+            assert_eq!(by_clap, by_core, "{c:?}");
+        }
+        // What clap refuses, the shell tool's reading refuses too.
+        let bad: &[&[&str]] = &[
+            &["--repo", "/r"],
+            &["--repo", "/r", "--worktrees", "/w", "--yes"],
+            &["--repo", "/r", "--worktrees", "/w", "--keep=1"],
+            &["--repo", "/r", "--worktrees", "/w", "a", "b", "c"],
+            &[
+                "--repo",
+                "/r",
+                "--worktrees",
+                "/w",
+                "-m",
+                "x",
+                "--message-file",
+                "f",
+            ],
+        ];
+        for c in bad {
+            let mut argv = vec!["sign"];
+            argv.extend_from_slice(c);
+            assert!(parse(&argv).is_err(), "clap took {c:?}");
+            let words: Vec<String> = c.iter().map(|s| s.to_string()).collect();
+            assert!(Args::parse(&words).is_err(), "core took {c:?}");
+        }
+    }
+
     #[test]
     fn the_help_says_nothing_is_pushed() {
         let h = crate::cli::help(&["headless", "sign"]);
         assert!(h.contains("without running them"), "{h}");
         assert!(h.contains("--keep") && h.contains("--yes-forbidden"), "{h}");
+        assert!(
+            h.contains("--message-file") && h.contains("--preview"),
+            "{h}"
+        );
     }
 }

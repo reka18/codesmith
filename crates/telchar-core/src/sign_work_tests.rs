@@ -18,7 +18,7 @@ const ISOLATED: [(&str, &str); 3] = [
 
 const AGENT_SIGNOFF: &str = "Signed-off-by: Agent Bot <agent@example.invalid>";
 
-fn test_git() -> Git {
+pub(crate) fn test_git() -> Git {
     Git::with_env(
         ISOLATED
             .iter()
@@ -29,7 +29,12 @@ fn test_git() -> Git {
 
 /// Plain git for building fixtures, as the agent: isolated config, the
 /// agent's identity, never signing. Panics on failure.
-fn fx_in(dir: &Path, args: &[&str], stdin: Option<&[u8]>, env: &[(&str, &str)]) -> String {
+pub(crate) fn fx_in(
+    dir: &Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    env: &[(&str, &str)],
+) -> String {
     let mut c = crate::git::fixture();
     for (k, v) in ISOLATED.iter().chain(env) {
         c.env(k, v);
@@ -68,21 +73,21 @@ fn fx_in(dir: &Path, args: &[&str], stdin: Option<&[u8]>, env: &[(&str, &str)]) 
     String::from_utf8_lossy(&o.stdout).trim_end().to_string()
 }
 
-fn fx(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn fx(dir: &Path, args: &[&str]) -> String {
     fx_in(dir, args, None, &[])
 }
 
 /// A repository on `main` with one commit, and an empty folder for the
 /// agent's worktrees beside it.
-struct Fixture {
+pub(crate) struct Fixture {
     _tmp: tempfile::TempDir,
-    root: PathBuf,
-    repo: PathBuf,
-    wts: PathBuf,
+    pub(crate) root: PathBuf,
+    pub(crate) repo: PathBuf,
+    pub(crate) wts: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Fixture {
+    pub(crate) fn new() -> Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let repo = root.join("repo");
@@ -102,7 +107,7 @@ impl Fixture {
     }
 
     /// A worktree for `branch` under the agent's folder, from `main`.
-    fn worktree(&self, branch: &str) -> PathBuf {
+    pub(crate) fn worktree(&self, branch: &str) -> PathBuf {
         let p = self.wts.join(branch);
         fx(
             &self.repo,
@@ -120,7 +125,7 @@ impl Fixture {
     }
 
     /// The agent commits `content` to `file` in worktree `wt`.
-    fn commit(&self, wt: &Path, file: &str, content: &str, message: &[u8]) -> String {
+    pub(crate) fn commit(&self, wt: &Path, file: &str, content: &str, message: &[u8]) -> String {
         self.commit_at(wt, file, content, message, None)
     }
 
@@ -146,7 +151,7 @@ impl Fixture {
         fx(wt, &["rev-parse", "HEAD"])
     }
 
-    fn tip(&self, branch: &str) -> String {
+    pub(crate) fn tip(&self, branch: &str) -> String {
         fx(&self.repo, &["rev-parse", &format!("refs/heads/{branch}")])
     }
 
@@ -160,6 +165,8 @@ impl Fixture {
             forbidden: Vec::new(),
             yes_forbidden: false,
             profile,
+            message: None,
+            interactive: true,
         }
     }
 }
@@ -170,11 +177,11 @@ impl Fixture {
 
 /// A throwaway GPG home with two keys: the profile's (`main`) and another
 /// (`other`), for the wrong-key cases.
-struct Keys {
+pub(crate) struct Keys {
     _tmp: tempfile::TempDir,
-    home: PathBuf,
-    main: String,
-    other: String,
+    pub(crate) home: PathBuf,
+    pub(crate) main: String,
+    pub(crate) other: String,
 }
 
 impl Drop for Keys {
@@ -228,7 +235,7 @@ fn new_key(home: &Path, uid: &str) -> Option<String> {
 }
 
 /// Two throwaway keys, or `None` (the test is skipped) without gpg.
-fn keys() -> Option<Keys> {
+pub(crate) fn keys() -> Option<Keys> {
     if Command::new("gpg")
         .arg("--version")
         .stdout(Stdio::null())
@@ -237,6 +244,9 @@ fn keys() -> Option<Keys> {
         .map(|s| !s.success())
         .unwrap_or(true)
     {
+        if std::env::var_os("TELCHAR_REQUIRE_GPG").is_some() {
+            panic!("gpg isn't installed, and TELCHAR_REQUIRE_GPG says the signing tests must run");
+        }
         eprintln!("skipped: gpg isn't installed");
         return None;
     }
@@ -262,13 +272,16 @@ fn keys() -> Option<Keys> {
             other,
         }),
         _ => {
+            if std::env::var_os("TELCHAR_REQUIRE_GPG").is_some() {
+                panic!("gpg couldn't make a throwaway key, and TELCHAR_REQUIRE_GPG is set");
+            }
             eprintln!("skipped: gpg couldn't make a throwaway key");
             None
         }
     }
 }
 
-fn profile(k: &Keys) -> Profile {
+pub(crate) fn profile(k: &Keys) -> Profile {
     Profile {
         name: "Signer Person".into(),
         email: "signer@example.invalid".into(),
@@ -279,7 +292,7 @@ fn profile(k: &Keys) -> Profile {
 }
 
 /// A script in `dir` named `name`, made executable.
-fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+pub(crate) fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let p = dir.join(name);
     std::fs::write(&p, format!("#!/bin/sh\n{body}")).unwrap();
     #[cfg(unix)]
@@ -320,7 +333,7 @@ impl Io for Person {
     fn show_diff(&mut self, _branch: &str, diff: &[u8]) {
         self.diffs.push(String::from_utf8_lossy(diff).into_owned());
     }
-    fn confirm(&mut self, question: &str) -> Result<bool> {
+    fn confirm(&mut self, question: &str, _plan: &Plan) -> Result<bool> {
         self.questions.push(question.to_string());
         self.answers
             .pop_front()
@@ -536,7 +549,10 @@ fn empty_pushed_partly_pushed_and_merging_branches_are_reported_not_signed() {
         program: None,
     });
     req.base = Some("main".into());
-    assert_eq!(sign(&git, &req, &mut person).unwrap(), Outcome::Nothing);
+    assert_eq!(
+        sign(&git, &req, &mut person, false).unwrap(),
+        Outcome::Nothing
+    );
     assert!(person.questions.is_empty());
     assert!(person.said.contains("already pushed"), "{}", person.said);
     assert!(person.said.contains("Nothing to sign"), "{}", person.said);
@@ -877,7 +893,7 @@ fn squash_makes_one_signed_commit_with_the_edited_message() {
         .display()
         .to_string(),
     );
-    let out = sign(&git, &f.request(profile(&k)), &mut person).unwrap();
+    let out = sign(&git, &f.request(profile(&k)), &mut person, false).unwrap();
     let Outcome::Signed(done) = out else {
         panic!("{out:?}: {}", person.said)
     };
@@ -926,7 +942,7 @@ fn keep_keeps_the_order_the_files_and_the_author_dates() {
     req.mode = Mode::Keep;
     let mut person = says_yes();
     assert!(matches!(
-        sign(&git, &req, &mut person).unwrap(),
+        sign(&git, &req, &mut person, false).unwrap(),
         Outcome::Signed(_)
     ));
     assert!(person.edited.is_empty(), "keep opens no editor");
@@ -962,7 +978,7 @@ fn without_the_agents_signoff_no_signoff_is_added() {
     f.commit(&wt, "a", "a", b"No sign-off here\n");
     let mut req = f.request(profile(&k));
     req.mode = Mode::Keep;
-    sign(&git, &req, &mut says_yes()).unwrap();
+    sign(&git, &req, &mut says_yes(), false).unwrap();
     let s = show(&f, &k, "task");
     assert_eq!(s.status, "G");
     assert_eq!(signoff_count(s.message.as_bytes()), 0, "{}", s.message);
@@ -996,7 +1012,7 @@ fn a_signing_subkey_of_the_profiles_key_verifies() {
     f.commit(&wt, "a", "a", b"A\n");
     let mut req = f.request(profile(&k));
     req.mode = Mode::Keep;
-    sign(&git, &req, &mut says_yes()).unwrap();
+    sign(&git, &req, &mut says_yes(), false).unwrap();
     let s = show(&f, &k, "task");
     assert_eq!(s.status, "G");
     // gpg signs with the newest signing subkey.
@@ -1027,7 +1043,7 @@ fn a_wrong_key_puts_the_branch_back_exactly() {
         p.program = Some(wrong.clone());
         let mut req = f.request(p);
         req.mode = mode;
-        let e = sign(&git, &req, &mut says_yes()).unwrap_err();
+        let e = sign(&git, &req, &mut says_yes(), false).unwrap_err();
         let failed = e.downcast_ref::<Failed>().expect("a Failed");
         assert!(
             failed
@@ -1066,7 +1082,7 @@ fn a_signing_failure_puts_back_the_branches_already_signed() {
     );
     let mut p = profile(&k);
     p.program = Some(flaky);
-    let e = sign(&git, &f.request(p), &mut says_yes()).unwrap_err();
+    let e = sign(&git, &f.request(p), &mut says_yes(), false).unwrap_err();
     let failed = e.downcast_ref::<Failed>().expect("a Failed");
     assert!(
         failed.problems[0].starts_with("two: signing failed"),
@@ -1087,7 +1103,7 @@ fn a_key_not_in_the_home_changes_nothing() {
     let mut p = profile(&k);
     p.key = "0000000000000000000000000000000000000000".into();
     let mut person = says_yes();
-    let e = sign(&git, &f.request(p), &mut person).unwrap_err();
+    let e = sign(&git, &f.request(p), &mut person, false).unwrap_err();
     assert!(e.to_string().contains("isn't in the GPG home"), "{e:#}");
     assert!(person.questions.is_empty(), "it fails before asking");
     assert_eq!(f.tip("task"), before);
@@ -1127,7 +1143,8 @@ fn the_commands_are_printed_and_no_remote_is_touched() {
     let wt = f.worktree("task");
     f.commit(&wt, "a", "a", b"A\n");
     let mut person = says_yes();
-    let Outcome::Signed(done) = sign(&git, &f.request(profile(&k)), &mut person).unwrap() else {
+    let Outcome::Signed(done) = sign(&git, &f.request(profile(&k)), &mut person, false).unwrap()
+    else {
         panic!("{}", person.said)
     };
     let repo = f.repo.display().to_string();
@@ -1171,7 +1188,7 @@ fn a_no_or_no_terminal_changes_nothing() {
         ..Default::default()
     };
     assert_eq!(
-        sign(&git, &f.request(profile(&k)), &mut no).unwrap(),
+        sign(&git, &f.request(profile(&k)), &mut no, false).unwrap(),
         Outcome::Declined
     );
     assert!(no.said.contains("Nothing was changed"));
@@ -1181,7 +1198,7 @@ fn a_no_or_no_terminal_changes_nothing() {
     assert!(no.diffs[0].contains("+a"), "{:?}", no.diffs);
     // Nobody to confirm: an error, and nothing changed.
     let mut nobody = Person::default();
-    let e = sign(&git, &f.request(profile(&k)), &mut nobody).unwrap_err();
+    let e = sign(&git, &f.request(profile(&k)), &mut nobody, false).unwrap_err();
     assert!(e.to_string().contains("no terminal"), "{e}");
     assert!(nobody.edited.is_empty());
     assert_eq!(f.tip("task"), before);
@@ -1204,7 +1221,7 @@ fn a_hit_stops_the_signing_unless_told_to_go_on() {
     req.forbidden = vec!["acme corp".into()];
     req.branch = Some("task".into());
     let mut person = says_yes();
-    let e = sign(&git, &req, &mut person).unwrap_err();
+    let e = sign(&git, &req, &mut person, false).unwrap_err();
     assert!(e.to_string().contains("--yes-forbidden"), "{e}");
     assert!(person.questions.is_empty(), "not even asked");
     assert!(person.said.contains(ATTRIBUTION), "{}", person.said);
@@ -1226,7 +1243,7 @@ fn a_hit_stops_the_signing_unless_told_to_go_on() {
         .to_string(),
     );
     let before2 = f.tip("task2");
-    let e = sign(&git, &clean, &mut person).unwrap_err();
+    let e = sign(&git, &clean, &mut person, false).unwrap_err();
     assert!(e.to_string().contains("--yes-forbidden"), "{e}");
     assert_eq!(f.tip("task2"), before2);
     // Told to go on, it signs (keeping what the agent wrote).
@@ -1234,10 +1251,10 @@ fn a_hit_stops_the_signing_unless_told_to_go_on() {
     req.mode = Mode::Keep;
     let mut person = says_yes();
     assert!(matches!(
-        sign(&git, &req, &mut person).unwrap(),
+        sign(&git, &req, &mut person, false).unwrap(),
         Outcome::Signed(_)
     ));
-    assert!(person.said.contains("Going on anyway"));
+    assert!(person.said.contains("goes on anyway"), "{}", person.said);
 }
 
 #[test]
@@ -1254,7 +1271,7 @@ fn an_empty_squash_message_stops_before_anything_changes() {
             .display()
             .to_string(),
     );
-    let e = sign(&git, &f.request(profile(&k)), &mut person).unwrap_err();
+    let e = sign(&git, &f.request(profile(&k)), &mut person, false).unwrap_err();
     assert!(e.to_string().contains("empty"), "{e}");
     assert_eq!(f.tip("task"), before);
 }
@@ -1296,7 +1313,7 @@ fn messages_that_are_not_utf8_or_very_long_survive() {
     f.commit(&wt, "b", "b", long.as_bytes());
     let mut req = f.request(profile(&k));
     req.mode = Mode::Keep;
-    sign(&git, &req, &mut says_yes()).unwrap();
+    sign(&git, &req, &mut says_yes(), false).unwrap();
     let ids = log_ids(&f, "main..task");
     let first = raw_message(&f, &ids[0]);
     assert!(
@@ -1319,7 +1336,7 @@ fn messages_that_are_not_utf8_or_very_long_survive() {
     let g = Fixture::new();
     let wt = g.worktree("task");
     g.commit(&wt, "b", "b", long.as_bytes());
-    sign(&git, &g.request(profile(&k)), &mut says_yes()).unwrap();
+    sign(&git, &g.request(profile(&k)), &mut says_yes(), false).unwrap();
     let id = g.tip("task");
     assert!(raw_message(&g, &id).len() > 290_000);
 }
@@ -1353,7 +1370,7 @@ fn programs_and_identity_set_in_the_repository_are_not_used() {
     assert_eq!(user_config(&git, &f.repo, "gpg.program"), None);
     let wt = f.worktree("task");
     f.commit(&wt, "a", "a", b"A\n");
-    sign(&git, &f.request(profile(&k)), &mut says_yes()).unwrap();
+    sign(&git, &f.request(profile(&k)), &mut says_yes(), false).unwrap();
     assert!(!planted.exists(), "the repository's gpg.program ran");
     let s = show(&f, &k, "task");
     assert_eq!(
@@ -1409,7 +1426,7 @@ fn any_run_of_agent_commits_ends_with_one_profile_signoff_and_verifies() {
         let mut req = f.request(p.clone());
         req.mode = mode;
         let mut person = says_yes();
-        let out = sign(&git, &req, &mut person)
+        let out = sign(&git, &req, &mut person, false)
             .unwrap_or_else(|e| panic!("round {round} ({n}, {mode:?}): {e:#}\n{}", person.said));
         assert!(matches!(out, Outcome::Signed(_)));
         let ids = log_ids(&f, "main..task");
@@ -1434,5 +1451,356 @@ fn any_run_of_agent_commits_ends_with_one_profile_signoff_and_verifies() {
                 assert!(lines.is_empty(), "round {round}: {}", s.message);
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The plan, and model-run signing with an approval (D101)
+// ---------------------------------------------------------------------------
+
+/// The sign command as a model runs it: no person, and an approval id
+/// (or none) from the shell tool.
+struct Model {
+    said: String,
+    store: Approvals,
+    id: Option<String>,
+}
+
+impl Io for Model {
+    fn say(&mut self, text: &str) {
+        self.said.push_str(text);
+    }
+    fn show_diff(&mut self, _branch: &str, _diff: &[u8]) {}
+    fn confirm(&mut self, _q: &str, plan: &Plan) -> Result<bool> {
+        let id = self.id.clone().ok_or_else(|| anyhow!("no approval"))?;
+        self.store.claim(&test_git(), &plan.repo, &id, &plan.hash)?;
+        Ok(true)
+    }
+    fn edit(&mut self, _initial: &[u8]) -> Result<Vec<u8>> {
+        bail!("no editor without a terminal")
+    }
+}
+
+/// An approval store as the sandbox leaves it to a command: Telchar wrote
+/// it, the command can't.
+struct Store {
+    _tmp: tempfile::TempDir,
+    store: Approvals,
+}
+
+impl Store {
+    fn new() -> Store {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Approvals::at(tmp.path().join("sign-approvals"));
+        Store { _tmp: tmp, store }
+    }
+    /// Approve `hash`, then make the store read-only, as the sandbox does.
+    fn approve(&self, hash: &str) -> String {
+        self.writable(true);
+        let id = self.store.mint_in(hash, false).unwrap();
+        self.writable(false);
+        id
+    }
+    fn writable(&self, yes: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        if self.store.dir().exists() {
+            std::fs::set_permissions(
+                self.store.dir(),
+                std::fs::Permissions::from_mode(if yes { 0o700 } else { 0o500 }),
+            )
+            .unwrap();
+        }
+    }
+    fn model(&self, id: Option<String>) -> Model {
+        Model {
+            said: String::new(),
+            store: self.store.clone(),
+            id,
+        }
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        self.writable(true);
+    }
+}
+
+fn unattended(f: &Fixture, p: Profile, message: Option<&str>) -> Request {
+    let mut r = f.request(p);
+    r.interactive = false;
+    r.message = message.map(|m| m.as_bytes().to_vec());
+    r
+}
+
+fn dummy_profile() -> Profile {
+    Profile {
+        name: "Signer Person".into(),
+        email: "signer@example.invalid".into(),
+        key: "ABCDEF0123456789".into(),
+        gnupghome: None,
+        program: None,
+    }
+}
+
+#[test]
+fn the_preview_shows_branches_commits_stat_scan_and_the_exact_message() {
+    let f = Fixture::new();
+    let git = test_git();
+    let wt = f.worktree("task");
+    f.commit(
+        &wt,
+        "a.txt",
+        "for acme corp\n",
+        format!("Add a\n\n{AGENT_SIGNOFF}\n").as_bytes(),
+    );
+    f.commit(&wt, "b.txt", "b\n", b"Add b\n");
+    let dirty = f.worktree("dirty");
+    f.commit(&dirty, "d", "d", b"D\n");
+    std::fs::write(dirty.join("d"), "changed").unwrap();
+    let mut req = unattended(
+        &f,
+        dummy_profile(),
+        Some("Add a and b\n\nWhy.\n# dropped\n"),
+    );
+    req.forbidden = vec!["acme corp".into()];
+    req.branch = Some("task".into());
+    let p = plan(&git, &req).unwrap();
+    let s = &p.preview;
+    for want in [
+        "Signing plan",
+        "Sign as Signer Person <signer@example.invalid>, key ABCDEF0123456789",
+        "Each branch becomes one commit.",
+        "task (",
+        "2 commits on main",
+        "Add a",
+        "Add b",
+        "2 files changed",
+        "The commit's message:",
+        "  | Add a and b",
+        "  | Why.",
+        "  | Signed-off-by: Signer Person <signer@example.invalid>",
+        "forbidden terms or AI attribution found",
+        "added to a.txt",
+        "These stop the signing",
+    ] {
+        assert!(s.contains(want), "missing {want:?} in:\n{s}");
+    }
+    assert!(!s.contains("# dropped"), "{s}");
+    assert!(p.blocked(&req));
+    assert_eq!(
+        p.messages,
+        [Some(
+            b"Add a and b\n\nWhy.\n\nSigned-off-by: Signer Person <signer@example.invalid>\n"
+                .to_vec()
+        )]
+    );
+    // Skipped branches are in it too, when not filtered out.
+    let mut all = req.clone();
+    all.branch = None;
+    all.message = None;
+    all.mode = Mode::Keep;
+    let p = plan(&git, &all).unwrap();
+    assert!(
+        p.preview.contains("dirty: not signed: uncommitted changes"),
+        "{}",
+        p.preview
+    );
+    assert!(p.preview.contains("kept as they are"), "{}", p.preview);
+    // The hash follows what the run depends on.
+    let h = plan(&git, &all).unwrap().hash;
+    assert_eq!(h, p.hash, "the same plan, the same hash");
+    let mut other = all.clone();
+    other.profile.email = "x@example.invalid".into();
+    assert_ne!(plan(&git, &other).unwrap().hash, h);
+    f.commit(&wt, "c.txt", "c", b"C\n");
+    assert_ne!(plan(&git, &all).unwrap().hash, h, "a tip moved");
+}
+
+#[test]
+fn preview_changes_nothing_and_needs_no_approval() {
+    let f = Fixture::new();
+    let git = test_git();
+    let wt = f.worktree("task");
+    f.commit(&wt, "a", "a", b"A\n");
+    let before = f.tip("task");
+    let st = Store::new();
+    let mut m = st.model(None);
+    let req = unattended(&f, dummy_profile(), Some("A"));
+    assert_eq!(sign(&git, &req, &mut m, true).unwrap(), Outcome::Previewed);
+    assert!(m.said.contains("Signing plan"));
+    assert_eq!(f.tip("task"), before);
+}
+
+#[test]
+fn without_a_terminal_squash_needs_a_given_message() {
+    let f = Fixture::new();
+    let git = test_git();
+    let wt = f.worktree("task");
+    f.commit(&wt, "a", "a", b"A\n");
+    let e = plan(&git, &unattended(&f, dummy_profile(), None)).unwrap_err();
+    assert!(e.to_string().contains("--message-file"), "{e}");
+    let e = plan(
+        &git,
+        &unattended(&f, dummy_profile(), Some("# only a comment\n")),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("empty"), "{e}");
+    // --keep needs none.
+    let mut keep = unattended(&f, dummy_profile(), None);
+    keep.mode = Mode::Keep;
+    assert!(plan(&git, &keep).is_ok());
+    // One message for several branches: name the branch.
+    let wt2 = f.worktree("task2");
+    f.commit(&wt2, "b", "b", b"B\n");
+    let e = plan(&git, &unattended(&f, dummy_profile(), Some("M"))).unwrap_err();
+    assert!(e.to_string().contains("name the branch"), "{e}");
+}
+
+#[test]
+fn a_model_signs_with_the_approval_of_its_plan_once() {
+    let Some(k) = keys() else { return };
+    let f = Fixture::new();
+    let git = test_git();
+    let wt = f.worktree("task");
+    f.commit(&wt, "a", "a", format!("A\n\n{AGENT_SIGNOFF}\n").as_bytes());
+    f.commit(&wt, "b", "b", b"B\n");
+    let req = unattended(&f, profile(&k), Some("The change\n\nIn full.\n"));
+    let st = Store::new();
+    let id = st.approve(&plan(&git, &req).unwrap().hash);
+    let mut m = st.model(Some(id.clone()));
+    let out = sign(&git, &req, &mut m, false).unwrap();
+    assert!(matches!(out, Outcome::Signed(_)), "{}", m.said);
+    let s = show(&f, &k, "task");
+    assert_eq!(
+        (s.status.as_str(), s.signer.as_str()),
+        ("G", k.main.as_str())
+    );
+    assert_eq!(
+        s.message.trim_end(),
+        "The change\n\nIn full.\n\nSigned-off-by: Signer Person <signer@example.invalid>"
+    );
+    assert_eq!(log_ids(&f, "main..task").len(), 1);
+    // The same approval again: used. (The plan changed too: new tips.)
+    let after = f.tip("task");
+    let e = st
+        .store
+        .claim(&git, &f.repo, &id, &plan(&git, &req).unwrap().hash)
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("plan changed") || e.to_string().contains("used"),
+        "{e}"
+    );
+    assert_eq!(f.tip("task"), after);
+}
+
+#[test]
+fn no_wrong_reused_expired_or_other_plans_approval_signs_anything() {
+    let Some(k) = keys() else { return };
+    let f = Fixture::new();
+    let git = test_git();
+    let wt = f.worktree("task");
+    f.commit(&wt, "a", "a", b"A\n");
+    let before = f.tip("task");
+    let mut req = unattended(&f, profile(&k), None);
+    req.mode = Mode::Keep;
+    let hash = plan(&git, &req).unwrap().hash;
+    let st = Store::new();
+    let other = st.approve(&"0".repeat(64));
+    let expired = {
+        st.writable(true);
+        let id = crate::paths::random_token(24);
+        std::fs::write(st.store.dir().join(&id), format!("{hash} 1\n")).unwrap();
+        st.writable(false);
+        id
+    };
+    let cases: Vec<(Option<String>, &str)> = vec![
+        (None, "no approval"),
+        (Some("x".repeat(48)), "isn't one Telchar gave"),
+        (Some(crate::paths::random_token(24)), "no such approval"),
+        (Some(other), "plan changed"),
+        (Some(expired), "expired"),
+    ];
+    for (id, want) in cases {
+        let mut m = st.model(id.clone());
+        let e = sign(&git, &req, &mut m, false).unwrap_err();
+        assert!(format!("{e:#}").contains(want), "{id:?}: {e:#}");
+        assert_eq!(f.tip("task"), before, "{id:?}: nothing changed");
+    }
+    // Used once (here a run that failed and put the branch back), never
+    // again.
+    let id = st.approve(&hash);
+    st.store.claim(&git, &f.repo, &id, &hash).unwrap();
+    let e = sign(&git, &req, &mut st.model(Some(id)), false).unwrap_err();
+    assert!(format!("{e:#}").contains("used already"), "{e:#}");
+    assert_eq!(f.tip("task"), before);
+}
+
+#[test]
+fn tips_that_move_after_the_preview_void_the_approval() {
+    let Some(k) = keys() else { return };
+    let f = Fixture::new();
+    let git = test_git();
+    let wt = f.worktree("task");
+    f.commit(&wt, "a", "a", b"A\n");
+    let req = unattended(&f, profile(&k), Some("Msg\n"));
+    let st = Store::new();
+    let id = st.approve(&plan(&git, &req).unwrap().hash);
+    // The agent commits more after the person approved.
+    let moved = f.commit(&wt, "evil", "x", b"Sneaked in\n");
+    let e = sign(&git, &req, &mut st.model(Some(id.clone())), false).unwrap_err();
+    assert!(format!("{e:#}").contains("plan changed"), "{e:#}");
+    assert_eq!(f.tip("task"), moved);
+    // So does a changed message.
+    let mut changed = req.clone();
+    changed.message = Some(b"Other message\n".to_vec());
+    let e = sign(&git, &changed, &mut st.model(Some(id)), false).unwrap_err();
+    assert!(format!("{e:#}").contains("plan changed"), "{e:#}");
+}
+
+#[test]
+fn a_store_the_command_could_write_is_not_trusted() {
+    let f = Fixture::new();
+    let git = test_git();
+    let wt = f.worktree("task");
+    f.commit(&wt, "a", "a", b"A\n");
+    let st = Store::new();
+    let hash = "a".repeat(64);
+    st.writable(true);
+    let id = st.store.mint_in(&hash, false).unwrap();
+    // Left writable: as with no sandbox, a model could have written it.
+    let e = st.store.claim(&git, &f.repo, &id, &hash).unwrap_err();
+    assert!(e.to_string().contains("sandbox"), "{e}");
+    // An approval the model planted somewhere else it can write: the same.
+    let fake = Approvals::at(f.root.join("fake"));
+    let id = fake.mint_in(&hash, false).unwrap();
+    assert!(fake.claim(&git, &f.repo, &id, &hash).is_err());
+}
+
+#[test]
+fn a_headless_agent_never_gets_an_approval() {
+    let st = Store::new();
+    let e = st.store.mint_in(&"b".repeat(64), true).unwrap_err();
+    assert!(e.to_string().contains("headless"), "{e}");
+    assert!(st.store.mint_in("not-a-hash", false).is_err());
+}
+
+#[test]
+fn sign_words_take_only_the_command_itself() {
+    let w = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        sign_words(&w(&["telchar", "headless", "sign", "--keep"])),
+        Some(&w(&["--keep"])[..])
+    );
+    assert!(sign_words(&w(&["/opt/x/telchar", "headless", "sign"])).is_some());
+    for no in [
+        &["env", "telchar", "headless", "sign"][..],
+        &["GNUPGHOME=x", "telchar", "headless", "sign"],
+        &["telchar", "--any-folder", "headless", "sign"],
+        &["telchar", "headless"],
+        &["bash", "x.sh"],
+        &["telchars", "headless", "sign"],
+    ] {
+        assert!(sign_words(&w(no)).is_none(), "{no:?}");
     }
 }

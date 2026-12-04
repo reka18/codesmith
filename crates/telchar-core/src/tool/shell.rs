@@ -1704,7 +1704,7 @@ pub(crate) fn secret_reads(
 /// The words of a command's text as the shell splits them: unquoted
 /// blanks and operators (`|;&<>()`) end a word, quotes and backslashes are
 /// removed. Expansions are left as written.
-fn shell_words(text: &str) -> Vec<String> {
+pub(crate) fn shell_words(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut word = String::new();
     let mut quote: Option<char> = None;
@@ -1861,6 +1861,9 @@ pub struct Grants {
     /// may take from another folder: `cd`, `git -C`). A GPG failure with
     /// no path is then never put on the environment's home.
     pub gpg_unplaced: bool,
+    /// A `telchar headless sign` whose plan the person approved (see
+    /// [`sign_preview`]).
+    pub sign: Option<SignGrant>,
 }
 
 impl Grants {
@@ -1869,6 +1872,91 @@ impl Grants {
             self.write.push(p);
         }
     }
+}
+
+/// What a model's `telchar headless sign` may get once the person
+/// approves its plan: a single-use approval bound to the plan's hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignGrant {
+    pub hash: String,
+    /// The profile's GPG home, given to GPG in the sandbox.
+    pub gnupghome: Option<PathBuf>,
+}
+
+/// The text a `telchar headless sign` prompt shows under the command (the
+/// plan, or why the command can't sign), and the approval the command may
+/// get: only a sole, plain `telchar headless sign` (by name or path, no
+/// assignment, wrapper, operator or expansion) whose plan is ready to
+/// sign. Its plan is worked out here with git alone: no program the
+/// command names runs.
+pub fn sign_preview(
+    command: &str,
+    analysis: &shell_scan::Analysis,
+    dir: &Path,
+) -> (String, Option<SignGrant>) {
+    let cannot = |why: String| {
+        (
+            format!("This command can't sign: {why}. Approving only lets it run; without an approval or a person at a terminal it refuses to sign."),
+            None,
+        )
+    };
+    if analysis.commands.len() != 1 || analysis.dynamic.is_some() {
+        return cannot("it isn't a single plain `telchar headless sign` command".into());
+    }
+    let text = &analysis.commands[0].0;
+    // The whole command line is that one command, as written: no
+    // subshell, group or redirection around it.
+    if command.trim() != text.trim() || !plain_command(text) {
+        return cannot("it isn't a single plain `telchar headless sign` command".into());
+    }
+    let words = shell_words(text);
+    let Some(rest) = crate::sign_work::sign_words(&words) else {
+        return cannot("it isn't a single plain `telchar headless sign` command".into());
+    };
+    let git = crate::sign_work::Git::new();
+    let planned = crate::sign_work::Args::parse(rest)
+        .and_then(|a| a.request(&git, dir, false))
+        .and_then(|req| Ok((crate::sign_work::plan(&git, &req)?, req)));
+    match planned {
+        Err(e) => cannot(format!("{e:#}")),
+        Ok((plan, req)) => {
+            if plan.ready().is_empty() {
+                return (plan.preview, None);
+            }
+            if plan.blocked(&req) {
+                return (plan.preview, None);
+            }
+            (
+                plan.preview,
+                Some(SignGrant {
+                    hash: plan.hash,
+                    gnupghome: req.profile.gnupghome,
+                }),
+            )
+        }
+    }
+}
+
+/// No expansion anywhere, and no operator outside quotes.
+fn plain_command(text: &str) -> bool {
+    if text.contains(['$', '`', '\n']) {
+        return false;
+    }
+    let mut quote: Option<char> = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '\\') => {
+                chars.next();
+            }
+            (None, c) if "|;&<>(){}".contains(c) => return false,
+            _ => {}
+        }
+    }
+    quote.is_none()
 }
 
 /// [`authorize`], returning what it approved (see [`Grants`]).
@@ -2000,11 +2088,20 @@ pub fn authorize_grants(ctx: &Ctx<'_>, command: &str, dir: &Path) -> Result<Gran
     // wildcard (the trailing ` *` aside); "always" saves nothing else.
     save.retain(|s| !s.strip_suffix(" *").unwrap_or(s).contains(['*', '?']));
     if !resources.is_empty() {
+        let mut title = format!("$ {}", command);
+        // `telchar headless sign` (D101): the person approves the plan,
+        // shown in full, and only then may the command sign it.
+        if crate::permission::person_only("shell", &resources) {
+            let (shown, sign) = sign_preview(command, &analysis, &dir);
+            title.push_str("\n\n");
+            title.push_str(&shown);
+            grants.sign = sign;
+        }
         ctx.ask(Request {
             action: "shell".into(),
             resources,
             save,
-            title: format!("$ {}", command),
+            title,
             access: None,
         })?;
     }
@@ -2054,6 +2151,18 @@ pub fn authorize_grants(ctx: &Ctx<'_>, command: &str, dir: &Path) -> Result<Gran
     Ok(grants)
 }
 
+/// Takes a signing approval back when the command it was for ends.
+struct ApprovalGuard {
+    store: crate::sign_work::Approvals,
+    id: String,
+}
+
+impl Drop for ApprovalGuard {
+    fn drop(&mut self) {
+        self.store.remove(&self.id);
+    }
+}
+
 pub async fn run(ctx: &Ctx<'_>, input: &Value) -> Outcome {
     let command = str_arg(input, "command")?;
     let background = opt_bool(input, "background").unwrap_or(false);
@@ -2074,6 +2183,28 @@ pub async fn run(ctx: &Ctx<'_>, input: &Value) -> Outcome {
     let dir = sc.cwd.clone();
     let mut grants = authorize_grants(ctx, &sc.command, &dir)?;
     plugin_gpg_home(&mut grants, &sc.env);
+    // A model's command: a terminal it has isn't a person's (D101).
+    sc.env
+        .insert(crate::sign_work::SHELL_TOOL_VAR.into(), "1".into());
+    // An approved signing plan: a single-use approval for this command
+    // alone, taken back when it ends.
+    let _approval = match grants.sign.take() {
+        Some(g) if !background => {
+            let store = crate::sign_work::Approvals::system();
+            let id = store
+                .mint(&g.hash)
+                .map_err(|e| format!("The signing wasn't approved: {e:#}"))?;
+            sc.env
+                .insert(crate::sign_work::APPROVAL_VAR.into(), id.clone());
+            if let Some(h) = g.gnupghome {
+                if !grants.gpg_homes.contains(&h) {
+                    grants.gpg_homes.push(h);
+                }
+            }
+            Some(ApprovalGuard { store, id })
+        }
+        _ => None,
+    };
     // Approval can outlive the directory, so check it just before spawning.
     match std::fs::metadata(&dir) {
         Err(_) => {
@@ -6158,7 +6289,9 @@ mod person_only_tests {
     //! and under `--auto`, however the command is spelled.
     use super::super::testing::{Env, Recorder};
     use super::*;
-    use crate::permission::{base_rules, Auto, Effect, Gate, Rule, PERSON_ONLY_REFUSAL};
+    use crate::permission::{
+        base_rules, Auto, Effect, Gate, Request as PermRequest, Rule, PERSON_ONLY_REFUSAL,
+    };
     use std::sync::Arc;
 
     /// Every spelling the scan reads, and one with a computed subcommand.
@@ -6227,6 +6360,192 @@ mod person_only_tests {
             .await
             .unwrap();
         assert!(rec.actions().is_empty());
+    }
+
+    /// A repository with an agent's branch, a fake `telchar` that records
+    /// the approval it was given (`id=` and the value, or `id=` alone),
+    /// and the arguments a plain sign command takes.
+    struct Signing {
+        f: crate::sign_work::tests::Fixture,
+        bin: PathBuf,
+        out: PathBuf,
+        args: String,
+    }
+
+    fn signing(env: &Env) -> Signing {
+        let f = crate::sign_work::tests::Fixture::new();
+        let wt = f.worktree("task");
+        f.commit(&wt, "a.txt", "a\n", b"Add a\n");
+        let out = env.root().join("seen");
+        let store = crate::sign_work::Approvals::system();
+        let bin = crate::sign_work::tests::script(
+            &f.root,
+            "telchar",
+            &format!(
+                "if [ -n \"$TELCHAR_SIGN_APPROVAL\" ] && [ -f '{store}/'\"$TELCHAR_SIGN_APPROVAL\" ]; then live=yes; else live=no; fi\n\
+                 echo \"id=$TELCHAR_SIGN_APPROVAL live=$live tool=$TELCHAR_SHELL_TOOL\" >> '{out}'\n",
+                store = store.dir().display(),
+                out = out.display()
+            ),
+        );
+        let args = format!(
+            "--repo {} --worktrees {} --name 'Signer Person' --email signer@example.invalid --key ABCDEF0123456789 -m 'The change'",
+            f.repo.display(),
+            f.wts.display()
+        );
+        Signing { f, bin, out, args }
+    }
+
+    fn seen(s: &Signing) -> Vec<String> {
+        std::fs::read_to_string(&s.out)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_approved_plan_gets_one_live_approval_for_that_command_alone() {
+        let rec = Arc::new(Recorder::default());
+        let mut env = Env::new();
+        env.gate = Gate::new(allow_all(), rec.clone());
+        let s = signing(&env);
+        let command = format!("{} headless sign {}", s.bin.display(), s.args);
+        run(&env.ctx(), &json!({ "command": command }))
+            .await
+            .unwrap();
+        // The person saw the plan in the prompt.
+        let asked = rec.asked.lock().unwrap().clone();
+        let shell: Vec<&PermRequest> = asked.iter().filter(|r| r.action == "shell").collect();
+        assert_eq!(shell.len(), 1);
+        let t = &shell[0].title;
+        for want in [
+            "Signing plan",
+            "Sign as Signer Person <signer@example.invalid>",
+            "task (",
+            "Add a",
+            "1 file changed",
+            "  | The change",
+            "Scan: no forbidden terms",
+        ] {
+            assert!(t.contains(want), "missing {want:?} in:\n{t}");
+        }
+        // The command got a live approval, and the shell tool's marker.
+        let lines = seen(&s);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let id = lines[0]
+            .strip_prefix("id=")
+            .and_then(|r| r.split(' ').next())
+            .unwrap()
+            .to_string();
+        assert_eq!(id.len(), 48, "{lines:?}");
+        assert!(lines[0].ends_with("live=yes tool=1"), "{lines:?}");
+        // Taken back when the command ended.
+        assert!(!crate::sign_work::Approvals::system()
+            .dir()
+            .join(&id)
+            .exists());
+        drop(s.f);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_declined_plan_runs_nothing() {
+        let rec = Arc::new(Recorder::default());
+        rec.deny_action("shell");
+        let mut env = Env::new();
+        env.gate = Gate::new(allow_all(), rec.clone());
+        let s = signing(&env);
+        let command = format!("{} headless sign {}", s.bin.display(), s.args);
+        assert!(run(&env.ctx(), &json!({ "command": command }))
+            .await
+            .is_err());
+        assert!(seen(&s).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn under_auto_the_plan_still_goes_to_the_person() {
+        let rec = Arc::new(Recorder::default());
+        let mut env = Env::new();
+        env.gate = Gate::new(allow_all(), Arc::new(Auto::asking(rec.clone())));
+        let s = signing(&env);
+        let command = format!("{} headless sign {}", s.bin.display(), s.args);
+        run(&env.ctx(), &json!({ "command": command }))
+            .await
+            .unwrap();
+        assert_eq!(rec.actions(), ["shell"]);
+        assert!(rec.asked.lock().unwrap()[0].title.contains("Signing plan"));
+        assert!(seen(&s)[0].contains("live=yes"));
+        // With nobody to ask: refused, nothing runs.
+        let mut env2 = Env::new();
+        env2.gate = Gate::new(allow_all(), Arc::new(Auto::alone()));
+        let s2 = signing(&env2);
+        let command = format!("{} headless sign {}", s2.bin.display(), s2.args);
+        assert!(run(&env2.ctx(), &json!({ "command": command }))
+            .await
+            .is_err());
+        assert!(seen(&s2).is_empty());
+    }
+
+    /// Every way around the prompt: the command may run (when approved,
+    /// or when nothing asks), but never with an approval.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn wrappers_compounds_and_built_up_commands_get_no_approval() {
+        let rec = Arc::new(Recorder::default());
+        let mut env = Env::new();
+        env.gate = Gate::new(allow_all(), rec.clone());
+        let s = signing(&env);
+        let bin = s.bin.display().to_string();
+        let one = format!("{bin} headless sign {}", s.args);
+        let script = env.write("x.sh", &format!("{one}\n"));
+        let cases = [
+            format!("bash {}", script.display()),
+            format!("sh -c \"{}\"", one.replace('\'', "")),
+            format!("{one}; {one}"),
+            format!("{one} && true"),
+            format!("t={bin}; $t headless sign {}", s.args),
+            format!("GNUPGHOME=/nonexistent {one}"),
+            format!("env {one}"),
+            format!("alias s='{one}'; s"),
+            format!("{one} | cat"),
+            format!("(  {one} )"),
+        ];
+        for command in &cases {
+            let _ = std::fs::remove_file(&s.out);
+            let _ = run(&env.ctx(), &json!({ "command": command })).await;
+            for line in seen(&s) {
+                assert!(line.starts_with("id= "), "{command}: {line}");
+            }
+        }
+        // Run in the background: no approval either.
+        let _ = std::fs::remove_file(&s.out);
+        let _ = run(&env.ctx(), &json!({ "command": one, "background": true })).await;
+        for _ in 0..50 {
+            if !seen(&s).is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        for line in seen(&s) {
+            assert!(line.starts_with("id= "), "background: {line}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plain_preview_runs_without_asking() {
+        let rec = Arc::new(Recorder::default());
+        let mut env = Env::new();
+        env.gate = Gate::new(allow_all(), rec.clone());
+        let s = signing(&env);
+        let command = format!("{} headless sign {} --preview", s.bin.display(), s.args);
+        run(&env.ctx(), &json!({ "command": command }))
+            .await
+            .unwrap();
+        assert!(
+            !rec.actions().contains(&"shell".to_string()),
+            "{:?}",
+            rec.requests()
+        );
+        assert!(seen(&s)[0].starts_with("id= "));
     }
 
     #[tokio::test(flavor = "multi_thread")]

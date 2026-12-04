@@ -1207,3 +1207,68 @@ async fn a_stopped_turn_reaches_the_snapshot_once_settled() {
     );
     w.stop().await;
 }
+
+/// D101: a model's `telchar headless sign` asks with its whole signing
+/// plan, and the phone's `permission` event carries it in `title`:
+/// branches, commits, `diff --stat`, the scan and the exact message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signing_request_carries_its_plan_to_the_phone() {
+    let w = W::start(instant()).await;
+    let env = crate::tool::testing::Env::new();
+    let cwd = env.root();
+    let tap = w.hub.tap_for(
+        "ses_a",
+        super::tap::Info {
+            title: None,
+            agent: "build".into(),
+            model: "m/x".into(),
+            directory: cwd.display().to_string(),
+            effort: None,
+        },
+        0,
+    );
+    assert!(w.hub.sync().await);
+    let (_p, c) = w.phone(&["ses_a"]).await;
+    let mut e = super::watch_tests::stream(&c, "/v1/sessions/ses_a/events", None).await;
+    assert!(w.hub.sync().await);
+    let (a, mut terminal) = asker(&tap);
+    tap.turn_start(&Origin::terminal(), Some("x"));
+    let f = crate::sign_work::tests::Fixture::new();
+    let wt = f.worktree("task");
+    f.commit(&wt, "a.txt", "a\n", b"Add a\n");
+    let mut rules = crate::permission::base_rules();
+    rules.push(crate::permission::Rule::new(
+        "*",
+        "*",
+        crate::permission::Effect::Allow,
+    ));
+    let mut env = env;
+    env.gate = crate::permission::Gate::new(rules, a);
+    // Declined below, so nothing runs (and no such program is needed).
+    let command = format!(
+        "/nonexistent/telchar headless sign --repo {} --worktrees {} --name 'Signer Person' --email signer@example.invalid --key ABCDEF0123456789 -m 'The whole change'",
+        f.repo.display(),
+        f.wts.display()
+    );
+    let running = tokio::spawn(async move {
+        let ctx = env.ctx();
+        let _ = crate::tool::shell::run(&ctx, &json!({ "command": command })).await;
+    });
+    let shown = terminal.recv().await.unwrap();
+    let p = until(&mut e, "permission").await;
+    let title = p["title"].as_str().unwrap();
+    for want in [
+        "Signing plan",
+        "Sign as Signer Person <signer@example.invalid>",
+        "task (",
+        "Add a",
+        "1 file changed",
+        "  | The whole change",
+        "Scan: no forbidden terms",
+    ] {
+        assert!(title.contains(want), "missing {want:?} in {p}");
+    }
+    assert_eq!(p["action"], "shell");
+    shown.send(Reply::Reject(None)).unwrap();
+    running.await.unwrap();
+}

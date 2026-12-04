@@ -128,8 +128,22 @@ pub struct Git {
 }
 
 impl Git {
-    /// Git as the user has it.
+    /// Git as the user has it (in this crate's own tests, with the user's
+    /// git config kept out).
     pub fn new() -> Self {
+        #[cfg(test)]
+        {
+            Git::with_env(
+                [
+                    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+                    ("GIT_CONFIG_NOSYSTEM", "1"),
+                ]
+                .iter()
+                .map(|(k, v)| (k.to_string(), OsString::from(v)))
+                .collect(),
+            )
+        }
+        #[cfg(not(test))]
         Git::default()
     }
 
@@ -1432,21 +1446,259 @@ pub fn next_commands(repo: &Path, branch: &str, base_ref: &str) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// The whole command
+// The arguments
 // ---------------------------------------------------------------------------
 
-/// What the sign command talks to: the person running it.
-pub trait Io {
-    /// Show text (already safe to print is the implementer's job).
-    fn say(&mut self, text: &str);
-    /// Show a branch's diff (the command line pages it).
-    fn show_diff(&mut self, branch: &str, diff: &[u8]);
-    /// Ask a yes-or-no question; a person must answer it (the command line
-    /// asks on the terminal, and fails without one).
-    fn confirm(&mut self, question: &str) -> Result<bool>;
-    /// Let the person edit a squash message.
-    fn edit(&mut self, initial: &[u8]) -> Result<Vec<u8>>;
+/// `telchar headless sign`'s arguments, as both the command line and the
+/// shell tool read them (the shell tool, to preview the plan a model's
+/// command would carry out; see [`Args::parse`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Args {
+    pub name: Option<String>,
+    pub branch: Option<String>,
+    pub repo: Option<PathBuf>,
+    pub worktrees: Option<PathBuf>,
+    pub keep: bool,
+    pub base: Option<String>,
+    pub forbid: Vec<String>,
+    pub yes_forbidden: bool,
+    pub signer_name: Option<String>,
+    pub email: Option<String>,
+    pub key: Option<String>,
+    pub gnupghome: Option<PathBuf>,
+    pub gpg_program: Option<PathBuf>,
+    /// `-m`/`--message`: the squash message.
+    pub message: Option<String>,
+    /// `--message-file`: a file holding the squash message.
+    pub message_file: Option<PathBuf>,
+    /// `--preview`: show the plan and change nothing.
+    pub preview: bool,
 }
+
+impl Args {
+    /// The arguments after `telchar headless sign`, as the command line
+    /// takes them (the shell tool's reading; the command line's own is
+    /// clap's, and a test keeps the two the same). Anything else is an
+    /// error, so a command this can't read gets no approval.
+    pub fn parse(words: &[String]) -> Result<Args> {
+        let mut a = Args::default();
+        let mut positionals = Vec::new();
+        let mut it = words.iter();
+        let mut options = true;
+        while let Some(w) = it.next() {
+            if !options || !w.starts_with('-') || w == "-" {
+                positionals.push(w.clone());
+                continue;
+            }
+            if w == "--" {
+                options = false;
+                continue;
+            }
+            let (flag, inline) = match w.split_once('=') {
+                Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+                _ => (w.as_str(), None),
+            };
+            let mut value = |name: &str| -> Result<String> {
+                match &inline {
+                    Some(v) => Ok(v.clone()),
+                    None => it
+                        .next()
+                        .cloned()
+                        .ok_or_else(|| anyhow!("{name} needs a value")),
+                }
+            };
+            let no_value = |name: &str| -> Result<()> {
+                match inline {
+                    Some(_) => bail!("{name} takes no value"),
+                    None => Ok(()),
+                }
+            };
+            match flag {
+                "--repo" => a.repo = Some(value(flag)?.into()),
+                "--worktrees" => a.worktrees = Some(value(flag)?.into()),
+                "--base" => a.base = Some(value(flag)?),
+                "--forbid" => a.forbid.push(value(flag)?),
+                "--name" => a.signer_name = Some(value(flag)?),
+                "--email" => a.email = Some(value(flag)?),
+                "--key" => a.key = Some(value(flag)?),
+                "--gnupghome" => a.gnupghome = Some(value(flag)?.into()),
+                "--gpg-program" => a.gpg_program = Some(value(flag)?.into()),
+                "-m" | "--message" => a.message = Some(value(flag)?),
+                "--message-file" => a.message_file = Some(value(flag)?.into()),
+                "--keep" => {
+                    no_value(flag)?;
+                    a.keep = true
+                }
+                "--yes-forbidden" => {
+                    no_value(flag)?;
+                    a.yes_forbidden = true
+                }
+                "--preview" => {
+                    no_value(flag)?;
+                    a.preview = true
+                }
+                other => bail!("unknown option {other}"),
+            }
+        }
+        if positionals.len() > 2 {
+            bail!("too many arguments");
+        }
+        let mut p = positionals.into_iter();
+        a.name = p.next();
+        a.branch = p.next();
+        if a.repo.is_some() != a.worktrees.is_some() {
+            bail!("--repo and --worktrees go together");
+        }
+        if a.message.is_some() && a.message_file.is_some() {
+            bail!("give -m or --message-file, not both");
+        }
+        Ok(a)
+    }
+
+    /// The request these arguments make, run from `cwd` (relative paths
+    /// are taken from there). `interactive`: a person is at a terminal.
+    /// The profile is filled in from the user's own git config where
+    /// flags leave it out ([`user_config`]), and `GNUPGHOME`.
+    pub fn request(&self, git: &Git, cwd: &Path, interactive: bool) -> Result<Request> {
+        let at = |p: &Path| {
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                cwd.join(p)
+            }
+        };
+        let (repo, worktrees, branch) = match (&self.repo, &self.worktrees) {
+            (Some(r), Some(w)) => {
+                let branch = match (&self.name, &self.branch) {
+                    (Some(_), Some(_)) => bail!(
+                        "with --repo and --worktrees, give only the branch: agent names come with `telchar headless`"
+                    ),
+                    (b, None) | (None, b) => b.clone(),
+                };
+                (at(r), at(w), branch)
+            }
+            _ => match &self.name {
+                Some(n) => bail!(
+                    "can't find the agent {n:?} yet: named agents come with `telchar headless`; \
+                     pass --repo PATH --worktrees DIR [BRANCH]"
+                ),
+                None => bail!("say whose work to sign: --repo PATH --worktrees DIR [BRANCH]"),
+            },
+        };
+        let from_config = |key: &str| user_config(git, &repo, key);
+        let name = self
+            .signer_name
+            .clone()
+            .or_else(|| from_config("user.name"))
+            .ok_or_else(|| anyhow!("no signer name: pass --name or set git's user.name"))?;
+        let email = self
+            .email
+            .clone()
+            .or_else(|| from_config("user.email"))
+            .ok_or_else(|| anyhow!("no signer email: pass --email or set git's user.email"))?;
+        let key = self
+            .key
+            .clone()
+            .or_else(|| from_config("user.signingkey"))
+            .ok_or_else(|| anyhow!("no signing key: pass --key or set git's user.signingkey"))?;
+        let gnupghome = self
+            .gnupghome
+            .clone()
+            .map(|g| at(&g))
+            .or_else(|| std::env::var_os("GNUPGHOME").map(PathBuf::from))
+            .filter(|p| !p.as_os_str().is_empty());
+        let program = self
+            .gpg_program
+            .clone()
+            .or_else(|| from_config("gpg.program").map(PathBuf::from));
+        let message =
+            match (&self.message, &self.message_file) {
+                (Some(m), _) => Some(m.clone().into_bytes()),
+                (None, Some(f)) => {
+                    let f = at(f);
+                    Some(std::fs::read(&f).with_context(|| {
+                        format!("couldn't read the message file {}", f.display())
+                    })?)
+                }
+                (None, None) => None,
+            };
+        Ok(Request {
+            repo,
+            worktrees,
+            branch,
+            base: self.base.clone(),
+            mode: if self.keep { Mode::Keep } else { Mode::Squash },
+            forbidden: self.forbid.clone(),
+            yes_forbidden: self.yes_forbidden,
+            profile: Profile {
+                name,
+                email,
+                key,
+                gnupghome,
+                program,
+            },
+            message,
+            interactive,
+        })
+    }
+}
+
+/// The arguments after `telchar headless sign` in a command's words, if
+/// the command is exactly that program (by name or path) with those two
+/// words first: `None` for anything else (an assignment before it, a
+/// global flag, a wrapper), which then gets no approval.
+pub fn sign_words(words: &[String]) -> Option<&[String]> {
+    let prog = words.first()?;
+    let name = Path::new(prog).file_name()?.to_str()?;
+    (name == "telchar" && words.get(1)? == "headless" && words.get(2)? == "sign")
+        .then(|| &words[3..])
+}
+
+/// Whether these arguments ask for `--preview` as a flag (not as an
+/// option's value or after `--`), reading only the options: every other
+/// argument may be anything, so a spelling with its quotes removed (the
+/// shell tool checks those too) reads the same. An unknown option is no.
+pub fn previews(words: &[String]) -> bool {
+    const VALUED: &[&str] = &[
+        "--repo",
+        "--worktrees",
+        "--base",
+        "--forbid",
+        "--name",
+        "--email",
+        "--key",
+        "--gnupghome",
+        "--gpg-program",
+        "-m",
+        "--message",
+        "--message-file",
+    ];
+    let mut it = words.iter();
+    let mut found = false;
+    while let Some(w) = it.next() {
+        if w == "--" {
+            break;
+        }
+        if !w.starts_with('-') || w == "-" {
+            continue;
+        }
+        let flag = w.split_once('=').map_or(w.as_str(), |(f, _)| f);
+        if VALUED.contains(&flag) {
+            if !w.contains('=') || !w.starts_with("--") {
+                it.next();
+            }
+        } else if w == "--preview" {
+            found = true;
+        } else if !matches!(w.as_str(), "--keep" | "--yes-forbidden") {
+            return false;
+        }
+    }
+    found
+}
+
+// ---------------------------------------------------------------------------
+// The plan
+// ---------------------------------------------------------------------------
 
 /// What to sign and how.
 #[derive(Debug, Clone)]
@@ -1460,22 +1712,50 @@ pub struct Request {
     /// Go on despite scan hits (`--yes-forbidden`).
     pub yes_forbidden: bool,
     pub profile: Profile,
+    /// The squash message given (`-m` or `--message-file`), as written.
+    pub message: Option<Vec<u8>>,
+    /// A person is at a terminal: the squash message may come from the
+    /// editor, and the confirmation is theirs. Otherwise the message must
+    /// be given, and only an approval bound to the plan signs.
+    pub interactive: bool,
 }
 
-/// How a run ended without an error.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Outcome {
-    /// No branch was ready.
-    Nothing,
-    /// The person said no.
-    Declined,
-    /// Signed and verified: each branch with the commands to run next.
-    Signed(Vec<(String, Vec<String>)>),
+/// What a run would do, worked out without changing anything: the
+/// branches, the scan, the exact messages, the text a person approves,
+/// and its hash, which an approval is bound to.
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub repo: PathBuf,
+    pub works: Vec<Work>,
+    pub hits: Vec<Hit>,
+    /// For each ready branch (in order), the message its one commit gets
+    /// (squash, when given), sign-off included; `None` otherwise.
+    pub messages: Vec<Option<Vec<u8>>>,
+    /// What the person approves.
+    pub preview: String,
+    /// SHA-256 of everything the run depends on (see [`plan`]).
+    pub hash: String,
 }
 
-/// The sign command: find, show, scan, confirm, squash or keep, re-sign,
-/// verify (restoring on failure), and return the commands to run next.
-pub fn sign(git: &Git, req: &Request, io: &mut dyn Io) -> Result<Outcome> {
+impl Plan {
+    pub fn ready(&self) -> Vec<&Work> {
+        self.works.iter().filter(|w| w.ready()).collect()
+    }
+
+    /// Whether the scan stops it.
+    pub fn blocked(&self, req: &Request) -> bool {
+        !self.hits.is_empty() && !req.yes_forbidden
+    }
+}
+
+/// Work out the plan for `req`, read-only: find the work, scan it, settle
+/// the squash messages (a given message is cleaned, scanned and gets the
+/// sign-off), and write the preview. Only git runs (hardened); never the
+/// profile's gpg program, so the shell tool can preview a model's command
+/// safely. The hash covers the repository, the folder, the mode, the
+/// base, each ready branch's base and tip, the messages, the profile and
+/// the scan settings.
+pub fn plan(git: &Git, req: &Request) -> Result<Plan> {
     req.profile.check()?;
     let forbidden = compile_forbidden(&req.forbidden)?;
     let repo = req
@@ -1489,55 +1769,454 @@ pub fn sign(git: &Git, req: &Request, io: &mut dyn Io) -> Result<Outcome> {
         req.branch.as_deref(),
         req.base.as_deref(),
     )?;
-    for w in &works {
-        let place = w.worktree.display();
-        match &w.skip {
-            Some(s) => io.say(&format!("{} ({place}): not signed: {s}\n", w.name())),
-            None => io.say(&format!(
-                "{} ({place}): {} commit{} on {}\n",
-                w.name(),
-                w.commits.len(),
-                if w.commits.len() == 1 { "" } else { "s" },
-                w.base_ref
-            )),
-        }
-    }
     let ready: Vec<&Work> = works.iter().filter(|w| w.ready()).collect();
-    if ready.is_empty() {
-        io.say("Nothing to sign.\n");
-        return Ok(Outcome::Nothing);
-    }
     let mut hits = Vec::new();
+    let mut summaries = Vec::new();
     for w in &ready {
-        io.say(&format!("\n{}:\n{}", w.name(), summary(git, &repo, w)?));
-        io.show_diff(w.name(), &diff(git, &repo, w)?);
+        summaries.push(summary(git, &repo, w)?);
         hits.extend(scan_work(git, &repo, w, &forbidden)?);
     }
-    stop_on_hits(io, &hits, req.yes_forbidden)?;
     let p = &req.profile;
-    // A key that isn't there fails now, before anyone is asked or edits.
-    key_fingerprints(git, p)?;
-    io.say(&format!(
-        "\nSign as {} with key {}{}, {}.\n",
+    let mut messages = Vec::new();
+    for w in &ready {
+        let msg = match (req.mode, &req.message) {
+            (Mode::Squash, Some(m)) => {
+                if ready.len() > 1 {
+                    bail!("one message can't be every branch's: name the branch to sign");
+                }
+                let cleaned = clean_message(m);
+                if cleaned.is_empty() {
+                    bail!("the message for {} is empty: nothing was changed", w.name());
+                }
+                hits.extend(scan_message("message", &cleaned, &forbidden));
+                let so = w.commits.iter().any(|c| has_signoff(&c.message));
+                let line = p.signoff();
+                Some(rewrite_signoff(&cleaned, so.then_some(line.as_str())))
+            }
+            (Mode::Squash, None) if !req.interactive => bail!(
+                "with no terminal, the squash message must be given: --message-file FILE or -m MESSAGE (or --keep)"
+            ),
+            _ => None,
+        };
+        messages.push(msg);
+    }
+    // The preview.
+    let mut s = String::from("Signing plan: approving signs exactly this.\n");
+    s.push_str(&format!(
+        "Repository {}, worktrees in {}\n",
+        repo.display(),
+        req.worktrees.display()
+    ));
+    s.push_str(&format!(
+        "Sign as {}, key {}{}{}\n",
         p.ident(),
         p.key,
         p.gnupghome
             .as_ref()
-            .map(|h| format!(" (GPG home {})", h.display()))
+            .map(|h| format!(", GPG home {}", h.display()))
             .unwrap_or_default(),
-        match req.mode {
-            Mode::Squash => "squashing each branch into one commit",
-            Mode::Keep => "keeping the commits",
-        }
+        p.program
+            .as_ref()
+            .map(|g| format!(", gpg program {}", g.display()))
+            .unwrap_or_default(),
     ));
+    s.push_str(match req.mode {
+        Mode::Squash => "Each branch becomes one commit.\n",
+        Mode::Keep => "The commits are kept as they are (author dates too).\n",
+    });
+    for w in &works {
+        if let Some(why) = &w.skip {
+            s.push_str(&format!("\n{}: not signed: {why}\n", w.name()));
+        }
+    }
+    for ((w, sum), msg) in ready.iter().zip(&summaries).zip(&messages) {
+        s.push_str(&format!(
+            "\n{} ({}), {} commit{} on {} ({}):\n{sum}",
+            w.name(),
+            w.worktree.display(),
+            w.commits.len(),
+            if w.commits.len() == 1 { "" } else { "s" },
+            w.base_ref,
+            &w.base[..w.base.len().min(12)],
+        ));
+        match (req.mode, msg) {
+            (Mode::Squash, Some(m)) => {
+                s.push_str("The commit's message:\n");
+                for l in String::from_utf8_lossy(m).lines() {
+                    s.push_str(&format!("  | {l}\n"));
+                }
+            }
+            (Mode::Squash, None) => s.push_str("The message is written in the editor.\n"),
+            (Mode::Keep, _) => {}
+        }
+    }
+    if ready.is_empty() {
+        s.push_str("\nNothing to sign.\n");
+    } else if hits.is_empty() {
+        s.push_str("\nScan: no forbidden terms or AI attribution found.\n");
+    } else {
+        s.push_str("\nScan: forbidden terms or AI attribution found:\n");
+        for h in &hits {
+            s.push_str(&format!("  {h}\n"));
+        }
+        s.push_str(if req.yes_forbidden {
+            "Signing goes on anyway (--yes-forbidden).\n"
+        } else {
+            "These stop the signing (unless --yes-forbidden).\n"
+        });
+    }
+    // The hash.
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    let mut put = |b: &[u8]| {
+        h.update((b.len() as u64).to_be_bytes());
+        h.update(b);
+    };
+    put(b"telchar-headless-sign-plan-v1");
+    put(repo.as_os_str().as_encoded_bytes());
+    put(req.worktrees.as_os_str().as_encoded_bytes());
+    put(req.branch.as_deref().unwrap_or("").as_bytes());
+    put(match req.mode {
+        Mode::Squash => b"squash",
+        Mode::Keep => b"keep",
+    });
+    for (w, msg) in ready.iter().zip(&messages) {
+        put(w.name().as_bytes());
+        put(w.worktree.as_os_str().as_encoded_bytes());
+        put(w.base_ref.as_bytes());
+        put(w.base.as_bytes());
+        put(w.tip.as_bytes());
+        put(msg.as_deref().unwrap_or(b"-"));
+    }
+    put(p.name.as_bytes());
+    put(p.email.as_bytes());
+    put(p.key.as_bytes());
+    put(p
+        .gnupghome
+        .as_deref()
+        .map(|g| g.as_os_str().as_encoded_bytes())
+        .unwrap_or(b""));
+    put(p
+        .program
+        .as_deref()
+        .map(|g| g.as_os_str().as_encoded_bytes())
+        .unwrap_or(b""));
+    for f in &req.forbidden {
+        put(f.as_bytes());
+    }
+    put(if req.yes_forbidden { b"y" } else { b"n" });
+    let hash = h
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    Ok(Plan {
+        repo,
+        works,
+        hits,
+        messages,
+        preview: s,
+        hash,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Approvals
+// ---------------------------------------------------------------------------
+
+/// The variable carrying an approval's id to the one command it is for.
+pub const APPROVAL_VAR: &str = "TELCHAR_SIGN_APPROVAL";
+
+/// Set by the shell tool on every command it runs: a command that sees it
+/// is a model's, so a terminal it has isn't a person's.
+pub const SHELL_TOOL_VAR: &str = "TELCHAR_SHELL_TOOL";
+
+/// How long an approval lasts, at most (the shell tool also removes it
+/// when the command ends).
+pub const APPROVAL_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Make this process a headless agent's (`telchar --headless`): it never
+/// gives out a signing approval, so the agent can't sign its own work.
+pub fn set_headless_process() {
+    HEADLESS.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether [`set_headless_process`] was called.
+pub fn headless_process() -> bool {
+    HEADLESS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Single-use approvals for model-run signings, each bound to a plan's
+/// hash: written by Telchar's shell tool once the person approves the
+/// plan in its prompt, read by the sign command it runs. They live in
+/// Telchar's state folder, which the sandbox keeps commands from writing;
+/// the sign command refuses them when it could write there itself (no
+/// sandbox), as a model could then forge one.
+#[derive(Debug, Clone)]
+pub struct Approvals {
+    dir: PathBuf,
+}
+
+impl Approvals {
+    /// The approvals in Telchar's state folder.
+    pub fn system() -> Approvals {
+        // Never the real state folder from this crate's own tests.
+        #[cfg(test)]
+        {
+            static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+            Approvals {
+                dir: DIR
+                    .get_or_init(|| tempfile::tempdir().unwrap())
+                    .path()
+                    .join("sign-approvals"),
+            }
+        }
+        #[cfg(not(test))]
+        Approvals {
+            dir: crate::paths::state_dir().join("sign-approvals"),
+        }
+    }
+
+    /// The approvals in `dir` (tests).
+    pub fn at(dir: PathBuf) -> Approvals {
+        Approvals { dir }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Record an approval of the plan with `hash`; its id. Refused in a
+    /// headless agent's process.
+    pub fn mint(&self, hash: &str) -> Result<String> {
+        self.mint_in(hash, headless_process())
+    }
+
+    /// [`Approvals::mint`], `headless` saying whether this is a headless
+    /// agent's process.
+    pub fn mint_in(&self, hash: &str, headless: bool) -> Result<String> {
+        if headless {
+            bail!("a headless agent can't approve a signing");
+        }
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("not a plan hash");
+        }
+        crate::paths::private_dir(&self.dir)
+            .with_context(|| format!("couldn't make {}", self.dir.display()))?;
+        let id = crate::paths::random_token(24);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let mut f = o.open(self.dir.join(&id))?;
+        writeln!(f, "{hash} {}", now + APPROVAL_TTL.as_secs())?;
+        Ok(id)
+    }
+
+    /// Take an approval back (the command it was for ended).
+    pub fn remove(&self, id: &str) {
+        if valid_id(id) {
+            let _ = std::fs::remove_file(self.dir.join(id));
+        }
+    }
+
+    /// Check that approval `id` is for the plan with `hash`, then use it
+    /// up: once, by recording its id in the repository's git folder (the
+    /// one place the sign command must be able to write). Refused: no
+    /// such approval, another plan's, an expired or used one, or a store
+    /// this process could write (see [`Approvals`]).
+    pub fn claim(&self, git: &Git, repo: &Path, id: &str, hash: &str) -> Result<()> {
+        if !valid_id(id) {
+            bail!("the approval isn't one Telchar gave");
+        }
+        self.trusted()?;
+        let file = self.dir.join(id);
+        let meta = std::fs::symlink_metadata(&file)
+            .map_err(|_| anyhow!("no such approval (it was used, expired or never given)"))?;
+        if !meta.file_type().is_file() || !owned_by_me(&meta) {
+            bail!("the approval isn't one Telchar gave");
+        }
+        let text = std::fs::read_to_string(&file)?;
+        let mut parts = text.split_whitespace();
+        let (Some(want), Some(until)) = (parts.next(), parts.next()) else {
+            bail!("the approval can't be read");
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if until.parse::<u64>().map(|u| now > u).unwrap_or(true) {
+            bail!("the approval expired");
+        }
+        if want != hash {
+            bail!(
+                "the plan changed since it was approved (a branch moved, or the message, profile or arguments differ): approve it again"
+            );
+        }
+        let common = git.text(repo, &["rev-parse", "--git-common-dir"])?;
+        let common = if Path::new(&common).is_absolute() {
+            PathBuf::from(common)
+        } else {
+            repo.join(common)
+        };
+        let used = common.join("telchar-sign-approvals-used");
+        std::fs::create_dir_all(&used)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(used.join(id))
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => anyhow!("the approval was used already"),
+                _ => anyhow!("couldn't use the approval up: {e}"),
+            })?;
+        Ok(())
+    }
+
+    /// The store is a private folder of this user that this process
+    /// can't write.
+    fn trusted(&self) -> Result<()> {
+        let meta = std::fs::symlink_metadata(&self.dir)
+            .map_err(|_| anyhow!("no approvals here (no approval was given)"))?;
+        if !meta.file_type().is_dir() || !owned_by_me(&meta) {
+            bail!("the approval store isn't Telchar's");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o077 != 0 {
+                bail!("the approval store isn't private");
+            }
+        }
+        let probe = self
+            .dir
+            .join(format!(".probe-{}", crate::paths::random_token(8)));
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+            .is_ok()
+        {
+            let _ = std::fs::remove_file(&probe);
+            bail!(
+                "this command could write the approval store itself (the sandbox is off?), so an approval in it proves nothing: run `telchar headless sign` in your own terminal"
+            );
+        }
+        Ok(())
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 48 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(unix)]
+fn owned_by_me(m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions.
+    m.uid() == unsafe { libc::geteuid() }
+}
+
+#[cfg(not(unix))]
+fn owned_by_me(_: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// Whether this process runs inside a sandbox (Telchar's: a model's
+/// command), so a terminal it has may be one the model made (`script`).
+pub fn sandboxed() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn sandbox_check(pid: libc::pid_t, operation: *const libc::c_char, kind: i32) -> i32;
+        }
+        // SAFETY: a null operation asks only whether the process is
+        // sandboxed; getpid has no preconditions.
+        unsafe { sandbox_check(libc::getpid(), std::ptr::null(), 0) != 0 }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Telchar's sandbox sets a seccomp filter (mode 2).
+        std::fs::read_to_string("/proc/self/status")
+            .map(|s| {
+                s.lines()
+                    .any(|l| l.split_whitespace().eq(["Seccomp:", "2"]))
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The whole command
+// ---------------------------------------------------------------------------
+
+/// What the sign command talks to: the person running it.
+pub trait Io {
+    /// Show text (already safe to print is the implementer's job).
+    fn say(&mut self, text: &str);
+    /// Show a branch's diff (the command line pages it).
+    fn show_diff(&mut self, branch: &str, diff: &[u8]);
+    /// Get the go-ahead for `plan`: a person at a terminal answers, or an
+    /// approval bound to the plan is used up ([`Approvals::claim`]).
+    fn confirm(&mut self, question: &str, plan: &Plan) -> Result<bool>;
+    /// Let the person edit a squash message.
+    fn edit(&mut self, initial: &[u8]) -> Result<Vec<u8>>;
+}
+
+/// How a run ended without an error.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// No branch was ready.
+    Nothing,
+    /// The person said no.
+    Declined,
+    /// Only the plan was shown (`--preview`).
+    Previewed,
+    /// Signed and verified: each branch with the commands to run next.
+    Signed(Vec<(String, Vec<String>)>),
+}
+
+/// The sign command: plan (find, scan, settle the messages), show it,
+/// confirm, squash or keep, re-sign, verify (restoring on failure), and
+/// return the commands to run next. With `preview`, only show the plan.
+pub fn sign(git: &Git, req: &Request, io: &mut dyn Io, preview: bool) -> Result<Outcome> {
+    let plan = plan(git, req)?;
+    io.say(&plan.preview);
+    let ready = plan.ready();
+    if preview {
+        return Ok(Outcome::Previewed);
+    }
+    if ready.is_empty() {
+        return Ok(Outcome::Nothing);
+    }
+    for w in &ready {
+        io.show_diff(w.name(), &diff(git, &plan.repo, w)?);
+    }
+    if plan.blocked(req) {
+        bail!("nothing was signed: fix these, or run again with --yes-forbidden to sign anyway")
+    }
+    let p = &req.profile;
+    // A key that isn't there fails now, before anyone is asked or edits.
+    key_fingerprints(git, p)?;
     let names: Vec<&str> = ready.iter().map(|w| w.name()).collect();
-    if !io.confirm(&format!("Sign {}?", names.join(", ")))? {
+    if !io.confirm(&format!("Sign {}?", names.join(", ")), &plan)? {
         io.say("Nothing was changed.\n");
         return Ok(Outcome::Declined);
     }
-    let mut messages = Vec::new();
-    if req.mode == Mode::Squash {
+    let mut messages = plan.messages.clone();
+    if req.mode == Mode::Squash && req.message.is_none() {
+        let forbidden = compile_forbidden(&req.forbidden)?;
         let mut hits = Vec::new();
+        messages.clear();
         for w in &ready {
             let edited = clean_message(&io.edit(&squash_message(&w.commits, w.name()))?);
             if edited.is_empty() {
@@ -1548,11 +2227,11 @@ pub fn sign(git: &Git, req: &Request, io: &mut dyn Io) -> Result<Outcome> {
         }
         stop_on_hits(io, &hits, req.yes_forbidden)?;
     }
-    let signed = sign_all(git, &repo, p, &ready, req.mode, &messages)?;
+    let signed = sign_all(git, &plan.repo, p, &ready, req.mode, &messages)?;
     let mut out = Vec::new();
     io.say("\nSigned and verified. Nothing was pushed; when you're ready:\n");
     for (s, w) in signed.iter().zip(&ready) {
-        let cmds = next_commands(&repo, &s.branch, &w.base_ref);
+        let cmds = next_commands(&plan.repo, &s.branch, &w.base_ref);
         for c in &cmds {
             io.say(&format!("  {c}\n"));
         }
@@ -1579,4 +2258,4 @@ fn stop_on_hits(io: &mut dyn Io, hits: &[Hit], go_on: bool) -> Result<()> {
 
 #[cfg(test)]
 #[path = "sign_work_tests.rs"]
-mod tests;
+pub(crate) mod tests;
