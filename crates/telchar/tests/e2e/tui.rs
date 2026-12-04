@@ -277,6 +277,14 @@ impl Ui {
 
     /// Read until `text` is no longer on the screen as drawn (a picker
     /// closed), so keys sent next can't arrive with the ones before.
+    /// Wait until no turn is running: the input's "… to interrupt" hint
+    /// is gone. A reply on screen isn't the end of its turn, and a prompt
+    /// typed before the end is refused ("A turn is still running"), so a
+    /// test types its next prompt after this.
+    pub(crate) async fn wait_idle(&mut self) {
+        self.wait_gone("to interrupt").await;
+    }
+
     pub(crate) async fn wait_gone(&mut self, text: &str) {
         let mut buf = [0u8; 8192];
         let (stdout, term, screen) = (&mut self.stdout, &mut self.term, &mut self.screen);
@@ -425,6 +433,48 @@ async fn interrupting_a_permission_prompt_answers_the_call_once() {
             .collect();
         assert_eq!(tool.len(), 1, "{body:#}");
     }
+}
+
+// A reply on screen isn't the end of its turn: a prompt typed after the
+// reply but before the turn ends is refused and stays in the input. Made
+// deterministic with a reply whose stream never ends. (Typing right after
+// a reply is what made `agent_asks::bus_cancel_calls_off_only_the_models_
+// own_request` flaky; tests now wait with `wait_idle`.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_on_screen_is_not_the_end_of_its_turn() {
+    let e = Env::new();
+    let m = Model::start(
+        Script::new()
+            .titled("T")
+            .always(
+                "first",
+                M::tools().and(M::prompt("first job")),
+                Reply::text("Partly answered.").then_stall(),
+            )
+            .always(
+                "second",
+                M::tools().and(M::prompt("second job")),
+                Reply::text("Second done."),
+            ),
+    )
+    .await;
+    e.config(&m.url, json!({}));
+    let Some(mut ui) = Ui::start(&e, "") else {
+        return;
+    };
+    ui.wait_for("/help for commands").await;
+    ui.send(b"first job\r").await;
+    ui.wait_for("Partly answered.").await;
+    ui.send(b"second job\r").await;
+    ui.wait_for("A turn is still running").await;
+    assert!(m.by("second").is_empty(), "the second prompt was sent");
+    // Once the turn is over, the prompt kept in the input goes.
+    ui.send(b"\x1b").await;
+    ui.wait_idle().await;
+    ui.send(b"\r").await;
+    ui.wait_for("Second done.").await;
+    assert_eq!(m.by("second").len(), 1);
+    ui.quit().await;
 }
 
 // `/agent` is saved with the session, so `-s` resumes with it.

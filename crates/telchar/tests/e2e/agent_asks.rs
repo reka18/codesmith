@@ -716,6 +716,8 @@ async fn bus_cancel_calls_off_only_the_models_own_request() {
     );
     ui.send(b"cancel-theirs\r").await;
     ui.wait_for("Tried.").await;
+    // Its turn may still be ending; a prompt typed now would be refused.
+    ui.wait_idle().await;
     let r = results(&m, "other-done");
     assert!(
         r.contains("no request") && r.contains("sent by this session"),
@@ -788,6 +790,7 @@ async fn stopping_a_turn_calls_off_only_its_own_requests() {
     ui.wait_for("/help for commands").await;
     ui.send(b"turn-one\r").await;
     ui.wait_for("Sent the first.").await;
+    ui.wait_idle().await;
     let first = served_id(&agent, 1).await;
     let t0 = Instant::now();
     while m.by("slow").is_empty() {
