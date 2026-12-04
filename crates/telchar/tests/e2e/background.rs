@@ -101,3 +101,89 @@ async fn attach_without_telchars_tmux_says_how_to_get_it() {
         out.both()
     );
 }
+
+/// A tmux stand-in keeping its session list in a file beside it (the
+/// host's socket test needs no real sessions).
+const FAKE_TMUX: &str = r#"#!/bin/sh
+D="$(dirname "$0")"
+shift 4
+case "$1" in
+  list-sessions) cat "$D/list" 2>/dev/null || exit 1 ;;
+  new-session) echo "$4 0" >> "$D/list" ;;
+  kill-session) t="${3#=}"; grep -v "^$t " "$D/list" > "$D/list.tmp"; mv "$D/list.tmp" "$D/list" ;;
+esac
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_host_answers_the_gateway_on_its_socket() {
+    use telchar::core::host_ipc::{call, Req};
+    let e = Env::new();
+    let short = tempfile::tempdir_in("/tmp").unwrap();
+    let bin = short.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let tmux = bin.join("tmux");
+    std::fs::write(&tmux, FAKE_TMUX).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hostdir = short.path().join("h");
+    std::fs::create_dir_all(e.home.join("code/app")).unwrap();
+    let vars = host_env(&e, &tmux, &hostdir);
+    let mut host = std::process::Command::new(env!("CARGO_BIN_EXE_telchar"))
+        .arg("__host")
+        .env_clear()
+        .envs(vars.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let d = std::time::Duration::from_secs(5);
+    let start = std::time::Instant::now();
+    // Until `telchar configure` has run, nothing is offered.
+    let first = loop {
+        match call(&hostdir, &Req::Status, d) {
+            Err(r) if r.message.contains("isn't running") => {
+                assert!(start.elapsed().as_secs() < 20, "the host never answered");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            other => break other,
+        }
+    };
+    assert_eq!(first.unwrap_err().code, "hosting_off");
+    let mut s = telchar::core::hosting::Settings::default();
+    s.add("~/code/app", &e.home).unwrap();
+    telchar::core::hosting::save(&e.data.join("telchar/hosting.json"), &s).unwrap();
+    let v = call(&hostdir, &Req::Status, d).unwrap();
+    assert_eq!(v["folders"], serde_json::json!(["~/code/app"]));
+    let v = call(
+        &hostdir,
+        &Req::Start {
+            directory: "~/code/app".into(),
+            by: "My Phone".into(),
+        },
+        d,
+    )
+    .unwrap();
+    let id = v["session"].as_str().unwrap().to_string();
+    // The session's record is in the store, in the folder, and the host
+    // keeps it running.
+    let info = e.store().get(&id).unwrap().unwrap();
+    assert_eq!(
+        std::path::Path::new(&info.directory),
+        e.home.join("code/app").canonicalize().unwrap()
+    );
+    assert_eq!(call(&hostdir, &Req::Status, d).unwrap()["running"], 1);
+    let r = call(
+        &hostdir,
+        &Req::Start {
+            directory: "~".into(),
+            by: "p".into(),
+        },
+        d,
+    )
+    .unwrap_err();
+    assert_eq!(r.code, "folder_not_allowed");
+    call(&hostdir, &Req::Stop { session: id }, d).unwrap();
+    assert_eq!(call(&hostdir, &Req::Status, d).unwrap()["running"], 0);
+    let _ = host.kill();
+    let _ = host.wait();
+}

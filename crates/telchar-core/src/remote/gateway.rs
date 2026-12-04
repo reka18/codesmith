@@ -132,6 +132,11 @@ pub struct Options {
     pub log: Option<PathBuf>,
     /// What protects the port ([`super::guard`]).
     pub guard: super::guard::Limits,
+    /// The host of background sessions' folder (D92), asked over its
+    /// socket; `None` offers no hosting.
+    pub host_dir: Option<PathBuf>,
+    /// How long a session a phone started or reopened may take to come up.
+    pub start_wait: Duration,
 }
 
 /// How long a pairing dialog waits for the home relay at most (D85): short,
@@ -180,6 +185,8 @@ impl Options {
             ports: Some(super::ports::default_path()),
             log: Some(super::gwlog::default_path()),
             guard: Default::default(),
+            host_dir: crate::host::dir().ok(),
+            start_wait: Duration::from_secs(20),
         }
     }
 }
@@ -966,6 +973,35 @@ fn share(state: &Shared, session: &str) -> Result<Vec<String>, String> {
     }
     control_grants(&mut st);
     Ok(names)
+}
+
+/// Grant the device `device` the session `session` it started (D92, the
+/// D81 amendment: a phone sees the sessions it started itself, and no
+/// other device until `/mobile` there). Its event streams get
+/// `session_granted`. Whether it has the grant now.
+fn grant_started(state: &Shared, device: &str, session: &str) -> bool {
+    if !super::owners::valid_id(session) || session == store::ALL_SESSIONS {
+        return false;
+    }
+    let mut st = state.lock().unwrap();
+    // A device revoked meanwhile gets nothing.
+    if !matches!(st.store.device(device), Ok(Some(d)) if d.revoked.is_none()) {
+        return false;
+    }
+    let ok = match st.store.grant(device, session) {
+        Ok(store::GrantResult::Added) => {
+            let detail = format!("{} {session} started", store::Control::NAME);
+            let _ = st
+                .store
+                .audit(Some(device), "grant_added", Some(session), Some(&detail));
+            st.owners.granted(device, session);
+            true
+        }
+        Ok(store::GrantResult::Already) => true,
+        Ok(store::GrantResult::NotPaired) | Err(_) => false,
+    };
+    control_grants(&mut st);
+    ok
 }
 
 /// Revoke the device `query` names and close its connections.
@@ -1951,6 +1987,17 @@ async fn route(
             }),
             mark_read,
             read_marks,
+            hosting: st.opts.host_dir.clone().map(|dir| {
+                Arc::new(super::hosting::Socket { dir }) as Arc<dyn super::hosting::Hosting>
+            }),
+            grant: {
+                let (a, dev) = (Arc::downgrade(state), device.to_string());
+                Arc::new(move |session: &str| {
+                    a.upgrade()
+                        .is_some_and(|st| grant_started(&st, &dev, session))
+                })
+            },
+            start_wait: st.opts.start_wait,
         })
     };
     super::routes::route_with(ctx, &req, ticket).await

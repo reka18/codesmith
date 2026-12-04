@@ -127,6 +127,13 @@ Every error body is:
 | `unavailable` | 503 | The process holding the session couldn't take the request: nothing was done. On a control route this is definite (see [Control](#control)). |
 | `outcome_unknown` | 504 | A control request reached the process holding the session, which may have acted on it, but its answer didn't come. |
 | `internal` | 500 | The machine couldn't save the pairing. |
+| `hosting_off` | 409 | Background sessions aren't set up: `telchar configure` never ran, or the host isn't running ([Background sessions](#background-sessions)). |
+| `folder_not_allowed` | 403 | Not an allowed folder or under one (or no longer under the home folder). |
+| `folder_gone` | 410 | The folder, or a reopened session's folder, doesn't exist. |
+| `limit_reached` | 429 | The machine already runs as many background sessions as it may. The message says how many. |
+| `not_background` | 409 | A stop on a session that isn't a background session (it's open in a terminal or editor). |
+| `start_timeout` | 504 | The background session started but hasn't come up yet. It shows in `GET /v1/sessions` when it does. |
+| `host_failed` | 500 | The host couldn't do what was asked (its message says why). |
 
 `message` is for people; clients act on `code`. New codes may be added: a
 client treats an unknown code by its status.
@@ -366,6 +373,19 @@ listed:
 | `tool_output` | A tool call's whole output, in pages ([A tool's output](#a-tools-output)). |
 | `snapshot_limit` | `?limit=N` on the snapshot ([Sessions](#sessions)). |
 | `compression` | Event streams as frames with each event compressed on its own, and coded answers on the two output routes ([Compression](#compression)). |
+| `sessions_host` | Starting, reopening and stopping background sessions ([Background sessions](#background-sessions)). Listed only while the host can start them. |
+
+With `sessions_host`, the machine also says what a phone may start
+([D92](../DECISIONLOG.md#d92)):
+
+```json
+"hosting": {"folders": ["~/code/app", "~/code/site"], "limit": 5, "running": 2,
+            "model": "provider/model", "agent": "build"}
+```
+
+`folders` are shown with `~` for the home folder, and sent back as shown.
+`model` and `agent` are what a started session begins with; `null` is
+Telchar's default.
 
 Features name what the machine supports, not what a grant allows: a
 device with a grant may use every one listed. Later ones include `terminal`
@@ -1347,6 +1367,77 @@ Nothing is queued: a message sent while a turn runs is 409 `busy`.
 These stay at the machine: shell commands outside a turn, forking,
 deleting or archiving a session, its environment, and editing saved
 permission rules. There are no routes for them.
+
+## Background sessions
+
+With `sessions_host` in `features` ([D92](../DECISIONLOG.md#d92)), a
+phone can start a background session in a folder the machine's owner
+allowed (in `telchar configure`), reopen a closed session it has, and
+stop a background session. A background session keeps running with no
+terminal open, until it's stopped. It's listed with `owner:
+"background"`.
+
+### Browsing the allowed folders
+
+`GET /v1/hosting/folders?path=~/code/app` lists the folders directly
+inside `path` (percent-encoded), which must be an allowed folder or under
+one:
+
+```json
+{"path": "~/code/app", "folders": ["docs", "src"]}
+```
+
+Sorted. Hidden folders (starting with `.`) and symlinks that lead out of
+the allowed folders are left out. At most 500, with `"truncated": true`
+past that. Errors: `hosting_off`, `folder_not_allowed`, `folder_gone`.
+
+### Starting one
+
+`POST /v1/sessions`:
+
+```json
+{"directory": "~/code/app/src", "text": "fix the failing test"}
+```
+
+`directory` is an allowed folder or one under it, as `hosting.folders`
+shows them. `text`, a first message, is optional. The session starts
+with `hosting.model` and `hosting.agent`, and is granted to this device
+at once: its event streams on `GET /v1/events` get `session_granted`,
+then its events. The answer is `201` with the session as `GET
+/v1/sessions` lists it, once it's held. A first message then runs as if
+sent with `POST /v1/sessions/{id}/messages`; if it can't be sent, the
+answer is still `201`, with that error in `first_message_error`.
+
+A session that hasn't come up within 20 seconds answers `504
+start_timeout`. It's still starting, and still granted: it shows in `GET
+/v1/sessions` when it's up.
+
+The phone's other paired devices don't see it until someone types
+`/mobile` in it ([D81](../DECISIONLOG.md#d81), amended).
+
+### Reopening one
+
+`POST /v1/sessions/{id}/open` reopens a closed session this device has,
+whatever its folder, as a background session. `200` with the session
+once it's held. A session that's held already answers `200` and nothing
+changes. Errors: `hosting_off`, `folder_gone`, `limit_reached`,
+`start_timeout`, `not_found`.
+
+### Stopping one
+
+`POST /v1/sessions/{id}/stop` stops a background session this device
+has: `200` with `{"id": "ses_…", "stopped": true}`. Its UI saves and
+closes, and the session shows closed. A session open in a terminal or
+editor rather than in the background isn't stopped from the phone:
+`not_background`.
+
+### On the machine
+
+Each start and reopen posts a notification on the machine ("My iPhone
+started a session in ~/code/app"). Starts, reopens, stops and refusals
+are in the audit log with the device: `session_started` (with the
+folder), `session_reopened`, `session_stopped` and `session_refused`
+(with the code).
 
 ## Versioning
 

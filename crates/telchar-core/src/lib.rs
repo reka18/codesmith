@@ -29,6 +29,7 @@ pub mod git;
 pub mod hg;
 pub mod home;
 pub mod host;
+pub mod host_ipc;
 pub mod host_service;
 pub mod hosting;
 pub mod instruction_state;
