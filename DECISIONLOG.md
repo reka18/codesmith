@@ -1994,6 +1994,11 @@ Design: [`docs/design/tool-gaps.md`](docs/design/tool-gaps.md).
 <a id="d91"></a>
 ### D91. Telchar as a tailbus peer, interactive or headless (2026-12-03)
 
+> **Partly superseded by [D101](#d101) (2026-12-04):** the headless half
+> goes. A headless Telchar no longer joins tailbus (`tailbus @NAME telchar
+> --headless`); headless agents come from `telchar headless`, on the local
+> bus only. The interactive half (`tailbus @NAME telchar`) stays.
+
 Planned; nothing is built yet. The maintainer wants a headless Telchar agent
 on tailbus with no bridge, one that coordinates with other agents (starts
 conversations, waits for answers, keeps context for hours), and
@@ -2214,3 +2219,37 @@ retried a refused call for about 45 minutes).
 - **Like other harnesses:** Claude Code's auto mode also stops after
   repeated denials, and in a non-interactive run ends instead of looping.
 
+<a id="d101"></a>
+### D101. `telchar headless`: a wizard for headless agents, signing optional (2026-12-04)
+
+Proposed. The maintainer's decisions, 2026-12-04, after a headless
+agent's commits failed to sign:
+
+- **`telchar headless` starts a wizard of its own** for a headless
+  agent: provider, model, effort, and everything a foreground session can
+  set, so nobody has to look up arguments.
+- **The default: the agent commits unsigned and the foreground signs.**
+  `telchar headless sign` shows the agent's commits and diff, scans them
+  for forbidden terms, squashes each branch into one commit by default,
+  re-signs as the user's signing profile with one sign-off, verifies all
+  of it, and prints the push and PR commands without running them.
+- **Giving the agent a key is an option**, made from a subkey of the
+  user's key or imported from a file.
+- **Telchar runs each agent with its own login service,** as it runs the
+  phone host ([D92](#d92)); not tailbus.
+- **The agent works in git worktrees** of the user's repository, and a
+  subkey made for it has no passphrase. Old bridge folders aren't adopted.
+- **A headless agent is on the local bus only, always on, and never on
+  tailbus.** It answers only the user's foreground sessions on this
+  machine. Other machines reach it through a foreground session that is on
+  tailbus. `telchar headless` manages only this machine's agents.
+- **D91's headless tailbus mode is removed, on both sides.** `telchar
+  --headless` no longer joins tailbus. tailbus drops its headless-agent
+  service and docs before its 1.0. Its review skill moves to a one-shot
+  `telchar run --read-only --agent review -m ... -f brief.md --output
+  final`.
+
+Design: [docs/design/headless-agents.md](docs/design/headless-agents.md).
+
+- **Why:** setting up signing by hand is where headless agents break, and
+  tailbus 1.0 removed the bridges `telchar bridge init` set up.
