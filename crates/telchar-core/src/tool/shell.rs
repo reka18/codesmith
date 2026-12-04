@@ -3204,16 +3204,20 @@ mod tests {
         let ctx = env.ctx();
         let jobs = ctx.jobs.clone().unwrap();
         let start = std::time::Instant::now();
+        // A command well past its timeout: the call returns long before it
+        // ends. (A cold first run spends most of a second before the command
+        // starts, so the margin is wide.)
         let out = run(
             &ctx,
-            &json!({"command": "echo started; sleep 1; echo finished", "timeout": 200}),
+            &json!({"command": "echo started; sleep 3; echo finished", "timeout": 200}),
         )
         .await
         .unwrap()
         .content;
         assert!(
-            start.elapsed() < Duration::from_millis(900),
-            "returned at the timeout"
+            start.elapsed() < Duration::from_millis(2500),
+            "returned at the timeout, not before the command ended: {:?}",
+            start.elapsed()
         );
         assert!(
             out.starts_with("Command moved to the background (shell ID: shell_1).")
