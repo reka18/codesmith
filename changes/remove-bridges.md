@@ -13,9 +13,12 @@
   [run for another agent](docs/tailbus.md#a-run-for-another-agent)
   instead. ([D101](DECISIONLOG.md#d101))
 - **A headless agent is never on tailbus.** `telchar --headless` now
-  needs `--name NAME`, its name on the local bus, and ignores
-  `TAILBUS_AGENT`: it starts no tailbus client and takes requests only
-  from sessions on this machine, always on the local bus. A permission
+  needs `--name NAME`, its name on the local bus, and takes
+  `TAILBUS_AGENT` out of its environment, so neither it nor anything it
+  runs sees it: it starts no tailbus client and takes requests only from
+  sessions on this machine, always on the local bus, whatever `"bus"` or
+  `TELCHAR_BUS` say. If a running session already has the name, it exits
+  with status 1 saying which, rather than run under another. A permission
   that would ask is refused. `tailbus @NAME telchar --headless` is gone;
   `telchar headless` will set agents up in 1.0. The interactive `tailbus
   @NAME telchar` stays. ([D101](DECISIONLOG.md#d101))

@@ -1,8 +1,12 @@
 //! `telchar --headless --name NAME` (D91, D101): one long-lived session
 //! with no terminal and no UI, on the local bus under `NAME`. `telchar
 //! headless` sets it up and its service runs it. It never joins tailbus:
-//! `TAILBUS_AGENT` is ignored and tailbus's MCP client isn't started.
+//! `TAILBUS_AGENT` is taken out of its environment at startup, so neither
+//! it nor anything it starts sees it, and tailbus's MCP client isn't
+//! started. (A tailbus MCP server configured by hand is left alone.)
 //!
+//! - It stops (exit 1) if a running session already holds the name,
+//!   saying which.
 //! - It continues the newest session that ran under the name, unless
 //!   `--session` picks one, so its context carries over a restart.
 //! - It's on the local bus whatever `"bus"` or `TELCHAR_BUS` say: that's
@@ -41,6 +45,22 @@ pub(crate) struct Opts {
     pub model: Option<String>,
     pub agent: Option<String>,
     pub any_folder: bool,
+}
+
+/// Take `TAILBUS_AGENT` out of this process's environment when it runs
+/// `--headless`, so no tool, MCP server or child it starts sees it (D101).
+/// Call it before any other thread starts: changing the environment races
+/// with threads reading it.
+pub(crate) fn drop_tailbus_agent() {
+    if headless_args(std::env::args_os().skip(1)) {
+        std::env::remove_var(telchar_core::tailbus_peer::AGENT_ENV);
+    }
+}
+
+/// Whether `args` (without the program) run `--headless`: the flag before
+/// any `--`.
+fn headless_args(args: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    args.take_while(|a| a != "--").any(|a| a == "--headless")
 }
 
 /// A turn's output: nothing is shown.
@@ -85,6 +105,14 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
     s.set_tailbus_server(None);
     store.set_meta(&s.id, META, Some(&name))?;
 
+    // A running session that holds the name keeps it: an agent nobody can
+    // reach by its name is no use, so it stops, saying who has it. (Looked
+    // at first: an agent continuing its own session, still running in
+    // another process, would be refused the session, not the name.)
+    if let Some(holder) = holder_of(&name).await {
+        return Err(anyhow::anyhow!(name_taken(&name, Some(&holder), &store)));
+    }
+
     // The local bus, under its name: always, as it's how it's reached.
     // Sessions reach it by this name (`bus_send` to it).
     let mut member = client::session_member(
@@ -97,19 +125,18 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
     );
     member.name = Some(name.clone());
     let b = bus::Bus::join(member, client::Options::default());
-    {
-        // A running session that already holds the name keeps it, and the
-        // bus gives this one another: say so in the log.
-        let (b, name) = (b.clone(), name.clone());
-        tokio::spawn(async move {
-            if let bus::Joined::On(got) = b.ready(std::time::Duration::from_secs(10)).await {
-                if got != name {
-                    log(format!(
-                        "another running session is called {name} on the local bus: this agent is {got} until it's free"
-                    ));
-                }
-            }
-        });
+    // One that took the name since gets it, and the bus gives this one
+    // another: stop the same way.
+    if let bus::Joined::On(got) = b.ready(std::time::Duration::from_secs(10)).await {
+        if got != name {
+            let holder = b
+                .peers()
+                .await
+                .ok()
+                .and_then(|p| p.into_iter().find(|p| p.name == name));
+            drop(b);
+            return Err(anyhow::anyhow!(name_taken(&name, holder.as_ref(), &store)));
+        }
     }
     let mut local_rx = b.incoming();
     s.set_bus(Some(b.clone()));
@@ -146,6 +173,64 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
         telchar_core::store::CHECKPOINT_WAIT,
     );
     Ok(())
+}
+
+/// The running session called `name` on the local bus, if a broker runs
+/// and one is.
+async fn holder_of(name: &str) -> Option<telchar_core::bus::protocol::Peer> {
+    let b = bus::Bus::join(
+        telchar_core::bus::protocol::Member {
+            role: telchar_core::bus::protocol::Role::Observer,
+            session: client::transient_id("observer"),
+            name: None,
+            title: None,
+            project: String::new(),
+            agent: String::new(),
+            model: String::new(),
+            pid: std::process::id(),
+            busy: false,
+            accepts: false,
+        },
+        client::Options {
+            start: false,
+            reconnect: false,
+            ..Default::default()
+        },
+    );
+    if !matches!(
+        b.ready(std::time::Duration::from_secs(2)).await,
+        bus::Joined::On(_)
+    ) {
+        return None;
+    }
+    b.peers().await.ok()?.into_iter().find(|p| p.name == name)
+}
+
+/// Why the agent can't run as `name`: `holder`, a running session (a
+/// headless agent if its session ran under a name), has it.
+fn name_taken(
+    name: &str,
+    holder: Option<&telchar_core::bus::protocol::Peer>,
+    store: &telchar_core::store::Store,
+) -> String {
+    let who = match holder {
+        Some(p) => {
+            let kind = match store.meta(&p.session, META).ok().flatten() {
+                Some(_) => "headless agent",
+                None => "session",
+            };
+            let project = if p.project.is_empty() {
+                String::new()
+            } else {
+                format!(", in {}", p.project)
+            };
+            format!("a running {kind} (session {}{project})", p.session)
+        }
+        None => "another running session".to_string(),
+    };
+    format!(
+        "the name {name} on the local bus is taken by {who}: stop it, or give this agent another --name"
+    )
 }
 
 /// The next local bus message, or never when there's no bus.
@@ -256,5 +341,24 @@ impl Shutdown {
 
     async fn wait(&mut self) {
         let _ = self.rx.wait_for(|stop| *stop).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::headless_args;
+
+    fn args(a: &[&str]) -> bool {
+        headless_args(a.iter().map(std::ffi::OsString::from))
+    }
+
+    #[test]
+    fn only_a_headless_run_drops_tailbus_agent() {
+        assert!(args(&["--headless", "--name", "a"]));
+        assert!(args(&["--name", "a", "--headless"]));
+        assert!(!args(&[]));
+        assert!(!args(&["run", "hi"]));
+        assert!(!args(&["--headless-x"]));
+        assert!(!args(&["run", "--", "--headless"]));
     }
 }

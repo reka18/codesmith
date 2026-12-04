@@ -391,3 +391,163 @@ async fn sigterm_while_serving_tells_the_sender_it_was_shut_down() {
         answer(&m, "ask")
     );
 }
+
+/// D101: a name a running session holds isn't taken from it, and the
+/// agent doesn't run under another: it exits 1, its log naming the holder.
+/// The holder keeps answering.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_a_running_session_holds_stops_the_agent() {
+    let e = Env::new();
+    let script = Script::new().titled("Headless").always(
+        "q",
+        M::prompt("Still there?"),
+        Reply::text("Yes."),
+    );
+    let script = sender(script, "ask", "ask-it", "api", "Still there?", "Asked.");
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({}));
+    let session_of = |a: &Agent| {
+        a.said()
+            .split("(session ")
+            .nth(1)
+            .and_then(|r| r.split(',').next())
+            .unwrap()
+            .to_string()
+    };
+    let first = start(&e, "api", &[]);
+    first.wait_for("started as api").await;
+    let held_by = session_of(&first);
+    // Continuing the holder's own session (the newest under the name).
+    {
+        let args = ["--headless", "--name", "api"];
+        let mut c = e.command(&args);
+        let out = tokio::time::timeout(Duration::from_secs(60), finish(c.spawn().unwrap()))
+            .await
+            .expect("the second agent kept running");
+        assert_eq!(out.code, Some(1), "{args:?}: {}", out.both());
+        assert!(
+            out.stderr.contains(&format!(
+                "the name api on the local bus is taken by a running headless agent (session {held_by}"
+            )),
+            "{args:?}: {}",
+            out.both()
+        );
+        assert!(out.stderr.contains("another --name"), "{}", out.both());
+        assert!(!out.stderr.contains("started as"), "{}", out.both());
+    }
+    ask(&e, "ask-it").await.ok();
+    assert!(answer(&m, "ask").contains("Yes."), "{}", answer(&m, "ask"));
+    let (out, said) = first.stop().await;
+    assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
+
+    // An interactive session named on the bus holds it the same way.
+    let Some(mut ui) = crate::tui::Ui::start(&e, "") else {
+        return;
+    };
+    ui.wait_for("/help for commands").await;
+    ui.send(b"/bus name web\r").await;
+    ui.wait_for("now web on the bus").await;
+    let mut c = e.command(&["--headless", "--name", "web"]);
+    let out = tokio::time::timeout(Duration::from_secs(60), finish(c.spawn().unwrap()))
+        .await
+        .expect("the agent kept running");
+    assert_eq!(out.code, Some(1), "{}", out.both());
+    assert!(
+        out.stderr
+            .contains("the name web on the local bus is taken by a running session (session "),
+        "{}",
+        out.both()
+    );
+}
+
+/// D101: the bus switches don't apply to a headless agent, whose only way
+/// in is the local bus: with `"bus": false` or `TELCHAR_BUS=0` it's still
+/// on it, and answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_is_on_the_bus_whatever_the_bus_switches_say() {
+    let e = Env::new();
+    let script = Script::new().titled("Headless").always(
+        "q",
+        M::prompt("Are you on?"),
+        Reply::text("On the bus."),
+    );
+    let script = sender(
+        script,
+        "a1",
+        "ask-off-config",
+        "cfg",
+        "Are you on?",
+        "Asked.",
+    );
+    let script = sender(script, "a2", "ask-off-env", "env", "Are you on?", "Asked.");
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({}));
+    for (label, prompt, name, vars) in [
+        (
+            "a1",
+            "ask-off-config",
+            "cfg",
+            [("TELCHAR_CONFIG_CONTENT", r#"{"bus": false}"#)],
+        ),
+        ("a2", "ask-off-env", "env", [("TELCHAR_BUS", "0")]),
+    ] {
+        let agent = start(&e, name, &vars);
+        agent.wait_for(&format!("started as {name}")).await;
+        ask(&e, prompt).await.ok();
+        assert!(
+            answer(&m, label).contains("On the bus."),
+            "{name}: {}\n{}",
+            answer(&m, label),
+            agent.said()
+        );
+        let (out, said) = agent.stop().await;
+        assert_eq!(out.code, Some(0), "{}\n{said}", out.both());
+    }
+}
+
+/// D101: `--headless` takes `TAILBUS_AGENT` out of its environment, so a
+/// shell command it runs (and any MCP server or child) doesn't see it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_headless_agents_commands_dont_see_tailbus_agent() {
+    let e = Env::new();
+    let script = Script::new()
+        .titled("Headless")
+        .then(
+            "shell",
+            M::prompt("Check the env").and(M::step(0)),
+            Reply::call(
+                "shell",
+                json!({"command": "echo \"TB=${TAILBUS_AGENT:-unset}\"", "description": "env"}),
+            ),
+        )
+        .always(
+            "after",
+            M::prompt("Check the env").and(M::step(1)),
+            Reply::text("Checked."),
+        );
+    let script = sender(script, "ask", "ask-it", "api", "Check the env", "Asked.");
+    let m = Model::start(script).await;
+    e.config(
+        &m.url,
+        json!({"permissions": [{"action": "shell", "resource": "*", "effect": "allow"}]}),
+    );
+    let agent = start(&e, "api", &[("TAILBUS_AGENT", "tb")]);
+    agent.wait_for("started as api").await;
+    ask(&e, "ask-it").await.ok();
+    assert!(
+        answer(&m, "ask").contains("Checked."),
+        "{}",
+        answer(&m, "ask")
+    );
+    agent.stop().await;
+    let results: Vec<String> = m
+        .by("after")
+        .iter()
+        .flat_map(crate::model::results)
+        .collect();
+    assert!(
+        results.iter().any(|r| r.contains("TB=unset")),
+        "{results:?}"
+    );
+    assert!(!results.iter().any(|r| r.contains("TB=tb")), "{results:?}");
+}

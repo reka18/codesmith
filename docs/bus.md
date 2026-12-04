@@ -42,7 +42,10 @@ Who joins:
 - **A headless agent** (`telchar --headless --name NAME`, what a
   [`telchar headless`](headless.md) agent's service runs), under `NAME`,
   even with the bus turned off in its config. It takes requests from
-  either of the above and answers each in turn.
+  either of the above and answers each in turn. It never takes another
+  name: if a running session already has `NAME`, it exits with status 1,
+  its log saying which session (and whether it's another headless
+  agent).
 
 Sessions served by `telchar serve` or ACP, and automation runs, don't
 join yet.

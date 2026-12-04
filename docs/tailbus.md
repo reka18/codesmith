@@ -74,8 +74,9 @@ can still send but takes no requests.
 
 A headless Telchar agent is never on tailbus
 ([D101](../DECISIONLOG.md#d101)). `tailbus @NAME telchar --headless` is
-gone: `telchar --headless` ignores `TAILBUS_AGENT` and starts no tailbus
-client.
+gone: `telchar --headless` takes `TAILBUS_AGENT` out of its environment
+at startup, so nothing it runs sees it, and starts no tailbus client. A
+tailbus MCP server you configure for it yourself is yours to keep.
 
 Headless agents are on the [local bus](bus.md) only, under their own
 name, and answer the sessions on this machine. `telchar headless`, coming
