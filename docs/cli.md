@@ -75,6 +75,14 @@ in `folders.json` in the state folder.
 in this terminal; with no session it lists them to pick from. Ctrl-]
 detaches and leaves it running.
 
+## `telchar configure`
+
+`telchar configure` is the dashboard for [background sessions](background-sessions.md#telchar-configure):
+it installs the host's login service, and sets the folders your phone may
+start sessions in, the model and agent they start with, and how many may
+run at once. It lists the background sessions running, to attach to or
+stop. It needs a terminal.
+
 ## `telchar run`
 
 Runs one prompt without the UI and prints the answer. Piped stdin is appended

@@ -29,6 +29,8 @@ pub mod git;
 pub mod hg;
 pub mod home;
 pub mod host;
+pub mod host_service;
+pub mod hosting;
 pub mod instruction_state;
 pub mod instructions;
 pub mod legacy; // REMOVE-IN-1.1 (D76)
