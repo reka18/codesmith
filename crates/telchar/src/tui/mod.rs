@@ -27,7 +27,7 @@ mod diff_draw;
 mod diff_source;
 mod diff_tree;
 mod diff_view;
-mod dirs;
+pub(crate) mod dirs;
 mod editor;
 pub(crate) mod effort;
 mod leave;

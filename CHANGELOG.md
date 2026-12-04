@@ -8,6 +8,14 @@ behind it, in
 
 ## Unreleased
 
+- **`telchar configure`,** a dashboard for background sessions. It
+  installs the host's login service (a launchd agent, or a systemd user
+  service on Linux), and sets the folders the phone may start sessions
+  in, the model and agent they start with, and how many may run at once.
+  It lists the background sessions running, to attach to or stop.
+  The phone's part comes next. See
+  [background sessions](docs/background-sessions.md#telchar-configure).
+  ([D92](DECISIONLOG.md#d92))
 - **`telchar attach` and the host of background sessions.** Background
   sessions run in the host, Telchar's own tmux on a private socket, and
   keep running with no terminal open; the host reopens them after a

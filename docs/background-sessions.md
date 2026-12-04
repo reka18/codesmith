@@ -5,8 +5,49 @@ open, so your phone can start a session, or reopen one you closed, while
 you're away from the Mac ([D92](../DECISIONLOG.md#d92)).
 
 > Being built in stages. This page describes what's in place so far:
-> Telchar's own tmux, the host and `telchar attach`. Setting the host up
-> (`telchar configure`) and the phone's part come next.
+> Telchar's own tmux, the host, `telchar configure` and `telchar attach`.
+> The phone's part (starting, reopening and stopping sessions) comes next.
+
+## `telchar configure`
+
+```sh
+telchar configure
+```
+
+A dashboard in the terminal where you set up what the phone may do. The
+first time, it offers to install the host's **login service**: a launchd
+agent on macOS (`~/Library/LaunchAgents/com.skepticdogsoftware.telchar.host.plist`),
+a systemd user service on Linux (`~/.config/systemd/user/telchar-host.service`).
+It runs `telchar __host` at login, and again if it fails. It gets the
+`PATH` of the terminal you installed it from, so background sessions find
+the same tools a terminal session does.
+
+The dashboard shows and changes:
+
+- **Host:** installed or not, running or not. Enter installs it, `r`
+  restarts it (background sessions keep running), `u` uninstalls it (the
+  background sessions running stop, and it says so first).
+- **Folders:** where the phone may start sessions, each under your home
+  folder (not the home folder itself). A session may start in a listed
+  folder or any folder under one. Tab completes as you type a folder; `d`
+  removes one. With none listed, the phone can't start sessions.
+- **Model** and **Agent:** what a session the phone starts begins with.
+  Type to filter the list; the first choice leaves it to Telchar's
+  default.
+- **Limit:** how many background sessions may run at once (`-` and `+`,
+  1 to 50, 5 at first).
+- **Running:** the background sessions running now: title, folder, the
+  phone that started it (or "this Mac"), and for how long. Enter
+  attaches (saying how to detach first, as `telchar attach` does), `s`
+  stops one.
+
+Changes are saved as you make them, in `hosting.json` in the data folder
+(readable only by you). `q` closes the dashboard; the host keeps
+running. Only the dashboard writes `hosting.json`; no agent can.
+
+Listed folders are checked again at every start, symlinks resolved, so a
+folder that later becomes a symlink out of your home folder allows
+nothing.
 
 ## The host
 
@@ -22,7 +63,9 @@ The host keeps a list of its background sessions in the state folder
 reopens the ones that were running. A session you stopped stays stopped.
 Background sessions never stop on their own.
 
-The host's process is `telchar __host`, which the login service runs.
+The host's process is `telchar __host`, which the login service runs
+(`telchar configure` installs it). Its output goes to `host/host.log` in
+the state folder.
 
 ## `telchar attach`
 

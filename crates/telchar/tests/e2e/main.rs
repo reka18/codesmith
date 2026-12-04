@@ -85,6 +85,7 @@ mod background;
 mod bifrost;
 mod bridge;
 mod catalog;
+mod configure;
 mod context;
 mod context_claude;
 mod delegation;
