@@ -8,6 +8,11 @@ behind it, in
 
 ## Unreleased
 
+- **"Always" on a `git -c key=value … <subcommand>` command covers its next
+  runs:** it saves `git -c key=value … <subcommand> *` instead of the exact
+  command, so a new commit message no longer asks again. The `-c` options
+  stay exact, and a program one of them runs is still checked each time.
+  ([D99](DECISIONLOG.md#d99))
 - **Your phone can start, reopen and stop background sessions.** With
   the host set up in `telchar configure`, the phone starts a session in
   an allowed folder (or one under it, which it can browse), with an

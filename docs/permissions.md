@@ -453,7 +453,14 @@ asked again either (see [saved approvals](#saved-approvals)):
 - For a shell command, it saves the command's leading words plus `*`:
   `git status *`, `npm run build *`, `cargo test *`. Telchar knows how many
   words make up a subcommand for common tools (`git`, `npm run`,
-  `docker compose`, `cargo`, `kubectl`, and others).
+  `docker compose`, `cargo`, `kubectl`, and others). When an option comes
+  before the subcommand, the command is saved exactly (`make -f x.mk`,
+  `git -C ../other status`), since `make -f *` would allow any makefile.
+  git's `-c key=value` options are the exception: they're kept exactly and
+  the rest is `*`, so "always" on `git -c gpg.program=/opt/gpg commit -m …`
+  saves `git -c gpg.program=/opt/gpg commit *` and covers the next commit
+  message ([D99](../DECISIONLOG.md#d99)). A program a `-c` option runs is
+  still checked on its own every time.
 - For `external_directory`, it saves the enclosing repository (`<repo>/*`,
   the nearest folder above the path with `.git` or `.hg`),
   else the folder itself (`<dir>/*`). If that is `/`, your home folder or
