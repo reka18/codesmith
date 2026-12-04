@@ -8,6 +8,15 @@ behind it, in
 
 ## Unreleased
 
+- **Your phone can start, reopen and stop background sessions.** With
+  the host set up in `telchar configure`, the phone starts a session in
+  an allowed folder (or one under it, which it can browse), with an
+  optional first message; reopens a closed session it has; and stops a
+  background session. Past the limit it's refused. A session a phone
+  starts shows on that phone only, until you type `/mobile` in it. The
+  Mac posts a notification for each start and reopen, and the audit log
+  records them. See [background sessions](docs/background-sessions.md#on-the-phone).
+  ([D92](DECISIONLOG.md#d92), amending [D81](DECISIONLOG.md#d81))
 - **`telchar configure`,** a dashboard for background sessions. It
   installs the host's login service (a launchd agent, or a systemd user
   service on Linux), and sets the folders the phone may start sessions

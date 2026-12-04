@@ -104,6 +104,12 @@ pub struct Ctx {
     pub mark_read: MarkRead,
     /// The device's read marks, by session.
     pub read_marks: ReadMarks,
+    /// The host of background sessions (D92), when this Telchar has one.
+    pub hosting: Option<Arc<dyn super::hosting::Hosting>>,
+    /// Grant this device a session it started (D81 amended).
+    pub grant: super::hosting::GrantFn,
+    /// How long a started or reopened session may take to come up.
+    pub start_wait: std::time::Duration,
 }
 
 /// The machine's home relay (`None` until it has one) and every direct
@@ -178,17 +184,31 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
     match parts.as_slice() {
         ["", "v1", "machine"] if get => {
             let (relay, addrs) = (ctx.here)();
-            Reply::Json(Response::ok(json!({
+            let hosting = super::hosting::machine(&ctx).await;
+            let mut features: Vec<&str> = FEATURES.to_vec();
+            if hosting.is_some() {
+                features.push(super::hosting::FEATURE);
+            }
+            let mut body = json!({
                 "id": ctx.node_id,
                 "name": ctx.machine,
                 "version": ctx.version,
                 "protocol": 1,
-                "features": FEATURES,
+                "features": features,
                 // Where to reach the machine now (D85): a phone refreshes what
                 // it kept from pairing, since the ports change on every start.
                 "relay": relay.filter(|u| !u.trim().is_empty()),
                 "addrs": addrs,
-            })))
+            });
+            // Background sessions the phone can start (D92).
+            if let Some(h) = hosting {
+                body["hosting"] = h;
+            }
+            Reply::Json(Response::ok(body))
+        }
+        ["", "v1", "hosting", "folders"] if get => super::hosting::folders(ctx, req).await,
+        ["", "v1", "sessions"] if req.method == "POST" => {
+            super::hosting::start(ctx, &req.body).await
         }
         ["", "v1", "sessions"] if get => Reply::Json(list(ctx).await),
         ["", "v1", "events"] if get => {
@@ -238,6 +258,8 @@ pub async fn route_with(ctx: Arc<Ctx>, req: &Request, ticket: Option<Ticket>) ->
                 (false, ["attachments", aid]) if req.method == "DELETE" => {
                     delete_upload(ctx, &id, aid).await
                 }
+                (false, ["open"]) if req.method == "POST" => super::hosting::open(ctx, &id).await,
+                (false, ["stop"]) if req.method == "POST" => super::hosting::stop(ctx, &id).await,
                 (false, rest) => match control_request(&req.method, rest, &req.body) {
                     Ok(Some(d)) => drive(ctx, &id, d).await,
                     Ok(None) => not_found(),
@@ -438,6 +460,16 @@ fn control_request(method: &str, rest: &[&str], body: &[u8]) -> Result<Option<Dr
 /// Send a control route's request to the owner holding `id`, after
 /// checking the device's grant again (a revoke that landed since the
 /// request began wins), and answer as it does.
+/// Send `body` (as `POST /v1/sessions/{id}/messages` takes it) to the
+/// session (a phone-started session's first message, D92).
+pub(super) async fn send_message(ctx: Arc<Ctx>, id: &str, body: &[u8]) -> Reply {
+    match control_request("POST", &["messages"], body) {
+        Ok(Some(d)) => drive(ctx, id, d).await,
+        Ok(None) => not_found(),
+        Err(e) => Reply::Json(e),
+    }
+}
+
 async fn drive(ctx: Arc<Ctx>, id: &str, d: Drive) -> Reply {
     if ctx.owners.held(id).is_none() {
         return Reply::Json(Response::error(
@@ -772,7 +804,7 @@ async fn delete_upload(ctx: Arc<Ctx>, id: &str, aid: &str) -> Reply {
 
 /// A session as the lists and snapshots show it. `scope` is always
 /// `control` (D62): kept so the apps that read it needn't change.
-fn item(id: &str, info: &Value, busy: bool, owner: &str) -> Value {
+pub(super) fn item(id: &str, info: &Value, busy: bool, owner: &str) -> Value {
     json!({"id": id, "title": info["title"], "agent": info["agent"], "model": info["model"],
            "directory": info["directory"], "busy": busy, "owner": owner,
            "scope": super::store::Control})
@@ -1244,6 +1276,9 @@ mod tests {
             snapshots: tmp.path().join("snapshot"),
             mark_read: Arc::new(|_, s| Some(s)),
             read_marks: Arc::new(Default::default),
+            hosting: None,
+            grant: Arc::new(|_| false),
+            start_wait: std::time::Duration::from_secs(1),
             uploads: Arc::new(
                 Uploads::open(&tmp.path().join(uploads::DIR), Default::default()).unwrap(),
             ),
@@ -1312,6 +1347,9 @@ mod tests {
                 snapshots: base.snapshots.clone(),
                 mark_read: base.mark_read.clone(),
                 read_marks: base.read_marks.clone(),
+                hosting: None,
+                grant: Arc::new(|_| false),
+                start_wait: base.start_wait,
                 uploads: base.uploads.clone(),
                 places: base.places.clone(),
                 node_id: base.node_id.clone(),

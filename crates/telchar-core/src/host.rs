@@ -464,9 +464,21 @@ fn serve() -> Result<(), String> {
             Err(e) => eprintln!("telchar {CHILD_ARG}: couldn't reopen {id}: {e}"),
         }
     }
+    let host = std::sync::Arc::new(std::sync::Mutex::new(host));
+    // The gateway's way in (stage 4): start, reopen and stop for a phone.
+    let world = crate::host_ipc::World {
+        home: dirs::home_dir().ok_or("no home folder")?,
+        settings: settings_path(),
+        store: crate::store::default_path(),
+        notify: Box::new(crate::host_ipc::notify),
+        now: crate::store::now,
+    };
+    crate::host_ipc::serve(&dir, host.clone(), world)
+        .map_err(|e| format!("{}: {e}", dir.join(crate::host_ipc::SOCKET).display()))?;
     loop {
         std::thread::sleep(SYNC_EVERY);
-        for id in host.sync() {
+        let gone = host.lock().unwrap_or_else(|p| p.into_inner()).sync();
+        for id in gone {
             eprintln!("telchar {CHILD_ARG}: {id} ended");
         }
     }

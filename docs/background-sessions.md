@@ -4,9 +4,6 @@ Background sessions keep running when no terminal or editor has them
 open, so your phone can start a session, or reopen one you closed, while
 you're away from the Mac ([D92](../DECISIONLOG.md#d92)).
 
-> Being built in stages. This page describes what's in place so far:
-> Telchar's own tmux, the host, `telchar configure` and `telchar attach`.
-> The phone's part (starting, reopening and stopping sessions) comes next.
 
 ## `telchar configure`
 
@@ -89,10 +86,26 @@ You get the session's own Telchar UI, as a terminal would show it.
 
 ## On the phone
 
-A background session shows on the phone with `owner: "background"` in
-[the remote protocol](remote-protocol.md#sessions), so the app can offer
-Stop. Starting and reopening sessions from the phone come with the next
-stage.
+With the host installed and running, and at least one folder allowed in
+`telchar configure`, the phone can:
+
+- **Start a session** in an allowed folder or any folder under one (the
+  app browses them), optionally with a first message. It starts with the
+  dashboard's model and agent, and shows on that phone at once. Your
+  other phones see it once you type `/mobile` in it.
+- **Reopen** a closed session the phone already has, whatever its folder.
+- **Stop** a background session. A session open in a terminal or editor
+  isn't stopped from the phone.
+
+Past the limit, starting or reopening is refused, and the phone says how
+many run. Each start and reopen posts a notification on the Mac ("My
+iPhone started a session in ~/code/app"), and starts, reopens, stops and
+refusals go in the remote-access audit log.
+
+The gateway asks the host over the host's own socket, in its private
+folder; the host decides, by the allowed folders as they are at that
+moment, and starts the session with the host's environment. The wire is
+in [the remote protocol](remote-protocol.md#background-sessions).
 
 ## What no agent can change
 
