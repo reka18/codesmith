@@ -28,6 +28,8 @@ mod bridge_init;
 mod busctl;
 mod claude_token;
 mod cli;
+#[cfg(unix)]
+mod configure;
 mod contextctl;
 mod headless;
 mod links;

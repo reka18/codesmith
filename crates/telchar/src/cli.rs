@@ -63,6 +63,10 @@ enum Command {
         /// The session: its id, or the start of it.
         session: Option<String>,
     },
+    /// Set up background sessions your phone can start: the host's login
+    /// service, the folders the phone may use, the model, agent and limit
+    /// they get, and the background sessions running now.
+    Configure,
     /// One model call outside any session's history (OpenCode's generate
     /// API): text from a chat model, text from a session's settled
     /// context (`--session`), or an image (`--image`). Nothing is stored
@@ -1201,6 +1205,10 @@ async fn run(cli: Cli) -> Result<()> {
         Some(Command::Attach { session }) => crate::attach::run(session),
         #[cfg(not(unix))]
         Some(Command::Attach { .. }) => Err(anyhow!("background sessions need macOS or Linux")),
+        #[cfg(unix)]
+        Some(Command::Configure) => crate::configure::run(&cwd).await,
+        #[cfg(not(unix))]
+        Some(Command::Configure) => Err(anyhow!("background sessions need macOS or Linux")),
         Some(Command::Run(args)) => {
             folder_check(&cwd, cli.any_folder)?;
             run_prompt(cwd, args).await
@@ -1378,36 +1386,7 @@ async fn run(cli: Cli) -> Result<()> {
                 &telchar_core::providers::live::file(),
             )
             .await;
-            let mut ids: Vec<String> = config::BUILTIN.iter().map(|b| b.0.to_string()).collect();
-            ids.extend(
-                c.providers
-                    .keys()
-                    .filter(|k| !ids.contains(k))
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            );
-            // Other catalog providers are listed once they have a key, as
-            // OpenCode lists the providers that are available; so are the
-            // provider plugins that ambient credentials make usable.
-            for (id, _, _) in telchar_core::providers::PROVIDERS {
-                let p = c.provider(id).unwrap_or_default();
-                let env = telchar_core::providers::process_env();
-                let keyed = p
-                    .env
-                    .iter()
-                    .any(|v| std::env::var(v).is_ok_and(|k| !k.is_empty()))
-                    || telchar_core::auth::entry(id).is_some();
-                if (keyed || telchar_core::providers::available(id, &p.settings.plugin, &env))
-                    && !ids.iter().any(|i| i == id)
-                {
-                    ids.push(id.to_string());
-                }
-            }
-            for id in c.keyed_catalog_providers() {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
+            let ids = provider_ids(c);
             for id in ids {
                 let p = c.provider(&id).unwrap_or_default();
                 let name = p.name.clone().unwrap_or_else(|| id.clone());
@@ -3563,6 +3542,55 @@ async fn auth_cmd(cwd: &std::path::Path, what: AuthCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The providers `telchar models` lists: the built-in ones, the configured
+/// ones, and the others once they're usable.
+pub(crate) fn provider_ids(c: &telchar_core::config::Config) -> Vec<String> {
+    let mut ids: Vec<String> = config::BUILTIN.iter().map(|b| b.0.to_string()).collect();
+    ids.extend(
+        c.providers
+            .keys()
+            .filter(|k| !ids.contains(k))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    // Other catalog providers are listed once they have a key, as
+    // OpenCode lists the providers that are available; so are the
+    // provider plugins that ambient credentials make usable.
+    for (id, _, _) in telchar_core::providers::PROVIDERS {
+        let p = c.provider(id).unwrap_or_default();
+        let env = telchar_core::providers::process_env();
+        let keyed = p
+            .env
+            .iter()
+            .any(|v| std::env::var(v).is_ok_and(|k| !k.is_empty()))
+            || telchar_core::auth::entry(id).is_some();
+        if (keyed || telchar_core::providers::available(id, &p.settings.plugin, &env))
+            && !ids.iter().any(|i| i == id)
+        {
+            ids.push(id.to_string());
+        }
+    }
+    for id in c.keyed_catalog_providers() {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// Every model `telchar models` lists, as `provider/model`.
+pub(crate) fn model_choices(c: &telchar_core::config::Config) -> Vec<String> {
+    let mut out = Vec::new();
+    for id in provider_ids(c) {
+        for m in c.list_models(&id, &[]) {
+            if !telchar_core::providers::hidden(&id, &m) {
+                out.push(format!("{id}/{m}"));
+            }
+        }
+    }
+    out
 }
 
 /// Connect to the configured MCP servers, warning about any that fail.
