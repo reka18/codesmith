@@ -8,6 +8,11 @@ behind it, in
 
 ## Unreleased
 
+- **Automations no longer skip a check when the database is busy.** The
+  scheduler's claim of due automations used to fail at once when another
+  Telchar process (or a session) was writing to the session database at
+  that moment, and that whole check was skipped until the next one. It
+  now waits for the other write, as every other write does.
 - **git commands that open an editor finish** instead of failing with
   "Terminal is dumb, but EDITOR unset": with no editor set, shell commands
   get `GIT_EDITOR=true` and `GIT_SEQUENCE_EDITOR=true`, so `commit --amend`,

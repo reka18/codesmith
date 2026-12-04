@@ -416,6 +416,19 @@ impl Session {
         });
     }
 
+    /// Whether a background summary is still being written: its outcome,
+    /// success or failure, has not reached the session yet. Until it has,
+    /// [`Session::precompute`] treats it as on its way and starts no other
+    /// (a failure that arrives later is retried at the next step). Tests
+    /// wait on this instead of guessing how long the request takes.
+    #[doc(hidden)]
+    pub fn background_summary_running(&self) -> bool {
+        self.compact
+            .held
+            .as_ref()
+            .is_some_and(|h| h.outcome.lock().unwrap().is_none())
+    }
+
     /// Whether a held summary still describes the start of this conversation.
     fn held_valid(&self, held: &Held) -> bool {
         held.keep < self.messages.len()

@@ -819,8 +819,11 @@ pub fn lease(db: &Store, holder: &str, ttl: i64) -> Result<bool> {
              ON CONFLICT(name) DO UPDATE SET holder = ?1, expires = ?2 WHERE automation_lease.expires < ?3 OR automation_lease.holder = ?1",
             params![holder, now + ttl, now],
         )?;
-        let h: String = c.query_row("SELECT holder FROM automation_lease WHERE name = 'scheduler'", [], |r| r.get(0))?;
-        Ok(h == holder)
+        // Its holder may have released it in between: then nobody has it.
+        let h: Option<String> = c
+            .query_row("SELECT holder FROM automation_lease WHERE name = 'scheduler'", [], |r| r.get(0))
+            .optional()?;
+        Ok(h.as_deref() == Some(holder))
     })
 }
 
@@ -845,7 +848,11 @@ pub fn release(db: &Store, holder: &str) -> Result<()> {
 pub fn claim_due(db: &Store, now: i64) -> Result<Vec<(Automation, i64)>> {
     db.with_conn(|c| {
         ensure(c)?;
-        let tx = c.unchecked_transaction()?;
+        // Immediate: it reads, then writes. A deferred transaction would
+        // only ask for the write lock at its first write, and SQLite
+        // refuses that at once ("database is locked", no busy wait) when
+        // another connection is writing or wrote since the read.
+        let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
         let due: Vec<Automation> = {
             let mut st = tx.prepare(&format!(
                 "SELECT {COLS} FROM automation WHERE status = 'active' AND next_due IS NOT NULL AND next_due <= ?1
@@ -3302,6 +3309,66 @@ mod tests {
             trigger,
             action,
         }
+    }
+
+    /// Another connection writing while a tick claims (a second runner
+    /// trying the lease, a session saving a record) makes the claim wait
+    /// for it, not fail: a claim that failed at once dropped the whole
+    /// tick (issue #94).
+    #[test]
+    fn a_claim_waits_for_another_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.db");
+        let db = Store::open(&path).unwrap();
+        let prompt = Action::Prompt {
+            prompt: "check".into(),
+            to: Target::Subagent {
+                subagent: "build".into(),
+            },
+        };
+        let every = Trigger::Every {
+            every: "5 minutes".into(),
+            tz: None,
+        };
+        let a = create(&db, new(every, prompt)).unwrap();
+        let later = crate::store::now() + 10 * 60_000;
+        // The other writer holds the write lock when the claim starts and
+        // lets it go a moment later.
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (held, go) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            other
+                .execute("UPDATE automation SET last_error = NULL", [])
+                .unwrap();
+            other.execute_batch("COMMIT").unwrap();
+        });
+        go.recv().unwrap();
+        let due = claim_due(&db, later).unwrap();
+        writer.join().unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(get(&db, &a.id).unwrap().unwrap().runs, 1);
+    }
+
+    /// The lease row going (its holder releasing it) between taking and
+    /// reading it is "not held", not an error that drops the tick.
+    #[test]
+    fn a_lease_released_meanwhile_is_not_held() {
+        let db = Store::memory().unwrap();
+        db.with_conn(|c| {
+            ensure(c)?;
+            // Every write to the lease row is undone at once, as a release
+            // right after it would.
+            c.execute_batch(
+                "CREATE TRIGGER gone AFTER INSERT ON automation_lease BEGIN
+                 DELETE FROM automation_lease WHERE name = NEW.name; END",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!lease(&db, "one", 60_000).unwrap());
     }
 
     #[test]

@@ -435,16 +435,14 @@ pub async fn tick_until(runner: &Runner, what: &str, mut done: impl FnMut() -> b
 /// A runner ticking once in the background, to be stopped mid-run.
 pub struct Running {
     pub holder: String,
-    task: tokio::task::JoinHandle<()>,
+    task: tokio::task::JoinHandle<anyhow::Result<usize>>,
 }
 
 pub fn spawn_tick(runner: Runner) -> Running {
     let holder = runner.holder.clone();
     Running {
         holder,
-        task: tokio::spawn(async move {
-            let _ = runner.tick().await;
-        }),
+        task: tokio::spawn(async move { runner.tick().await }),
     }
 }
 
@@ -459,8 +457,14 @@ impl Running {
     }
 
     /// Let it finish, then exit as a process does, letting the lease go.
+    /// A tick left to finish never fails: an error here (once a claim
+    /// refused because another runner was writing, issue #94) would
+    /// otherwise only show as a run that never happened.
     pub async fn join(self, db: &Store) {
-        self.task.await.unwrap();
+        let ticked = self.task.await.unwrap();
         au::release(db, &self.holder).unwrap();
+        if let Err(e) = ticked {
+            panic!("the tick failed: {e:#}");
+        }
     }
 }
