@@ -2537,17 +2537,6 @@ impl Session {
         // results will not get them: its idle timer starts.
         let _idle = (self.model.provider.protocol == telchar_ai::Protocol::ClaudeAgent)
             .then(|| ClaudeIdle(self.id.clone()));
-        // Claude Code's own permission requests and questions are shown as
-        // this session's prompts while the turn runs (D96).
-        let _relay = self.claude_own_tools().then(|| {
-            telchar_ai::claude_agent::relay::register(
-                &self.id,
-                Arc::new(crate::providers::claude_agent::SessionRelay {
-                    gate: self.gate.clone(),
-                    questioner: self.questioner.clone(),
-                }),
-            )
-        });
         let r = self.turn_inner(origin, text, attached, sink).await;
         stop.finished = true;
         r
@@ -2748,6 +2737,18 @@ impl Session {
     }
 
     async fn run_steps(&mut self, sink: &mut dyn Sink) -> Result<()> {
+        // Claude Code's own permission requests and questions are shown as
+        // this session's prompts while its steps run (D96): a new, resumed
+        // or continued turn alike.
+        let _relay = self.claude_own_tools().then(|| {
+            telchar_ai::claude_agent::relay::register(
+                &self.id,
+                Arc::new(crate::providers::claude_agent::SessionRelay {
+                    gate: self.gate.clone(),
+                    questioner: self.questioner.clone(),
+                }),
+            )
+        });
         let max_steps = self.agent.steps.unwrap_or(DEFAULT_MAX_STEPS).max(1);
         let mut overflow_compacted = false;
         let mut steps = 0;
