@@ -29,7 +29,9 @@ run() {
   exit 0
 }
 
-[ -n "$head" ] && [ -n "$base" ] || run "usage: ci-skip.sh HEAD BASE_REF"
+if [ -z "$head" ] || [ -z "$base" ]; then
+  run "usage: ci-skip.sh HEAD BASE_REF"
+fi
 git rev-parse --verify -q "$head^{commit}" >/dev/null || run "unknown head $head"
 git rev-parse --verify -q "$base^{commit}" >/dev/null || run "unknown base $base"
 
