@@ -167,10 +167,11 @@ own permissions or give itself a key.
 ## Whom it answers
 
 A headless agent answers only your **foreground sessions on this
-machine**: the interactive UI. A request from another headless agent, a
-`telchar run`, a background session the phone host runs, or anything that
-doesn't say what it is, is answered with a refusal that says why, and
-never starts a turn.
+machine**: the interactive UI, and the
+[background sessions](background-sessions.md) your phone started, which
+the phone host runs. A request from another headless agent, a `telchar
+run`, or anything that doesn't say what it is, is answered with a refusal
+that says why, and never starts a turn.
 
 Each session says what kind it is (`interactive`, `background`,
 `headless` or `run`) when it joins the local bus, the broker stamps it on

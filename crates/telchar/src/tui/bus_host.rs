@@ -45,8 +45,8 @@ impl Runner {
             &s.model_spec,
             true,
         );
-        // A foreground session, unless the phone host runs it (D92): only
-        // a foreground one may send work to a headless agent (D101).
+        // Interactive, or background when the phone host runs it (D92):
+        // either may send work to a headless agent (D101).
         member.kind = Some(
             if std::env::var_os(telchar_core::host::BACKGROUND_ENV).is_some() {
                 bus::SessionKind::Background

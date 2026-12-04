@@ -1,8 +1,9 @@
 //! `telchar __agent NAME` (D101): a headless agent saved in the test
 //! world's data folder, run the way its login service runs it, against a
 //! scripted model. On the local bus under its name (even with
-//! `TELCHAR_BUS=0`), it serves a request from an interactive session and
-//! refuses one from a headless or run session, saying why. Nothing here
+//! `TELCHAR_BUS=0`), it serves a request from an interactive session,
+//! serves one from a phone-started background session,
+//! and refuses one from a headless or run session, saying why. Nothing here
 //! touches launchd, systemd or the real home.
 
 use crate::harness::Env;
@@ -100,16 +101,26 @@ async fn an_agent_serves_foreground_sessions_and_refuses_the_rest() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(ask(&fg, "What's the status?").await, "All green.");
+    // A background session the phone started is a foreground one too.
+    let bg = member(&e, "ses_bg", Some(SessionKind::Background)).await;
+    assert_eq!(ask(&bg, "What's the status?").await, "All green.");
 
     for (id, kind, what) in [
         ("ses_hl", Some(SessionKind::Headless), "a headless session"),
         ("ses_run", Some(SessionKind::Run), "a run session"),
-        ("ses_old", None, "not a session that says it's interactive"),
+        (
+            "ses_old",
+            None,
+            "not a session that says it's a foreground one",
+        ),
     ] {
         let b = member(&e, id, kind).await;
         let r = ask(&b, "What's the status?").await;
         assert!(r.starts_with("Refused:"), "{id}: {r}");
-        assert!(r.contains("interactive (foreground)"), "{id}: {r}");
+        assert!(
+            r.contains("only your foreground Telchar sessions"),
+            "{id}: {r}"
+        );
         assert!(r.contains(what), "{id}: {r}");
     }
 
@@ -137,7 +148,7 @@ async fn an_agent_serves_foreground_sessions_and_refuses_the_rest() {
         "its sessions are in its own home"
     );
     // The model saw only the foreground request.
-    assert_eq!(m.by("status").len(), 1);
+    assert_eq!(m.by("status").len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

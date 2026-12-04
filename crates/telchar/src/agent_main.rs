@@ -36,17 +36,22 @@ const NOBODY: &str = "Nobody can answer this here: the headless agent's asks can
 /// What a request from anything but a foreground session gets.
 pub(crate) fn refusal(name: &str, from: &str, kind: Option<SessionKind>) -> String {
     format!(
-        "Refused: the headless agent {name} answers only your interactive (foreground) Telchar sessions on this machine, and {from} is {}.",
+        "Refused: the headless agent {name} answers only your foreground Telchar sessions on this machine (interactive, or background sessions the phone started), and {from} is {}.",
         match kind {
             Some(k) => format!("a {} session", k.as_str()),
-            None => "not a session that says it's interactive".to_string(),
+            None => "not a session that says it's a foreground one".to_string(),
         }
     )
 }
 
-/// Whether a request from a sender of `kind` is served (D101).
+/// Whether a request from a sender of `kind` is served (D101): the
+/// user's foreground sessions, interactive or phone-started background
+/// ones (the maintainer, 2026-12-04).
 pub(crate) fn serves(kind: Option<SessionKind>) -> bool {
-    kind == Some(SessionKind::Interactive)
+    matches!(
+        kind,
+        Some(SessionKind::Interactive | SessionKind::Background)
+    )
 }
 
 fn log(line: impl AsRef<str>) {
@@ -267,14 +272,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_interactive_senders_are_served() {
+    fn only_foreground_senders_are_served() {
         assert!(serves(Some(SessionKind::Interactive)));
-        for k in [
-            Some(SessionKind::Headless),
-            Some(SessionKind::Run),
-            Some(SessionKind::Background),
-            None,
-        ] {
+        assert!(serves(Some(SessionKind::Background)));
+        for k in [Some(SessionKind::Headless), Some(SessionKind::Run), None] {
             assert!(!serves(k), "{k:?}");
         }
     }
@@ -282,11 +283,11 @@ mod tests {
     #[test]
     fn the_refusal_says_why() {
         let r = refusal("worker", "other-agent", Some(SessionKind::Headless));
-        assert!(r.contains("interactive (foreground)"), "{r}");
+        assert!(r.contains("only your foreground Telchar sessions"), "{r}");
         assert!(r.contains("other-agent is a headless session"), "{r}");
         let r = refusal("worker", "relay", None);
         assert!(
-            r.contains("not a session that says it's interactive"),
+            r.contains("not a session that says it's a foreground one"),
             "{r}"
         );
     }

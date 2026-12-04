@@ -19,5 +19,6 @@
 - **A headless agent answers only your foreground sessions.** Sessions
   say what kind they are when they join the local bus (interactive,
   background, headless or run), and a request to a headless agent from
-  anything but an interactive session is refused with the reason.
+  anything but an interactive session or a background session the phone
+  started is refused with the reason.
   ([D101](DECISIONLOG.md#d101))
