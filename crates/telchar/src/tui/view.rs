@@ -274,6 +274,36 @@ fn peer_permission_keys(k: &super::keymap::Keymap) -> String {
         key("permission.reject"),
     )
 }
+/// The keys line for `req`: once or no when there's nothing to remember,
+/// "for this session" in a turn another session started, else always.
+fn permission_keys_for(
+    req: &telchar_core::permission::Request,
+    peer: bool,
+    k: &super::keymap::Keymap,
+) -> String {
+    if req.save.is_empty() {
+        once_permission_keys(k)
+    } else if peer {
+        peer_permission_keys(k)
+    } else {
+        permission_keys(k)
+    }
+}
+
+/// The keys of a request with nothing to remember (no rule to save, as
+/// when Claude Code suggests none, D96): only once or no, as Claude Code's
+/// own dialog offers then.
+fn once_permission_keys(k: &super::keymap::Keymap) -> String {
+    let key = |id: &str| match k.hint(id) {
+        h if h.is_empty() => String::new(),
+        h => format!("[{h}] "),
+    };
+    format!(
+        "{}allow once   {}or Enter reject",
+        key("permission.allow.once"),
+        key("permission.reject"),
+    )
+}
 const PERMISSION_FEEDBACK: &str =
     "or type feedback for the agent and press Enter to reject with it";
 
@@ -2567,11 +2597,7 @@ fn draw_modal(f: &mut Frame, area: Rect, m: &Modal, app: &App) {
                 scroll,
                 width as usize,
                 room,
-                &if by.is_some() {
-                    peer_permission_keys(&app.keymap)
-                } else {
-                    permission_keys(&app.keymap)
-                },
+                &permission_keys_for(req, by.is_some(), &app.keymap),
             );
             let title = match by {
                 Some(b) => format!("Permission required · requested by {}", display_safe(b)),
@@ -2720,6 +2746,34 @@ fn draw_modal(f: &mut Frame, area: Rect, m: &Modal, app: &App) {
 
 #[cfg(test)]
 mod tests {
+
+    /// D96: a request with nothing to remember (Claude Code suggested no
+    /// rule) offers only once or no; with a rule to save, always (or, in
+    /// another session's turn, "for this session").
+    #[test]
+    fn a_request_with_nothing_to_remember_offers_only_once_or_no() {
+        let k = super::super::keymap::Keymap::new(
+            &Default::default(),
+            super::super::keymap::LEADER_TIMEOUT_MS,
+            false,
+        );
+        let req = |save: Vec<String>| telchar_core::permission::Request {
+            action: "Bash".into(),
+            resources: vec!["Bash: make".into()],
+            save,
+            title: "Claude Code asks: Bash: make".into(),
+            access: None,
+        };
+        for peer in [false, true] {
+            let keys = permission_keys_for(&req(vec![]), peer, &k);
+            assert!(keys.contains("allow once"), "{keys}");
+            assert!(!keys.contains("always"), "{keys}");
+            assert!(!keys.contains("for this session"), "{keys}");
+        }
+        let save = vec!["Bash(make:*)".to_string()];
+        assert!(permission_keys_for(&req(save.clone()), false, &k).contains("always allow"));
+        assert!(permission_keys_for(&req(save), true, &k).contains("for this session"));
+    }
     use super::*;
     use crate::tui::app::{App, Pick, PickItem, Picker};
     use ratatui::backend::TestBackend;

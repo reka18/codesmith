@@ -3463,7 +3463,9 @@ mod tests {
         let (_d, t) = tmp();
         let (global, project) = (t.join("global"), project(&t));
         let tools = |v: &str| {
-            format!(r#"{{"providers": {{"claude-agent": {{"settings": {{"tools": "{v}", "headerTimeout": 5}}}}}}}}"#)
+            format!(
+                r#"{{"providers": {{"claude-agent": {{"settings": {{"tools": "{v}", "headerTimeout": 5}}}}}}}}"#
+            )
         };
         write(&global.join("telchar.json"), &tools("telchar"));
         per_repo(&global, "a.json", &project, &tools("claude"));
@@ -3471,9 +3473,8 @@ mod tests {
         let p = &l.config.providers["claude-agent"];
         assert_eq!(p.settings.plugin.tools.as_deref(), Some("telchar"));
         assert!(
-            l.warnings
-                .iter()
-                .any(|w| w.contains("providers.claude-agent.settings.tools is read only from the global")),
+            l.warnings.iter().any(|w| w
+                .contains("providers.claude-agent.settings.tools is read only from the global")),
             "{:?}",
             l.warnings
         );
