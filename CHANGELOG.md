@@ -8,12 +8,11 @@ behind it, in
 
 ## Unreleased
 
-- **A refused call with nobody to ask stops being retried.** The refusal
-  now tells the model to carry on without it or say what couldn't be done,
-  instead of to re-run with `--auto`. The same call refused three times in
-  a turn tells it to stop trying, and a fourth ends the turn. See
-  [headless](docs/headless.md#what-changes-without-a-person).
-  ([D100](DECISIONLOG.md#d100))
+- **Automations no longer skip a check when the database is busy.** The
+  scheduler's claim of due automations used to fail at once when another
+  Telchar process (or a session) was writing to the session database at
+  that moment, and that whole check was skipped until the next one. It
+  now waits for the other write, as every other write does.
 - **git commands that open an editor finish** instead of failing with
   "Terminal is dumb, but EDITOR unset": with no editor set, shell commands
   get `GIT_EDITOR=true` and `GIT_SEQUENCE_EDITOR=true`, so `commit --amend`,
