@@ -1468,7 +1468,58 @@ telchar models claude-agent               # the same check, then the model list
 telchar -m claude-agent/sonnet#high       # efforts are the variants Claude Code lists
 ```
 
-What Claude sees:
+**Whose tools.** By default Claude Code runs **its own tools**, as it
+does in its own terminal ([D96](../DECISIONLOG.md#d96)); set
+`settings.tools` to `"telchar"` for Telchar's tools instead:
+
+```jsonc
+{ "providers": { "claude-agent": { "settings": { "tools": "telchar" } } } }
+```
+
+With Claude Code's own tools (`"tools": "claude"`, the default):
+
+- **Claude Code works as in its own terminal:** its built-in tools (Bash,
+  Read, Edit, Write, Grep, Glob, WebFetch, WebSearch, its subagents,
+  TodoWrite and the rest), your plugins, skills, hooks, MCP servers,
+  subagents, slash commands, CLAUDE.md files, auto memory and auto
+  compaction, your settings (user, project and local) and your
+  permission mode and rules. Telchar starts it without the flags listed
+  under *Settings* below.
+- **Its permission rules decide what runs.** Where Claude Code would ask
+  you, Telchar shows the request in its permission dialog (on a phone
+  and, headless, as an ask to the request's sender too): once, for this
+  session, always (Claude Code saves its own suggested rule where it
+  suggested), or no. A phone, or a turn another session started, never
+  answers "always". Its `AskUserQuestion` questions come up as Telchar's
+  questions. See [permissions](permissions.md#claude-codes-own-tools).
+- **Telchar guards only the [host's files](permissions.md#the-hosts-files):**
+  an in-process hook Telchar registers with Claude Code denies any call
+  that would change them, whatever your Claude settings allow
+  (`bypassPermissions` included), and the same paths are passed as deny
+  rules. If Claude Code doesn't confirm the hook (an older Claude Code),
+  the session uses Telchar's tools instead and says so: update Claude
+  Code.
+- **Telchar's own tools offered beside them:** only those Claude Code has
+  no counterpart for (MCP servers configured in Telchar, plugin tools,
+  the local bus, automations, image and video generation). Telchar runs
+  those itself, with its own rules.
+- **The transcript shows Claude Code's tool calls** as tool rows, kept in
+  the history (with Edit and Write diffs) as calls the model's side ran,
+  so the session reads back, exports and syncs to the phone. One request
+  is Claude Code's whole loop; stopping the turn interrupts it.
+- **Undo** restores the files a turn changed, whichever tool changed
+  them, from the snapshots taken at the turn's start and end. Claude
+  Code's background shells aren't in `/jobs`, and Telchar's own agents'
+  prompts and tool lists, and its plan mode, don't apply: Claude Code's
+  own agents and plan mode do.
+- **A read-only run** (`--read-only`, [D97](../DECISIONLOG.md#d97)) is
+  Claude Code's own plan mode with only its reading tools (`Read`,
+  `Grep`, `Glob`, `WebFetch`, `WebSearch`, `TodoWrite`), and none of
+  Telchar's tools.
+
+Titles, summaries and compactions always run without tools, as below.
+
+What Claude sees with Telchar's tools (`"tools": "telchar"`):
 
 - **Prompt.** Claude Code's own system prompt, with a note that it runs in
   Telchar, the agent's own prompt as its role, and Telchar's
