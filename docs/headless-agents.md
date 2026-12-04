@@ -1,0 +1,188 @@
+# Headless agents
+
+A headless agent is a Telchar session that runs on its own, started at
+login by a service, and works for your foreground sessions on this
+machine over the [local bus](bus.md). Each one has its own folder, its own
+`HOME`, config, keys and git identity, and its own login service
+([D101](../DECISIONLOG.md#d101)).
+
+`telchar headless`, a wizard that sets one up and a dashboard that lists
+them, is coming. This page describes the pieces it builds on, which are
+in place now: the agent's folder, its saved answers (`agent.json`), what
+its service runs (`telchar __agent NAME`), the service itself, what no
+agent can change, and whom an agent answers.
+
+- [Its folder](#its-folder)
+- [Its answers: `agent.json`](#its-answers-agentjson)
+- [What it runs: `telchar __agent`](#what-it-runs-telchar-__agent)
+- [Its login service](#its-login-service)
+- [What no agent can change](#what-no-agent-can-change)
+- [Whom it answers](#whom-it-answers)
+
+## Its folder
+
+Each agent lives in `agents/NAME` in Telchar's data folder
+(`~/.local/share/telchar/agents/NAME`, or under `$XDG_DATA_HOME`):
+
+| Path | What |
+|---|---|
+| `agent.json` | Its saved answers. |
+| `home/` | Its `HOME`: its Telchar config (`home/.config/telchar/telchar.json` and `AGENTS.md`), its git config (`home/.gitconfig`), its saved keys and sessions, and its GPG home (`home/.gnupg`) when it has a key. |
+| `secrets/` | Keys kept for it. |
+| `workspace/` | Where it works when it has no repository. |
+| `worktrees/` | One git worktree of its repository per task, each on a branch of its own. |
+| `agent.log` | Its service's output. |
+
+Every folder is readable only by you (0700) and every file too (0600).
+Telchar never writes any of it through a symlink: each folder must be a
+real folder of yours, and files are replaced by renaming a new file over
+them, so a link planted in their place is replaced, never followed.
+
+The name is the agent's name on the local bus: lowercase letters, digits
+and single dashes, starting with a letter, at most 48 characters. Names
+are unique.
+
+## Its answers: `agent.json`
+
+Everything but `name` is optional; what's left out gets Telchar's
+default.
+
+```jsonc
+{
+  "version": 1,
+  "name": "worker",
+  "repository": "/home/me/code/app",   // none: it works in its workspace
+  "provider": "provider",
+  "model": "model",
+  "effort": "high",
+  "agent": "build",
+  "read_only": false,                  // --read-only (D97)
+  "claude_tools": "claude",            // on claude-agent: "claude" or "telchar" (D96)
+  "asks": "sender",                    // or "auto": approve what no rule denies
+  "deny": [{"action": "shell", "resource": "git push --force*"}],
+  "steps": 400,
+  "websearch": "off",                  // a web search mode, or "off"
+  "sandbox_write": ["~/scratch"],
+  "mcp": ["fs"],                       // your MCP servers it gets, by name
+  "skills": ["/home/me/skills"],
+  "git": {"name": "Worker", "email": "worker@example.com", "signoff": true},
+  "signing": {"by": "user", "profile": {"name": "Me", "email": "me@example.com",
+              "key": "KEYID", "gnupghome": "/home/me/.gnupg", "program": "gpg"}},
+  "path": "/opt/homebrew/bin:/usr/bin:/bin"
+}
+```
+
+- **`repository`** must be a git repository, and neither your home folder
+  nor `/` (also through a symlink), as `telchar run` refuses them.
+- **`signing`** is one of:
+  - `{"by": "user", "profile": {...}}`, the default: the agent commits
+    unsigned, and you sign its work afterwards as the profile (name,
+    email, key, GPG home, `gpg.program`; empty ones are your own git
+    config's);
+  - `{"by": "agent", "subkey": "FINGERPRINT"}`: it signs with that key
+    in its own GPG home.
+- **Fields a newer Telchar saved** are kept as they are when the answers
+  are saved again.
+
+**Settings are applied when the answers are saved,** not each time the
+agent starts. Saving writes, from `agent.json`:
+
+- `home/.config/telchar/telchar.json`: the model (`provider/model#effort`),
+  the agent, the deny rules, the step limit, web search, the sandbox's
+  write folders (and the repository's `.git`, which commits in its
+  worktrees write), the chosen MCP servers and provider (copied from your
+  own config, with `{env:...}` and `{file:...}` left as written, so no
+  secret is copied), skills, Claude Code's tools setting, and `"bus":
+  true`, `"tailbus": false`;
+- `home/.config/telchar/AGENTS.md`: work in a worktree per task, name
+  the branch in the answer, sign off when asked, and, when you sign,
+  commit unsigned and never push;
+- `home/.gitconfig`: its git name and email, and `commit.gpgsign` and
+  `tag.gpgSign`, `false` when you sign and `true` (with `user.signingkey`)
+  when it has a key.
+
+These files are rewritten whenever the answers are saved, so change
+`agent.json`, not them.
+
+## What it runs: `telchar __agent`
+
+The service runs `telchar __agent NAME`, a hidden subcommand. It reads
+`agents/NAME/agent.json` and then:
+
+- sets `HOME` to the agent's `home`, `GNUPGHOME` to its GPG home when it
+  has a key (and never passes yours on otherwise), and `PATH` to the one
+  saved with it;
+- clears `TAILBUS_AGENT`, and the variables that would point it at your
+  config, data or session database (`XDG_*_HOME`, `TELCHAR_CONFIG_DIR`,
+  `TELCHAR_DB`), so it finds its own under its `HOME`;
+- runs `gpg-connect-agent /bye` first when it has a key, so its
+  `gpg-agent` is up before the first commit;
+- runs the headless session (`telchar --headless --name NAME`, with `-m`,
+  `--agent`, `--read-only` and `--auto` as its answers say) in its
+  `worktrees` folder, or its `workspace` without a repository;
+- is on the local bus under its name whatever its config or
+  `TELCHAR_BUS` say. That holds for this process only: the commands it
+  runs keep the variable as it is. It never joins tailbus.
+
+It logs one line per request to `agent.log`, and continues its session
+after a restart.
+
+## Its login service
+
+Each agent has its own login service, as the
+[phone host](background-sessions.md) has:
+
+- **macOS:** a launchd agent,
+  `~/Library/LaunchAgents/com.skepticdogsoftware.telchar.agent.NAME.plist`;
+- **Linux:** a systemd user service,
+  `~/.config/systemd/user/telchar-agent-NAME.service`.
+
+It starts at login, restarts when it fails, and writes to the agent's
+`agent.log`. It passes on the saved `PATH`, a UTF-8 `LANG`, and where your
+data, state and service folders are, so `telchar __agent` finds the agent
+whatever environment the service manager gives it. `telchar headless`
+will install, start, stop and remove it.
+
+## What no agent can change
+
+No agent may change these, the headless agent itself included, even with
+a rule allowing it or every ask approved (`--auto`):
+
+- the agents' folder `agents/`, every agent's answers, home, config,
+  `secrets`, GPG home and log, and making a new agent there;
+- every agent's login service.
+
+Each agent's `workspace` and `worktrees` are left out, since that's where
+it works; the folders themselves (removing them) are not. A path inside
+them that leads to something protected, through a symlink, is still
+refused.
+
+They join [the host's files](permissions.md#the-hosts-files), so the same
+checks cover them on every route: Telchar's write, edit and patch tools,
+shell commands that write to them, a request to let commands write a
+folder holding them, and the hook Claude Code runs when it uses its own
+tools ([D96](../DECISIONLOG.md#d96)). Otherwise an agent could loosen its
+own permissions or give itself a key.
+
+## Whom it answers
+
+A headless agent answers only your **foreground sessions on this
+machine**: the interactive UI. A request from another headless agent, a
+`telchar run`, a background session the phone host runs, or anything that
+doesn't say what it is, is answered with a refusal that says why, and
+never starts a turn.
+
+Each session says what kind it is (`interactive`, `background`,
+`headless` or `run`) when it joins the local bus, the broker stamps it on
+every message the session sends, and `telchar bus peers --json` shows
+it (`kind`). It is
+what each Telchar session says of itself, not a proof: the bus is yours
+alone, so it keeps your own sessions apart, not someone else's.
+
+Reaching an agent from another machine goes through a foreground session
+there that is on tailbus: the agent itself is never on the network.
+
+**Not yet:** an agent's asks (a permission, a question) don't reach the
+session that sent the request yet. With `"asks": "sender"`, what would ask
+is refused, as in any [headless run](headless.md#what-changes-without-a-person);
+`"asks": "auto"` approves what no rule denies.

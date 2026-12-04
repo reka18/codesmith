@@ -12,6 +12,8 @@ New here? Start with [Getting started](getting-started.md).
 - [Running headless](headless.md): Telchar with nobody to answer it (a
   tailbus bridge, CI, cron, scripts): its own home and config, signing
   commits, folders, the step limit, secrets, exit codes, and a checklist.
+- [Headless agents](headless-agents.md): agents of your own that run at
+  login and work for your foreground sessions over the local bus (D101).
 - [Sessions](sessions.md): continuing, undo and redo, export and import,
   compaction, statistics, worktrees.
 - [Tools](tools.md): what the agent can do, including images and PDFs.

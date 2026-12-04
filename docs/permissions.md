@@ -395,6 +395,15 @@ or `~/.config/systemd/user/telchar-host.service`), and Telchar's own tmux
 beside the binary. A [background session](background-sessions.md)'s
 questions are answered from the phone, so asking wouldn't be enough.
 
+The same goes for the [headless agents](headless-agents.md#what-no-agent-can-change)'
+folder (`agents/` in the data folder, but each agent's `workspace` and
+`worktrees`) and their login services
+(`com.skepticdogsoftware.telchar.agent.*.plist` or
+`telchar-agent-*.service`), so no agent can loosen its own permissions or
+give itself a key. All of these are checked before any rule: a rule allowing
+them, an approval, a grant or `--auto` doesn't lift it, and neither does
+letting commands write a folder that holds one.
+
 ## Claude Code's own tools
 
 On the [Claude Code provider](configuration.md#claude-agent-your-claude-code-login)
