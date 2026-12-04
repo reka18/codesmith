@@ -5,8 +5,8 @@
 
 use super::broker::read_registration;
 use super::protocol::{
-    newer, now_ms, Envelope, Frame, Hello, Kind, Member, Message, Peer, Relayed, Request,
-    MAX_FRAME, PROTOCOL,
+    newer, now_ms, Envelope, Frame, Hello, Kind, Member, Message, Peer, Request, MAX_FRAME,
+    PROTOCOL,
 };
 use crate::daemon::fs;
 use serde_json::Value;
@@ -44,8 +44,7 @@ pub struct Options {
     pub start: bool,
     /// Keep trying after a connection fails or drops.
     pub reconnect: bool,
-    /// `HOME` for a broker this member starts (a relay's is the user's own,
-    /// not its bridge's).
+    /// `HOME` for a broker this member starts, instead of this process's.
     pub home: Option<PathBuf>,
     /// This program's version, which decides who makes way.
     pub version: String,
@@ -212,46 +211,6 @@ impl Bus {
 
     pub async fn pause(&self, on: bool) -> Result<(), String> {
         self.call(Request::Pause { on }).await.map(|_| ())
-    }
-
-    /// Share this session as `name`, recording where this process keeps
-    /// its folders for a relay's headless run.
-    pub async fn share(&self, name: &str) -> Result<(), String> {
-        let env = super::protocol::SHARE_ENV
-            .iter()
-            .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v)))
-            .collect();
-        self.call(Request::Share {
-            name: name.into(),
-            env: super::protocol::share_env(&env),
-        })
-        .await
-        .map(|_| ())
-    }
-
-    /// Whether the session was shared.
-    pub async fn unshare(&self) -> Result<bool, String> {
-        let v = self.call(Request::Unshare).await?;
-        Ok(v["unshared"].as_bool().unwrap_or(false))
-    }
-
-    /// Carry one message to the session shared as `share` (a relay's).
-    pub async fn relay(
-        &self,
-        share: &str,
-        body: &str,
-        via: &str,
-        key: Option<&str>,
-    ) -> Result<Relayed, String> {
-        let v = self
-            .call(Request::Relay {
-                share: share.into(),
-                body: body.into(),
-                via: via.into(),
-                key: key.map(str::to_string),
-            })
-            .await?;
-        serde_json::from_value(v).map_err(|e| e.to_string())
     }
 
     /// Change what peers see; kept for the next join too. A name asked for
@@ -710,7 +669,7 @@ pub fn session_member(
     }
 }
 
-/// A made-up id for a relay or observer.
+/// A made-up id for an observer.
 pub fn transient_id(prefix: &str) -> String {
     format!("{prefix}-{}-{}", now_ms(), crate::paths::random_token(6))
 }

@@ -5,7 +5,10 @@
   command. The sign-in picker's last row is **For another home or a
   file…**, for `auth login --home` and `--to-file`, and `--to-file` names
   the variable a run reads the key from instead of printing a bridge's
-  `secrets` table. [tailbus](docs/tailbus.md) drops its bridge set-up
+  `secrets` table. `telchar bus peers --json` no longer has a `shared`
+  field, and a mailbox from before drops its shared names when the bus
+  next starts; an older Telchar that still asks the bus to share or relay
+  gets an error and stays connected. [tailbus](docs/tailbus.md) drops its bridge set-up
   pages and describes a
   [run for another agent](docs/tailbus.md#a-run-for-another-agent)
   instead. ([D101](DECISIONLOG.md#d101))

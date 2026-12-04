@@ -6,7 +6,7 @@
 use super::mailbox::{Mailbox, State as MsgState};
 use super::protocol::{
     self, new_id, now_ms, valid_name, Envelope, Frame, Hello, Kind, Member, Message, Peer,
-    Registration, Relayed, Reply, Request, Role, MAX_BODY, MAX_FRAME, MAX_HOPS, PROTOCOL,
+    Registration, Reply, Request, Role, MAX_BODY, MAX_FRAME, MAX_HOPS, PROTOCOL,
 };
 use crate::daemon::fs;
 use serde_json::{json, Value};
@@ -102,8 +102,8 @@ pub fn main(args: &[String]) -> ! {
     };
     let _ = std::env::set_current_dir("/");
     let mut opts = Options::new(PathBuf::from(dir));
-    // The mailbox the last broker here used, so one started by a relay
-    // (with only the user's home) keeps the sessions' mailbox.
+    // The mailbox the last broker here used, so one started by a process
+    // with another HOME (a headless agent's) keeps the sessions' mailbox.
     if let Some(p) = mailbox_pointer(&opts.dir) {
         opts.mailbox = p;
     }
@@ -377,11 +377,25 @@ async fn connection(
     });
     let result = async {
         while let Some(l) = read_line(&mut r).await? {
-            let Ok(env) = serde_json::from_str::<Envelope>(&l) else {
-                let _ = tx.send(line(&Frame::Bye {
-                    reason: "bad request".into(),
-                }));
-                break;
+            let env = match serde_json::from_str::<Envelope>(&l) {
+                Ok(env) => env,
+                Err(_) => match unknown_request(&l) {
+                    // An op this broker doesn't know (an older Telchar's
+                    // `share` or `relay`, D101): an error reply, and the
+                    // connection stays.
+                    Some(reply) => {
+                        if tx.send(line(&Frame::Reply(reply))).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    None => {
+                        let _ = tx.send(line(&Frame::Bye {
+                            reason: "bad request".into(),
+                        }));
+                        break;
+                    }
+                },
             };
             if let Request::Shutdown { version, .. } = &env.request {
                 let ours = state.lock().unwrap().opts.version.clone();
@@ -435,7 +449,6 @@ fn join(state: &Shared, member: Member, tx: mpsc::UnboundedSender<String>) -> Re
             member.title.as_deref(),
             true,
         )?,
-        Role::Relay => "relay".into(),
         Role::Observer => "observer".into(),
     };
     if member.role == Role::Session {
@@ -580,6 +593,24 @@ fn err(rid: u64, e: impl Into<String>) -> Reply {
     }
 }
 
+/// The error reply to a well-formed request whose `op` this broker doesn't
+/// know; `None` when the line isn't a request at all.
+fn unknown_request(l: &str) -> Option<Reply> {
+    let v: Value = serde_json::from_str(l).ok()?;
+    let rid = v.get("rid")?.as_u64()?;
+    let op = v.get("op")?.as_str()?;
+    Some(err(
+        rid,
+        format!(
+            "this bus can't take a {:?} request",
+            op.chars()
+                .filter(|c| !c.is_control())
+                .take(40)
+                .collect::<String>()
+        ),
+    ))
+}
+
 fn handle(state: &Shared, id: u64, rid: u64, req: Request) -> Reply {
     let mut st = state.lock().unwrap();
     let Some(me) = st
@@ -631,27 +662,6 @@ fn handle(state: &Shared, id: u64, rid: u64, req: Request) -> Reply {
         } => update(
             &mut st, id, &member, session, name, title, project, agent, model, busy,
         ),
-        Request::Share { name, env } => {
-            if member.role != Role::Session {
-                Err("only a session can be shared".into())
-            } else if !valid_name(&name) {
-                Err(format!("{name:?} isn't a session name: use lowercase letters, digits and single dashes, starting with a letter"))
-            } else {
-                match st
-                    .mailbox
-                    .share_with(&member.session, &name, &member.project, now_ms(), &env)
-                {
-                    Ok(true) => Ok(json!({"shared": name})),
-                    Ok(false) => Err(format!("another session is shared as {name}")),
-                    Err(e) => Err(format!("{e:#}")),
-                }
-            }
-        }
-        Request::Unshare => st
-            .mailbox
-            .unshare(&member.session)
-            .map(|was| json!({"unshared": was}))
-            .map_err(|e| format!("{e:#}")),
         Request::Send {
             to,
             kind,
@@ -659,12 +669,6 @@ fn handle(state: &Shared, id: u64, rid: u64, req: Request) -> Reply {
             reply_to,
             hop,
         } => send(&st, &member, &my_name, &to, kind, body, reply_to, hop),
-        Request::Relay {
-            share,
-            body,
-            via,
-            key,
-        } => relay(&st, &member, &share, body, &via, key.as_deref()),
         Request::Shutdown { .. } => Ok(Value::Null),
     };
     match r {
@@ -688,7 +692,6 @@ fn peers(st: &State) -> Vec<Peer> {
             accepts: c.member.accepts,
             paused: c.paused,
             joined: c.joined,
-            shared: st.mailbox.share_of(&c.member.session).ok().flatten(),
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -806,9 +809,6 @@ fn send(
     if member.role == Role::Observer {
         return Err("an observer can't send".into());
     }
-    if member.role == Role::Relay && kind == Kind::Request {
-        return Err("a relay carries one request with relay".into());
-    }
     if body.len() > MAX_BODY {
         return Err(format!(
             "the message is {} bytes; the most is {MAX_BODY}",
@@ -877,7 +877,7 @@ fn send(
                     project: member.project.clone(),
                     via: None,
                 };
-                let delivered = store_and_deliver(st, &m, None)?;
+                let delivered = store_and_deliver(st, &m)?;
                 out.push(json!({"id": m.id, "to": name, "delivered": delivered}));
             }
             Ok(json!(out))
@@ -920,7 +920,7 @@ fn send(
                 project: member.project.clone(),
                 via: None,
             };
-            let delivered = store_and_deliver(st, &m, None)?;
+            let delivered = store_and_deliver(st, &m)?;
             Ok(json!([{"id": m.id, "to": m.to_name, "delivered": delivered}]))
         }
     }
@@ -938,9 +938,9 @@ fn resolve(st: &State, to: &str) -> Result<(String, String), String> {
 }
 
 /// Keep `m`, and send it at once if its recipient is running and takes it.
-fn store_and_deliver(st: &State, m: &Message, key: Option<&str>) -> Result<bool, String> {
+fn store_and_deliver(st: &State, m: &Message) -> Result<bool, String> {
     st.mailbox
-        .insert(m, MsgState::Queued, key)
+        .insert(m, MsgState::Queued)
         .map_err(|e| format!("{e:#}"))?;
     let target = st.conns.values().find(|c| {
         c.member.session == m.to
@@ -957,115 +957,4 @@ fn store_and_deliver(st: &State, m: &Message, key: Option<&str>) -> Result<bool,
         }
     }
     Ok(false)
-}
-
-/// A relay's request for the session shared as `share`.
-fn relay(
-    st: &State,
-    member: &Member,
-    share: &str,
-    body: String,
-    via: &str,
-    key: Option<&str>,
-) -> Result<Value, String> {
-    if member.role != Role::Relay {
-        return Err("only a relay can relay".into());
-    }
-    if body.len() > MAX_BODY {
-        return Err(format!(
-            "the message is {} bytes; the most is {MAX_BODY}",
-            body.len()
-        ));
-    }
-    let (session, project) = st
-        .mailbox
-        .shared(share)
-        .map_err(|e| format!("{e:#}"))?
-        .ok_or_else(|| format!("no session is shared as {share}"))?;
-    let name = st
-        .mailbox
-        .name_of(&session)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| share.to_string());
-    let env = st.mailbox.share_env(share).unwrap_or_default();
-    let running = st
-        .conns
-        .values()
-        .any(|c| c.member.session == session && c.member.role == Role::Session && c.member.accepts);
-    // A repeat of a message already carried (tailbus delivers at least
-    // once): its answer if it has one, else its answer when it comes.
-    if let Some(k) = key {
-        if let Some(first) = st.mailbox.by_key(k).map_err(|e| format!("{e:#}"))? {
-            st.mailbox
-                .set_from(&first.id, &member.session)
-                .map_err(|e| format!("{e:#}"))?;
-            if let Some(answer) = st
-                .mailbox
-                .response_to(&first.id)
-                .map_err(|e| format!("{e:#}"))?
-            {
-                st.mailbox
-                    .set_to(&answer.id, &member.session)
-                    .map_err(|e| format!("{e:#}"))?;
-                if let Some((&cid, _)) = st
-                    .conns
-                    .iter()
-                    .find(|(_, c)| c.member.session == member.session)
-                {
-                    flush(st, cid, &member.session, false);
-                }
-            }
-            return Ok(json!(Relayed {
-                id: Some(first.id),
-                live: true,
-                session,
-                project,
-                name,
-                env: env.clone(),
-            }));
-        }
-    }
-    if !running {
-        return Ok(json!(Relayed {
-            id: None,
-            live: false,
-            session,
-            project,
-            name,
-            env: env.clone(),
-        }));
-    }
-    let unhandled = st.mailbox.unhandled().map_err(|e| format!("{e:#}"))?;
-    if unhandled >= st.opts.limits.unhandled {
-        return Err("the bus is full: too many messages are waiting to be handled".into());
-    }
-    let label: String = via.chars().filter(|c| !c.is_control()).take(120).collect();
-    let m = Message {
-        id: new_id(),
-        kind: Kind::Request,
-        from: member.session.clone(),
-        from_name: if label.is_empty() {
-            "relay".into()
-        } else {
-            label.clone()
-        },
-        to: session.clone(),
-        to_name: name.clone(),
-        reply_to: None,
-        body,
-        sent: now_ms(),
-        hop: 0,
-        project: String::new(),
-        via: Some("tailbus".into()),
-    };
-    store_and_deliver(st, &m, key)?;
-    Ok(json!(Relayed {
-        id: Some(m.id),
-        live: true,
-        session,
-        project,
-        name,
-        env: env.clone(),
-    }))
 }

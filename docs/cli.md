@@ -426,7 +426,7 @@ The [local bus](bus.md) between sessions on this machine.
 
 | Command | |
 |---|---|
-| `telchar bus peers [--json]` | The sessions on the bus: name, project, agent, model, busy, paused, shared. |
+| `telchar bus peers [--json]` | The sessions on the bus: name, project, agent, model, busy, paused. |
 | `telchar bus inbox [SESSION] [--json]` | The messages waiting for a session (default: the newest one in this folder). |
 
 ## `telchar remote`
