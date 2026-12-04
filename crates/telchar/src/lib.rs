@@ -31,6 +31,7 @@ mod cli;
 mod configure;
 mod contextctl;
 mod headless;
+mod headless_sign;
 mod links;
 #[cfg(all(unix, feature = "remote"))]
 mod pair_image;

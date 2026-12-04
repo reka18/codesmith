@@ -249,6 +249,11 @@ enum Command {
         #[command(subcommand)]
         what: crate::remotectl::RemoteCmd,
     },
+    /// Headless agents: sign their work.
+    Headless {
+        #[command(subcommand)]
+        what: crate::headless_sign::HeadlessCmd,
+    },
     /// Upgrade Telchar to the latest or a specific release.
     #[command(visible_alias = "update")]
     Upgrade {
@@ -1638,6 +1643,7 @@ async fn run(cli: Cli) -> Result<()> {
         }) => crate::links::run(check).await,
         Some(Command::Debug { what }) => debug(cwd, what),
         Some(Command::Bus { what }) => crate::busctl::run(cwd, what).await,
+        Some(Command::Headless { what }) => crate::headless_sign::run(what),
         #[cfg(all(unix, feature = "remote"))]
         Some(Command::Remote { what }) => crate::remotectl::run(what).await,
         Some(Command::Upgrade {
