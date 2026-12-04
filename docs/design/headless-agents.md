@@ -328,6 +328,7 @@ Before 1.0, as the bridge removal is a 1.0 change anyway:
    - remove it for 1.0;
    - or keep it as a separate, hand-made mode, outside the wizard.
 
-   tailbus's review skill runs `telchar --headless --read-only` as a
-   child process for one review. That's not on tailbus, so either way it
-   still works.
+   tailbus's review skill uses `telchar --headless --read-only --agent
+   review -m ...`. How it starts that (as a tailbus agent, or as a child
+   process) has been asked; the answer decides whether removing D91's mode
+   breaks it.
