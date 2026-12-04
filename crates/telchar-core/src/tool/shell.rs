@@ -2901,7 +2901,29 @@ fn command_env(
     for (k, v) in NONINTERACTIVE_ENV {
         env.entry(k.to_string()).or_insert_with(|| v.to_string());
     }
+    for (k, v) in editor_defaults(|k| env.contains_key(k)) {
+        env.insert(k.to_string(), v.to_string());
+    }
     env
+}
+
+/// No editor can open for a command (it has no terminal, see
+/// [`own_session`]), so git takes the message or todo list it prepared
+/// instead of failing with "Terminal is dumb, but EDITOR unset" (#154,
+/// D98): `GIT_EDITOR=true`, and `GIT_SEQUENCE_EDITOR=true` so `rebase -i`
+/// runs its list as written. Only when the command's environment names no
+/// editor of its own (`GIT_EDITOR`, `VISUAL` or `EDITOR`, even empty); the
+/// sequence editor also when only it is unset. `is_set` says whether the
+/// environment already sets a variable.
+pub(crate) fn editor_defaults(is_set: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+    let mut out = Vec::new();
+    if !["GIT_EDITOR", "VISUAL", "EDITOR"].iter().any(|k| is_set(k)) {
+        out.push(("GIT_EDITOR", "true"));
+        if !is_set("GIT_SEQUENCE_EDITOR") {
+            out.push(("GIT_SEQUENCE_EDITOR", "true"));
+        }
+    }
+    out
 }
 
 /// Defaults that make a command fail rather than wait for an answer
@@ -3048,6 +3070,9 @@ fn spawn(
         if !set_already(k) {
             cmd.env(k, v);
         }
+    }
+    for (k, v) in editor_defaults(set_already) {
+        cmd.env(k, v);
     }
     cmd.args(&args)
         .current_dir(&sc.cwd)
@@ -3776,6 +3801,107 @@ mod tests {
             assert!(stat.contains('s'), "{shell}: a session leader: {out}");
             assert!(tty.chars().all(|c| c == '?'), "{shell}: no terminal: {out}");
         }
+    }
+
+    /// The process environment without any editor variable, with `extra`
+    /// on top, as a session environment.
+    #[cfg(unix)]
+    fn without_editors(extra: &[(&str, &str)]) -> BTreeMap<String, String> {
+        let mut vars = process_env_with(&[]);
+        for k in ["GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "VISUAL", "EDITOR"] {
+            vars.remove(k);
+        }
+        vars.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        vars
+    }
+
+    /// #154 (D98): with no editor named, git gets `true` as its editor and
+    /// sequence editor; any editor the user names (even empty) wins, and a
+    /// user's own sequence editor is kept. The daemon gets the same.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn git_gets_a_no_op_editor_unless_the_user_names_one() {
+        let show = r#"printf '%s;' "GIT_EDITOR=${GIT_EDITOR-unset}" "GIT_SEQUENCE_EDITOR=${GIT_SEQUENCE_EDITOR-unset}""#;
+        let cases: &[(&[(&str, &str)], &str)] = &[
+            (&[], "GIT_EDITOR=true;GIT_SEQUENCE_EDITOR=true;"),
+            (
+                &[("EDITOR", "vi")],
+                "GIT_EDITOR=unset;GIT_SEQUENCE_EDITOR=unset;",
+            ),
+            (
+                &[("VISUAL", "")],
+                "GIT_EDITOR=unset;GIT_SEQUENCE_EDITOR=unset;",
+            ),
+            (
+                &[("GIT_EDITOR", "nano")],
+                "GIT_EDITOR=nano;GIT_SEQUENCE_EDITOR=unset;",
+            ),
+            (
+                &[("GIT_SEQUENCE_EDITOR", "mine")],
+                "GIT_EDITOR=true;GIT_SEQUENCE_EDITOR=mine;",
+            ),
+        ];
+        for (user, want) in cases {
+            let env = Env::new();
+            let ctx = env.ctx();
+            let vars = without_editors(user);
+            ctx.jobs
+                .as_ref()
+                .unwrap()
+                .set_environment(Some(vars.clone()));
+            let out = run(&ctx, &json!({"command": show, "description": "x"}))
+                .await
+                .unwrap()
+                .content;
+            assert_eq!(out, *want, "{user:?}");
+            let sc = crate::plugin::ShellCommand {
+                session_id: "ses_x".into(),
+                cwd: env.root(),
+                command: String::new(),
+                env: Default::default(),
+            };
+            let sent = command_env(&sc, Some(&vars), &crate::child_env::current());
+            let shown: String = ["GIT_EDITOR", "GIT_SEQUENCE_EDITOR"]
+                .iter()
+                .map(|k| format!("{k}={};", sent.get(*k).map_or("unset", |v| v.as_str())))
+                .collect();
+            assert_eq!(shown, *want, "{user:?} (daemon)");
+        }
+    }
+
+    /// The failure #154 reported: a git command that opens an editor
+    /// (`commit --amend` without `-m`, `rebase -i`) now finishes, keeping
+    /// the prepared message and running the todo list as written.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn git_commands_that_open_an_editor_finish() {
+        if crate::shell_select::executable("git").is_none() {
+            eprintln!("skipped: git is not installed");
+            return;
+        }
+        let env = Env::new();
+        let ctx = env.ctx();
+        let mut vars = without_editors(&[
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_AUTHOR_NAME", "t"),
+            ("GIT_AUTHOR_EMAIL", "t@t"),
+            ("GIT_COMMITTER_NAME", "t"),
+            ("GIT_COMMITTER_EMAIL", "t@t"),
+        ]);
+        vars.insert("TERM".into(), "dumb".into());
+        ctx.jobs.as_ref().unwrap().set_environment(Some(vars));
+        let script =
+            "git init -q . && git -c commit.gpgsign=false commit -q --allow-empty -m first \
+             && git -c commit.gpgsign=false commit -q --allow-empty -m second \
+             && git -c commit.gpgsign=false commit -q --amend --allow-empty \
+             && git -c commit.gpgsign=false rebase -q -i --root \
+             && git log --format=%s";
+        let out = run(&ctx, &json!({"command": script, "description": "x"}))
+            .await
+            .unwrap()
+            .content;
+        assert_eq!(out.trim(), "second\nfirst", "{out}");
     }
 
     /// The non-interactive defaults are set where the command's

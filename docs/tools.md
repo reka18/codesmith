@@ -116,6 +116,15 @@ last step, the model has to answer in text.
   or the [session environment](local-server.md#session-environment) to
   keep your own value. `GIT_ASKPASS` is left as it is: set empty, it would
   also override a `core.askPass` in your git config.
+- No editor can open for a command, so when its environment names none
+  (`GIT_EDITOR`, `VISUAL` or `EDITOR`, even empty), Telchar sets
+  `GIT_EDITOR=true` and, unless you set it, `GIT_SEQUENCE_EDITOR=true`:
+  `git commit --amend` keeps its message, `git rebase --continue` goes on,
+  and `git rebase -i` runs its list as written, instead of failing with
+  "Terminal is dumb, but EDITOR unset". It overrides a `core.editor` in your
+  git config, which couldn't open either; a graphical editor that waits
+  (`code --wait`) works if you set `GIT_EDITOR` or `EDITOR` to it.
+  ([D98](../DECISIONLOG.md#d98))
 - Each command in a shell line is checked separately, including wrapped
   commands and redirect targets. See [shell commands](permissions.md#shell-commands).
 - The default timeout is two minutes. A command that outlives its timeout,

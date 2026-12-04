@@ -8,6 +8,11 @@ behind it, in
 
 ## Unreleased
 
+- **git commands that open an editor finish** instead of failing with
+  "Terminal is dumb, but EDITOR unset": with no editor set, shell commands
+  get `GIT_EDITOR=true` and `GIT_SEQUENCE_EDITOR=true`, so `commit --amend`,
+  `rebase --continue` and `rebase -i` take what git prepared. See
+  [tools](docs/tools.md). ([D98](DECISIONLOG.md#d98))
 - **Your phone can start, reopen and stop background sessions.** With
   the host set up in `telchar configure`, the phone starts a session in
   an allowed folder (or one under it, which it can browse), with an
