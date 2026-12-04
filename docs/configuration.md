@@ -1070,9 +1070,9 @@ telchar run -m bifrost/openai/gpt-4o "hello"
 }
 ```
 
-For a headless run (a tailbus bridge, CI), put this in the global config
-(`~/.config/telchar/telchar.json`, or the bridge home's) or set the two
-variables; `telchar bridge init` offers Bifrost and asks for the URL.
+For a headless run (CI, a script), put this in the global config
+(`~/.config/telchar/telchar.json`, or the run's own home's) or set the two
+variables.
 
 - **The key** goes in `x-bf-vk` on every request: inference, the model
   list and the quota read. `settings.apiKeyHeader` sends it in another
@@ -1214,7 +1214,7 @@ variables; `telchar bridge init` offers Bifrost and asks for the URL.
   `<base>/v1/models`, the URL 0.6.0 read it from; with another
   `modelsURL` it isn't. The kept list is used only when the fetch at the start
   fails, and the session says so. With no list saved for the key either,
-  a Bifrost model is refused (in `telchar run -m`, a bridge's run, and
+  a Bifrost model is refused (in `telchar run -m`, a headless run, and
   choosing one in the terminal UI, `serve` or ACP), with an error saying
   the gateway at your URL couldn't be reached to list the models the key
   allows and that there's no saved list yet: check the URL, the key and

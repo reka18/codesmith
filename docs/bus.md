@@ -38,7 +38,7 @@ Who joins:
 - **`telchar run`**, if a broker is already running. It can send and wait
   for replies, but takes no requests: they wait for the session to be
   opened in the UI. A run never starts a broker, and a run with `--tools`
-  or `--no-tools` (a [bridge's](tailbus.md) headless run) stays off the bus.
+  or `--no-tools` stays off the bus.
 
 Sessions served by `telchar serve` or ACP, and automation runs, don't
 join yet.
@@ -135,7 +135,7 @@ session."
 |---|---|
 | `/bus` | This session's name, the other sessions, what's shared and what's waiting. |
 | `/bus name NAME` | What other sessions call this one. |
-| `/bus share NAME` | Let [tailbus](tailbus.md) reach this session through a relay (`telchar bridge init NAME` sets up the bridge). |
+| `/bus share NAME` | Let `telchar bus relay --to NAME` reach this session (see [`telchar bus`](cli.md#telchar-bus)). |
 | `/bus unshare` | Stop that. |
 | `/bus pause` · `/bus resume` | Take no new requests (they wait), and take them again. |
 
@@ -149,16 +149,17 @@ telchar bus peers            # the sessions on the bus (--json)
 telchar bus inbox [SESSION]  # what waits for a session (default: this folder's newest; --json)
 ```
 
-Both only look; there is no command that sends. `telchar bus relay` is
-for [tailbus bridges](tailbus.md).
+Both only look. `telchar bus relay --to NAME` carries one message to a
+session shared as `NAME` and prints its answer (see
+[`telchar bus`](cli.md#telchar-bus)).
 
 ## Reaching a session from tailbus
 
 A Claude Code session, or any other agent on your tailnet, can reach a
-Telchar session that's open on your screen: share it with `/bus share
-NAME`, and give tailbus a bridge that runs `telchar bus relay --to NAME`.
-`telchar bridge init NAME` (choose Relay) sets that bridge up, and `/bus
-share` says so. See [tailbus](tailbus.md).
+Telchar session that's on tailbus itself: start it with `tailbus @NAME
+telchar` (see [a session on tailbus](tailbus.md#a-session-on-tailbus-no-bridge)).
+tailbus 1.0 has no bridges, so `telchar bridge init` is gone
+([D101](../DECISIONLOG.md#d101)).
 
 ## Limits
 

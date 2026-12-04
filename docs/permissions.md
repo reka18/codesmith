@@ -176,7 +176,7 @@ usually holds credentials:
   from the run's `TMPDIR`, which tailbus puts in it; that run's own `TMPDIR`
   and the attachments its message names stay open to it. A relay's shared
   session isn't that run, so the attachments a relayed message names ask
-  (see [tailbus](tailbus.md#a-session-you-have-open)).
+  (see [`telchar bus relay`](cli.md#telchar-bus)).
 
 Shell commands that read secrets out of the macOS keychain ask the same
 way: `security find-generic-password`, `security find-internet-password`,

@@ -717,12 +717,10 @@ a login is saved:
   check (no key is stored) and shows Claude Code's version and models, or
   what to run when it is missing or signed out.
 
-The list's last row, **For a bridge or another home…**, offers setting up
-a [tailbus bridge](tailbus.md) (`telchar bridge init NAME`), saving a
+The list's last row, **For another home or a file…**, offers saving a
 login in another Telchar home (`telchar auth login --home DIR`), or
-writing a key or Claude Code token to a file for a bridge's `secrets`
-(`telchar auth login --to-file PATH`). It asks for the name, folder or
-file, then hands the terminal to that command and takes it back when you
+writing a key or Claude Code token to a file (`telchar auth login
+--to-file PATH`). It asks for the folder or file, then hands the terminal to that command and takes it back when you
 press **Enter** after it ends.
 
 When a provider's browser or device login has no client id configured,
