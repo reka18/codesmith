@@ -53,6 +53,12 @@ on your machine, but that's up to you.
   `([D102](docs/decisions/d102.md))`. A decision that replaces an older
   one says so in both.
 - `scripts/changelog.py check` checks both, as CI does.
+- CI runs on every pull request commit, except one that only merges the
+  base branch cleanly into a branch whose previous commit already passed
+  ([D103](docs/decisions/d103.md)): bring a branch up to date with
+  `git merge main` and, when git needs no help, CI passes at once. A merge
+  where you resolved a conflict runs CI in full, as does every push to
+  main.
 
 ## Providers
 
