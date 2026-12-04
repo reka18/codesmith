@@ -54,6 +54,8 @@ pub mod guard;
 #[cfg(feature = "remote")]
 pub mod gwlog;
 #[cfg(feature = "remote")]
+pub mod hosting;
+#[cfg(feature = "remote")]
 pub mod http;
 #[cfg(feature = "remote")]
 pub mod key;

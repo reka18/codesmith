@@ -1390,6 +1390,9 @@ Protocol: [`docs/remote-protocol.md`](docs/remote-protocol.md#the-claim).
   expect; a phone with no session, or one that sees every session, wasn't.
   Showing a session should take a deliberate act at its terminal, and
   typing `/mobile` there is one.
+- **Amended by [D92](#d92) (2026-12-03):** a phone also sees the
+  background sessions it started itself, granted to it alone as they
+  start. Your other phones see one only once you type `/mobile` in it.
 
 <a id="d84"></a>
 ### D84. The pairing screen says where to get the app (2026-12-02)
@@ -2037,9 +2040,11 @@ Design: [docs/design/tailbus-peer.md](docs/design/tailbus-peer.md).
   coordinates needs a session that lasts, which is what Claude Code peers
   already are.
 
+<a id="d92"></a>
 ### D92. Background sessions the phone can start and reopen (2026-12-03)
 
-Planned; nothing is built yet. The maintainer's brief, settled with the
+Built in four stages (Telchar's tmux, the host and `telchar attach`,
+`telchar configure`, the phone's routes). The maintainer's brief, settled with the
 mobile app's team and confirmed as his on 2026-12-03; Telchar's side is
 the [design](docs/design/background-sessions.md), which he approved the
 same day.
@@ -2067,6 +2072,17 @@ same day.
   phone, and audit entries for start, reopen, stop and refusal.
 - **[D81](#d81) amended:** a phone sees the sessions you showed it with
   `/mobile` plus the sessions it started itself.
+- **As built (stage 4):** the host makes every decision (the allowed
+  folders, the limit) and starts every session, so each runs with the
+  host's environment; the gateway asks it over the host's own socket
+  (`host.sock` in its 0700 folder, this user only) and passes its error
+  codes on. A started session's record is created first with the
+  dashboard's model and agent (empty for Telchar's defaults), then the
+  ordinary UI continues it. The gateway grants it to the phone before it
+  comes up, so its event streams follow it from the first event, and
+  answers `201` once it's held, or `504 start_timeout` after 20 seconds
+  (it keeps starting, and shows when it's up). Reopening a session that's
+  held already changes nothing.
 - **The allowed folders are the dashboard's alone:** writing the hosting
   settings is a hard deny for every agent, never asked, since a
   phone-started session's prompts are answered from the phone.
