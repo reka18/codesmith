@@ -2159,12 +2159,16 @@ agent's commits failed to sign:
   agent: provider, model, effort, and everything a foreground session can
   set, so nobody has to look up arguments.
 - **The default: the agent commits unsigned and the foreground signs.**
-  `telchar headless sign` shows the agent's commits and diff, and on the
-  user's yes re-signs them with the user's key and pushes.
+  `telchar headless sign` shows the agent's commits and diff, scans them
+  for forbidden terms, squashes each branch into one commit by default,
+  re-signs as the user's signing profile with one sign-off, verifies all
+  of it, and prints the push and PR commands without running them.
 - **Giving the agent a key is an option**, made from a subkey of the
   user's key or imported from a file.
 - **Telchar runs each agent with its own login service,** as it runs the
   phone host ([D92](#d92)); not tailbus.
+- **The agent works in git worktrees** of the user's repository, and a
+  subkey made for it has no passphrase. Old bridge folders aren't adopted.
 
 Design: [docs/design/headless-agents.md](docs/design/headless-agents.md).
 

@@ -205,9 +205,10 @@ What it does:
    per agent or globally), plus AI attribution trailers (`Co-Authored-By`
    naming a model, session links). A hit is shown and stops the signing
    until the user fixes it or says to go on.
-4. **Optionally squashes:** "keep the commits" or "squash into one".
-   Squashing opens `$EDITOR` with the commits' messages joined, for a
-   message that describes the final change rather than the fixups.
+4. **Squashes, by default** (the maintainer, 2026-12-04): each branch
+   becomes one commit. `$EDITOR` opens with the commits' messages joined,
+   for a message that describes the final change rather than the fixups.
+   `--keep` keeps the commits as they are.
 5. **Re-signs as the profile.** Every commit gets the profile as author
    and committer, a single `Signed-off-by` line for the profile when the
    agent used `-s` (the agent's own line is replaced, never duplicated),
@@ -216,9 +217,10 @@ What it does:
 6. **Verifies it all at once:** each commit is `G`, by the profile's key,
    with the profile's name and email and one sign-off, and the worktree is
    clean. Anything else and the branch is left as it was.
-7. **Then:** prints the push and PR commands (`git push -u origin BRANCH`,
-   `gh pr create --draft ...`), or runs them; see [open
-   questions](#open-questions).
+7. **Then prints the push and PR commands** (`git push -u origin BRANCH`,
+   `gh pr create --draft ...`) and runs neither (the maintainer,
+   2026-12-04). The user, or the foreground agent behind its own
+   permission prompt, runs them after a last look.
 
 A foreground model may run it: a built-in rule makes it always ask, in
 every agent and under `--auto`. So the user approves each signing, with
@@ -293,8 +295,4 @@ Before 1.0, as the bridge removal is a 1.0 change anyway:
 
 ## Open questions
 
-1. **After verifying, the sign command:**
-   - **prints the push and PR commands** for the user to run. This is what
-     the maintainer's foreground agent asked for;
-   - **or pushes and opens a draft PR itself.**
-2. **Squash by default,** or keep the agent's commits by default.
+None left. Waiting for the maintainer's approval.
