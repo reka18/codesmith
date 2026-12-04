@@ -23,6 +23,11 @@ behind it, in
   [Claude Agent](docs/configuration.md#claude-agent-your-claude-code-login)
   and [permissions](docs/permissions.md#claude-codes-own-tools).
   ([D96](DECISIONLOG.md#d96))
+- **git commands that open an editor finish** instead of failing with
+  "Terminal is dumb, but EDITOR unset": with no editor set, shell commands
+  get `GIT_EDITOR=true` and `GIT_SEQUENCE_EDITOR=true`, so `commit --amend`,
+  `rebase --continue` and `rebase -i` take what git prepared. See
+  [tools](docs/tools.md). ([D98](DECISIONLOG.md#d98))
 - **"Always" on a `git -c key=value … <subcommand>` command covers its next
   runs:** it saves `git -c key=value … <subcommand> *` instead of the exact
   command, so a new commit message no longer asks again. The `-c` options

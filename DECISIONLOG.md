@@ -2159,6 +2159,25 @@ Design: [docs/design/claude-code-tools.md](docs/design/claude-code-tools.md#read
 - **Why:** a reviewer serving another agent should be kept read-only by
   the runtime, not by its brief.
 
+<a id="d98"></a>
+### D98. Shell commands get a no-op git editor (2026-12-03)
+
+The maintainer's decision, 2026-12-03, on issue #154 (a bridge run's `git
+rebase --continue` failed with "Terminal is dumb, but EDITOR unset").
+
+- **When a command's environment names no editor** (`GIT_EDITOR`,
+  `VISUAL` or `EDITOR`, even empty), Telchar sets `GIT_EDITOR=true`, and
+  `GIT_SEQUENCE_EDITOR=true` unless that's set. git then keeps the message
+  or todo list it prepared.
+- **For every command, not only headless ones:** a shell command never has
+  a terminal (it runs in its own session), so no editor can open even in
+  the interactive UI.
+- **A user's own editor variable wins,** as for the other non-interactive
+  defaults. It does override `core.editor`, which couldn't open either.
+- **Why `GIT_SEQUENCE_EDITOR` too** (beyond the issue): git asks the
+  sequence editor for `rebase -i`'s list before `GIT_EDITOR`, and git's own
+  non-interactive mode sets an editor the same way.
+
 <a id="d99"></a>
 ### D99. "Always" on `git -c …` saves past the message (2026-12-03)
 
