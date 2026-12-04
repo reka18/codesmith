@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
-use telchar_core::permission::{Asker, Fixed, Reply, Request};
+use telchar_core::permission::{Asker, Auto, Fixed, Reply, Request};
 use telchar_core::session::{self, Options, Session, Sink};
 use telchar_core::snapshot::Snapshots;
 use telchar_core::store::{self, Store};
@@ -4372,19 +4372,24 @@ async fn run_one(cwd: PathBuf, args: RunArgs) -> Result<()> {
         agent_arg = agent_arg.or(agent);
         model_arg = model_arg.or(model);
     }
-    let interactive = !args.auto
-        && std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open("/dev/tty")
-            .is_ok();
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .is_ok();
+    let interactive = !args.auto && tty;
     let questioner: Option<Arc<dyn telchar_core::question::Questioner>> = if interactive {
         Some(Arc::new(Terminal))
     } else {
         None
     };
     let asker: Arc<dyn Asker> = if args.auto {
-        Arc::new(Fixed(Reply::Once))
+        // What only a person may approve still asks, on the terminal.
+        if tty {
+            Arc::new(Auto::asking(Arc::new(Terminal)))
+        } else {
+            Arc::new(Auto::alone())
+        }
     } else {
         Arc::new(Terminal)
     };

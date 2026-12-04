@@ -424,6 +424,97 @@ impl Asker for Fixed {
     }
 }
 
+/// What the model is told when a request only a person may approve
+/// ([`person_only`]) comes up under `--auto` with nobody to ask.
+pub const PERSON_ONLY_REFUSAL: &str = "Only a person can approve this (`telchar headless`: signing or setting up headless agents), and --auto never does, so it was refused. Don't retry it or work around it: tell the user to run the command in their own terminal.";
+
+/// `--auto`'s asker: "once" to every request, except those only a person
+/// may approve ([`person_only`]), which go to `person` (the session's own
+/// prompt, when it has one) or are refused.
+pub struct Auto {
+    pub person: Option<Arc<dyn Asker>>,
+}
+
+impl Auto {
+    /// `--auto` with nobody to ask.
+    pub fn alone() -> Self {
+        Auto { person: None }
+    }
+
+    /// `--auto` asking `person` about what only a person may approve.
+    pub fn asking(person: Arc<dyn Asker>) -> Self {
+        Auto {
+            person: Some(person),
+        }
+    }
+}
+
+impl Asker for Auto {
+    fn ask(&self, req: &Request) -> Reply {
+        if !person_only(&req.action, &req.resources) {
+            return Reply::Once;
+        }
+        match &self.person {
+            Some(p) => p.ask(req),
+            None => Reply::Reject(Some(PERSON_ONLY_REFUSAL.into())),
+        }
+    }
+
+    fn ask_for(&self, req: &Request, by: &str) -> Reply {
+        if !person_only(&req.action, &req.resources) {
+            return Reply::Once;
+        }
+        match &self.person {
+            Some(p) => p.ask_for(req, by),
+            None => Reply::Reject(Some(PERSON_ONLY_REFUSAL.into())),
+        }
+    }
+
+    fn ask_racing(
+        &self,
+        req: &Request,
+        by: Option<&str>,
+        race: &crate::race::Race<Reply>,
+    ) -> Option<Reply> {
+        if !person_only(&req.action, &req.resources) {
+            return Some(Reply::Once);
+        }
+        match &self.person {
+            Some(p) => p.ask_racing(req, by, race),
+            None => Some(Reply::Reject(Some(PERSON_ONLY_REFUSAL.into()))),
+        }
+    }
+}
+
+/// Shell commands only a person may approve, in every agent and under
+/// `--auto` (D101): `telchar headless sign`, which signs an agent's work
+/// with the user's key, and with it the whole `telchar headless` group, so
+/// a subcommand the scan can't read (`telchar headless $x`) is caught too.
+/// No rule, saved approval, plugin or `--auto` answers for them; the
+/// prompt always goes to a person, and "always" saves nothing.
+pub fn person_only_patterns() -> Vec<String> {
+    let mut out = Vec::new();
+    for at in ["", "*/"] {
+        for p in ["telchar headless*", "telchar * headless*"] {
+            out.push(format!("{at}{p}"));
+        }
+    }
+    out
+}
+
+/// Whether a request is one only a person may approve
+/// ([`person_only_patterns`]).
+pub fn person_only(action: &str, resources: &[String]) -> bool {
+    static PATTERNS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    if action != "shell" {
+        return false;
+    }
+    let patterns = PATTERNS.get_or_init(person_only_patterns);
+    resources
+        .iter()
+        .any(|r| patterns.iter().any(|p| wildcard::matches(r, p, false)))
+}
+
 #[derive(Debug)]
 pub enum Denied {
     /// A rule denies it.
@@ -681,7 +772,7 @@ impl Gate {
 
     /// Whether a secret guard applies to the request (see [`guarded`]).
     pub fn guarded(&self, action: &str, resources: &[String]) -> bool {
-        guarded(action, resources, &self.rules)
+        guarded(action, resources, &self.rules) || person_only(action, resources)
     }
 
     /// The configured rules (agent, config, session), without saved approvals.
@@ -725,6 +816,9 @@ impl Gate {
             return false;
         }
         if policy_denial(action, resources, &self.rules).is_some() {
+            return false;
+        }
+        if person_only(action, resources) {
             return false;
         }
         if resources
@@ -784,6 +878,13 @@ impl Gate {
                     resource: r.clone(),
                 });
             }
+        }
+        // Only a person may approve it: no rule, approval or grant does.
+        if person_only(&req.action, &req.resources) {
+            return match self.ask(req) {
+                Reply::Once | Reply::Session | Reply::Always => Ok(()),
+                Reply::Reject(feedback) => Err(Denied::Declined { feedback }),
+            };
         }
         let durable = self.durable_rules();
         // Granted rules are judged here, after the configured denies above:
@@ -856,12 +957,16 @@ impl Gate {
     /// session" then.
     fn ask(&self, req: &Request) -> Reply {
         let by = self.origin();
-        let reply = crate::plugin::active()
-            .permission(req)
-            .unwrap_or_else(|| match &by {
-                Some(b) => self.asker.ask_for(req, b),
-                None => self.asker.ask(req),
-            });
+        // A plugin never answers for a person.
+        let plugin = if person_only(&req.action, &req.resources) {
+            None
+        } else {
+            crate::plugin::active().permission(req)
+        };
+        let reply = plugin.unwrap_or_else(|| match &by {
+            Some(b) => self.asker.ask_for(req, b),
+            None => self.asker.ask(req),
+        });
         match (reply, by.is_some()) {
             (Reply::Always, true) => Reply::Session,
             (r, _) => r,
@@ -1061,6 +1166,11 @@ pub fn base_rules() -> Vec<Rule> {
         ));
     }
     rules.extend(secret_guards());
+    // `telchar headless sign` always asks a person (see [`person_only`]):
+    // the rule shows it; the gate enforces it whatever else is configured.
+    for p in person_only_patterns() {
+        rules.push(Rule::new("shell", &p, Effect::Ask).into_guard());
+    }
     rules.extend([
         // Generating images and videos spends money with the provider: ask.
         Rule::new("experimental_image_generate", "*", Effect::Ask),
@@ -2534,3 +2644,148 @@ mod scoping {
 #[cfg(test)]
 #[path = "read_only_tests.rs"]
 mod read_only_tests;
+
+#[cfg(test)]
+mod person_only_tests {
+    //! Requests only a person may approve (D101): `telchar headless sign`.
+    use super::*;
+
+    #[derive(Default)]
+    struct Person {
+        asked: Mutex<Vec<Request>>,
+        reply: Mutex<Option<Reply>>,
+    }
+
+    impl Asker for Person {
+        fn ask(&self, req: &Request) -> Reply {
+            self.asked.lock().unwrap().push(req.clone());
+            self.reply
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or(Reply::Reject(None))
+        }
+    }
+
+    fn shell(cmd: &str) -> Request {
+        Request {
+            action: "shell".into(),
+            resources: vec![cmd.into()],
+            save: vec![format!("{cmd} *")],
+            title: format!("$ {cmd}"),
+            access: None,
+        }
+    }
+
+    fn allow_everything() -> Vec<Rule> {
+        let mut rules = base_rules();
+        rules.push(Rule::new("*", "*", Effect::Allow));
+        // Even a rule naming the command itself, which lifts a secret guard.
+        rules.push(Rule::new("shell", "telchar headless sign", Effect::Allow));
+        rules
+    }
+
+    #[test]
+    fn the_patterns_catch_the_headless_group_and_nothing_near_it() {
+        for yes in [
+            "telchar headless sign",
+            "telchar headless sign --keep main",
+            "telchar headless",
+            "telchar headless $x",
+            "/opt/bin/telchar headless sign",
+            "telchar --any-folder headless sign",
+        ] {
+            assert!(person_only("shell", &[yes.into()]), "{yes}");
+        }
+        for no in [
+            "telchar run hello",
+            "telchar --headless --name sk",
+            "echo telchar headless sign",
+            "cat docs/telchar-headless.md",
+            "git log",
+        ] {
+            assert!(!person_only("shell", &[no.into()]), "{no}");
+        }
+        // Only shell commands: a file named so is just a file.
+        assert!(!person_only("read", &["telchar headless sign".into()]));
+        // Any one resource of a request is enough.
+        assert!(person_only(
+            "shell",
+            &["git status".into(), "telchar headless sign".into()]
+        ));
+    }
+
+    #[test]
+    fn base_rules_show_the_rule() {
+        let rules = base_rules();
+        for p in person_only_patterns() {
+            assert!(rules
+                .iter()
+                .any(|r| r.action == "shell" && r.resource == p && r.effect == Effect::Ask));
+        }
+        assert_eq!(
+            evaluate("shell", "telchar headless sign", &base_rules()),
+            Effect::Ask
+        );
+    }
+
+    #[test]
+    fn auto_alone_refuses_and_says_why() {
+        let g = Gate::new(allow_everything(), Arc::new(Auto::alone()));
+        match g.assert(&shell("telchar headless sign")) {
+            Err(Denied::Declined { feedback: Some(f) }) => assert_eq!(f, PERSON_ONLY_REFUSAL),
+            other => panic!("{other:?}"),
+        }
+        assert!(!g.allows("shell", &["telchar headless sign".into()]));
+        // The rest is approved, as --auto does.
+        assert!(g.assert(&shell("git status")).is_ok());
+        let mut asked = shell("git status");
+        asked.resources = vec!["unmatched-by-allow".into()];
+        let g = Gate::new(vec![], Arc::new(Auto::alone()));
+        assert!(g.assert(&asked).is_ok());
+    }
+
+    #[test]
+    fn no_rule_approval_or_always_answer_lifts_it() {
+        let person = Arc::new(Person::default());
+        *person.reply.lock().unwrap() = Some(Reply::Always);
+        let g = Gate::new(allow_everything(), Arc::new(Auto::asking(person.clone())));
+        // A saved approval for it changes nothing.
+        g.approvals().lock().unwrap().push(Rule::new(
+            "shell",
+            "telchar headless sign*",
+            Effect::Allow,
+        ));
+        for _ in 0..3 {
+            g.assert(&shell("telchar headless sign")).unwrap();
+        }
+        // Asked every time: "always" saved nothing.
+        assert_eq!(person.asked.lock().unwrap().len(), 3);
+        assert!(g.guarded("shell", &["telchar headless sign".into()]));
+        assert!(!g
+            .saved()
+            .iter()
+            .any(|r| r.resource.starts_with("telchar headless sign ")));
+        // Without --auto, the session's own asker is asked the same way.
+        let person = Arc::new(Person::default());
+        let g = Gate::new(allow_everything(), person.clone());
+        assert!(matches!(
+            g.assert(&shell("telchar headless sign")),
+            Err(Denied::Declined { feedback: None })
+        ));
+        assert_eq!(person.asked.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_deny_wins_without_asking() {
+        let person = Arc::new(Person::default());
+        let mut rules = allow_everything();
+        rules.push(Rule::new("shell", "telchar headless*", Effect::Deny));
+        let g = Gate::new(rules, Arc::new(Auto::asking(person.clone())));
+        assert!(matches!(
+            g.assert(&shell("telchar headless sign")),
+            Err(Denied::Blocked { .. })
+        ));
+        assert!(person.asked.lock().unwrap().is_empty());
+    }
+}

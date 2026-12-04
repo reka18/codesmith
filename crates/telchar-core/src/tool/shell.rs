@@ -1975,7 +1975,9 @@ pub fn authorize_grants(ctx: &Ctx<'_>, command: &str, dir: &Path) -> Result<Gran
             resources.push(r.clone());
             save.push(s.clone());
         } else if !ctx.gate.allows("shell", one) {
-            if written_allowed {
+            // A spelling only a person may approve is always shown, so the
+            // prompt goes to one (`--auto` answers the rest).
+            if written_allowed || crate::permission::person_only("shell", one) {
                 resources.push(r.clone());
             }
             if !save.contains(s) {
@@ -1984,10 +1986,10 @@ pub fn authorize_grants(ctx: &Ctx<'_>, command: &str, dir: &Path) -> Result<Gran
         }
     }
     for (r, s) in &analysis.deny_only {
+        let one = std::slice::from_ref(r);
         if !resources.contains(r)
-            && ctx
-                .check_not_denied("shell", std::slice::from_ref(r))
-                .is_err()
+            && (ctx.check_not_denied("shell", one).is_err()
+                || crate::permission::person_only("shell", one))
         {
             resources.push(r.clone());
             save.push(s.clone());
@@ -6147,5 +6149,97 @@ mod gpg_home_tests {
         ] {
             assert!(homes(src).is_empty(), "{src}: {:?}", homes(src));
         }
+    }
+}
+
+#[cfg(test)]
+mod person_only_tests {
+    //! `telchar headless sign` (D101) always asks a person, in every agent
+    //! and under `--auto`, however the command is spelled.
+    use super::super::testing::{Env, Recorder};
+    use super::*;
+    use crate::permission::{base_rules, Auto, Effect, Gate, Rule, PERSON_ONLY_REFUSAL};
+    use std::sync::Arc;
+
+    /// Every spelling the scan reads, and one with a computed subcommand.
+    const SPELLINGS: &[&str] = &[
+        "telchar headless sign --repo /nonexistent --worktrees /nonexistent",
+        "/usr/local/bin/telchar headless sign",
+        "telchar --any-folder headless sign",
+        "env GNUPGHOME=/nonexistent telchar headless sign",
+        "GNUPGHOME=/nonexistent telchar headless sign",
+        "sh -c 'telchar headless sign'",
+        "true && telchar headless sign",
+        "echo y | telchar headless sign",
+        "t'elchar' headless sign",
+        "x=sign; telchar headless $x",
+        "command telchar headless sign",
+    ];
+
+    /// Rules that allow everything, as a broad config would, including the
+    /// command itself by name.
+    fn allow_all() -> Vec<Rule> {
+        let mut rules = base_rules();
+        rules.push(Rule::new("*", "*", Effect::Allow));
+        rules.push(Rule::new("shell", "*", Effect::Allow));
+        rules.push(Rule::new("shell", "telchar headless sign", Effect::Allow));
+        rules.push(Rule::new("external_directory", "*", Effect::Allow));
+        rules
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn auto_with_nobody_to_ask_refuses_it() {
+        let mut env = Env::new();
+        env.gate = Gate::new(allow_all(), Arc::new(Auto::alone()));
+        let ctx = env.ctx();
+        for command in SPELLINGS {
+            let err = run(&ctx, &json!({ "command": command }))
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{command}: ran under --auto"));
+            assert!(err.contains(PERSON_ONLY_REFUSAL), "{command}: {err}");
+        }
+        // Everything else is still answered "once".
+        run(&ctx, &json!({ "command": "printf ok" })).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn auto_asks_the_person_when_there_is_one() {
+        for command in SPELLINGS {
+            let rec = Arc::new(Recorder::default());
+            rec.deny_action("shell");
+            let mut env = Env::new();
+            env.gate = Gate::new(allow_all(), Arc::new(Auto::asking(rec.clone())));
+            let err = run(&env.ctx(), &json!({ "command": command }))
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{command}: ran without asking"));
+            assert!(err.contains("declined"), "{command}: {err}");
+            assert_eq!(rec.actions(), ["shell"], "{command}");
+            // "Always" could save nothing for it.
+            assert!(rec.asked.lock().unwrap()[0].save.is_empty(), "{command}");
+        }
+        // A command that's allowed never reaches the person.
+        let rec = Arc::new(Recorder::default());
+        let mut env = Env::new();
+        env.gate = Gate::new(allow_all(), Arc::new(Auto::asking(rec.clone())));
+        run(&env.ctx(), &json!({ "command": "printf ok" }))
+            .await
+            .unwrap();
+        assert!(rec.actions().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deny_still_denies_without_asking() {
+        let rec = Arc::new(Recorder::default());
+        let mut rules = allow_all();
+        rules.push(Rule::new("shell", "telchar headless*", Effect::Deny));
+        let mut env = Env::new();
+        env.gate = Gate::new(rules, Arc::new(Auto::asking(rec.clone())));
+        let err = run(&env.ctx(), &json!({ "command": "telchar headless sign" }))
+            .await
+            .unwrap_err();
+        assert!(err.contains("Permission denied"), "{err}");
+        assert!(rec.actions().is_empty());
     }
 }
