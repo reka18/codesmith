@@ -69,6 +69,9 @@ It never:
   operating system refuses the command whatever the rules say. (The `read` tool isn't a command: under
   `--auto` it can read those files unless a rule denies them.);
 - saves anything: no "always" answers, no saved approvals;
+- approves a model's `telchar headless sign`: it still asks, on the
+  terminal or the session's prompt, and with nobody to ask is refused
+  ([D101](../DECISIONLOG.md#d101));
 - runs `sudo`, or starts in your home folder or `/` without
   `--any-folder`;
 - offers the `question` tool.
@@ -231,10 +234,147 @@ The tradeoff: with a key the unit can use on its own, commits are signed
 with no human in the loop. Anything that can run as the unit's user can
 sign as you with that subkey until you revoke it. If that's not
 acceptable, have the unit commit unsigned (`commit.gpgsign false` in its
-own config, so Telchar's rule doesn't stop it), re-sign the commits
-yourself after review, with `git rebase --exec 'git commit --amend
---no-edit -S' BASE`, and push them then. The unit won't push unsigned
-commits itself.
+own config, so Telchar's rule doesn't stop it), on branches in worktrees
+of your repository, and sign its work yourself after review with
+[`telchar headless sign`](#signing-an-agents-work-telchar-headless-sign).
+The unit won't push unsigned commits itself.
+
+### Signing an agent's work: `telchar headless sign`
+
+```sh
+telchar headless sign NAME [BRANCH]
+```
+
+For an agent that commits unsigned in git worktrees of your repository
+and never pushes ([D101](../DECISIONLOG.md#d101)). `NAME` is a
+[headless agent](headless-agents.md): its `agent.json` gives the
+repository, the folder of its worktrees and the signing profile, and
+`BRANCH` signs only that branch. An agent that signs with its own key
+(`"signing": {"by": "agent", ...}`) is refused: there's nothing to
+re-sign. `--repo PATH` and `--worktrees DIR` override the agent's; with
+both, `NAME` may be left out (`--branch BRANCH` then names the branch).
+Run it yourself in a terminal, or let
+your foreground agent run it: you then approve the plan in its permission
+prompt ([below](#when-a-model-runs-it)).
+
+It:
+
+1. **Finds the work:** each worktree under `DIR`, its branch, and the
+   branch's base, where it leaves the repository's default branch
+   (`origin/HEAD`, else `main` or `master`; `--base REF` to choose). It
+   reports, and doesn't sign, a worktree with uncommitted changes or
+   leftover files (a `.commitmsg`, even an ignored one), a detached one,
+   an empty branch, a branch that's already pushed, wholly or partly (so
+   nothing pushed is ever rewritten), and a branch with merge commits,
+   which re-signing would flatten.
+2. **Shows the plan:** who signs (name, email, key, GPG home), each
+   branch's commits and `git diff --stat`, the scan's findings, and with
+   a given message the exact message each commit will get, sign-off
+   included. At a terminal the whole diff follows in your pager (`$PAGER`,
+   else `less`). `--preview` shows the plan and stops there, changing
+   nothing.
+3. **Scans it:** the diff's added lines, file names, the commit messages
+   and the squash message, for the terms you name with `--forbid PATTERN`
+   (repeatable, matched without regard to case), and always for AI
+   attribution: a `Co-Authored-By` naming an AI or a model, "Generated
+   with ..." lines, a `Claude-Session:` trailer and links to AI sessions.
+   Any hit stops it, before anything changes, unless you pass
+   `--yes-forbidden`.
+4. **Gets your go-ahead:** at a terminal, "Sign these?", where only a
+   typed `y` or `yes` signs. With no person at a terminal, only a
+   single-use approval of this exact plan signs (see below). There's no
+   flag to skip either.
+5. **Squashes each branch into one commit.** The message is `-m MESSAGE`
+   or `--message-file FILE` if given (`#` lines dropped; one message needs
+   one branch: name it), else at a terminal `$VISUAL` or `$EDITOR` (else
+   `vi`) opens on the commits' messages joined. An empty message stops it.
+   `--keep` keeps the commits as they are, with their author dates, and
+   needs no message.
+6. **Re-signs every commit as you:** your name and email as author and
+   committer, your signature, and, when the agent signed off (`git
+   commit -s`) any of the branch's commits, a single `Signed-off-by` line
+   for you on each, in place of the agent's. The files are exactly the
+   agent's. Name, email, key and `gpg.program` come from `--name`,
+   `--email`, `--key` and `--gpg-program`, else the agent's saved
+   signing profile, else your global git config
+   (`user.name`, `user.email`, `user.signingkey`, `gpg.program`), never
+   the repository's, which the agent can write; the GPG home is
+   `--gnupghome`, else the profile's, else `$GNUPGHOME`. They're passed to every git command
+   it runs, so nothing else in your config matters. The repository's
+   hooks and the programs its config names don't run.
+7. **Verifies it all:** each commit's signature is good (`G` or `U`) and
+   made by your key (a subkey of it counts), with your name and email and
+   the one sign-off; the branch holds the same files; the worktree is
+   clean. On any failure, every branch it moved goes back exactly where it
+   was, and it says what failed. A branch the agent moves meanwhile is
+   left alone.
+8. **Prints the commands to run next,** and runs neither:
+
+   ```
+   git -C PATH push -u origin BRANCH
+   cd PATH && gh pr create --draft --head BRANCH --base main --fill
+   ```
+
+#### When a model runs it
+
+A model's shell running `telchar headless sign` always asks you, in every
+agent and under `--auto` (which asks on the terminal or the session's
+prompt, or refuses with nobody to ask); no rule, saved approval or
+"always" answer lifts that ([details](permissions.md#telchar-headless-sign-always-asks)).
+The prompt shows the plan under the command line, in the terminal, the
+interactive UI and on a paired phone (the `permission` event's `title`).
+With squash, the model gives the message with `-m` or `--message-file`,
+and the plan shows it.
+
+Approving it is what signs: once you answer *allow* (once), Telchar's
+shell tool gives that one command a single-use approval bound to the
+plan's hash: the repository, the worktrees folder, each branch's base and
+tip commit, the messages, the signing profile and the scan settings.
+The command works out its plan again and signs only if it's the same,
+then uses the approval up. It refuses, changing nothing, when:
+
+- it has no approval, or one Telchar didn't give, or one already used or
+  expired (an approval lasts until its command ends, ten minutes at most);
+- the plan changed after you approved it: a branch moved, the message
+  file changed, other arguments or another profile;
+- it isn't the whole command: only a single plain `telchar headless sign
+  ...` (by name or path) gets an approval. Not one inside a script (`bash
+  x.sh`), an alias, `sh -c`, `env`, a pipeline, a list (`telchar
+  headless sign ...; other`) or a subshell, or one built at run time
+  (`$t headless sign`), or run in the background. Those may still ask,
+  but they run without an approval and refuse to sign;
+- the approval store is writable from the command, which happens only
+  without the sandbox: an approval there could have been forged, so a
+  model-run signing needs the sandbox. Run it in your own terminal then.
+
+In the sandbox, the command runs gpg with `--lock-never` (through a
+wrapper it makes for the run): GnuPG 2.4 on Linux takes its keyring's
+lock by writing a temporary file in the GPG home's folder, which the
+sandbox never lets a command write. Listing the key, signing and
+verifying only read the keyring. The sandbox itself isn't widened: the
+command may still write only `trustdb.gpg` and `random_seed` there, and
+the private keys stay out of its reach.
+
+A terminal doesn't count as yours inside the sandbox or in a command
+Telchar's shell tool runs, so a model can't make one (`script`) and
+answer the question itself. A `telchar --headless` agent never gets an
+approval, so it can't sign its own work.
+
+`--preview` changes nothing, so a plain `telchar headless sign ...
+--preview` doesn't ask.
+
+**Claude Code's own tools ([D96](../DECISIONLOG.md#d96)).** On the
+`claude-agent` provider, Claude Code runs its own Bash tool, under its own
+rules, not through Telchar's shell tool. The command there gets no
+approval and has no terminal, so it refuses to sign. Run it yourself, or
+in a session on another provider.
+
+**What this doesn't stop.** With your key unlocked in its GPG agent, a
+model's commands can reach the agent (the sandbox allows its socket), so
+a model that ignores Telchar's rule could sign with `git commit -S`
+directly. The approval binds `telchar headless sign`, not your key. To
+keep a key out of a model's reach, don't leave it unlocked while a model
+works, or give signing to a key the model's environment can't use.
 
 ## Folders
 

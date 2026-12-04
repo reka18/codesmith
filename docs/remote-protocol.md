@@ -1198,6 +1198,11 @@ true}` when this answer won.
 - `diff`, for an `edit`, `write` or `patch` request: the change as a
   unified diff (`--- a/path`, `+++ b/path`, hunks), at most 256 KiB. A
   longer one is cut at a line and has `"diff_truncated": true`.
+- For a model's `telchar headless sign` ([D101](../DECISIONLOG.md#d101)),
+  `title` is the command line, a blank line, and the signing plan the
+  answer approves: who signs, each branch's commits and `diff --stat`,
+  the scan's findings and the exact squash message. Show it in full: an
+  *once* answer is what lets the command sign.
 
 **How long a prompt waits.** In a session a device has control of, a
 prompt waits for an answer from anywhere for `remote.prompt_timeout`

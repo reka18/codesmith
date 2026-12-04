@@ -63,7 +63,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use telchar_core::config::Loaded;
 use telchar_core::events::{JsonEvents, SharedChildren, Tee};
-use telchar_core::permission::{Approvals, Asker, Fixed, Reply, Request};
+use telchar_core::permission::{Approvals, Asker, Auto, Reply, Request};
 use telchar_core::question::{Answers, Prompt, Questioner};
 use telchar_core::race::Race;
 use telchar_core::remote::tap::{self as remote, Hub, Origin, Tap, TapSlot};
@@ -551,7 +551,8 @@ impl Server {
         });
         let slot = TapSlot::default();
         let (asker, questioner): (Arc<dyn Asker>, Option<Arc<dyn Questioner>>) = if self.auto {
-            (Arc::new(Fixed(Reply::Once)), None)
+            // What only a person may approve still goes to the client.
+            (Arc::new(Auto::asking(slot.asker(prompter.clone()))), None)
         } else {
             (
                 slot.asker(prompter.clone()),

@@ -22,11 +22,9 @@ use telchar_core::agents::{self, Answers, UserDirs, UserSetup};
 use telchar_core::{config, paths};
 use wizard::{Backend, ModelRow, ProviderRow};
 
-/// `telchar headless`'s arguments: an optional NAME. `telchar headless
-/// sign` (#181) joins as a subcommand beside it: a `#[command(subcommand)]
-/// what: Option<HeadlessCmd>` field here, and `run`'s caller dispatches on
-/// it, so `telchar headless [NAME]` and `telchar headless sign …` are one
-/// command.
+/// `telchar headless`'s arguments: an optional NAME for the wizard, or the
+/// `sign` subcommand, which the caller dispatches to
+/// [`crate::headless_sign::run`].
 #[derive(clap::Args, Debug, Clone, Default)]
 #[command(args_conflicts_with_subcommands = true)]
 pub(crate) struct HeadlessArgs {
@@ -35,6 +33,9 @@ pub(crate) struct HeadlessArgs {
     /// none yet).
     #[arg(value_name = "NAME")]
     pub name: Option<String>,
+    /// `telchar headless sign …`: review an agent's work and re-sign it.
+    #[command(subcommand)]
+    pub what: Option<crate::headless_sign::HeadlessCmd>,
 }
 
 /// `telchar headless` was run with no terminal: exit code 2.

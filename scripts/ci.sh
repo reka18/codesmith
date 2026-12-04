@@ -35,7 +35,9 @@ cargo clippy --all-targets --workspace --no-default-features -- -D warnings
 
 # Run every test target even after one fails, so one run shows all failures.
 step "cargo test --workspace"
-cargo test --workspace --no-fail-fast
+# The signing tests (telchar headless sign, D101) fail here instead of
+# skipping when gpg is missing, so a runner without it is noticed.
+TELCHAR_REQUIRE_GPG=1 cargo test --workspace --no-fail-fast
 
 # Whether this machine can sandbox shell commands, for the log: where it
 # can't (no Landlock), the sandbox tests check the refusal instead.

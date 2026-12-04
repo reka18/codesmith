@@ -452,6 +452,14 @@ The [local bus](bus.md) between sessions on this machine.
 | `telchar bus peers [--json]` | The sessions on the bus: name, project, agent, model, busy, paused. |
 | `telchar bus inbox [SESSION] [--json]` | The messages waiting for a session (default: the newest one in this folder). |
 
+## `telchar headless`
+
+Headless agents ([D101](../DECISIONLOG.md#d101)).
+
+| Command | |
+|---|---|
+| `telchar headless sign NAME [BRANCH]` | Sign agent `NAME`'s unsigned work in its worktrees (`--repo PATH`, `--worktrees DIR` override the agent's; with both, `NAME` may be left out and `--branch` names the branch; an agent with its own key is refused): show the plan and scan it, get the go-ahead (yours at a terminal, or, when a model runs it, your approval of the plan in its permission prompt), squash each branch (`--keep` to keep the commits; `-m MESSAGE` or `--message-file FILE` for the message, needed without a terminal), re-sign as you, verify, and print the push and PR commands without running them. `--preview` shows the plan and changes nothing. `--base REF`, `--forbid PATTERN` (repeatable), `--yes-forbidden`, and `--name`, `--email`, `--key`, `--gnupghome`, `--gpg-program` for the signing profile. See [signing an agent's work](headless.md#signing-an-agents-work-telchar-headless-sign). |
+
 ## `telchar remote`
 
 [Remote access from a phone](remote.md), in development. A phone pairs
