@@ -631,18 +631,19 @@ impl Runner {
             p.set_stopping(true);
         }
         self.app.cancel_modal();
-        // Requests the turn left with headless agents are called off: an
-        // agent serving one stops, and one still waiting is dropped (D101).
+        // Requests this turn sent headless agents, still unanswered, are
+        // called off: an agent serving one stops, and one still waiting is
+        // dropped. Earlier turns' go on (D101).
         if self.task.is_some() {
             if let Some(b) = self.bus.clone() {
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
-                    let done = b.cancel_outstanding().await;
+                    let done = b.cancel_this_turn().await;
                     if !done.is_empty() {
                         let _ = tx.send(Ev::Notice(format!(
-                            "⇄ cancelled {} request{} to headless agents",
-                            done.len(),
-                            if done.len() == 1 { "" } else { "s" }
+                            "⇄ cancelled this turn's request{} to headless agents: {}",
+                            if done.len() == 1 { "" } else { "s" },
+                            done.join(", ")
                         )));
                     }
                 });

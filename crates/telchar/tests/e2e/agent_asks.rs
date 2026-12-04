@@ -580,10 +580,93 @@ async fn a_cancel_withdraws_an_open_ask_and_drops_a_waiting_request() {
     agent.stop().await;
 }
 
-/// Stopping the UI's turn (Esc) while it waits on a headless agent's
-/// answer calls the request off: the agent stops serving it.
+/// The id of the `n`th request (from 1) the agent's log says it took
+/// (`local request ID from ...`), once it has.
+async fn served_id(agent: &crate::headless::Agent, n: usize) -> String {
+    let t0 = Instant::now();
+    loop {
+        let said = agent.said();
+        if let Some(id) = said
+            .lines()
+            .filter_map(|l| l.split("local request ").nth(1))
+            .nth(n - 1)
+            .and_then(|r| r.split(' ').next())
+        {
+            return id.to_string();
+        }
+        assert!(t0.elapsed() < T, "never served request {n}:\n{said}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Regression: a `bus_wait` that times out calls nothing off. The request
+/// goes on, and a later wait gets its answer.
 #[tokio::test(flavor = "multi_thread")]
-async fn stopping_the_uis_turn_calls_off_its_request() {
+async fn a_bus_wait_timing_out_leaves_the_request_running() {
+    let e = Env::new();
+    let script = Script::new()
+        .titled("Session")
+        .always(
+            "agent-sleep",
+            M::tools().and(M::prompt("Answer slowly")).and(M::step(0)),
+            Reply::call(
+                "shell",
+                json!({"command": "sleep 4", "description": "wait"}),
+            ),
+        )
+        .always(
+            "agent-done",
+            M::tools().and(M::prompt("Answer slowly")).and(M::step(1)),
+            Reply::text("Late answer."),
+        )
+        .always(
+            "ui-send",
+            M::tools().and(M::prompt("ask-api")).and(M::step(0)),
+            Reply::call("bus_send", json!({"to": "api", "body": "Answer slowly"})),
+        )
+        .always(
+            "ui-short",
+            M::tools().and(M::prompt("ask-api")).and(M::step(1)),
+            Reply::call("bus_wait", json!({"timeout": 1})),
+        )
+        .always(
+            "ui-long",
+            M::tools().and(M::prompt("ask-api")).and(M::step(2)),
+            Reply::call("bus_wait", json!({"timeout": 60})),
+        )
+        .always(
+            "ui-done",
+            M::tools().and(M::prompt("ask-api")).and(M::step(3)),
+            Reply::text("Got the answer."),
+        );
+    let m = Model::start(script).await;
+    e.config(
+        &m.url,
+        json!({"permissions": [{"action": "shell", "resource": "*", "effect": "allow"}]}),
+    );
+    let agent = start(&e, "api", &[]);
+    agent.wait_for("started as api").await;
+    let Some(mut ui) = crate::tui::Ui::start(&e, "") else {
+        agent.stop().await;
+        return;
+    };
+    ui.wait_for("/help for commands").await;
+    ui.send(b"ask-api\r").await;
+    ui.wait_for("Got the answer.").await;
+    let short = results(&m, "ui-long");
+    assert!(short.contains("No reply arrived in 1 seconds"), "{short}");
+    assert!(!short.contains("cancel"), "{short}");
+    let long = results(&m, "ui-done");
+    assert!(long.contains("Late answer."), "{long}");
+    assert!(!agent.said().contains("called off"), "{}", agent.said());
+    agent.stop().await;
+}
+
+/// `bus_cancel` calls off a request the model sent, mid-turn; called by a
+/// session that didn't send the request, it's refused and the request
+/// goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn bus_cancel_calls_off_only_the_models_own_request() {
     let e = Env::new();
     let script = Script::new()
         .titled("Session")
@@ -600,6 +683,98 @@ async fn stopping_the_uis_turn_calls_off_its_request() {
         .always(
             "ui-wait",
             M::tools().and(M::prompt("ask-api")).and(M::step(1)),
+            Reply::call("bus_wait", json!({"timeout": 5})),
+        )
+        .always(
+            "ui-done",
+            M::tools().and(M::prompt("ask-api")).and(M::step(3)),
+            Reply::text("Called it off."),
+        )
+        .always(
+            "other-done",
+            M::tools().and(M::prompt("cancel-theirs")).and(M::step(1)),
+            Reply::text("Tried."),
+        );
+    let m = Model::start(script).await;
+    e.config(&m.url, json!({}));
+    let agent = start(&e, "api", &[]);
+    agent.wait_for("started as api").await;
+    let Some(mut ui) = crate::tui::Ui::start(&e, "") else {
+        agent.stop().await;
+        return;
+    };
+    ui.wait_for("/help for commands").await;
+
+    // Someone else's request: the UI's model can't call it off.
+    let other = member(&e, "ses_other", Some(SessionKind::Interactive)).await;
+    let theirs = send(&other, "api", "Take your time").await;
+    served_id(&agent, 1).await;
+    m.prepend(
+        "other-cancel",
+        M::tools().and(M::prompt("cancel-theirs")).and(M::step(0)),
+        Reply::call("bus_cancel", json!({"reply_to": theirs})),
+    );
+    ui.send(b"cancel-theirs\r").await;
+    ui.wait_for("Tried.").await;
+    let r = results(&m, "other-done");
+    assert!(
+        r.contains("no request") && r.contains("sent by this session"),
+        "{r}"
+    );
+    assert!(!agent.said().contains("called off"), "{}", agent.said());
+    other.cancel(&theirs).await.unwrap();
+    agent.wait_for(&format!("stopped request {theirs}")).await;
+
+    // Its own: called off mid-turn.
+    ui.send(b"ask-api\r").await;
+    let mine = served_id(&agent, 2).await;
+    m.prepend(
+        "ui-cancel",
+        M::tools().and(M::prompt("ask-api")).and(M::step(2)),
+        Reply::call("bus_cancel", json!({"reply_to": mine})),
+    );
+    ui.wait_for("Called it off.").await;
+    let r = results(&m, "ui-done");
+    assert!(r.contains(&format!("Called off request {mine}")), "{r}");
+    agent.wait_for(&format!("stopped request {mine}")).await;
+    agent.stop().await;
+}
+
+/// Esc in turn 2 calls off turn 2's request to the agent, still waiting
+/// behind turn 1's; turn 1's, being served, goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_turn_calls_off_only_its_own_requests() {
+    let e = Env::new();
+    let script = Script::new()
+        .titled("Session")
+        .always(
+            "slow",
+            M::prompt("First job"),
+            Reply::text("Thinking").then_stall(),
+        )
+        .always(
+            "second",
+            M::prompt("Second job"),
+            Reply::text("Should not run."),
+        )
+        .always(
+            "t1-send",
+            M::tools().and(M::prompt("turn-one")).and(M::step(0)),
+            Reply::call("bus_send", json!({"to": "api", "body": "First job"})),
+        )
+        .always(
+            "t1-done",
+            M::tools().and(M::prompt("turn-one")).and(M::step(1)),
+            Reply::text("Sent the first."),
+        )
+        .always(
+            "t2-send",
+            M::tools().and(M::prompt("turn-two")).and(M::step(0)),
+            Reply::call("bus_send", json!({"to": "api", "body": "Second job"})),
+        )
+        .always(
+            "t2-wait",
+            M::tools().and(M::prompt("turn-two")).and(M::step(1)),
             Reply::call("bus_wait", json!({"timeout": 300})),
         );
     let m = Model::start(script).await;
@@ -611,61 +786,44 @@ async fn stopping_the_uis_turn_calls_off_its_request() {
         return;
     };
     ui.wait_for("/help for commands").await;
-    ui.send(b"ask-api\r").await;
+    ui.send(b"turn-one\r").await;
+    ui.wait_for("Sent the first.").await;
+    let first = served_id(&agent, 1).await;
     let t0 = Instant::now();
-    while m.by("slow").is_empty() || m.by("ui-wait").is_empty() {
-        assert!(t0.elapsed() < T, "never waited");
+    while m.by("slow").is_empty() {
+        assert!(t0.elapsed() < T);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    ui.send(b"turn-two\r").await;
+    while m.by("t2-wait").is_empty() {
+        assert!(t0.elapsed() < T, "turn two never waited");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     ui.send(b"\x1b").await;
-    ui.wait_for("cancelled 1 request to headless agents").await;
-    agent.wait_for("called it off").await;
-    agent.stop().await;
-}
-
-/// The model's own `bus_wait` timing out calls off the request it waited
-/// for, and says so.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bus_wait_timing_out_calls_off_its_request() {
-    let e = Env::new();
-    let script = Script::new()
-        .titled("Session")
-        .always(
-            "slow",
-            M::prompt("Take your time"),
-            Reply::text("Thinking").then_stall(),
-        )
-        .always(
-            "ui-send",
-            M::tools().and(M::prompt("ask-api")).and(M::step(0)),
-            Reply::call("bus_send", json!({"to": "api", "body": "Take your time"})),
-        )
-        .always(
-            "ui-wait",
-            M::tools().and(M::prompt("ask-api")).and(M::step(1)),
-            Reply::call("bus_wait", json!({"timeout": 2})),
-        )
-        .always(
-            "ui-done",
-            M::tools().and(M::prompt("ask-api")).and(M::step(2)),
-            Reply::text("Gave up."),
-        );
-    let m = Model::start(script).await;
-    e.config(&m.url, json!({}));
-    let agent = start(&e, "api", &[]);
-    agent.wait_for("started as api").await;
-    let Some(mut ui) = crate::tui::Ui::start(&e, "") else {
-        agent.stop().await;
-        return;
-    };
-    ui.wait_for("/help for commands").await;
-    ui.send(b"ask-api\r").await;
-    ui.wait_for("Gave up.").await;
-    let r = results(&m, "ui-done");
+    ui.wait_for("cancelled this turn's request to headless agents: ")
+        .await;
+    // Turn two's is called off (and will be dropped, never started), and
+    // the notice names it; turn one's goes on.
+    agent.wait_for("called off request ").await;
+    let said = agent.said();
+    let called = said
+        .split("called off request ")
+        .nth(1)
+        .and_then(|r| r.split_whitespace().next())
+        .unwrap()
+        .to_string();
+    assert_ne!(called, first);
+    ui.wait_for(&called).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let said = agent.said();
     assert!(
-        r.contains("No reply arrived in 2 seconds") && r.contains("is cancelled"),
-        "{r}"
+        !said.contains(&format!("called off request {first}")),
+        "{said}"
     );
-    agent.wait_for("called it off").await;
+    assert!(
+        !said.contains(&format!("stopped request {first}")),
+        "{said}"
+    );
+    assert!(m.by("second").is_empty());
     agent.stop().await;
 }

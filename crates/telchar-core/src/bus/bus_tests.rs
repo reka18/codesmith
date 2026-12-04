@@ -1683,6 +1683,25 @@ mod grants_and_cancels {
             .unwrap();
         assert!(ui.wait(T, Some(&rid3)).await.is_some());
         assert!(ui.outstanding().is_empty());
+        // A stopped turn calls off its own requests, not an earlier
+        // turn's.
+        ui.begin_turn();
+        let t1 = ui
+            .send("ses-agent", Kind::Request, "t1", None, 0)
+            .await
+            .unwrap();
+        let t1 = t1[0]["id"].as_str().unwrap().to_string();
+        ui.begin_turn();
+        let t2 = ui
+            .send("ses-agent", Kind::Request, "t2", None, 0)
+            .await
+            .unwrap();
+        let t2 = t2[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(ui.outstanding_this_turn(), vec![t2.clone()]);
+        assert_eq!(ui.cancel_this_turn().await, vec![t2.clone()]);
+        assert_eq!(ui.outstanding(), vec![t1.clone()]);
+        assert!(ui.cancel_this_turn().await.is_empty());
+        ui.cancel(&t1).await.unwrap();
         // A request to an interactive session isn't tracked.
         let sent = ui
             .send("ses-other", Kind::Request, "hi", None, 0)

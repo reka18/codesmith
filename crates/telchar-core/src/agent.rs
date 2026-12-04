@@ -890,7 +890,8 @@ mod tests {
                 "bus_peers",
                 "bus_send",
                 "bus_inbox",
-                "bus_wait"
+                "bus_wait",
+                "bus_cancel"
             ]
         );
         // Plan writes plan files, so it has the writing tools.

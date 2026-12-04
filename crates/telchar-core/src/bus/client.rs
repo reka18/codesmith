@@ -82,9 +82,11 @@ struct Inner {
     incoming_tx: mpsc::UnboundedSender<Message>,
     incoming_rx: Mutex<Option<mpsc::UnboundedReceiver<Message>>>,
     seen: Mutex<VecDeque<String>>,
-    /// Requests this member sent headless agents, not yet answered: what
-    /// it cancels when it stops waiting (D101).
-    outstanding: Mutex<std::collections::HashSet<String>>,
+    /// Requests this member sent headless agents, not yet answered, with
+    /// the turn each was sent in: a stopped turn cancels its own (D101).
+    outstanding: Mutex<HashMap<String, u64>>,
+    /// The turn running now, counted from the first.
+    turn: std::sync::atomic::AtomicU64,
 }
 
 /// A member's handle; clones share one connection.
@@ -115,6 +117,7 @@ impl Bus {
             incoming_rx: Mutex::new(Some(incoming_rx)),
             seen: Mutex::new(VecDeque::new()),
             outstanding: Mutex::new(Default::default()),
+            turn: Default::default(),
         });
         tokio::spawn(run(Arc::downgrade(&inner), rx));
         Bus { inner }
@@ -207,16 +210,25 @@ impl Bus {
             }
         }
         if kind == Kind::Request {
+            let turn = self.inner.turn.load(std::sync::atomic::Ordering::SeqCst);
             let mut o = self.inner.outstanding.lock().unwrap();
             for s in &sent {
                 if s["kind"] == "headless" {
                     if let Some(id) = s["id"].as_str() {
-                        o.insert(id.to_string());
+                        o.insert(id.to_string(), turn);
                     }
                 }
             }
         }
         Ok(sent)
+    }
+
+    /// A turn of this member's session starts: requests sent from now on
+    /// are its own.
+    pub fn begin_turn(&self) {
+        self.inner
+            .turn
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The requests this member sent headless agents that aren't answered
@@ -227,8 +239,25 @@ impl Bus {
             .outstanding
             .lock()
             .unwrap()
-            .iter()
+            .keys()
             .cloned()
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Those of [`Bus::outstanding`] sent during the turn running now (or
+    /// last run).
+    pub fn outstanding_this_turn(&self) -> Vec<String> {
+        let turn = self.inner.turn.load(std::sync::atomic::Ordering::SeqCst);
+        let mut v: Vec<String> = self
+            .inner
+            .outstanding
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, t)| **t == turn)
+            .map(|(id, _)| id.clone())
             .collect();
         v.sort();
         v
@@ -243,10 +272,11 @@ impl Bus {
             .map(|_| ())
     }
 
-    /// Call off every request in [`Bus::outstanding`]: those cancelled.
-    pub async fn cancel_outstanding(&self) -> Vec<String> {
+    /// Call off the requests in [`Bus::outstanding_this_turn`]: those
+    /// cancelled. Earlier turns' go on.
+    pub async fn cancel_this_turn(&self) -> Vec<String> {
         let mut done = Vec::new();
-        for id in self.outstanding() {
+        for id in self.outstanding_this_turn() {
             if self.cancel(&id).await.is_ok() {
                 done.push(id);
             }

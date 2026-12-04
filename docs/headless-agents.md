@@ -226,10 +226,11 @@ messages are described in [the bus's docs](bus.md#a-headless-agents-asks).
 
 ## Calling a request off
 
-A session calls off a request it sent an agent when it stops waiting for
-the answer: when you stop its turn (Esc or Ctrl-C) while the request is
-unanswered, or when its model's `bus_wait` for it times out. The agent
-then:
+A session calls off a request it sent an agent when its model calls
+`bus_cancel` for it, or when you stop the turn that sent it (Esc or
+Ctrl-C) while it's unanswered. Requests from earlier turns go on, since
+they may be meant to run in the background, and a `bus_wait` that times
+out calls nothing off (it only means no answer yet). The agent then:
 
 - drops the request if it hasn't started it;
 - otherwise stops its turn where it is, withdrawing an open ask (the

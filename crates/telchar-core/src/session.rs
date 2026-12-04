@@ -1198,29 +1198,31 @@ impl Session {
                     .filter(|s| !s.is_empty());
                 match bus.wait(Duration::from_secs(secs), re).await {
                     Some(m) => (tb::describe_message(&m), false),
-                    None => {
-                        // A headless agent's request this wait was for is
-                        // called off: nobody waits for its answer now (D101).
-                        let waited: Vec<String> = bus
-                            .outstanding()
-                            .into_iter()
-                            .filter(|id| re.is_none_or(|r| r == id))
-                            .collect();
-                        let mut cancelled = Vec::new();
-                        for id in waited {
-                            if bus.cancel(&id).await.is_ok() {
-                                cancelled.push(id);
-                            }
-                        }
-                        let mut out = format!("No reply arrived in {secs} seconds.");
-                        if !cancelled.is_empty() {
-                            out.push_str(&format!(
-                                " The request to the headless agent ({}) is cancelled, so it won't be answered; send it again if you still need it.",
-                                cancelled.join(", ")
-                            ));
-                        }
-                        (out, false)
-                    }
+                    None => (format!("No reply arrived in {secs} seconds."), false),
+                }
+            }
+            Tool::BusCancel => {
+                let Some(id) = input
+                    .get("reply_to")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return (
+                        "bus_cancel needs reply_to: the id of the request to call off".into(),
+                        true,
+                    );
+                };
+                // Gated like sending: the same action, on the request.
+                if let Err(e) = self.allowed(tb::SEND, id, format!("Call off request {id}")) {
+                    return (e, true);
+                }
+                match bus.cancel(id).await {
+                    Ok(()) => (
+                        format!("Called off request {id}: it won't be answered. A headless agent serving it stops where it is (nothing it did is undone); one that hadn't started it drops it."),
+                        false,
+                    ),
+                    Err(e) => (e, true),
                 }
             }
             Tool::BusSend => {
@@ -1310,6 +1312,11 @@ impl Session {
     /// process appended since this session last looked (an automation run
     /// sent to it, a turn from another window).
     async fn take_turn(&mut self, sink: &mut dyn Sink) -> Result<Option<store::TurnLease>> {
+        // Requests to headless agents sent from now on are this turn's: a
+        // stopped turn calls off its own (D101).
+        if let Some(b) = &self.bus {
+            b.begin_turn();
+        }
         let Some(path) = self.store.as_ref().and_then(|s| s.path()) else {
             return Ok(None);
         };
