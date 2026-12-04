@@ -199,16 +199,14 @@ flag that holds on every provider, D96's mode included.
     that write files or run programs);
   - denied: edit, write, patch, other shell commands, MCP tools, jobs,
     subagents, sending on the bus, and reading secret files.
-- **In D96's mode,** Telchar passes Claude Code only its reading tools
-  (`--tools Read,Grep,Glob,WebFetch,WebSearch,TodoWrite,Bash`) and the
-  same guard hook that protects the hosting files also checks, in a
-  read-only run:
-  - Bash, against the same read-only git list;
-  - any MCP or plugin tool, which it denies.
-
-  So the user's allow rules, `bypassPermissions` and subagents can't
-  get round it. If the guard can't be applied, the run falls back to
-  Telchar's tools with the rules above, as for D96.
+- **In D96's mode, Claude Code's own protection is reused,** not
+  Telchar's (the maintainer, 2026-12-03: trusted providers, Anthropic,
+  OpenAI, xAI and Gemini, aren't handicapped; their own protection is
+  used). Telchar starts Claude Code in its own read-only mode:
+  `--permission-mode plan` with only its reading tools
+  (`--tools Read,Grep,Glob,WebFetch,WebSearch,TodoWrite`). Telchar's hook
+  adds no read-only checks of its own; it still guards only the hosting
+  files.
 - **`-m` and `--agent` with `--headless`:** both already work; their help
   text says so.
 
@@ -216,5 +214,6 @@ flag that holds on every provider, D96's mode included.
 
 Before 1.0, in two PRs: first `--read-only` on Telchar's tools (D97), which
 tailbus's review skill needs now; then D96 (the mode, the relay, the
-guard including the read-only checks, the per-turn snapshots), with docs
+guard on the hosting files, `--read-only` as Claude Code's plan mode, the
+per-turn snapshots), with docs
 (providers, permissions, remote, tailbus) and the changelog for each.

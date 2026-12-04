@@ -2123,9 +2123,10 @@ read-only mode for the headless reviewer its review skill starts.
   and todos, and in the shell only the read-only git commands the `review`
   agent allows. Edits, writes, other shell commands, MCP tools, jobs,
   subagents, sending on the bus and secret files are denied.
-- **It holds in [D96](#d96)'s mode too:** Claude Code gets only its reading
-  tools, and Telchar's guard hook checks Bash against the same list and
-  denies MCP and plugin tools.
+- **In [D96](#d96)'s mode it reuses Claude Code's own protection:** plan
+  permission mode and only its reading tools. Trusted providers
+  (Anthropic, OpenAI, xAI, Gemini) aren't handicapped by Telchar's own
+  checks; Telchar still guards only the [D92](#d92) hosting files.
 
 Design: [docs/design/claude-code-tools.md](docs/design/claude-code-tools.md#read-only-runs-d97).
 
