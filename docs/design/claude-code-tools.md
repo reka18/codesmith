@@ -144,8 +144,11 @@ session's prompts are answered from the phone.
 - **Telchar's own agents and modes** (plan, review, its subagent tool).
   Claude Code's own agents and plan mode replace them. A Telchar agent's
   prompt and tool list don't apply in this mode.
-- **Models other than Claude.** Unchanged: other providers keep Telchar's
-  tools.
+- **Models other than Claude.** Unchanged for 1.0: other providers are
+  API calls with Telchar's tools, and their server-side protection applies
+  as it is. Running other vendors' own agents the same way (OpenAI's Codex
+  CLI, Google's Gemini CLI, xAI's if it has one) gets a design for each
+  after 1.0 (the maintainer, 2026-12-03).
 - **Untrusted folders.** Run headless in a folder the user never trusted in
   Claude Code, Claude Code ignores the project's allow rules. The prompts
   then come to Telchar (and the phone) more often. Telchar doesn't mark
