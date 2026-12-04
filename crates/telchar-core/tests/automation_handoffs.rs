@@ -661,6 +661,15 @@ async fn random_kills(seed: u64, pair: bool, mode: Mode) {
             }
         }
         let ended = telchar_core::store::now();
+        if forced {
+            // Checked here, so a failure says what the run came to.
+            let a = w.get(&id);
+            assert!(
+                a.retry_at.is_some_and(|r| r > ended),
+                "the forced refusal backs off: {a:?}, runs {:?}",
+                w.phases(&id)
+            );
+        }
         refuse(&w, false);
         if let Some(retry) = w.get(&id).retry_at.filter(|r| *r > ended) {
             // A handoff failed in this iteration: it backs off for its

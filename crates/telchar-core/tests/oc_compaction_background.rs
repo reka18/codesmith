@@ -199,10 +199,16 @@ async fn oc_compaction_a_failed_background_summary_is_retried_then_left_until_co
     script.lock().unwrap().fail_summaries = 2;
     near(&mut s, &script).await;
     summaries(&script, 1).await;
+    // The session learns of the failure before the next turn. Seeing the
+    // request is not enough: a failure that reaches the session after the
+    // turn below has gone idle is only retried at the step after it, so
+    // this used to time out on a loaded machine (issue #149).
+    until(|| !s.background_summary_running()).await;
     // The next step starts from the same response: no new request.
     push(&script, [reply("Third answer", 160_000)]);
     s.prompt("Third question", &mut Quiet).await.unwrap();
     summaries(&script, 2).await;
+    until(|| !s.background_summary_running()).await;
     let summary = requests(&script, Kind::Summary);
     let log = script.lock().unwrap().log.clone();
     let second = log
@@ -221,9 +227,12 @@ async fn oc_compaction_a_failed_background_summary_is_retried_then_left_until_co
         "retried only from the newer response"
     );
     assert!(joined(&summary[1]).contains("Second answer"));
-    // Two failures in a row stop background summaries until compaction.
+    // Two failures in a row stop background summaries until compaction. A
+    // third one would start (held, so still running) within the prompt.
+    script.lock().unwrap().hold = Some(std::sync::Arc::new(tokio::sync::Semaphore::new(0)));
     push(&script, [reply("Fourth answer", 165_000)]);
     s.prompt("Fourth question", &mut Quiet).await.unwrap();
+    assert!(!s.background_summary_running(), "no third summary started");
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(requests(&script, Kind::Summary).len(), 2);
 }

@@ -413,11 +413,11 @@ async fn config_permission_rules_allow_deny_and_ask() {
         result["output"]
             .as_str()
             .unwrap()
-            .contains("Re-run with --auto"),
+            .contains("carry on without it"),
         "{}",
         out.both()
     );
-    assert!(model::results(&m.by("explain")[0])[0].contains("No terminal is available"));
+    assert!(model::results(&m.by("explain")[0])[0].contains("No one can approve this request here"));
     assert_eq!(out.text(), "I need approval: re-run with --auto.");
     m.assert_done();
     let sid = out.done()["session"].as_str().unwrap().to_string();
@@ -715,6 +715,104 @@ async fn gpt_5_patches_files_and_undo_restores_them() {
     assert_eq!(e.read("add.sh"), BUGGY);
     assert_eq!(e.read("old.txt"), "obsolete\n");
     assert!(!e.path("notes/fix.md").exists(), "{}", undo.both());
+}
+
+/// D100 (#153): with no terminal, a refused call says to carry on without it
+/// (not to re-run with --auto); the third identical refusal tells the model
+/// to stop trying it, and a fourth ends the turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_refused_call_is_stopped_then_ends_the_turn() {
+    need_git!();
+    let e = Env::new();
+    project(&e);
+    let go = M::tools().and(M::prompt("mark it"));
+    let touch = || {
+        Reply::call(
+            "shell",
+            json!({"command": "touch marked.txt", "description": "mark"}),
+        )
+    };
+    let mut script = Script::new().titled("Mark");
+    for i in 0..5 {
+        script = script.then(&format!("try{i}"), go.clone().and(M::step(i)), touch());
+    }
+    let m = Model::start(script.then("never", go.and(M::step(5)), Reply::text("Gave up."))).await;
+    e.config(
+        &m.url,
+        json!({"permissions": [
+            {"action": "shell", "resource": "touch marked.txt", "effect": "ask"}
+        ]}),
+    );
+    let out = e.run(&["run", "--format", "json", "mark it"]).await;
+    out.ok();
+    assert!(!e.path("marked.txt").exists());
+    let results: Vec<String> = out
+        .events()
+        .into_iter()
+        .filter(|e| e["type"] == "tool_result")
+        .map(|e| e["output"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        results.len(),
+        4,
+        "the fourth refusal ends the turn: {}",
+        out.both()
+    );
+    // The fourth isn't run at all (the loop guard), and still counts.
+    for r in &results[..3] {
+        assert!(r.contains("carry on without it"), "{r}");
+    }
+    for r in &results {
+        assert!(!r.contains("Re-run with --auto"), "{r}");
+    }
+    assert!(!results[1].contains("refused 3 times"), "{}", results[1]);
+    assert!(results[2].contains("refused 3 times"), "{}", results[2]);
+    assert!(results[3].contains("the turn ends here"), "{}", results[3]);
+    assert!(m.by("try4").is_empty(), "no request after the turn ended");
+    assert!(
+        out.both()
+            .contains("the same refused tool call was tried again"),
+        "{}",
+        out.both()
+    );
+}
+
+/// Different calls are counted apart: three refusals of one and one of
+/// another end nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn different_refused_calls_are_counted_apart() {
+    need_git!();
+    let e = Env::new();
+    project(&e);
+    let go = M::tools().and(M::prompt("mark them"));
+    let call = |f: &str| {
+        Reply::call(
+            "shell",
+            json!({"command": format!("touch {f}"), "description": "mark"}),
+        )
+    };
+    let m = Model::start(
+        Script::new()
+            .titled("Mark")
+            .then("a1", go.clone().and(M::step(0)), call("a"))
+            .then("b1", go.clone().and(M::step(1)), call("b"))
+            .then("a2", go.clone().and(M::step(2)), call("a"))
+            .then("b2", go.clone().and(M::step(3)), call("b"))
+            .then(
+                "done",
+                go.and(M::step(4)),
+                Reply::text("Couldn't mark them."),
+            ),
+    )
+    .await;
+    e.config(
+        &m.url,
+        json!({"permissions": [{"action": "shell", "resource": "touch *", "effect": "ask"}]}),
+    );
+    let out = e.run(&["run", "--format", "json", "mark them"]).await;
+    out.ok();
+    assert_eq!(out.text(), "Couldn't mark them.");
+    assert!(!out.both().contains("refused 3 times"), "{}", out.both());
 }
 
 /// `--read-only` (D97): with config allowing everything and `--auto`

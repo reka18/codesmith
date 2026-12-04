@@ -492,6 +492,9 @@ struct Turn {
     declined: Arc<AtomicBool>,
     /// Why the current turn stopped early, if it did.
     stopped: Option<&'static str>,
+    /// How often each tool call (name and input) was refused permission
+    /// in this turn (D100): see [`runner::refusal_note`].
+    refusals: std::collections::HashMap<String, u32>,
     /// Tool names offered to the model in the latest request, as offered.
     offered: Vec<String>,
     /// The names the latest request offered tools under (a context hook
@@ -937,6 +940,7 @@ impl Session {
                 asker,
                 declined,
                 stopped: None,
+                refusals: Default::default(),
                 offered: Vec::new(),
                 schemas: Vec::new(),
                 renamed: Default::default(),
@@ -2660,6 +2664,7 @@ impl Session {
         }
         self.note_effort_switch()?;
         self.turn.stopped = None;
+        self.turn.refusals.clear();
         // A new turn searches afresh (D89); a subagent's turn is its
         // parent's.
         if self.parent.is_none() {
@@ -3185,6 +3190,25 @@ impl Session {
                     self.turn.stopped = Some("you declined a tool call");
                 }
                 plugins.tool_after(&self.loaded.config, &call, &mut content, &mut is_error);
+                // The same refused call, again and again (D100): told to
+                // stop at the third refusal, and the turn ends at the next.
+                // A call the loop guard didn't run counts when it was refused
+                // before: it would have been refused again.
+                let key = runner::refusal_key(&name, &input);
+                let refusal = runner::refused(&content)
+                    || (content.starts_with(runner::NOT_RUN_REPEAT)
+                        && self.turn.refusals.contains_key(&key));
+                if is_error && refusal {
+                    let n = self.turn.refusals.entry(key).or_insert(0);
+                    *n += 1;
+                    if let Some((note, stop)) = runner::refusal_note(*n) {
+                        content.push_str("\n\n");
+                        content.push_str(note);
+                        if stop {
+                            self.turn.stopped.get_or_insert(runner::REFUSED_AGAIN);
+                        }
+                    }
+                }
                 if called != aliased {
                     content.push_str("\n\n");
                     content.push_str(&tool::input_repair::alias_note(&called, &aliased));
@@ -3416,6 +3440,7 @@ impl Session {
         }
         self.note_effort_switch()?;
         self.turn.stopped = None;
+        self.turn.refusals.clear();
         let result = self.run_steps(sink).await;
         // Going idle leaves a background summary time to finish.
         if result.is_ok() {
@@ -3454,6 +3479,7 @@ impl Session {
             }
             self.note_effort_switch()?;
             self.turn.stopped = None;
+            self.turn.refusals.clear();
             let result = self.run_steps(sink).await;
             if let (Some(st), true) = (&self.store, self.stored) {
                 let outcome = if result.is_ok() {
@@ -5985,7 +6011,7 @@ impl RepeatGuard {
     }
 
     pub fn refusal(name: &str) -> String {
-        format!("Not run: this is the same {name} call with the same input {} times in a row. Repeating it will not change the result. Read the earlier result, then try a different approach or different input.", Self::REFUSE + 1)
+        format!("{} {name} call with the same input {} times in a row. Repeating it will not change the result. Read the earlier result, then try a different approach or different input.", runner::NOT_RUN_REPEAT, Self::REFUSE + 1)
     }
 }
 
