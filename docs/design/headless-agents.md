@@ -83,7 +83,8 @@ agent. Esc goes back a step, and nothing is written until the last screen.
      false` or `TELCHAR_BUS=0` in its environment. Elsewhere those
      switches stay as they are.
    - **Never on tailbus.** The service clears `TAILBUS_AGENT`, and there's
-     no option to register the agent there.
+     no option to register the agent there. Offering that option is to be revisited
+     ([#174](https://github.com/reka18/telchar-code/issues/174)).
    - **It answers only the user's foreground sessions on this machine:**
      interactive sessions on the local bus. Requests from other headless
      agents or background runs are refused with a reason. Its asks (a
