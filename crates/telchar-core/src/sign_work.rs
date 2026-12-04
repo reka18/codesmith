@@ -659,7 +659,7 @@ impl std::fmt::Display for Hit {
 }
 
 /// Words naming an AI or a model, in an attribution line.
-const AI_WORDS: &str = r"claude|anthropic|openai|chatgpt|gpt-?\d|codex|copilot|gemini|bard|llama|mistral|deepseek|qwen|grok|cursor|devin|aider|telchar|codesmith|opencode|\bai\b|\bllm\b|\bbot\b|\[bot\]|assistant|\bmodel\b";
+const AI_WORDS: &str = r"claude|anthropic|openai|chatgpt|gpt-?\d|codex|copilot|gemini|bard|llama|mistral|deepseek|qwen|grok|cursor|devin|aider|telchar|opencode|\bai\b|\bllm\b|\bbot\b|\[bot\]|assistant|\bmodel\b";
 
 /// The AI attribution patterns every scan uses: a `Co-Authored-By` naming
 /// an AI or a model, a "Generated with ..." line naming one, a
