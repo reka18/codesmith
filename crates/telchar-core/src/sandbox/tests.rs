@@ -2595,3 +2595,103 @@ fn the_most_specific_of_protected_and_carved_decides() {
         }
     }
 }
+
+// ---------- the sandbox's marker (Linux; D101) ----------
+
+/// Set in this test binary when a test runs it as a probe inside the
+/// sandbox.
+const MARK_PROBE: &str = "TELCHAR_TEST_MARK_PROBE";
+
+/// The probe: prints whether this process is in Telchar's sandbox and
+/// whether it has a terminal. Does nothing in an ordinary test run.
+#[test]
+fn mark_probe_child() {
+    if std::env::var_os(MARK_PROBE).is_none() {
+        return;
+    }
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .is_ok();
+    println!(
+        "PROBE sandboxed={} tty={tty}",
+        crate::sign_work::sandboxed()
+    );
+}
+
+/// The command that runs the probe, from this test binary.
+fn probe_command() -> String {
+    format!(
+        "{MARK_PROBE}=1 {} --exact sandbox::tests::mark_probe_child --nocapture --test-threads=1",
+        std::env::current_exe().unwrap().display()
+    )
+}
+
+/// Skip where the sandbox can't work, unless CI says it must.
+fn sandbox_or_skip() -> bool {
+    if supported() {
+        return true;
+    }
+    if std::env::var_os("TELCHAR_REQUIRE_GPG").is_some() {
+        panic!(
+            "this runner can't sandbox ({:?}), so the marker can't be tested",
+            support()
+        );
+    }
+    eprintln!("skipped: no sandbox here");
+    false
+}
+
+/// Outside the sandbox, nothing is marked: a person's terminal stays a
+/// person's.
+#[test]
+fn outside_the_sandbox_nothing_is_marked() {
+    assert!(!crate::sign_work::sandboxed());
+}
+
+/// Inside it, with the network open or `none`, every process is marked
+/// (Linux: the marker filter; macOS: the system's own sandbox check, as
+/// before).
+#[tokio::test(flavor = "multi_thread")]
+async fn every_sandboxed_command_is_marked_whatever_the_network() {
+    if !sandbox_or_skip() {
+        return;
+    }
+    for network in [None, Some(Network::None), Some(Network::All)] {
+        let (env, _) = allow_all();
+        let ctx = env.ctx();
+        ctx.jobs.clone().unwrap().set_sandbox(Some(Settings {
+            network,
+            ..Default::default()
+        }));
+        let out = sandboxed(&ctx, &probe_command()).await.unwrap();
+        assert!(out.contains("PROBE sandboxed=true"), "{network:?}: {out}");
+    }
+}
+
+/// A terminal a model makes inside the sandbox (`script`) is still the
+/// sandbox's: the sign command's "a person is here" needs a terminal and
+/// no mark, so this is never a person's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_made_in_the_sandbox_is_still_marked() {
+    if !sandbox_or_skip() {
+        return;
+    }
+    if !Path::new("/usr/bin/script").exists() {
+        if std::env::var_os("TELCHAR_REQUIRE_GPG").is_some() {
+            panic!("script (util-linux) isn't installed");
+        }
+        eprintln!("skipped: no script(1)");
+        return;
+    }
+    let (env, _) = allow_all();
+    let ctx = env.ctx();
+    let cmd = if cfg!(target_os = "macos") {
+        format!("script -q /dev/null sh -c '{}'", probe_command())
+    } else {
+        format!("script -qec '{}' /dev/null", probe_command())
+    };
+    let out = sandboxed(&ctx, &cmd).await.unwrap();
+    assert!(out.contains("PROBE sandboxed=true tty=true"), "{out}");
+}

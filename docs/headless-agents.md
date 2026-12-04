@@ -80,9 +80,11 @@ default.
   - `{"by": "user", "profile": {...}}`, the default: the agent commits
     unsigned, and you sign its work afterwards as the profile (name,
     email, key, GPG home, `gpg.program`; empty ones are your own git
-    config's);
+    config's) with
+    [`telchar headless sign NAME`](headless.md#signing-an-agents-work-telchar-headless-sign);
   - `{"by": "agent", "subkey": "FINGERPRINT"}`: it signs with that key
-    in its own GPG home.
+    in its own GPG home (`telchar headless sign` refuses such an agent:
+    there's nothing to re-sign).
 - **Fields a newer Telchar saved** are kept as they are when the answers
   are saved again.
 

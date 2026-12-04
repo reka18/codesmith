@@ -652,6 +652,14 @@ pub fn command(dir: &Path) -> Command {
     build(dir, None, None, false, false, &[], &[])
 }
 
+/// [`command`] with `env` set on it and on the config listing that plans
+/// its overrides: for a caller that must run git under other config
+/// variables (`telchar headless sign`'s tests point `GIT_CONFIG_GLOBAL`
+/// away from the user's config).
+pub fn command_env(dir: &Path, env: &[(&str, &OsStr)]) -> Command {
+    build(dir, None, None, false, false, &[], env)
+}
+
 /// [`command`] for a repository named explicitly: its git dir and work
 /// tree (Telchar's snapshot repository).
 pub fn command_in(dir: &Path, git_dir: &Path, work_tree: &Path) -> Command {

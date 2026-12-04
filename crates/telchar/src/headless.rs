@@ -117,6 +117,9 @@ fn log(line: impl AsRef<str>) {
 
 /// Run headless in `cwd` until SIGTERM or Ctrl-C.
 pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
+    // A headless agent never approves a signing: not even its own work's
+    // (D101).
+    telchar_core::sign_work::set_headless_process();
     crate::cli::folder_check(&cwd, opts.any_folder)?;
     let loaded = config::load(&cwd)?;
     let name = opts.name;

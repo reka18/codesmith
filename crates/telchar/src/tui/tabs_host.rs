@@ -21,7 +21,7 @@ use super::{open_store, Runner};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use telchar_core::permission::{Approvals, Asker, Fixed, Reply};
+use telchar_core::permission::{Approvals, Asker, Auto};
 use telchar_core::question::Questioner;
 use telchar_core::remote::tap::TapSlot;
 use telchar_core::session::Session;
@@ -150,7 +150,8 @@ impl Host {
         let prompter = (!self.auto).then(|| Arc::new(ChanPrompter::new(tx.clone())));
         let asker: Arc<dyn Asker> = match &prompter {
             Some(p) => p.clone(),
-            None => Arc::new(Fixed(Reply::Once)),
+            // `--auto`: what only a person may approve still asks here.
+            None => Arc::new(Auto::asking(Arc::new(ChanPrompter::new(tx.clone())))),
         };
         let questioner: Option<Arc<dyn Questioner>> =
             prompter.as_ref().map(|p| p.clone() as Arc<dyn Questioner>);

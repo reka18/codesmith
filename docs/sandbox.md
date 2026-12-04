@@ -383,6 +383,13 @@ Telchar says once per session, as a notice in the transcript (on stderr,
 or as a `notice` event with `--format json`, in a headless run), when
 commands run without the sandbox, so it's never off unnoticed.
 
+A sandboxed command, and everything it starts, can tell it's in
+Telchar's sandbox, and can't stop being so: on macOS by the system's own
+check, on Linux by a seccomp filter the sandbox always adds (a system
+call no kernel has fails with its own error). `telchar headless sign`
+uses this so that a terminal a model makes inside the sandbox (`script`)
+never counts as a person's ([D101](../DECISIONLOG.md#d101)).
+
 ## Machines that can't sandbox
 
 macOS needs `/usr/bin/sandbox-exec` (every release ships it; it fails inside
