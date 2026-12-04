@@ -1488,6 +1488,11 @@ With Claude Code's own tools (`"tools": "claude"`, the default):
   compaction, your settings (user, project and local) and your
   permission mode and rules. Telchar starts it without the flags listed
   under *Settings* below.
+- **Instructions:** Claude Code reads `~/.claude/CLAUDE.md` and the
+  project's `CLAUDE.md` files itself, so Telchar leaves those out of what
+  it adds to Claude's prompt; your `AGENTS.md` files still go in. If the
+  session falls back to Telchar's tools, Telchar adds them again from the
+  next step.
 - **Its permission rules decide what runs.** Where Claude Code would ask
   you, Telchar shows the request in its permission dialog (on a phone
   and, headless, as an ask to the request's sender too): once, for this

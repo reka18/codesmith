@@ -463,6 +463,9 @@ pub struct Session {
     /// search tool: it uses the built-in `websearch` for the rest of the
     /// session (D86). Kept in memory only.
     search_fallback: Option<String>,
+    /// Claude Code didn't take the guard, so this session went on with
+    /// Telchar's tools (D96); Claude Code then reads no CLAUDE.md itself.
+    claude_fell_back: std::sync::atomic::AtomicBool,
     /// The provider search assumed instead of detecting it from the base
     /// URL ([`Session::set_provider_search`]).
     provider_search: Option<Option<&'static str>>,
@@ -962,6 +965,7 @@ impl Session {
                 &loaded.config.mcp.servers,
             ),
             search_fallback: None,
+            claude_fell_back: Default::default(),
             provider_search: None,
         })
     }
@@ -1980,6 +1984,9 @@ impl Session {
     /// (D96).
     fn claude_own_tools(&self) -> bool {
         self.model.provider.protocol == telchar_ai::Protocol::ClaudeAgent
+            && !self
+                .claude_fell_back
+                .load(std::sync::atomic::Ordering::Relaxed)
             && crate::providers::claude_agent::own_tools(
                 &self.loaded.config,
                 &self.model.provider_id,
@@ -2144,12 +2151,17 @@ impl Session {
             });
             lists.push(crate::skill::source(&self.skills));
         }
-        let files = instructions::discover(
+        let mut files = instructions::discover(
             &self.cwd,
             &self.root,
             &paths::config_dir(),
             &config.instructions,
         );
+        if self.claude_own_tools() {
+            // Claude Code reads its own CLAUDE.md files (D96).
+            let home = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/"));
+            files.retain(|f| !instructions::loaded_by_claude_code(f, &self.cwd, &home));
+        }
         lists.push(instructions::source(instructions::read(&files)));
         let today = self.today.clone();
         lists.push(prompt::builtin_sources(
@@ -5438,6 +5450,10 @@ impl Session {
         hosted.settle(sink);
         if model.provider.protocol == telchar_ai::Protocol::ClaudeAgent {
             if let Some(n) = telchar_ai::claude_agent::global().take_notice(&self.id) {
+                // Telchar's tools from now on, with the CLAUDE.md files
+                // Claude Code no longer reads in Telchar's instructions.
+                self.claude_fell_back
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 sink.notice(&n);
             }
         }

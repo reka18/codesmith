@@ -30,6 +30,20 @@ pub(crate) fn claude_fallback() -> bool {
     std::env::var_os("TELCHAR_DISABLE_CLAUDE_CODE").is_none()
 }
 
+/// Whether Claude Code loads `file` itself when it runs its own tools in
+/// `cwd` (D96): `~/.claude/CLAUDE.md`, and a `CLAUDE.md` in `cwd` or a
+/// folder above it. Telchar leaves those out of its own prompt then, so
+/// Claude doesn't read them twice.
+pub fn loaded_by_claude_code(file: &Path, cwd: &Path, home: &Path) -> bool {
+    if file.file_name().and_then(|n| n.to_str()) != Some("CLAUDE.md") {
+        return false;
+    }
+    if file == home.join(".claude/CLAUDE.md") {
+        return true;
+    }
+    file.parent().is_some_and(|d| cwd.starts_with(d))
+}
+
 /// Instruction files in load order (see the module docs).
 pub fn discover(cwd: &Path, root: &Path, global_dir: &Path, configured: &[String]) -> Vec<PathBuf> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
@@ -294,6 +308,27 @@ pub fn source(observed: Observed<Vec<File>>) -> is::List {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn claude_code_loads_its_own_claude_md_files() {
+        let (home, cwd) = (Path::new("/h"), Path::new("/h/p/sub"));
+        for f in [
+            "/h/.claude/CLAUDE.md",
+            "/h/p/sub/CLAUDE.md",
+            "/h/p/CLAUDE.md",
+        ] {
+            assert!(loaded_by_claude_code(Path::new(f), cwd, home), "{f}");
+        }
+        for f in [
+            "/h/p/AGENTS.md",
+            "/h/.config/telchar/AGENTS.md",
+            "/h/other/CLAUDE.md",
+            "/h/p/sub/deeper/CLAUDE.md",
+            "/h/p/notes.md",
+        ] {
+            assert!(!loaded_by_claude_code(Path::new(f), cwd, home), "{f}");
+        }
+    }
     use super::*;
     use std::fs;
 

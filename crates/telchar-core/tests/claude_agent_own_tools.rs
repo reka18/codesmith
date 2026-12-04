@@ -621,6 +621,78 @@ async fn without_the_guard_the_session_falls_back_to_telchars_tools() {
     check(&e.fake);
 }
 
+/// After falling back to Telchar's tools, Claude Code reads no CLAUDE.md
+/// itself, so the next turn gives Claude the project's CLAUDE.md through
+/// Telchar's instructions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_the_fallback_telchar_gives_claude_the_claude_md_files() {
+    let _serial = serial();
+    let e = start(vec![
+        expect_startup(),
+        expect_startup(),
+        expect_turn(),
+        turn_with(vec![init(), text("OK"), result("OK")]),
+        expect_interrupt(),
+    ]);
+    std::fs::write(e.dir.path().join("CLAUDE.md"), "CLAUDE-MARK-QUARTZ").unwrap();
+    let l = loaded(e.dir.path());
+    let mut s = Session::new(
+        &l,
+        e.dir.path().to_path_buf(),
+        options(),
+        Arc::new(Fixed(Reply::Once)),
+        None,
+    )
+    .unwrap();
+    prompt(
+        &mut s,
+        "Remember the marker COPPER-OTTER. Reply only with that marker.",
+    )
+    .await;
+    prompt(&mut s, "Again.").await;
+    let all: String = e
+        .fake
+        .runs()
+        .iter()
+        .map(|r| format!("{} {:?}", r.initialize(), r.users()))
+        .collect();
+    assert!(all.contains("CLAUDE-MARK-QUARTZ"), "{all}");
+    close().await;
+    check(&e.fake);
+}
+
+/// Claude Code reads its own CLAUDE.md files, so Telchar leaves them out
+/// of what it adds to Claude Code's prompt; an AGENTS.md (which Claude Code
+/// doesn't read) still goes in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_code_reads_its_own_claude_md_and_telchar_doesnt_add_it() {
+    let _serial = serial();
+    let e = start(vec![
+        guarded_startup(),
+        turn_with(vec![init(), text("HI"), result("HI")]),
+        expect_interrupt(),
+    ]);
+    std::fs::write(e.dir.path().join("CLAUDE.md"), "CLAUDE-MARK-QUARTZ").unwrap();
+    let config = e.dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("AGENTS.md"), "AGENTS-MARK-BASALT").unwrap();
+    let l = loaded(e.dir.path());
+    let mut s = Session::new(
+        &l,
+        e.dir.path().to_path_buf(),
+        options(),
+        Arc::new(Fixed(Reply::Once)),
+        None,
+    )
+    .unwrap();
+    prompt(&mut s, "Say hi.").await;
+    let sent = e.fake.run(0).initialize().to_string();
+    assert!(sent.contains("AGENTS-MARK-BASALT"), "{sent}");
+    assert!(!sent.contains("CLAUDE-MARK-QUARTZ"), "{sent}");
+    close().await;
+    check(&e.fake);
+}
+
 /// Claude Code's own calls are kept as hosted parts and shown as tool
 /// rows; the next request continues the same Claude session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
