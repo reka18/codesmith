@@ -277,3 +277,145 @@ pub fn describe(state: &State) -> anyhow::Result<String> {
         probe.version.as_deref().unwrap_or("(unknown version)")
     ))
 }
+
+/// Whether this run is read-only (D97's `--read-only`), which Claude
+/// Code's own tools turn into its plan mode with only its reading tools.
+/// Connect this to the flag's own accessor where it is defined.
+pub fn read_only_run() -> bool {
+    false
+}
+
+/// Whether `config` runs Claude Code's own tools on `provider_id` (D96):
+/// unless its `settings.tools` is `telchar`.
+pub fn own_tools(config: &crate::config::Config, provider_id: &str) -> bool {
+    config
+        .providers
+        .get(provider_id)
+        .and_then(|p| p.settings.plugin.tools.as_deref())
+        .map(str::trim)
+        != Some(telchar_ai::claude_agent::TELCHAR_TOOLS)
+}
+
+/// Whether Telchar keeps offering a tool of its own when Claude Code runs
+/// its own tools: only those Claude Code has no counterpart for (MCP
+/// servers configured in Telchar, plugin tools, the local bus, the
+/// automation and media tools), never Telchar's file, shell, search, web,
+/// subagent, todo, skill or question tools.
+pub fn kept_with_own_tools(name: &str) -> bool {
+    match crate::tool::Tool::from_name(name) {
+        Some(t) => t.is_bus(),
+        None => name != crate::codemode::TOOL,
+    }
+}
+
+/// Shows Claude Code's prompts as the session's own (D96): permission
+/// requests through the session's asker (the terminal, a phone, or an ask
+/// to a headless request's sender; a phone's or another session's answer
+/// is never "always"), questions through its questioner.
+pub struct SessionRelay {
+    pub gate: crate::permission::Gate,
+    pub questioner: Option<std::sync::Arc<dyn crate::question::Questioner>>,
+}
+
+impl telchar_ai::claude_agent::relay::Relay for SessionRelay {
+    fn permission(
+        &self,
+        ask: &telchar_ai::claude_agent::relay::Ask,
+    ) -> telchar_ai::claude_agent::relay::Answer {
+        use crate::permission::Reply;
+        use telchar_ai::claude_agent::relay::Answer;
+        let title = match &ask.reason {
+            Some(r) => format!("Claude Code asks: {} ({r})", ask.title),
+            None => format!("Claude Code asks: {}", ask.title),
+        };
+        let req = crate::permission::Request {
+            action: ask.tool.clone(),
+            resources: vec![ask.title.clone()],
+            save: ask.save.clone(),
+            title,
+            access: None,
+        };
+        match self.gate.ask_user(&req) {
+            Reply::Once => Answer::Once,
+            Reply::Session => Answer::Session,
+            Reply::Always => Answer::Always,
+            Reply::Reject(f) => Answer::Deny(f),
+        }
+    }
+
+    fn question(
+        &self,
+        questions: &[telchar_ai::claude_agent::relay::Question],
+    ) -> Option<Vec<Vec<String>>> {
+        let q = self.questioner.as_ref()?;
+        let prompts: Vec<crate::question::Prompt> = questions
+            .iter()
+            .map(|x| crate::question::Prompt {
+                question: x.question.clone(),
+                header: x.header.clone(),
+                options: x
+                    .options
+                    .iter()
+                    .map(|(label, description)| crate::question::Choice {
+                        label: label.clone(),
+                        description: description.clone(),
+                    })
+                    .collect(),
+                multiple: x.multiple,
+            })
+            .collect();
+        q.ask(&prompts)
+    }
+}
+
+#[cfg(test)]
+mod own_tools_tests {
+    use super::*;
+
+    fn config(v: serde_json::Value) -> crate::config::Config {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn claude_codes_own_tools_are_the_default_and_telchar_opts_out() {
+        assert!(own_tools(&config(json!({})), ID));
+        let c = config(json!({"providers": {"claude-agent": {"settings": {"tools": "claude"}}}}));
+        assert!(own_tools(&c, ID));
+        let c = config(json!({"providers": {"claude-agent": {"settings": {"tools": "telchar"}}}}));
+        assert!(!own_tools(&c, ID));
+        // Another provider's setting says nothing about this one.
+        let c = config(json!({"providers": {"other": {"settings": {"tools": "telchar"}}}}));
+        assert!(own_tools(&c, ID));
+        assert!(!read_only_run());
+    }
+
+    #[test]
+    fn only_tools_claude_code_lacks_are_kept() {
+        for t in [
+            "read",
+            "write",
+            "edit",
+            "patch",
+            "shell",
+            "grep",
+            "glob",
+            "webfetch",
+            "websearch",
+            "subagent",
+            "todowrite",
+            "question",
+            "skill",
+            "lsp",
+            crate::codemode::TOOL,
+        ] {
+            assert!(!kept_with_own_tools(t), "{t}");
+        }
+        for t in [
+            "github_create_issue",
+            "tailbus_msg_send",
+            crate::tool::bus::SEND,
+        ] {
+            assert!(kept_with_own_tools(t), "{t}");
+        }
+    }
+}

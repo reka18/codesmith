@@ -1956,6 +1956,34 @@ impl Session {
         o.set(ca::INSTRUCTIONS_OPTION, instructions.into());
         o.set(ca::ABORTED_OPTION, aborted_calls(&req.messages).into());
         o.set(ca::DIRECTORY_OPTION, self.cwd.display().to_string().into());
+        // Whose tools Claude Code runs (D96); only a session's own
+        // requests run its own.
+        if kind == crate::plugin::RequestKind::Primary && self.claude_own_tools() {
+            let keep: Vec<serde_json::Value> = req
+                .tools
+                .iter()
+                .filter(|t| crate::providers::claude_agent::kept_with_own_tools(&t.name))
+                .map(|t| t.name.clone().into())
+                .collect();
+            let o = &mut req.options;
+            o.set(ca::TOOLS_OPTION, ca::OWN_TOOLS.into());
+            o.set(ca::KEEP_OPTION, keep.into());
+            o.set(ca::PROTECTED_OPTION, crate::host::protected_paths().into());
+            o.set(
+                ca::READ_ONLY_OPTION,
+                crate::providers::claude_agent::read_only_run().into(),
+            );
+        }
+    }
+
+    /// Whether this session's model is Claude Code running its own tools
+    /// (D96).
+    fn claude_own_tools(&self) -> bool {
+        self.model.provider.protocol == telchar_ai::Protocol::ClaudeAgent
+            && crate::providers::claude_agent::own_tools(
+                &self.loaded.config,
+                &self.model.provider_id,
+            )
     }
 
     /// Plugin tools this agent may use (hidden when its rules deny them).
@@ -2509,6 +2537,17 @@ impl Session {
         // results will not get them: its idle timer starts.
         let _idle = (self.model.provider.protocol == telchar_ai::Protocol::ClaudeAgent)
             .then(|| ClaudeIdle(self.id.clone()));
+        // Claude Code's own permission requests and questions are shown as
+        // this session's prompts while the turn runs (D96).
+        let _relay = self.claude_own_tools().then(|| {
+            telchar_ai::claude_agent::relay::register(
+                &self.id,
+                Arc::new(crate::providers::claude_agent::SessionRelay {
+                    gate: self.gate.clone(),
+                    questioner: self.questioner.clone(),
+                }),
+            )
+        });
         let r = self.turn_inner(origin, text, attached, sink).await;
         stop.finished = true;
         r
@@ -5396,6 +5435,11 @@ impl Session {
         streamed.keep = None;
         inputs.settle(sink);
         hosted.settle(sink);
+        if model.provider.protocol == telchar_ai::Protocol::ClaudeAgent {
+            if let Some(n) = telchar_ai::claude_agent::global().take_notice(&self.id) {
+                sink.notice(&n);
+            }
+        }
         match r {
             Ok(mut r) => {
                 // A paused Anthropic turn resumes the call in the next

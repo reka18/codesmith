@@ -756,6 +756,13 @@ impl Gate {
 }
 
 impl Gate {
+    /// Ask the user about `req` as [`Gate::assert`] would once its rules
+    /// leave it to the user, without judging it by any rule: for prompts
+    /// another program's rules raised (Claude Code's own, D96).
+    pub fn ask_user(&self, req: &Request) -> Reply {
+        self.ask(req)
+    }
+
     /// Ask about `req`: a plugin first, then the asker, saying who asked
     /// when another session's request started the turn. Another session
     /// can never be why a rule is saved, so "always" counts as "for this

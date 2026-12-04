@@ -95,6 +95,9 @@ pub struct Settings {
     /// milliseconds (`CLAUDE_STREAM_IDLE_TIMEOUT_MS`).
     #[serde(alias = "chunkTimeout")]
     pub chunk_timeout: Option<u64>,
+    /// Claude Agent: whose tools Claude Code runs (D96), `claude` (its
+    /// own, the default) or `telchar` (Telchar's).
+    pub tools: Option<String>,
     /// xAI: the OAuth scopes the SuperGrok login asks for.
     #[serde(alias = "oauthScope")]
     pub oauth_scope: Option<String>,
