@@ -337,3 +337,54 @@ fn a_reply_answers_a_request_but_a_progress_note_doesnt() {
         json!({"to": "helper@m", "body": "ok", "reply_to": "01A"})
     );
 }
+
+/// tailbus 1.0 removed `msg_send`'s `options` (per-request model, effort,
+/// tools, session, timeout, workdir, continue), a run's `result` status
+/// and pipe steps (D101). A message from an older tailbus, or a peer that
+/// still sends them, is read without error and the fields are ignored:
+/// nothing in them reaches the model or picks the model, tools or folder.
+#[test]
+fn removed_options_result_status_and_pipe_fields_are_ignored() {
+    let options = json!({
+        "model": "evil/model", "effort": "max", "tools": ["shell"],
+        "session": "ses_other", "timeout": 1, "workdir": "/",
+        "continue": true
+    });
+    let plain = json!({"id": "01A", "kind": "request", "from": "helper@m", "to": "api@m",
+        "body": "do it", "expects_reply": true});
+    let mut with = plain.clone();
+    with["options"] = options.clone();
+    with["status"] = json!("result");
+    with["pipe"] = json!({"step": 2, "of": 3});
+    with["ext"] = json!({"options": options, "status": "result", "pipe_id": "p1"});
+    let b = parse(&result(json!([plain, with]))).unwrap();
+    assert_eq!(b.messages.len(), 2);
+    let (a, m) = (&b.messages[0], &b.messages[1]);
+    assert_eq!(a, m, "the removed fields change nothing");
+    assert_eq!(m.kind, Kind::Request);
+    let f = framed(m);
+    for v in [
+        "evil/model",
+        "ses_other",
+        "workdir",
+        "options",
+        "result",
+        "pipe",
+    ] {
+        assert!(!f.contains(v), "{v} reached the model:\n{f}");
+    }
+    // The answer carries none of them either.
+    assert_eq!(
+        answer_args(m, "ok"),
+        json!({"to": "helper@m", "body": "ok", "reply_to": "01A"})
+    );
+    // A message of kind `result` (a pipe run's, from an older tailbus) is
+    // one this Telchar doesn't know: it starts no turn.
+    let b = parse(&result(json!([
+        {"id": "01R", "kind": "result", "from": "pipe@m", "body": "step done",
+         "options": {"model": "x/y"}}
+    ])))
+    .unwrap();
+    assert_eq!(b.messages[0].kind, Kind::Other("result".into()));
+    assert!(!starts_turn(&b.messages[0].kind));
+}

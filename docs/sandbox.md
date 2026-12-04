@@ -99,7 +99,7 @@ protected list, which is never read or written:
   each bridge's runs. Its socket, `bus.sock`, stays reachable: connecting to
   a socket isn't reading a file, so `tailbus` commands reach the daemon.
   Those that open the store's files themselves fail (see
-  [tailbus](tailbus.md#a-headless-agent));
+  [tailbus](tailbus.md#tailbuss-store));
 - Telchar's own keys and runtime files: `auth.json`, `mcp-auth.json`, the
   global config files and per-repo files (which can hold provider keys), the
   remote-access key and database, and the shell daemon's and the local bus's
@@ -234,7 +234,7 @@ This is asked even where a rule allows the folder, so a rule allowing
 everything can't turn a refused write into a silent second run. A deny rule
 still refuses. Telchar offers one folder per command, and never `/`, your
 home folder or above it: add a narrower folder to `sandbox.write` instead.
-A run with nobody to ask (`telchar run` without a terminal, as a bridge
+A run with nobody to ask (`telchar run` without a terminal, as a script
 runs it, or an automation) doesn't run the command again: the command's
 output, which the model sees, says what the sandbox refused and which folder
 to add to `sandbox.write` so commands may write there from the start. So

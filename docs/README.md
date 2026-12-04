@@ -9,8 +9,8 @@ New here? Start with [Getting started](getting-started.md).
 - [The interactive UI](interactive-ui.md): keys, slash commands, pickers,
   `@` mentions, attachments, dialogs.
 - [Command line](cli.md): every subcommand and flag.
-- [Running headless](headless.md): Telchar with nobody to answer it (a
-  tailbus bridge, CI, cron, scripts): its own home and config, signing
+- [Running headless](headless.md): Telchar with nobody to answer it (CI,
+  cron, scripts): its own home and config, signing
   commits, folders, the step limit, secrets, exit codes, and a checklist.
 - [Sessions](sessions.md): continuing, undo and redo, export and import,
   compaction, statistics, worktrees.
@@ -38,9 +38,9 @@ New here? Start with [Getting started](getting-started.md).
 - [Automations](automations.md): scheduled and event-driven runs.
 - [The local bus](bus.md): sessions on one machine asking each other for
   help.
-- [tailbus](tailbus.md): reaching a Telchar session from other agents on
-  your tailnet, or running Telchar as a tailbus bridge's agent;
-  `telchar bridge init` sets either one up.
+- [tailbus](tailbus.md): a Telchar session on tailbus, reached by other
+  agents on your tailnet (`tailbus @NAME telchar`), and `telchar run` for
+  another agent's work.
 - [Background sessions](background-sessions.md): sessions that keep
   running with no terminal open, `telchar configure` and `telchar attach`.
 - [Remote access](remote.md): pairing a phone with a session (in

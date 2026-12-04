@@ -17,7 +17,7 @@
 //! The bus is this user's alone. Its directory is `telchar-bus-<uid>`
 //! under the user's runtime directory (`$XDG_RUNTIME_DIR`, Linux's
 //! `/run/user/<uid>`, or macOS's per-user temporary directory; never
-//! `$HOME` or `$TMPDIR`, which a tailbus bridge sets for its runs), mode
+//! `$HOME` or `$TMPDIR`, which can differ between your processes), mode
 //! 0700, else `/tmp`. Both ends check the other's uid on every connection,
 //! and a connection's first line must carry the broker's random token,
 //! read from its registration (0600, `O_NOFOLLOW`). There is no network
@@ -106,8 +106,8 @@ pub fn dir() -> io::Result<PathBuf> {
 }
 
 /// Where the bus directory may go, best first. Never `$HOME` or
-/// `$TMPDIR`: a relay run by a tailbus bridge has the bridge's, and must
-/// still find the bus.
+/// `$TMPDIR`: a headless agent with its own `HOME` must still find the
+/// bus.
 pub(crate) fn bases() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(x) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
@@ -126,7 +126,7 @@ pub(crate) fn bases() -> Vec<PathBuf> {
 }
 
 /// The user's own home folder, from the user database rather than
-/// `$HOME` (which a bridge sets to its own), or `TELCHAR_RELAY_HOME`.
+/// `$HOME` (which a headless agent sets to its own), or `TELCHAR_RELAY_HOME`.
 pub fn user_home() -> Option<PathBuf> {
     if let Some(h) = std::env::var_os("TELCHAR_RELAY_HOME").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(h));

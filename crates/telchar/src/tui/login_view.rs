@@ -56,27 +56,22 @@ pub enum Outcome {
     SetupToken {
         choice: usize,
     },
-    /// Hand the terminal to `telchar` with these arguments (`bridge
-    /// init NAME`, `auth login --home DIR`, `auth login --to-file PATH`),
-    /// and take it back when that ends.
+    /// Hand the terminal to `telchar` with these arguments (`auth login
+    /// --home DIR`, `auth login --to-file PATH`), and take it back when
+    /// that ends.
     Handoff(Vec<String>),
 }
 
 /// The ways to sign in elsewhere, each with what it asks and the
 /// `telchar` arguments it runs.
-pub const ELSEWHERE: [(&str, &str, &str); 3] = [
+pub const ELSEWHERE: [(&str, &str, &str); 2] = [
     (
-        "Set up a tailbus bridge (telchar bridge init)",
-        "Bridge name",
-        "lowercase letters, digits and hyphens",
-    ),
-    (
-        "Save a login in another Telchar home, such as a bridge's",
+        "Save a login in another Telchar home",
         "Home folder",
         "an existing folder, not your own home",
     ),
     (
-        "Write a key or Claude Code token to a file, for a bridge's secrets",
+        "Write a key or Claude Code token to a file",
         "File",
         "created readable only by you",
     ),
@@ -89,15 +84,8 @@ pub fn elsewhere_args(what: usize, answer: &str) -> Result<Vec<String>, String> 
         return Err(format!("{} is required", ELSEWHERE[what].1));
     }
     match what {
-        0 if !crate::bridge_init::valid_name(&a) => Err(format!(
-            "{a:?} can't be a bridge's name: use lowercase letters, digits and hyphens{}",
-            crate::bridge_init::suggest_name(&a)
-                .map(|s| format!(" (such as {s})"))
-                .unwrap_or_default()
-        )),
-        0 => Ok(vec!["bridge".into(), "init".into(), a]),
         // `--flag=VALUE`, so a value starting with `-` stays a value.
-        1 => Ok(vec!["auth".into(), "login".into(), format!("--home={a}")]),
+        0 => Ok(vec!["auth".into(), "login".into(), format!("--home={a}")]),
         _ => Ok(vec![
             "auth".into(),
             "login".into(),
@@ -156,11 +144,11 @@ pub enum Stage {
         ok: bool,
         message: String,
     },
-    /// Signing in for a bridge or another home: which way.
+    /// Signing in for another home or a file: which way.
     Elsewhere {
         sel: usize,
     },
-    /// What that way asks: a name, a folder or a file.
+    /// What that way asks: a folder or a file.
     ElsewhereAsk {
         what: usize,
         value: String,
@@ -227,7 +215,7 @@ impl LoginView {
     pub fn elsewhere_shown(&self) -> bool {
         let f = self.filter.to_lowercase();
         f.is_empty()
-            || ["bridge", "home", "elsewhere", "file", "tailbus"]
+            || ["home", "elsewhere", "file"]
                 .iter()
                 .any(|w| w.contains(&f) || f.contains(w))
     }
@@ -717,7 +705,7 @@ impl LoginView {
         match &self.stage {
             Stage::List | Stage::Done { .. } => "Sign in".into(),
             Stage::Elsewhere { .. } | Stage::ElsewhereAsk { .. } => {
-                "Sign in · for a bridge or another home".into()
+                "Sign in · for another home or a file".into()
             }
             Stage::Methods { choice, .. }
             | Stage::Ask { choice, .. }
@@ -939,7 +927,7 @@ impl LoginView {
             }
             Stage::Elsewhere { sel } => {
                 out.push(Line::from(Span::styled(
-                    "A login for a tailbus bridge or another Telchar home, not yours. It runs in the terminal, and Telchar comes back when it's done.",
+                    "A login for another Telchar home, or a key in a file, not yours. It runs in the terminal, and Telchar comes back when it's done.",
                     fg(p.dialog_muted),
                 )));
                 out.push(Line::default());
@@ -1520,7 +1508,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_ends_with_a_way_to_sign_in_for_a_bridge_or_another_home() {
+    fn the_list_ends_with_a_way_to_sign_in_for_another_home_or_a_file() {
         let (mut a, _d) = picker();
         let n = view(&a).shown().len();
         assert!(view(&a).elsewhere_shown());
@@ -1533,34 +1521,18 @@ mod tests {
         assert!(f.contains(crate::cli::ELSEWHERE_LABEL), "{f}");
         a.on_key(key(KeyCode::Enter));
         let f = frame(&a);
-        assert!(f.contains("for a bridge or another home"), "{f}");
+        assert!(f.contains("for another home or a file"), "{f}");
         for (label, ..) in ELSEWHERE {
             assert!(f.contains(label), "{label}\n{f}");
         }
-        // Set up a bridge: a name tailbus can't take is refused there.
+        // No bridge to set up any more (D101).
+        assert!(!f.to_lowercase().contains("bridge"), "{f}");
+        // An empty answer is refused there.
         a.on_key(key(KeyCode::Enter));
         a.on_key(key(KeyCode::Enter));
-        assert!(frame(&a).contains("Bridge name is required"));
-        type_text(&mut a, "My Bot");
-        assert_eq!(a.on_key(key(KeyCode::Enter)), None);
-        let f = frame(&a);
-        assert!(f.contains("such as my-bot"), "{f}");
-        for _ in 0.."My Bot".len() {
-            a.on_key(key(KeyCode::Backspace));
-        }
-        type_text(&mut a, "coder");
-        assert_eq!(
-            a.on_key(key(KeyCode::Enter)),
-            Some(Action::Login(Outcome::Handoff(vec![
-                "bridge".into(),
-                "init".into(),
-                "coder".into()
-            ])))
-        );
+        assert!(frame(&a).contains("Home folder is required"));
         // Another home and a file run `auth login` with the answer, which
         // can be pasted.
-        a.on_key(key(KeyCode::Down));
-        a.on_key(key(KeyCode::Enter));
         a.on_paste("/b/coder/home\nignored");
         assert_eq!(
             a.on_key(key(KeyCode::Enter)),
@@ -1584,12 +1556,16 @@ mod tests {
         // Esc goes back a step at a time.
         a.on_key(key(KeyCode::Esc));
         assert_eq!(view(&a).stage, Stage::List);
-        // Filtering for a provider hides the row; for a bridge it shows.
+        // Filtering for a provider hides the row, and so does "bridge"
+        // now; for a file it shows.
         type_text(&mut a, "groq");
         assert!(!view(&a).elsewhere_shown());
         assert!(!frame(&a).contains(crate::cli::ELSEWHERE_LABEL));
         view_mut(&mut a).filter.clear();
         type_text(&mut a, "bridge");
+        assert!(!view(&a).elsewhere_shown());
+        view_mut(&mut a).filter.clear();
+        type_text(&mut a, "file");
         assert!(view(&a).elsewhere_shown());
         assert_eq!(view(&a).shown().len(), 0);
         a.on_key(key(KeyCode::Enter));
@@ -1599,16 +1575,23 @@ mod tests {
     #[test]
     fn elsewhere_answers_become_telchar_arguments() {
         assert_eq!(
-            elsewhere_args(0, " coder "),
-            Ok(vec!["bridge".into(), "init".into(), "coder".into()])
+            elsewhere_args(0, " /h/agent "),
+            Ok(vec![
+                "auth".into(),
+                "login".into(),
+                "--home=/h/agent".into()
+            ])
         );
         assert!(elsewhere_args(0, "").is_err());
-        assert!(elsewhere_args(0, "../x").is_err());
-        assert!(elsewhere_args(0, "-rf").is_err(), "no option smuggled in");
         assert!(elsewhere_args(1, "  ").is_err());
+        // A value starting with `-` stays the flag's value.
+        assert_eq!(
+            elsewhere_args(0, "-rf").unwrap().last().map(String::as_str),
+            Some("--home=-rf")
+        );
         // A path is one argument, whatever is in it.
         assert_eq!(
-            elsewhere_args(2, "--oauth; rm -rf ~")
+            elsewhere_args(1, "--oauth; rm -rf ~")
                 .unwrap()
                 .last()
                 .map(String::as_str),

@@ -142,3 +142,44 @@ async fn a_request_cancelled_by_its_sender_stops_its_turn_unanswered() {
     );
     assert_eq!(e.read("victim.txt"), "keep me\n");
 }
+
+/// tailbus 1.0 removed `msg_send`'s `options` and a run's `result` status
+/// (D101). A request from an older tailbus that still carries them is
+/// served like any other: the session's own model answers it, with no
+/// other tools or folder, and the answer carries none of them back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_carrying_the_removed_options_is_served_and_they_are_ignored() {
+    let Some(py) = python() else { return };
+    let e = Env::new();
+    let m = Model::start(Script::new().titled("T").always(
+        "answer",
+        M::prompt("What's the status?"),
+        Reply::text("All green."),
+    ))
+    .await;
+    e.config(&m.url, json!({}));
+    let b = fake_tailbus(&e, py);
+    let options = json!({"model": "fake/other", "effort": "max", "tools": ["shell"],
+        "session": "ses_elsewhere", "timeout": 1, "workdir": "/", "continue": true});
+    std::fs::write(
+        &b.inbox,
+        json!([{"id": "01REQ", "kind": "request", "from": "helper@m", "to": "me@m",
+                "body": "What's the status?", "expects_reply": true, "created_at": 1,
+                "owner": null, "options": options, "status": "result",
+                "ext": {"options": options, "status": "result"}}])
+        .to_string(),
+    )
+    .unwrap();
+    let Some(ui) = start(&e, &b) else { return };
+    let sent = until(&b, "msg_send").await;
+    ui.quit().await;
+    assert_eq!(
+        sent[0],
+        json!({"to": "helper@m", "body": "All green.", "reply_to": "01REQ"}),
+        "{sent:?}"
+    );
+    // The session's model answered, not the one the options named.
+    let asked = m.by("answer");
+    assert_eq!(asked.len(), 1, "{:?}", m.unmatched());
+    assert_eq!(asked[0]["model"], "m", "{}", asked[0]);
+}

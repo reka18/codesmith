@@ -264,9 +264,9 @@ built into Telchar:
   new trust model for machines, and widening Telchar's footprint for no
   gain.
 
-A Telchar session joins tailbus with `tailbus @NAME telchar`, or runs as
-a long-lived agent with `tailbus @NAME telchar --headless`. See
-[tailbus](docs/tailbus.md). (Reaching your sessions from your phone is
+A Telchar session joins tailbus with `tailbus @NAME telchar`. Headless
+agents stay on the local bus, and other machines reach them through a
+session that's on tailbus. See [tailbus](docs/tailbus.md). (Reaching your sessions from your phone is
 separate: [remote access](docs/remote.md) pairs the device directly.)
 
 ## Why it's built this way

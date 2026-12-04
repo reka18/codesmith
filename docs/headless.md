@@ -1,8 +1,8 @@
 # Running headless
 
 A headless unit is Telchar running with nobody there to answer it: a
-[tailbus bridge](tailbus.md#a-headless-agent), a CI job, a cron or
-systemd timer, a script that calls `telchar run`. This page is what an
+CI job, a cron or systemd timer, a script that calls `telchar run`, or
+a program running it for [another agent](tailbus.md#a-run-for-another-agent). This page is what an
 operator needs to set one up: what changes without a person, which files
 it reads, how it signs commits, which folders it may touch, and what a
 script gets back. It links to the full reference for each part rather
@@ -16,7 +16,7 @@ The examples use `/srv/agent` for the unit's own folders and
 "Headless" here means the run can't open a terminal. `telchar run` asks
 on `/dev/tty`, not stdin, so a script you start from your own terminal
 still asks you, even with its input piped. Under cron, launchd, systemd,
-CI or a bridge there's no terminal, and then:
+or CI there's no terminal, and then:
 
 - **Anything a rule marks `ask` is refused.** The tool call fails, and
   the model is told nobody can approve it here, not to retry it or work
@@ -86,8 +86,7 @@ whatever would ask refused.
 
 ## Its own HOME and config
 
-Run a headless unit as its own OS user, with its own `HOME` (a tailbus
-bridge's `home` setting sets `HOME`; the OS user is still needed).
+Run a headless unit as its own OS user, with its own `HOME`.
 Telchar finds everything from `HOME` and the XDG variables:
 
 | What | Where |
@@ -123,8 +122,8 @@ agent at `SSH_AUTH_SOCK`. The sandbox lets commands reach those sockets
 and protects the private keys themselves
 ([details](sandbox.md#agents)). So, for GPG:
 
-- **Set `GNUPGHOME` in the unit's environment** (for a bridge, in its
-  `env` table), not inside a script the agent runs, so the sandbox knows
+- **Set `GNUPGHOME` in the unit's environment**, not inside a script the
+  agent runs, so the sandbox knows
   the home and protects its keys.
 - **The agent must already be running, started outside Telchar.** A
   command in the sandbox can't start `gpg-agent` for a home outside the
@@ -321,8 +320,8 @@ starts:
 
 Pass `-f` only paths you chose yourself.
 
-A tailbus bridge should hand a run each attachment with `-f`; see
-[tailbus](tailbus.md#attachments).
+A program running Telchar for another agent should hand the run each
+attachment with `-f`; see [tailbus](tailbus.md#attachments).
 
 ## Secrets and the sandbox
 
@@ -363,9 +362,6 @@ public keyring, which `ssh` and `gpg` need.
 
 Where the provider key goes, best first:
 
-- **A tailbus bridge's `secrets`:** a file only you can read, passed to
-  each run as the provider's variable
-  ([Signing in](tailbus.md#signing-in-the-model-and-the-effort)).
 - **The unit's own saved keys:** `telchar auth login PROVIDER --home
   /srv/agent/home` writes the unit's `auth.json`
   ([Saved keys](configuration.md#saved-keys)).
@@ -424,9 +420,9 @@ Sessions:
    `permissions` it needs, `agents.<id>.steps` if its work is long, and
    `deny` rules for anything it must never touch, above all if it runs
    with `--auto`. Check with `telchar debug config` as the unit.
-3. **Key.** The provider key in a bridge's `secrets`, the unit's
-   `auth.json` (`telchar auth login PROVIDER --home ...`), or its
-   environment; never in a repository or `TELCHAR_CONFIG_CONTENT`.
+3. **Key.** The provider key in the unit's `auth.json` (`telchar auth
+   login PROVIDER --home ...`), or its environment; never in a repository
+   or `TELCHAR_CONFIG_CONTENT`.
 4. **Git identity.** `user.name`, `user.email`, `user.signingkey`,
    `commit.gpgsign` in the unit's git config, and the sign-off rule in its
    `AGENTS.md` if the project uses a DCO.
