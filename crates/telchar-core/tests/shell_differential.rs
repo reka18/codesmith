@@ -1334,7 +1334,15 @@ fn shell_differential_contains_fork_bombs() {
         for input in [BOMB, BASH_BOMB, "f() { f | f; }; f"] {
             let start = Instant::now();
             slots[0].run_case(label, shell, input);
-            assert!(start.elapsed() < Duration::from_secs(8), "{label}: {input}");
+            // It comes back at all, well within this: a fork bomb that got
+            // out of the budget would never finish. A loaded CI runner takes
+            // several seconds over the usual time (#186), so the limit is
+            // generous; that nothing is left running is checked below.
+            let took = start.elapsed();
+            assert!(
+                took < Duration::from_secs(30),
+                "{label}: {input}: took {took:?}"
+            );
             // A killed process can show in `ps` for a moment while it exits,
             // longer on a loaded machine; one that is still there after the
             // deadline leaked.
