@@ -1,0 +1,274 @@
+# Artifacts and the session's bucket (D106)
+
+Status: proposed, 2026-12-05. Waiting for the maintainer's approval. It
+builds on [D105](session-files.md) (opening a session's files, sharing
+files into a session).
+
+## Why
+
+The phone apps are adding viewers: Markdown, CSV and XLSX, Mermaid, PDF.
+Telchar's own UI should show the same things. The maintainer wants it done
+"the way Claude does it" (2026-12-05):
+
+- the model makes an artifact on purpose, through a tool;
+- each session has one bucket of everything it produced;
+- the transcript shows a card where each artifact was made;
+- every client reads one record format.
+
+**Does this force every model into a format?** No. The format is between
+Telchar and its clients, and Telchar writes it. The model only makes an
+ordinary tool call, which Telchar checks against the tool's schema as for
+every tool; a malformed call gets a tool error, and the model tries again.
+
+- **API providers:** every provider Telchar supports already works through
+  tool calling.
+- **Claude Code's own tools (D96):** the tool is offered through Telchar's
+  in-process MCP server, beside its other tools that Claude Code has no
+  counterpart for.
+- **Models that never use the tool:** the renderable files they write still
+  land in the bucket on their own.
+
+## What was decided (2026-12-05)
+
+The maintainer's answers:
+
+1. **A dedicated `artifact` tool,** as Claude has: an id, a type, a title and
+   the content. Calling it again with the same id makes a new version.
+2. **One bucket per session,** holding:
+   - artifacts made with the tool;
+   - renderable files the session wrote;
+   - files shared from the phone (D105).
+
+   Each item is tagged with its source. It replaces D105's list of
+   touched files.
+3. **How long it's kept:** sessions can be resumed indefinitely, so the
+   bucket is kept until 30 days after the user last used the session, and
+   any use resets the clock. Shared files follow the same rule, instead of
+   30 days from sharing.
+4. **HTML and SVG are rendered in a sandbox,** as Claude does: a web view
+   with no network, no storage and no way to reach the app. Scripts may run,
+   but can't reach anything.
+
+## The `artifact` tool
+
+```json
+{"id": "a_q3x9", "type": "markdown", "title": "Release notes", "content": "# 1.0…"}
+```
+
+- **`type`:** one of `markdown`, `code` (with `language`), `mermaid`,
+  `svg`, `html`, `csv`, `tsv`, `json`, `text`.
+- **`id`:** leave it out to make a new artifact; Telchar returns one
+  (`a_` and eight letters or digits). Give an existing one to make a new
+  version: the type must stay the same, and the title may change.
+- **`name`:** optional, a file name for saving it (`notes.md`). Without
+  it, one is made from the title and type.
+- **The answer** the model gets: `{"id", "version", "bytes"}`.
+- **Limits:** 2 MiB a version, 100 versions an artifact, 200 artifacts a
+  session. Past one, the call is a tool error saying which.
+- **It writes nothing in the project,** only into the session's bucket. So
+  it's allowed in a read-only run (D97), where a reviewer can leave its
+  report as an artifact. A permission rule can deny it like any tool
+  (action `artifact`).
+- **Offered to every agent that has tools,** on every provider, and on the
+  Claude Code route through Telchar's MCP server (D96).
+
+**What the agent is told:** when the tool is offered, its system prompt
+has a short section:
+
+- Use an artifact for substantial, standalone content the user will want
+  to view, keep or reuse: a document, a report, a diagram, a table of
+  data, a whole file or page.
+- Keep short answers, small snippets and explanations in the reply.
+- Update an artifact (same id) rather than making a new one when revising
+  it.
+- Mention the artifact in the reply by its title.
+
+## The bucket
+
+One list per session, newest first. Each item is one of three sources:
+
+| `source` | What | Versions |
+|---|---|---|
+| `tool` | Made with `artifact` | Every version kept, readable by number. |
+| `file` | A renderable file the session's tools wrote: Telchar's write, edit and patch, and Claude Code's Write, Edit and NotebookEdit (D96) | The file as it is now, read when opened; each write updates `updated`. |
+| `shared` | A file shared from the phone (D105) | One. |
+
+**Renderable** means the types the viewers draw:
+
+- `.md`/`.markdown`, `.csv`, `.tsv`, `.xlsx`, `.pdf`;
+- `.mmd`/`.mermaid`, `.svg`, `.html`, `.json`, `.txt`;
+- images.
+
+A file the session only read isn't an item. The phone can still open it
+through D105's `/files/open`, with D105's rules.
+
+### The record
+
+As stored and as sent (content is never inline in the record):
+
+```json
+{
+  "id": "a_q3x9",
+  "source": "tool",
+  "type": "markdown",
+  "mime": "text/markdown; charset=utf-8",
+  "language": null,
+  "title": "Release notes",
+  "name": "release-notes.md",
+  "size": 18234,
+  "version": 3,
+  "versions": 3,
+  "path": null,
+  "created": 1764946800000,
+  "updated": 1764947400000,
+  "seq": 812,
+  "call": "toolu_…",
+  "expires_at": 1767539400000
+}
+```
+
+- **`seq` and `call`:** the history message and tool call that made the
+  item, or for a `file` the last write and its call. Transcripts place
+  the card there. A `shared` item has the `seq` of the message that named
+  it, or `null` until one does.
+- **`path`:** the file's absolute path, for `file` and `shared` items.
+- **`type` for a `file` or `shared` item** comes from its name, as in
+  D105's types; images are `image`.
+- **`expires_at`:** when the bucket goes if the session isn't used again.
+  It's the same for every item in a session.
+
+## Events
+
+The live stream and the history carry `artifact`:
+
+```
+event: artifact
+data: {"action": "created" | "updated" | "removed", "artifact": {…record…}}
+```
+
+- `created` when an item first appears, and `updated` for a new version or
+  a write to a file item.
+- `removed` when the bucket expires or a file item's file is deleted. The
+  record stays readable in history, marked gone.
+- It comes right after the tool call's result, so a client puts the card
+  at `call`.
+- A full snapshot carries the bucket (`artifacts`), and low-detail streams
+  (D63) still carry these events, since they're small.
+
+## Routes
+
+All under `/v1/sessions/{id}`, for a device with a grant on the session:
+
+- `GET /artifacts` lists the bucket, newest first, as records.
+- `GET /artifacts/{aid}` returns the record, plus `history`, the list of
+  versions (`version`, `size`, `created`), for a `tool` item.
+- `HEAD` and `GET /artifacts/{aid}/content[?version=N]` return the bytes:
+  the latest version, or the one asked for.
+  - The rules are D105's `/files/open` rules, which hold for every item:
+    100 MiB at most, and over 10 MiB `confirmed=1` with the exact-size
+    `warning`; ranges, `etag` and a reset only after a 60-second stall;
+    `detail=low` refused 409 `low_data`; the type from the name with
+    `nosniff`.
+  - A `file` item whose file is now secret, protected or gone gets D105's
+    refusals.
+
+D105's `GET /files` list is replaced by `/artifacts`; `/files/open` stays.
+The feature flag is `artifacts`.
+
+## HTML and SVG, in a sandbox
+
+Their content is served with its real type (`text/html`, `image/svg+xml`)
+and this header:
+
+```
+content-security-policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:
+```
+
+The apps draw them in a web view with:
+
+- no network;
+- no storage or cookies;
+- no navigation or pop-ups;
+- no bridge to the app.
+
+Scripts may run but can reach nothing. A Mermaid artifact is drawn the same
+way, with mermaid.js bundled in the app. Telchar's terminal UI shows HTML,
+SVG and Mermaid as source and offers to open them in the browser from a
+file, never served.
+
+## How long it's kept
+
+- **The bucket** (tool artifacts and their versions, shared files) is kept
+  until 30 days after the user last used the session. Use means:
+  - sending it a prompt (in the terminal, on the phone, or from a
+    foreground session on the bus);
+  - opening it;
+  - opening an item or a file;
+  - sharing a file into it.
+
+  An automation's own turns don't count. Each use moves `expires_at` 30
+  days on.
+- **Deleting the session** deletes its bucket.
+- **A `file` item's file** is the user's, in their project: Telchar never
+  deletes it. Only the bucket's entry for it goes.
+- **Storage:** tool artifacts' versions are files in `sessions/<id>/artifacts/<aid>/` in Telchar's data folder (owner-only), with an index in the session's database. Shared files stay in `sessions/<id>/shared/` (D105). The same protection applies as for shared files: that session's agent may read its own bucket, and other sessions' agents can't.
+- **Housekeeping** checks at start and once a day.
+
+## In Telchar's own UI
+
+- **The transcript** shows a card where each item was made: its title,
+  type, size and version.
+- **`/artifacts`** lists the bucket.
+  - Opening an item shows Markdown, CSV and text in a scrollable view,
+    and code highlighted.
+  - Other types open in the Mac's (or Linux's) viewer from a file.
+  - `/artifacts save ID [PATH]` copies one into the project.
+- **`/shared`** (D105) shows the bucket's `shared` items.
+
+## Low data mode
+
+The app remembers its low data mode (D105). While it's on, it shows cards
+from the records and events, which are small, and downloads nothing. The
+machine refuses `detail=low` content requests, as in D105.
+
+## Stability
+
+These are additions to the remote protocol and a new tool, allowed in a
+minor version under [D104](../decisions/d104.md). Once released, they
+change only in a major version.
+
+## Tests
+
+- **The tool:** each type; new and versioned ids; a type change refused;
+  the limits; read-only allowed; a deny rule; and the tool offered on every
+  provider, including over MCP on the Claude Code route.
+- **The system prompt section,** present only when the tool is offered.
+- **File items:** each renderable extension written by each write tool,
+  including Claude Code's hosted Write and Edit; a read-only file isn't an
+  item; a deleted file is `removed`.
+- **Shared items,** and their `seq` once a message names them.
+- **Records:** every field, `seq` and `call` placement, and `expires_at`.
+- **Events:** created, updated and removed, live and in history; the
+  snapshot's `artifacts`; low-detail streams carrying them.
+- **Routes:** the list, a record with its history, content by version, and
+  every D105 rule again (cap, confirm, ranges, low data, nosniff); another
+  session's bucket is 404.
+- **The sandbox header** on HTML and SVG.
+- **Retention:**
+  - each kind of use moves `expires_at`;
+  - an automation's turn doesn't;
+  - expiry deletes tool artifacts and shared files but never a `file`
+    item's file;
+  - deleting the session deletes the bucket.
+- **Protection:** another session's agent is refused this session's bucket
+  by every route.
+- **The UI:** cards, `/artifacts`, open and save.
+
+## Building it
+
+After D105. In two pull requests:
+
+1. The tool, the bucket, the store, the records, the events and the routes.
+2. Telchar's UI: cards, `/artifacts` and `/shared`.
+
+The app team gets the final record and route shape when the first merges.

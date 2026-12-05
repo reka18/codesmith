@@ -37,6 +37,12 @@ which since D81 is always control. A session the device has no grant for is
 
 ### `GET /v1/sessions/{id}/files`
 
+*Replaced by the session's bucket ([D106](artifacts.md)): `GET
+/v1/sessions/{id}/artifacts` lists what the session produced, including
+the renderable files it wrote and the files shared into it. A file it only
+read isn't listed there, but stays openable with `/files/open` below. The
+original design of this list follows, for the record.*
+
 The files the session's tool calls named that still exist and that the
 phone may open. Each entry has:
 
@@ -215,9 +221,11 @@ the phone starts again.
 - **Where:** `sessions/<id>/shared/` in Telchar's data folder, on macOS and
   Linux alike; owner-only, created when the first file arrives. The data
   folder follows `XDG_DATA_HOME` as it does for everything else.
-- **Kept 30 days** after each file is shared, then deleted. A file also
+- **Kept until 30 days after the user last used the session** (D106): any
+  use resets the clock, as for the rest of the session's bucket. The
+  maintainer first chose 30 days from sharing, then this rule. A file also
   goes when its session is deleted. `expires_at` in the answer, and in the
-  list, says when. Telchar's housekeeping checks at start and once a day.
+  bucket, says when. Telchar's housekeeping checks at start and once a day.
 - **Who can read it:**
   - **That session's agent,** without a prompt: Telchar allows reading its
     own session's shared folder, as it allows reading attachments, and the
