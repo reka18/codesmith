@@ -21,10 +21,9 @@ The maintainer's answers:
 2. **Secret-guarded files are always refused** (`.env`, `~/.ssh`, keys and
    the rest of the [secret files](../permissions.md#secret-files)),
    whatever the session did with them.
-3. **The size cap is 20 MiB,** as for `/media` and `-f` attachments.
-4. **A file over 10 MiB needs the user's confirmation** before it
-   downloads. The machine refuses it until the request says the user
-   confirmed, so the app has to ask.
+3. **No size cap, but a file over 10 MiB needs the user's
+   confirmation** before it downloads. The machine refuses it until the
+   request says the user confirmed, so the app has to ask.
 5. **No downloads in low data mode.** The app remembers its own low data
    mode (the machine doesn't keep a device's mode) and doesn't download
    files while it's on.
@@ -73,7 +72,14 @@ A conditional request (`if-none-match`) that matches gets 304.
 **Over 10 MiB, the user confirms first.** A `GET` of a file over 10 MiB
 without `confirmed=1` is 409 `confirm_needed`, with `size` and `name`, so
 the app asks ("Download report.pdf, 14 MB?") and sends the request again
-with `confirmed=1`. `HEAD` and the list never need it.
+with `confirmed=1`. `HEAD` and the list never need it. There's no size cap beyond that.
+
+**Big files resume.** The route sends `accept-ranges: bytes` and answers a
+`range` request (`bytes=N-`, or one range) with 206 and `content-range`,
+so a download cut off part way continues where it stopped. A range of a
+file over 10 MiB needs `confirmed=1` too. If the file changed since the
+first part (`if-range` with its `etag` doesn't match), the whole file is
+sent again.
 
 **Low data mode.** The app remembers whether it's in low data mode and
 doesn't download files while it is: it may still show cards from the list
@@ -104,14 +110,13 @@ passes all of these:
    Telchar's own keys and data, its config folder and tailbus's store).
    Those are 403 `protected`.
 4. **It's a regular file:** a folder, socket or device is 404 `not_a_file`.
-5. **It isn't over 20 MiB:** 413 `too_large`, with the size.
 
 A path that doesn't exist, or is out of scope, is 404 `not_found`: the
 answer doesn't say whether a file outside the scope exists. A missing or
 bad `path` (empty, a NUL byte, over 4 KiB) is 400 `bad_request`.
 
 The same checks apply to the list: a named file that's now secret,
-protected, gone or too big isn't listed.
+protected or gone isn't listed. A big one is listed, with its size.
 
 ## Types
 
@@ -132,8 +137,11 @@ A text type gets `; charset=utf-8`.
 ## Limits and records
 
 - **At most four files at once,** shared with `/media`; more wait their
-  turn. A body that takes longer than 120 seconds is reset, so a cut body
-  is never taken for a whole one.
+  turn.
+- **A stalled transfer is reset:** when no bytes go out for 60 seconds,
+  the stream is reset, so a cut body is never taken for a whole one.
+  There's no limit on a transfer that keeps moving, since a big file on a
+  phone connection can take a while; it resumes with a range request.
 - **Every open and every list** goes in the machine's audit log (`remote.db`)
   with the device, the session and the path, as everything a phone does.
 - **Feature flag:** `/v1/machine`'s `features` gains `session_files`. The
@@ -159,7 +167,7 @@ released they change only in a major version.
   - attachments' sources.
 - **Refusals:** each secret guard (403 `secret`) and each protected path
   (403 `protected`), including through a symlink; folders, sockets and
-  devices; over 20 MiB; bad and missing paths.
+  devices; bad and missing paths.
 - **Confirmation:** a file over 10 MiB is 409 `confirm_needed` without
   `confirmed=1` and opens with it; at 10 MiB exactly it opens; `HEAD` and
   the list never need it.
@@ -172,7 +180,12 @@ released they change only in a major version.
   out.
 - **Grants:** another session's files are 404.
 - **Audit:** each open and list is logged.
-- **Limits:** five at once (the fifth waits); a slow body is reset.
+- **Limits:** five at once (the fifth waits); a stalled body is reset, a
+  slow but moving one isn't.
+- **Ranges:** `bytes=N-` and a single range give 206 with the right
+  `content-range`; a range past the end is 416; `if-range` with a stale
+  `etag` sends the whole file; a range of a big file needs `confirmed=1`.
+- **Big files:** a file over 20 MiB opens with `confirmed=1`.
 - **Property:** random paths (with `..`, links and odd bytes) never open
   anything out of scope.
 - **The feature flag.**
