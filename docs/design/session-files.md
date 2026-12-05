@@ -140,8 +140,10 @@ connection, so that a dropped network never makes it start again.
 
 The maintainer's answers:
 
-- **Shared files go into the Downloads folder,** every time, on macOS and
-  Linux alike (below).
+- **Shared files go into the session's own folder,** kept for 30 days
+  (below). The maintainer first chose `~/Downloads`, then preferred a
+  folder that belongs to the session, as Claude keeps a conversation's
+  uploads.
 - **Documents and images only.**
 - **At most 100 MiB** a file, and **over 10 MiB the user confirms first,**
   with the file's exact size stated, as for opening a file.
@@ -197,30 +199,40 @@ restart, for 24 hours from its last piece; then it's deleted.
 
 **When the last piece arrives,** the machine checks the whole file's
 SHA-256 against the one given at the start, and its type (below). Then it
-moves the file into the Downloads folder as `NAME`, never over an existing
-file (`report (1).pdf`, `report (2).pdf` and so on), and answers:
+moves the file into the session's shared folder as `NAME`, never over an
+existing file (`report (1).pdf`, `report (2).pdf` and so on), and answers:
 
 ```
-{"id": "upl_…", "complete": true, "path": "/Users/you/Downloads/report.pdf", "bytes": 48211340}
+{"id": "upl_…", "complete": true, "path": "/Users/you/.local/share/telchar/sessions/ses_…/shared/report.pdf", "bytes": 48211340, "expires_at": 1767312000000}
 ```
 
 A wrong checksum is 422 `checksum`, and a file that isn't the type its
 name says is 415 `unsupported_type`. Either way the upload is deleted and
 the phone starts again.
 
-### The Downloads folder
+### The session's shared folder
 
-- **macOS:** `~/Downloads`.
-- **Linux:** the folder the desktop names, `XDG_DOWNLOAD_DIR` in
-  `~/.config/user-dirs.dirs` (as `xdg-user-dir DOWNLOAD` reads it). If
-  that's unset, missing, or names the home folder itself, it's
-  `~/Downloads`.
-- **It's created** (owner-only) when it doesn't exist, as on a server with
-  no desktop.
-- **Safety checks:** it must be a real folder the user owns, not a
-  symlink to somewhere else and not the home folder, or the upload is
-  refused (500 `downloads`, saying why) and kept, so it can be finished
-  once that's fixed.
+- **Where:** `sessions/<id>/shared/` in Telchar's data folder, on macOS and
+  Linux alike; owner-only, created when the first file arrives. The data
+  folder follows `XDG_DATA_HOME` as it does for everything else.
+- **Kept 30 days** after each file is shared, then deleted. A file also
+  goes when its session is deleted. `expires_at` in the answer, and in the
+  list, says when. Telchar's housekeeping checks at start and once a day.
+- **Who can read it:**
+  - **That session's agent,** without a prompt: Telchar allows reading its
+    own session's shared folder, as it allows reading attachments, and the
+    sandbox lets that session's commands read it.
+  - **Writing there stays refused,** so the agent copies a file into the
+    project to change it.
+  - **Other sessions' agents can't** read or write another session's
+    shared folder: those folders are protected paths, as the hosting files
+    are.
+- **The phone's viewer** can open the session's shared files: the folder
+  is in scope for the session it belongs to, and its files are listed with
+  the files its tools named.
+- **On the Mac,** `/shared` in the terminal lists the session's shared
+  files, with their sizes and when they expire, and `/shared save NAME
+  [PATH]` copies one out (by default into the project).
 
 ### What may be shared
 
@@ -247,13 +259,10 @@ the phone starts again.
 
 ### What the session sees
 
-A finished upload is a file in the Downloads folder; that's all. To give it to
+A finished upload is a file in the session's shared folder. To give it to
 the agent, the phone names it in a message
-(`{"text": "…", "shared": [{"id": "upl_…"}]}`), and the agent is told it
-was shared to that path. The Downloads folder is outside a project, so the agent
-reading it goes through the usual outside-the-project permission, and the
-phone answers it as any other prompt. The file viewer above can open it
-back once a tool call has read it.
+(`{"text": "…", "shared": [{"id": "upl_…"}]}`), and the agent is told the
+file was shared, with its path, so it can read it without asking.
 
 Every upload, finished or thrown away, is in the audit log, and
 `/v1/machine`'s `features` gains `share_upload`.
@@ -341,9 +350,12 @@ released they change only in a major version.
   - over 100 MiB (413 at the start), a piece past the size, the quotas;
   - over 10 MiB without `confirmed` (409 `confirm_needed`, with the exact size in the warning), with it (201), at exactly 10 MiB (no confirmation), and a resumed upload never asking again;
   - names cleaned;
-  - the Downloads folder never overwritten;
-  - on Linux, `XDG_DOWNLOAD_DIR` used, `~/Downloads` when it's unset or names the home folder, and the folder created when missing;
-  - a symlinked or foreign-owned Downloads folder refused, with the upload kept;
+  - the shared folder never overwritten, and owner-only;
+  - the session's agent reads its shared files without a prompt and can't write there;
+  - another session's agent is refused its shared folder, by every route (tools, shell, the D96 hook);
+  - files deleted after 30 days and with their session, and `expires_at` right;
+  - `/shared` lists and `/shared save` copies out;
+  - the phone's viewer lists and opens shared files;
   - another device's id (404);
   - the `shared` message telling the agent the path;
   - audit entries;
