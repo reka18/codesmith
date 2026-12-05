@@ -44,9 +44,6 @@ use tokio_tungstenite::tungstenite::Message;
 /// The header a connect-token request must carry: it makes a browser
 /// preflight the request, so other sites cannot mint tickets.
 pub(super) const TICKET_HEADER: &str = "x-telchar-ticket";
-/// Its name before the rename, also accepted in 1.0 (D76): a custom
-/// header, so a browser preflights it just the same. REMOVE-IN-1.1 (D76): remove.
-const OLD_TICKET_HEADER: &str = "x-codesmith-ticket"; // REMOVE-IN-1.1 (D76)
 
 pub(super) fn routes() -> Router<St> {
     Router::new()
@@ -194,14 +191,15 @@ async fn connect_token(
     UrlPath(pty): UrlPath<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    if ![TICKET_HEADER, OLD_TICKET_HEADER]
-        .iter()
-        .any(|h| headers.get(*h).and_then(|v| v.to_str().ok()) == Some("1"))
-    {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Invalid PTY connect token request".into(),
-        ));
+    if headers.get(TICKET_HEADER).and_then(|v| v.to_str().ok()) != Some("1") {
+        // The header's name before 1.0 is refused, naming the new one (D104).
+        let old = telchar_core::legacy::OLD_TICKET_HEADER;
+        let msg = if headers.contains_key(old) {
+            format!("Invalid PTY connect token request: {old} is no longer accepted; send {TICKET_HEADER}: 1")
+        } else {
+            "Invalid PTY connect token request".into()
+        };
+        return Err(ApiError(StatusCode::FORBIDDEN, msg));
     }
     st.ptys.get(&pty).map_err(error)?;
     Ok(Json(json!(st.tickets.issue(scope(&st, &pty)))))

@@ -1135,9 +1135,9 @@ pub async fn entry() -> i32 {
     if cli.read_only {
         telchar_core::permission::set_read_only();
     }
-    // The first run after CodeSmith: move its folders (D76), before REMOVE-IN-1.1 (D76)
-    // anything reads them. The TUI shows what this says on its own screen.
-    // REMOVE-IN-1.1 (D76): remove.
+    // The first run after 0.8: move its folders (D76, D104) before anything
+    // reads them, and report old names no longer read. The TUI shows what
+    // this says on its own screen. An old folder Telchar can't use stops it.
     if cli.command.is_none()
         && !cli.headless
         && std::io::stdout().is_terminal()
@@ -1145,7 +1145,10 @@ pub async fn entry() -> i32 {
     {
         telchar_core::legacy::hold();
     }
-    telchar_core::legacy::run();
+    if let Err(e) = telchar_core::legacy::run() {
+        eprintln!("\x1b[31merror:\x1b[0m {}", crate::render::safe(&e));
+        return 1;
+    }
     // A saved Claude Code token is what Claude Code signs in with.
     telchar_core::providers::claude_agent::use_saved_token();
     let upgrading = matches!(cli.command, Some(Command::Upgrade { .. }));

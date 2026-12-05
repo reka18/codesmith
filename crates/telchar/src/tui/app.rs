@@ -33,7 +33,7 @@ pub enum Entry {
     /// Instruction files a read brought in, given to the model in a
     /// message of their own (OpenCode's instruction loads).
     Instructions(Vec<std::path::PathBuf>),
-    /// The rename's summary, drawn in sections. REMOVE-IN-1.1 (D76)
+    /// The summary of the upgrade from 0.8, drawn in sections (D104).
     Rename(telchar_core::legacy::Summary),
 }
 

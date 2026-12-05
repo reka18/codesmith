@@ -21,8 +21,8 @@ of 1.0.0 ([D79](../../../../../DECISIONLOG.md#d79)) and capped addresses
 1.0.0 and the app team copied it back, adding their `machineNames` cases
 (the name the apps show for a machine) and an `oldMachine` case: a link
 with the scheme from before 1.0.0, which the apps refuse with a message to
-update the machine. Telchar's own reader still takes that scheme until 1.1
-([D76](../../../../../DECISIONLOG.md#d76)).
+update the machine. Telchar's own reader refuses it the same way from
+1.0.0 ([D104](../../../../../docs/decisions/d104.md)).
 
 ## From Telchar
 

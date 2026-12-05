@@ -1494,7 +1494,6 @@ fn reasoning_lines(t: &str, source: bool, w: usize) -> Vec<Line<'static>> {
 
 /// The rename's summary as notices are drawn: the heading in the notice
 /// colour and bold, section titles in the notice colour, the rest dim.
-/// REMOVE-IN-1.1 (D76)
 fn rename_lines(s: &telchar_core::legacy::Summary, w: usize) -> Vec<Line<'static>> {
     use telchar_core::legacy::Part;
     let p = theme::current();
@@ -1541,7 +1540,6 @@ fn entry_lines(app: &App, e: &Entry, w: usize, out: &mut Vec<Line<'static>>) {
             &app.keymap.hint("session.toggle.tool_output"),
         )),
         Entry::Notice(t) => out.extend(styled(wrap(t, w), "", fg(p.warning))),
-        // REMOVE-IN-1.1 (D76)
         Entry::Rename(s) => out.extend(rename_lines(s, w)),
         Entry::Media(label) => out.push(media_line(label, w)),
         Entry::Instructions(paths) => {
@@ -4018,7 +4016,6 @@ mod tests {
     }
 }
 
-// REMOVE-IN-1.1 (D76)
 #[cfg(test)]
 #[path = "view_rename_tests.rs"]
 mod rename_tests;

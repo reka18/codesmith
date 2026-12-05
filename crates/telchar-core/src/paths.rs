@@ -91,17 +91,12 @@ pub fn config_dir() -> PathBuf {
     #[cfg(not(test))]
     let var = std::env::var_os("TELCHAR_CONFIG_DIR");
     var.map(PathBuf::from)
-        // An old folder used in place this release. REMOVE-IN-1.1 (D76)
-        .or(crate::legacy::in_place().config)
         .unwrap_or_else(|| xdg("XDG_CONFIG_HOME", ".config").join("telchar"))
 }
 
 /// `$XDG_DATA_HOME/telchar`, else `~/.local/share/telchar`.
 pub fn data_dir() -> PathBuf {
-    // An old folder used in place this release. REMOVE-IN-1.1 (D76)
-    crate::legacy::in_place()
-        .data
-        .unwrap_or_else(|| xdg("XDG_DATA_HOME", ".local/share").join("telchar"))
+    xdg("XDG_DATA_HOME", ".local/share").join("telchar")
 }
 
 /// `$XDG_STATE_HOME/telchar`, else `~/.local/state/telchar`: state

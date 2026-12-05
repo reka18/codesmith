@@ -149,9 +149,11 @@ telchar://pair?v=1&n=<node id>&r=<relay URL>&a=<addresses>&m=<machine>&s=<sessio
 ```
 
 The scheme is case-insensitive. A machine writes `telchar://` from 1.0.0
-([D76](../DECISIONLOG.md#d76)). Before that it wrote `codesmith://`, which <!-- REMOVE-IN-1.1 (D76) -->
-a client should still read, with the rest of the link the same; 1.0.0
-machines read both too.
+([D76](../DECISIONLOG.md#d76)). A link with the scheme from before
+1.0.0 comes from a machine on the old wire names
+([D79](../DECISIONLOG.md#d79)), which can't pair: a client refuses it as
+an old machine's (`oldMachine` in the vectors), saying to update the
+machine, and so does Telchar's own reader ([D104](decisions/d104.md)).
 
 | Key | | |
 |---|---|---|

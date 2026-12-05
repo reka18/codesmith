@@ -70,9 +70,10 @@
 //!   paths` names it, `session list --children`, and `run` leaving
 //!   `telchar.db` whole (on error and Ctrl-C too, and with another
 //!   process holding it).
-//! - `rename`: the upgrade from the old name (D76): a 0.8 home's folders
-//!   moved on the first run, its variables and a repository's old folder
-//!   read for 1.0 with a notice once. REMOVE-IN-1.1 (D76)
+//! - `rename`: the upgrade from the old name (D76, D104): a 0.8 home's
+//!   folders moved on the first run, with one summary; old variables, a
+//!   repository's old folder and an old folder Telchar can't move reported,
+//!   never read.
 //! - `omlx`: oMLX from `/provider`: a key asked for, the port dialog,
 //!   the address saved and used the next time.
 //! - `outside`: a headless run whose shell commands name a repository
@@ -106,7 +107,7 @@ mod outside;
 mod pty;
 #[cfg(all(unix, feature = "remote"))]
 mod remote;
-mod rename; // REMOVE-IN-1.1 (D76)
+mod rename;
 mod repo_config;
 mod run_bridge;
 mod run_cli;

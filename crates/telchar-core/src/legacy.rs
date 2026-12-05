@@ -1,39 +1,43 @@
-//! REMOVE-IN-1.1 (D76): this whole file goes in 1.1.0.
+//! The upgrade from CodeSmith 0.8, which was renamed Telchar at 1.0
+//! ([D76], [D104]): the one-time move of its folders, and the messages for
+//! old names Telchar no longer reads. Every place that still knows an old
+//! name is here, so it can be read in one go.
 //!
-//! The rename from CodeSmith to Telchar ([D76]): what 1.0 still reads under
-//! the old names, for this one release.
-//!
-//! - [`adopt_env`]: each `CODESMITH_*` variable is read as its `TELCHAR_*`
-//!   name when that one is unset, with a warning listing them.
 //! - [`migrate`]: on the first run, the config and data folders move to
 //!   their new names (`~/.config/codesmith` to `~/.config/telchar`, the
 //!   data folder likewise), with `codesmith.json[c]` and `codesmith.db`
 //!   (and its `-wal` and `-shm`) inside them renamed. Under a lock, so two
 //!   processes starting at once move them once; safe to run again after an
 //!   interruption; never over an existing Telchar folder; never through a
-//!   symlink; never `~/.telchar`, which is another tool's.
-//! - [`project_dir`]: a repository's `.codesmith/` folder is read when it
-//!   has no `.telchar/`, with a notice once per project telling you to
-//!   rename it. It is never moved for you: it's in your repository.
+//!   symlink; never `~/.telchar`, which is another tool's. An old folder
+//!   that can't be moved (or is a symlink) stops Telchar with an error
+//!   rather than a new, empty folder beside it.
+//! - Old names are not read, only reported, naming the new one: a
+//!   `CODESMITH_*` variable ([`env_notices`]), a repository's
+//!   `.codesmith/` folder ([`project_dir`]), config rules and settings
+//!   naming the old tool ([`names_old_tool`]), a pairing link with the old
+//!   scheme ([`OLD_SCHEME`]) and the old ticket header
+//!   ([`OLD_TICKET_HEADER`]).
+//! - What an upgrade may leave behind, which holds keys, stays guarded:
+//!   the old folders and an old daemon's runtime files
+//!   ([`old_runtime_paths`]).
 //!
 //! Telchar never stored anything in the system keychain (its keys are in
 //! the data folder's `auth.json`, `mcp-auth.json` and `remote-key`, which
 //! move with the folder), so there are no keychain items to carry over.
 //!
-//! REMOVE-IN-1.1 (D76): remove this module and every call to it. From 1.1 the old
-//! names are ignored.
-//!
 //! [D76]: ../../../DECISIONLOG.md#d76
+//! [D104]: ../../../docs/decisions/d104.md
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
-/// The release that removes this compatibility.
-pub const REMOVED_IN: &str = "1.1";
+/// The release from which old names are no longer read.
+pub const SINCE: &str = "1.0";
 
 /// The old name, as folders and files had it.
 pub const OLD: &str = "codesmith";
@@ -56,6 +60,11 @@ pub const DB: &str = "telchar.db";
 /// A folder another tool (TxPipe's `telchar`) keeps in the home folder:
 /// never read, written or moved.
 pub const FOREIGN_HOME_DIR: &str = ".telchar";
+/// The pairing link's scheme before 1.0: refused as an old machine's.
+pub const OLD_SCHEME: &str = OLD;
+/// The PTY connect-token header's name before 1.0: refused, with an error
+/// naming the new one.
+pub const OLD_TICKET_HEADER: &str = "x-codesmith-ticket";
 
 /// Where the notices of this module already shown are kept, in the data
 /// folder, so each is shown once.
@@ -140,33 +149,34 @@ pub fn first_time(data_dir: &Path, key: &str) -> bool {
 // ---------------------------------------------------------------------------
 // Environment variables.
 
-/// What [`adopt_env`] does with one `CODESMITH_*` variable.
+/// A `CODESMITH_*` variable that is set, which Telchar no longer reads.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct EnvMove {
+pub struct OldVar {
     /// `CODESMITH_X`.
     pub old: String,
     /// `TELCHAR_X`.
     pub new: String,
-    /// Whether its value is used: `TELCHAR_X` was unset. (Set, even to
-    /// an empty value, `TELCHAR_X` wins and the old one is ignored.)
-    pub adopted: bool,
+    /// Whether `TELCHAR_X` is set too (even to an empty value): that one
+    /// is used, as it always is.
+    pub new_set: bool,
 }
 
-/// The moves for the variables `vars`: each `CODESMITH_<NAME>` (with a
-/// name after the prefix, matched case-sensitively) to `TELCHAR_<NAME>`.
-pub fn plan_env(vars: &[(OsString, OsString)]) -> Vec<EnvMove> {
+/// The old variables among `vars`: each `CODESMITH_<NAME>` (with a name
+/// after the prefix, matched case-sensitively, set even to an empty
+/// value), with its `TELCHAR_<NAME>`.
+pub fn old_vars(vars: &[(OsString, OsString)]) -> Vec<OldVar> {
     let names: BTreeSet<&OsString> = vars.iter().map(|(k, _)| k).collect();
-    let mut out: Vec<EnvMove> = vars
+    let mut out: Vec<OldVar> = vars
         .iter()
         .filter_map(|(k, _)| {
             let k = k.to_str()?;
             let rest = k.strip_prefix(OLD_ENV_PREFIX).filter(|r| !r.is_empty())?;
             let new = format!("{ENV_PREFIX}{rest}");
-            let adopted = !names.contains(&OsString::from(&new));
-            Some(EnvMove {
+            let new_set = names.contains(&OsString::from(&new));
+            Some(OldVar {
                 old: k.to_string(),
                 new,
-                adopted,
+                new_set,
             })
         })
         .collect();
@@ -175,60 +185,25 @@ pub fn plan_env(vars: &[(OsString, OsString)]) -> Vec<EnvMove> {
     out
 }
 
-static ENV_MOVES: OnceLock<Vec<EnvMove>> = OnceLock::new();
-
-/// Read each `CODESMITH_*` variable as its `TELCHAR_*` name when that is
-/// unset, and remove the old one, so no program Telchar starts sees it
-/// (some of them hold tokens). Call it first thing in `main`, before any
-/// thread starts: it changes the process environment.
-pub fn adopt_env() {
-    let vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    let moves = plan_env(&vars);
-    for m in &moves {
-        if m.adopted {
-            if let Some(v) = std::env::var_os(&m.old) {
-                std::env::set_var(&m.new, v);
+/// One line for each old variable in `vars`, naming the new one. Telchar
+/// reads none of them: they're left as they are, for the user to rename.
+pub fn env_notices(vars: &[(OsString, OsString)]) -> Vec<String> {
+    old_vars(vars)
+        .into_iter()
+        .map(|v| {
+            if v.new_set {
+                format!(
+                    "warning: {} is ignored since Telchar {SINCE} ({} is set and used): remove it where it is set.",
+                    v.old, v.new
+                )
+            } else {
+                format!(
+                    "warning: {} is ignored since Telchar {SINCE}: rename it {} where it is set.",
+                    v.old, v.new
+                )
             }
-        }
-        std::env::remove_var(&m.old);
-    }
-    let _ = ENV_MOVES.set(moves);
-}
-
-/// What [`adopt_env`] did in this process.
-pub fn env_moves() -> &'static [EnvMove] {
-    ENV_MOVES.get().map(Vec::as_slice).unwrap_or(&[])
-}
-
-/// The warning for `moves`, or `None` when there were none.
-pub fn env_warning(moves: &[EnvMove]) -> Option<String> {
-    if moves.is_empty() {
-        return None;
-    }
-    let read: Vec<String> = moves
-        .iter()
-        .filter(|m| m.adopted)
-        .map(|m| format!("{} (as {})", m.old, m.new))
-        .collect();
-    let ignored: Vec<String> = moves
-        .iter()
-        .filter(|m| !m.adopted)
-        .map(|m| format!("{} ({} is set)", m.old, m.new))
-        .collect();
-    let mut s = String::from("warning: CodeSmith's environment variables are set.");
-    if !read.is_empty() {
-        s.push_str(&format!(
-            "\n  Read for this release only: {}.",
-            read.join(", ")
-        ));
-    }
-    if !ignored.is_empty() {
-        s.push_str(&format!("\n  Ignored: {}.", ignored.join(", ")));
-    }
-    s.push_str(&format!(
-        "\n  Rename them TELCHAR_* where they are set (a shell profile, a script, a service): from {REMOVED_IN} the old names are ignored."
-    ));
-    Some(s)
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -236,24 +211,18 @@ pub fn env_warning(moves: &[EnvMove]) -> Option<String> {
 
 static PROJECTS_NOTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-/// The repository folder to read in `dir`: `.telchar/` when it is there,
-/// else `.codesmith/` when that is (noted once per folder, see
-/// [`note_project`]), else `.telchar/`. A `.codesmith/` beside a
-/// `.telchar/` is not read.
+/// The repository folder in `dir`: `.telchar/`. An old `.codesmith/`
+/// there is not read; it's reported once per folder in this process (see
+/// [`note_project`]).
 pub fn project_dir(dir: &Path) -> PathBuf {
-    let new = dir.join(PROJECT_DIR);
-    if std::fs::symlink_metadata(&new).is_ok() {
-        return new;
-    }
-    let old = dir.join(OLD_PROJECT_DIR);
-    if std::fs::symlink_metadata(&old).is_ok() {
+    if std::fs::symlink_metadata(dir.join(OLD_PROJECT_DIR)).is_ok() {
         note_project(dir);
-        return old;
     }
-    new
+    dir.join(PROJECT_DIR)
 }
 
-/// Tell the user, once per folder, to rename its `.codesmith/`.
+/// Tell the user, once per folder in this process, that its `.codesmith/`
+/// isn't read.
 pub fn note_project(dir: &Path) {
     {
         let mut noted = PROJECTS_NOTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -261,20 +230,24 @@ pub fn note_project(dir: &Path) {
             return;
         }
     }
-    if first_time(
-        &crate::paths::data_dir(),
-        &format!("project:{}", dir.display()),
-    ) {
-        notice(project_notice(dir));
-    }
+    let both = std::fs::symlink_metadata(dir.join(PROJECT_DIR)).is_ok();
+    notice(project_notice(dir, both));
 }
 
-/// The notice for a `.codesmith/` folder in `dir`.
-pub fn project_notice(dir: &Path) -> String {
-    format!(
-        "warning: {} has a .codesmith/ folder. Telchar reads it for this release only (until {REMOVED_IN}); rename it there: git mv .codesmith .telchar",
-        show(dir)
-    )
+/// The notice for a `.codesmith/` folder in `dir`, beside a `.telchar/`
+/// when `both`.
+pub fn project_notice(dir: &Path, both: bool) -> String {
+    if both {
+        format!(
+            "warning: {} has a .codesmith/ folder beside its .telchar/: Telchar reads only .telchar/ (since {SINCE}). Move what you still need into .telchar/ and remove .codesmith/.",
+            show(dir)
+        )
+    } else {
+        format!(
+            "warning: {} has a .codesmith/ folder, which Telchar no longer reads (since {SINCE}). Rename it there: git mv .codesmith .telchar",
+            show(dir)
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -351,10 +324,10 @@ pub struct Report {
     /// Old folders or files left because the new one exists: the new one
     /// is used and the old one ignored.
     pub both: Vec<(PathBuf, PathBuf)>,
-    /// Old folders that are symlinks, left as they are and used in place.
+    /// Old folders that are symlinks, left as they are (and not read).
     pub links: Vec<PathBuf>,
-    /// Old folders whose move failed: used in place until it succeeds, so
-    /// nothing starts a new folder beside them.
+    /// Old folders whose move failed: Telchar stops until it succeeds, so
+    /// nothing starts a new, empty folder beside them.
     pub stuck: Vec<PathBuf>,
     /// What could not be done, as sentences.
     pub failed: Vec<String>,
@@ -606,7 +579,13 @@ fn move_dir(place: &Place, home: Option<&Path>, rename: &Rename, report: &mut Re
         Err(_) => return,
     };
     if meta.file_type().is_symlink() {
-        report.links.push(old.clone());
+        // Pointed out once Telchar's folder is there; until then it stops
+        // Telchar ([`blocked`]).
+        if exists(new) {
+            report.both.push((old.clone(), new.clone()));
+        } else {
+            report.links.push(old.clone());
+        }
         return;
     }
     if !meta.is_dir() {
@@ -622,7 +601,7 @@ fn move_dir(place: &Place, home: Option<&Path>, rename: &Rename, report: &mut Re
         Err(e) if cross_device(&e) => copy_across(old, new, parent, report),
         Err(e) => {
             report.failed.push(format!(
-                "couldn't move {} to {}: {e}; Telchar uses it where it is until it can, so fix that (or move it yourself: mv {} {})",
+                "couldn't move {} to {}: {e}; fix that, or move it yourself: mv {} {}",
                 show(old),
                 show(new),
                 show(old),
@@ -676,7 +655,7 @@ fn copy_across(old: &Path, new: &Path, parent: &Path, report: &mut Report) {
             report.both.push((old.to_path_buf(), new.to_path_buf()));
         } else {
             report.failed.push(format!(
-                "couldn't copy {} to {}: {e}; Telchar uses it where it is until it can",
+                "couldn't copy {} to {}: {e}; fix that, or move it yourself",
                 show(old),
                 show(new)
             ));
@@ -919,7 +898,7 @@ pub fn summary(report: &Report) -> Option<Summary> {
     }
     for link in &report.links {
         not_moved.push(format!(
-            "{} is a symlink, so it is read where it points, under its old names, for this release only. Point a telchar link at that folder yourself, and rename codesmith.json[c] and codesmith.db in it.",
+            "{} is a symlink, so it wasn't moved, and Telchar doesn't read it. Make a telchar link to the same folder and remove this one: Telchar renames codesmith.json[c] and codesmith.db in it on its next run.",
             show(link)
         ));
     }
@@ -942,7 +921,6 @@ pub fn summary(report: &Report) -> Option<Summary> {
         [
             "Shell profiles and scripts that set CODESMITH_* variables: use TELCHAR_*.",
             "Scripts, aliases and editor settings that run `codesmith`: use `telchar` (there is no codesmith command any more).",
-            "Tailbus bridges of kind \"codesmith\": set command to telchar now, and kind \"telchar\" once your tailbus has it (see docs/tailbus.md).",
             "Config rules and settings that name codesmith (each load names the line).",
             "A repository's .codesmith/ folder: git mv .codesmith .telchar",
         ]
@@ -951,7 +929,7 @@ pub fn summary(report: &Report) -> Option<Summary> {
     sections.push(Section {
         title: "Change by hand".into(),
         note: Some(format!(
-            "The old names work in this release only, until {REMOVED_IN}."
+            "Telchar no longer reads the old names (since {SINCE}); it says so where it finds one."
         )),
         items: by_hand,
     });
@@ -986,211 +964,159 @@ fn stderr_width() -> usize {
         .unwrap_or(80)
 }
 
-/// Migrate this process's folders, and show the summary and the
-/// environment warning once. What the `telchar` command runs before
-/// anything else reads a folder.
-pub fn run() {
-    run_with(&Plan::from_env(), &plain_rename);
+/// Migrate this process's folders, show the summary, and say which old
+/// variables are set and ignored. What the `telchar` command runs before
+/// anything else reads a folder. An error ([`blocked`], [`stale_db`]) means
+/// Telchar must stop: going on would start a new, empty folder beside the
+/// user's old one. Notices held for the TUI are printed first then, since
+/// the TUI won't show them.
+pub fn run() -> Result<(), String> {
+    let vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let r = run_with(&Plan::from_env(), &plain_rename, &vars);
+    if r.is_err() && HELD.swap(false, Ordering::SeqCst) {
+        for n in take() {
+            match n {
+                Notice::Text(t) => eprintln!("{t}"),
+                Notice::Summary(s) => eprintln!("{}", s.text(stderr_width())),
+            }
+        }
+    }
+    r
 }
 
-/// [`run`] for `plan`, renaming with `rename`; what it decided is kept for
-/// [`in_place`] and [`db_redirect`].
-pub fn run_with(plan: &Plan, rename: &Rename) -> InPlace {
+/// [`run`] for `plan` and the environment `vars`, renaming with `rename`.
+pub fn run_with(plan: &Plan, rename: &Rename, vars: &[(OsString, OsString)]) -> Result<(), String> {
     let report = migrate(plan, rename);
-    let place = in_place_for(plan, &report);
-    let _ = IN_PLACE.set(place.clone());
-    // The folder notices are kept in the folder in use.
-    let data = place.data.clone().unwrap_or_else(|| plan.data.new.clone());
     if let Some(s) = summary(&report) {
-        // Moves happen once; what failed, and a folder read through a
-        // link, are shown every run until fixed; old folders left beside
-        // new ones are mentioned once. The record's key is the text
-        // unwrapped, so the terminal's width doesn't change it.
+        // Moves happen once; what failed, and a folder that is a symlink,
+        // are shown every run until fixed; old folders left beside new
+        // ones are mentioned once. The record's key is the text unwrapped,
+        // so the terminal's width doesn't change it.
         if !report.moved.is_empty()
             || !report.failed.is_empty()
             || !report.links.is_empty()
-            || first_time(&data, &format!("left:{}", s.plain()))
+            || first_time(&plan.data.new, &format!("left:{}", s.plain()))
         {
             notice_summary(s);
         }
     }
+    // Every run: an old variable that is set is never read.
+    for n in env_notices(vars) {
+        notice(n);
+    }
+    if let Some(e) = blocked(plan, &report) {
+        return Err(e);
+    }
     if let Some(db) = &plan.db {
-        if let Some(to) = redirect_db(db, plan) {
-            notice(format!(
-                "warning: TELCHAR_DB (or CODESMITH_DB) names {}, which moved to {}: using that; change the variable.",
+        if let Some(to) = stale_db(db, plan) {
+            return Err(format!(
+                "TELCHAR_DB names {}, in CodeSmith's old data folder, which moved to {}: set TELCHAR_DB to {}.",
                 show(db),
+                show(&plan.data.new),
                 show(&to)
             ));
-            let _ = DB_REDIRECT.set(to);
         }
     }
-    let moves = env_moves();
-    if let Some(w) = env_warning(moves) {
-        let key = moves
-            .iter()
-            .map(|m| m.old.as_str())
-            .collect::<Vec<_>>()
-            .join(",");
-        if first_time(&data, &format!("env:{key}")) {
-            notice(w);
-        }
+    Ok(())
+}
+
+/// Why Telchar must stop after `report`: an old config or data folder that
+/// is a symlink, or whose move failed, with no Telchar folder yet. Telchar
+/// no longer reads an old folder in place, and a new, empty one beside it
+/// would split the user's logins and sessions, or leave their config's
+/// rules (denies included) unapplied.
+pub fn blocked(plan: &Plan, report: &Report) -> Option<String> {
+    let places = [plan.config.as_ref(), Some(&plan.data)];
+    let out: Vec<String> = places
+        .into_iter()
+        .flatten()
+        .filter(|p| !exists(&p.new))
+        .filter_map(|p| {
+            if report.links.contains(&p.old) {
+                Some(format!(
+                    "{} is a symlink, so it wasn't moved, and Telchar no longer reads it. Make {} a link to the same folder and remove the old one; Telchar renames the old files in it on its next run.",
+                    show(&p.old),
+                    show(&p.new)
+                ))
+            } else if report.stuck.contains(&p.old) {
+                Some(format!(
+                    "{} couldn't be moved to {} (see above), and Telchar no longer reads it where it is. Fix that, or move it yourself: mv {} {}",
+                    show(&p.old),
+                    show(&p.new),
+                    show(&p.old),
+                    show(&p.new)
+                ))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if out.is_empty() {
+        return None;
     }
-    place
+    Some(format!(
+        "{}\nTelchar won't start a new, empty folder beside CodeSmith's.",
+        out.join("\n")
+    ))
 }
 
-/// Old folders Telchar uses where they are this run: one that is a
-/// symlink (read through it, never moved through it), or one whose move
-/// failed (so nothing starts a new folder beside it and splits the user's
-/// data). `None` for a folder used under its new name.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct InPlace {
-    pub config: Option<PathBuf>,
-    pub data: Option<PathBuf>,
-}
-
-static IN_PLACE: OnceLock<InPlace> = OnceLock::new();
-static DB_REDIRECT: OnceLock<PathBuf> = OnceLock::new();
-
-/// What [`run`] decided for this process (nothing before it runs).
-pub fn in_place() -> InPlace {
-    IN_PLACE.get().cloned().unwrap_or_default()
-}
-
-/// Where a `$TELCHAR_DB` naming the old data folder's database now is.
-pub fn db_redirect() -> Option<PathBuf> {
-    DB_REDIRECT.get().cloned()
-}
-
-/// The old folders of `plan` to use in place after `report`.
-pub fn in_place_for(plan: &Plan, report: &Report) -> InPlace {
-    let stuck = |p: &Place| {
-        (report.links.contains(&p.old) || report.stuck.contains(&p.old)) && !exists(&p.new)
-    };
-    InPlace {
-        config: plan
-            .config
-            .as_ref()
-            .filter(|p| stuck(p))
-            .map(|p| p.old.clone()),
-        data: Some(&plan.data).filter(|p| stuck(p)).map(|p| p.old.clone()),
-    }
-}
-
-/// `db` (from `$TELCHAR_DB`) when it names the old data folder's database
-/// and that has moved: where it is now. `None` when it's still there, or
-/// is anywhere else.
-pub fn redirect_db(db: &Path, plan: &Plan) -> Option<PathBuf> {
+/// `db` (from `$TELCHAR_DB`) when it names a file in the old data folder,
+/// which has moved to the new one: where that file is now. Opening `db`
+/// would make a new, empty database in a new old folder. `None` when the
+/// old folder (or `db`) is still there, nothing has moved, or `db` is
+/// anywhere else.
+pub fn stale_db(db: &Path, plan: &Plan) -> Option<PathBuf> {
     let rest = db.strip_prefix(&plan.data.old).ok()?;
-    if exists(db) || exists(&plan.data.old) {
+    if exists(db) || exists(&plan.data.old) || !plan.data.new.is_dir() {
         return None;
     }
     let mut to = plan.data.new.join(rest);
     if to.file_name().is_some_and(|n| n == OLD_DB) {
         to.set_file_name(DB);
     }
-    to.parent().is_some_and(|d| d.is_dir()).then_some(to)
-}
-
-/// The config file names to read in `dir`: an old folder used in place
-/// (named `codesmith`) has the old names first.
-pub fn config_names(dir: &Path) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if dir.file_name().is_some_and(|n| n == OLD) {
-        out.extend(OLD_CONFIG_NAMES);
-    }
-    out.extend(crate::config::NAMES);
-    out
-}
-
-/// The session database's file name in data folder `dir`: the old name in
-/// an old folder used in place.
-pub fn db_file(dir: &Path) -> &'static str {
-    if dir.file_name().is_some_and(|n| n == OLD) {
-        OLD_DB
-    } else {
-        DB
-    }
+    Some(to)
 }
 
 // ---------------------------------------------------------------------------
 // Rules and settings that name the old tool.
 
-/// Make rules and settings that name the old tool apply to the new one: a
-/// `plugins` entry `codesmith` (unless `telchar` is set too), a rule or
-/// policy whose action is `codesmith`, and a rule or policy whose resource
-/// names it (`codesmith *` for the shell, `~/.config/codesmith/*` for a
-/// read). Each such rule is kept and followed by a copy with the new name,
-/// so a deny keeps denying and the order of rules is unchanged. Returns how
-/// many were added.
-pub fn alias_old_tool(v: &mut serde_json::Value) -> usize {
+/// Whether rules or settings in `v` name the old tool, which Telchar no
+/// longer applies to itself: a `plugins` entry `codesmith`, or a rule or
+/// policy whose action is `codesmith` or whose resource names it
+/// (`codesmith *` for the shell, `~/.config/codesmith/*` for a read). Only
+/// reported: nothing is changed.
+pub fn names_old_tool(v: &serde_json::Value) -> bool {
     use serde_json::Value;
-    let mut n = 0;
-    if let Some(p) = v.get_mut("plugins").and_then(Value::as_object_mut) {
-        if let Some(old) = p.get(OLD).cloned() {
-            if !p.contains_key(NEW) {
-                p.insert(NEW.into(), old);
-                n += 1;
-            }
-        }
+    if v.get("plugins")
+        .and_then(Value::as_object)
+        .is_some_and(|p| p.contains_key(OLD))
+    {
+        return true;
     }
-    fn walk(v: &mut Value, n: &mut usize) {
+    fn walk(v: &Value) -> bool {
         match v {
-            Value::Object(o) => {
-                for (k, x) in o.iter_mut() {
-                    if matches!(k.as_str(), "permissions" | "policies") {
-                        if let Value::Array(rules) = x {
-                            let mut out = Vec::with_capacity(rules.len());
-                            for r in rules.drain(..) {
-                                let copy = renamed_rule(&r);
-                                out.push(r);
-                                if let Some(c) = copy {
-                                    out.push(c);
-                                    *n += 1;
-                                }
-                            }
-                            *rules = out;
-                        }
-                    }
-                    walk(x, n);
-                }
-            }
-            Value::Array(a) => a.iter_mut().for_each(|x| walk(x, n)),
-            _ => {}
+            Value::Object(o) => o.iter().any(|(k, x)| {
+                let rules = matches!(k.as_str(), "permissions" | "policies")
+                    && x.as_array().is_some_and(|r| r.iter().any(names_old));
+                rules || walk(x)
+            }),
+            Value::Array(a) => a.iter().any(walk),
+            _ => false,
         }
     }
-    walk(v, &mut n);
-    n
+    walk(v)
 }
 
-/// `rule` with the old name replaced, when it names it.
-fn renamed_rule(rule: &serde_json::Value) -> Option<serde_json::Value> {
-    let o = rule.as_object()?;
-    let mut copy = o.clone();
-    let mut changed = false;
-    for key in ["action", "resource"] {
-        if let Some(s) = o.get(key).and_then(|x| x.as_str()) {
-            let r = replace_old(s);
-            if r != s {
-                copy.insert(key.into(), r.into());
-                changed = true;
-            }
-        }
-    }
-    changed.then_some(serde_json::Value::Object(copy))
-}
-
-/// `s` with the old name, in any case, replaced by the new one.
-fn replace_old(s: &str) -> String {
-    let lower = s.to_ascii_lowercase();
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while let Some(at) = lower[i..].find(OLD) {
-        out.push_str(&s[i..i + at]);
-        out.push_str(NEW);
-        i += at + OLD.len();
-    }
-    out.push_str(&s[i..]);
-    out
+/// Whether `rule`'s action or resource names the old tool, in any case.
+fn names_old(rule: &serde_json::Value) -> bool {
+    let Some(o) = rule.as_object() else {
+        return false;
+    };
+    ["action", "resource"].iter().any(|k| {
+        o.get(*k)
+            .and_then(|x| x.as_str())
+            .is_some_and(|s| s.to_ascii_lowercase().contains(OLD))
+    })
 }
 
 /// The lines of a config file's `text` that name the old tool, numbered
@@ -1216,7 +1142,7 @@ pub fn old_tool_warning(file: &str, lines: &[usize]) -> String {
         format!(" line {at}")
     };
     format!(
-        "warning: {}{at} names `codesmith`. For this release, rules and settings naming CodeSmith's tool apply to `telchar` too; rename it there: from {REMOVED_IN} it no longer applies.",
+        "warning: {}{at} names `codesmith`. Rules and settings naming CodeSmith's tool no longer apply to `telchar` (since {SINCE}): rename it `telchar` there.",
         clean(file)
     )
 }
@@ -1240,8 +1166,9 @@ pub fn notice_once(text: String) {
 /// Where a CodeSmith 0.8 daemon still running keeps its runtime files:
 /// the remote gateway's folder (its registration holds its control token),
 /// the bus's and the shell daemon's socket folders, and the state folder's
-/// `shelld`, `bus` and `remote*`. Guarded and protected like Telchar's own
-/// for this release. Patterns may end in `*`.
+/// `shelld`, `bus` and `remote*`. Guarded and protected like Telchar's own,
+/// since such a daemon may still run after the upgrade. Patterns may end
+/// in `*`.
 pub fn old_runtime_paths() -> Vec<String> {
     let mut out = Vec::new();
     #[cfg(unix)]

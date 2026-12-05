@@ -6,7 +6,6 @@
 # Environment:
 #   TELCHAR_VERSION      version to install, e.g. 0.1.0 (default: latest release)
 #   TELCHAR_INSTALL_DIR  where to put the binary (default: ~/.local/bin)
-#                          (CODESMITH_INSTALL_DIR too, in 1.0)  # REMOVE-IN-1.1 (D76)
 #   TELCHAR_NO_PROMPT    set to skip waiting for Enter after the banner
 #   TELCHAR_BASE_URL     where release files live (default: GitHub Releases;
 #                          useful for mirrors and testing)
@@ -24,12 +23,16 @@ REPO="reka18/telchar-code"
 # The minisign public keys that sign releases, space-separated: the same list
 # as crates/telchar/src/release_key.pub (a test keeps the two equal).
 RELEASE_KEYS="RWTFKe6qhvSs57s1pw5x6aJRK0jdZr42tg1NgNp3a9rAJ3HersFsRoMV"
-# CODESMITH_INSTALL_DIR, its name before 1.0.0, is still read.  # REMOVE-IN-1.1 (D76)
-INSTALL_DIR="${TELCHAR_INSTALL_DIR:-${CODESMITH_INSTALL_DIR:-${HOME}/.local/bin}}"  # REMOVE-IN-1.1 (D76)
+INSTALL_DIR="${TELCHAR_INSTALL_DIR:-${HOME}/.local/bin}"
 
 say() { printf 'telchar-install: %s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "need '$1' (command not found)"; }
+
+# The install folder's variable before 1.0.0 is not read (D104): say so.
+if [ -n "${CODESMITH_INSTALL_DIR+set}" ]; then  # OLD-NAME (D104)
+    say "warning: CODESMITH_INSTALL_DIR is ignored since Telchar 1.0: use TELCHAR_INSTALL_DIR (installing to ${INSTALL_DIR})"  # OLD-NAME (D104)
+fi
 
 # fetch URL DEST
 fetch() {
@@ -256,8 +259,8 @@ TIP
 }
 
 # The first line `$1 --version` prints, or nothing if it takes more than
-# five seconds (it's then stopped).  # REMOVE-IN-1.1 (D76)
-version_line() {  # REMOVE-IN-1.1 (D76)
+# five seconds (it's then stopped).
+version_line() {
     out="${tmp}/version"
     "$1" --version >"$out" 2>/dev/null </dev/null &
     pid=$!
@@ -274,21 +277,21 @@ version_line() {  # REMOVE-IN-1.1 (D76)
     head -n 1 "$out" 2>/dev/null || true
 }
 
-# No `codesmith` command is kept from 1.0.0: remove the one an earlier run  # REMOVE-IN-1.1 (D76)
-# of this script installed, once it says it is CodeSmith. A link of that  # REMOVE-IN-1.1 (D76)
-# name, or another program, is left with a note.  # REMOVE-IN-1.1 (D76)
-remove_codesmith() {  # REMOVE-IN-1.1 (D76)
-    old="${INSTALL_DIR}/codesmith"  # REMOVE-IN-1.1 (D76)
+# No `codesmith` command is kept from 1.0.0: remove the one an earlier run  # OLD-NAME (D104)
+# of this script installed, once it says it is CodeSmith. A link of that  # OLD-NAME (D104)
+# name, or another program, is left with a note.
+remove_codesmith() {  # OLD-NAME (D104)
+    old="${INSTALL_DIR}/codesmith"  # OLD-NAME (D104)
     if [ -L "$old" ]; then
-        say "note: ${old} is a link, so it was left; remove it if it points to CodeSmith (now Telchar)"  # REMOVE-IN-1.1 (D76)
+        say "note: ${old} is a link, so it was left; remove it if it points to CodeSmith (now Telchar)"  # OLD-NAME (D104)
         return 0
     fi
     [ -f "$old" ] || return 0
     case $(version_line "$old") in
-        "codesmith "[0-9]*)  # REMOVE-IN-1.1 (D76)
-            rm -f "$old" && say "removed ${old}: CodeSmith is now Telchar (run telchar)"  # REMOVE-IN-1.1 (D76)
+        "codesmith "[0-9]*)  # OLD-NAME (D104)
+            rm -f "$old" && say "removed ${old}: CodeSmith is now Telchar (run telchar)"  # OLD-NAME (D104)
             ;;
-        *) say "note: ${old} is not CodeSmith, so it was left" ;;  # REMOVE-IN-1.1 (D76)
+        *) say "note: ${old} is not CodeSmith, so it was left" ;;  # OLD-NAME (D104)
     esac
 }
 
@@ -354,7 +357,7 @@ main() {
         chmod 755 "${tmux_dir}/.tmux.new"
         mv -f "${tmux_dir}/.tmux.new" "${tmux_dir}/tmux"
     fi
-    remove_codesmith  # REMOVE-IN-1.1 (D76)
+    remove_codesmith  # OLD-NAME (D104)
 
     case ":${PATH}:" in
         *":${INSTALL_DIR}:"*) ;;

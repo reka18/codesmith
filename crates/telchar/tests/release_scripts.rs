@@ -2648,9 +2648,9 @@ exec "$STUB_REAL_GIT" "$@"
 // The packages across the rename (D76)
 
 /// The crate, its binary and the .deb are `telchar`, and the .deb takes the
-/// place of the package with the old name (conflicts, replaces, provides),
-/// so installing it removes that and no command of that name is left. In
-/// 1.1 the three fields go. REMOVE-IN-1.1 (D76)
+/// place of the package with the old name (conflicts, replaces), so
+/// installing it removes that and no command of that name is left. It
+/// doesn't provide the old name (D104): nothing answers to it.
 #[test]
 fn the_package_is_telchar_and_replaces_the_old_package() {
     let text = fs::read_to_string(repo_root().join("crates/telchar/Cargo.toml")).unwrap();
@@ -2660,9 +2660,10 @@ fn the_package_is_telchar_and_replaces_the_old_package() {
     let names: Vec<&str> = bins.iter().filter_map(|b| b["name"].as_str()).collect();
     assert_eq!(names, ["telchar"]);
     let deb = &doc["package"]["metadata"]["deb"];
-    for field in ["conflicts", "replaces", "provides"] {
+    for field in ["conflicts", "replaces"] {
         assert_eq!(deb[field].as_str(), Some(old_name().as_str()), "{field}");
     }
+    assert!(deb.get("provides").is_none(), "{deb}");
     let assets = deb["assets"].as_array().unwrap();
     let first = assets.get(0).unwrap().as_array().unwrap();
     assert_eq!(
@@ -2734,11 +2735,14 @@ fn the_homebrew_formula_is_telchars() {
 }
 
 // ---------------------------------------------------------------------------
-// The old name (D76)
+// The old name (D76, D104)
 
-/// The marker on every line 1.0.0 keeps for the upgrade from the old name and
-/// 1.1.0 deletes: `git grep 'REMOVE-IN-1.1 (D76)'` finds them all.
-const OLD_NAME_MARKER: &str = "REMOVE-IN-1.1 (D76)";
+/// The marker on a line that keeps the old name for the upgrade from 0.8,
+/// or to say an old name is no longer read (D104), allowed only in
+/// [`OLD_NAME_MARKED`]. Spelled in pieces so this file doesn't carry it.
+fn old_name_marker() -> String {
+    ["OLD-NAME", " (D104)"].concat()
+}
 
 /// The project's name until 1.0.0, spelled so this file doesn't hold it.
 fn old_name() -> String {
@@ -2748,9 +2752,36 @@ fn old_name() -> String {
 /// History, which keeps the name it was written with.
 const OLD_NAME_HISTORY: &[&str] = &["CHANGELOG.md", "DECISIONLOG.md", "LICENSE"];
 
+/// Folders of history: the decisions from D102 on, and the changelog's
+/// entries to come.
+const OLD_NAME_HISTORY_DIRS: &[&str] = &["docs/decisions/", "changes/"];
+
+/// The upgrade from 0.8 and the messages for old names no longer read
+/// (D104), whole: the module that holds every old name the code still
+/// knows, and the tests of the upgrade.
+const OLD_NAME_MIGRATION: &[&str] = &[
+    "crates/telchar-core/src/legacy.rs",
+    "crates/telchar-core/src/legacy_tests.rs",
+    "crates/telchar/src/upgrade/rename_tests.rs",
+    "crates/telchar/src/tui/view_rename_tests.rs",
+    "crates/telchar/tests/e2e/rename.rs",
+];
+
+/// The files whose lines may carry [`old_name_marker`]: install.sh (which
+/// removes the old binary and says its old variable is ignored), the
+/// package (which replaces the old one), and the upgrade's instructions.
+const OLD_NAME_MARKED: &[&str] = &[
+    "install.sh",
+    "crates/telchar/Cargo.toml",
+    "README.md",
+    "docs/getting-started.md",
+    "RELEASING.md",
+];
+
 /// Not ours: the app team's fixtures, copied byte for byte and pinned.
-/// (`pairing.json` carries the old scheme only in the link the apps refuse
-/// as an old machine's; `remote_frames.json` is ours and has the new names.)
+/// (`pairing.json` carries the old scheme only in the link the apps, and
+/// Telchar, refuse as an old machine's; `remote_frames.json` is ours and
+/// has the new names.)
 const OLD_NAME_THEIRS: &[&str] = &[
     "crates/telchar-core/src/remote/testdata/remote_events.json",
     "crates/telchar-core/src/remote/testdata/pairing.json",
@@ -2768,14 +2799,21 @@ fn old_names_kept() -> Vec<String> {
 }
 
 /// Where the old name is in the files under `root`, outside history,
-/// others' files, the names kept, and what's marked for removal in 1.1: a
-/// line carrying the marker, or a whole file whose first line does.
+/// others' files, the names kept, the upgrade's files, and lines marked
+/// [`old_name_marker`] in [`OLD_NAME_MARKED`]; and the marker anywhere
+/// else.
 fn old_name_hits(root: &Path) -> Vec<String> {
     let old = old_name();
+    let marker = old_name_marker();
     let kept = old_names_kept();
     let mut hits = vec![];
     for path in files_to_check(root) {
-        if OLD_NAME_HISTORY.contains(&path.as_str()) || OLD_NAME_THEIRS.contains(&path.as_str()) {
+        let p = path.as_str();
+        if OLD_NAME_HISTORY.contains(&p)
+            || OLD_NAME_HISTORY_DIRS.iter().any(|d| p.starts_with(d))
+            || OLD_NAME_THEIRS.contains(&p)
+            || OLD_NAME_MIGRATION.contains(&p)
+        {
             continue;
         }
         if path.to_lowercase().contains(&old) {
@@ -2785,17 +2823,14 @@ fn old_name_hits(root: &Path) -> Vec<String> {
             continue;
         };
         let text = String::from_utf8_lossy(&text);
-        // A file whose first line carries the marker goes as a whole in 1.1.
-        if text
-            .lines()
-            .next()
-            .is_some_and(|l| l.contains(OLD_NAME_MARKER))
-        {
-            continue;
-        }
+        let marked = OLD_NAME_MARKED.contains(&p);
         for (i, line) in text.lines().enumerate() {
+            if line.contains(&marker) && !marked {
+                hits.push(format!("{path}:{}: the marker: {}", i + 1, line.trim()));
+                continue;
+            }
             let mut l = line.to_lowercase();
-            if !l.contains(&old) || line.contains(OLD_NAME_MARKER) {
+            if !l.contains(&old) || line.contains(&marker) {
                 continue;
             }
             for k in &kept {
@@ -2809,16 +2844,17 @@ fn old_name_hits(root: &Path) -> Vec<String> {
     hits
 }
 
-/// The project is Telchar: the old name is only in history, in others'
-/// files, in the names others own, and on lines marked
-/// `REMOVE-IN-1.1 (D76)` (the upgrade from the old name). In 1.1.0 the marked
-/// lines go, and with them this list's last exception.
+/// The project is Telchar, and from 1.0 the old names are not read
+/// (D104): the old name is only in history, in others' files, in the
+/// names others own, in the upgrade from 0.8 (`legacy.rs` and its tests,
+/// which also hold the messages for old names no longer read), and on the
+/// marked lines of the few files that may have them.
 #[test]
 fn the_old_name_is_only_where_it_must_be() {
     let hits = old_name_hits(&repo_root());
     assert!(
         hits.is_empty(),
-        "the old name outside history (mark a line `{OLD_NAME_MARKER}` only if 1.1 removes it):\n{}",
+        "the old name outside history and the upgrade from 0.8 (an old name Telchar reports belongs in legacy.rs):\n{}",
         hits.join("\n")
     );
 }
@@ -2828,11 +2864,15 @@ fn the_old_name_check_finds_it_in_any_case_and_honours_its_exceptions() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let o = old_name();
+    let m = old_name_marker();
     let upper = o.to_uppercase();
     let files: &[(&str, String)] = &[
         ("a.rs", format!("let x = \"{upper}_DB\";\n")),
         ("b.md", format!("Code{}\n", &o[4..])),
-        ("c.rs", format!("// {o} // {OLD_NAME_MARKER}\n")),
+        // The marker counts only in the files that may carry it.
+        ("c.rs", format!("// {o} // {m}\n")),
+        ("install.sh", format!("rm {o}  # {m}\nrm {o}\n")),
+        ("g.rs", format!("// {m}\n")),
         (
             "d.md",
             format!("relay `relay-us.{o}.skepticdogsoftware.com`\n"),
@@ -2847,39 +2887,55 @@ fn the_old_name_check_finds_it_in_any_case_and_honours_its_exceptions() {
             "i.rs",
             format!("const M: &str = \"application/x-{o}-events-1\";\n"),
         ),
-        ("CHANGELOG.md", format!("{o}\n")),
+        // 1.0's marker for compatibility, which 1.0 removes (D104): no
+        // longer an exception, on a line or as a whole file's first line.
         (
             "f.rs",
-            format!("//! Goes in 1.1. {OLD_NAME_MARKER}\nlet a = \"{o}\";\n"),
+            format!(
+                "//! Goes in 1.1. {}\nlet a = \"{o}\";\n",
+                ["REMOVE-IN-", "1.1 (D76)"].concat()
+            ),
         ),
-        (
-            "g.rs",
-            format!("//! Not first.\n// {OLD_NAME_MARKER}\nlet a = \"{o}\";\n"),
-        ),
+        ("CHANGELOG.md", format!("{o}\n")),
+        ("changes/x.md", format!("- {upper}_X is ignored\n")),
+        ("docs/decisions/d1.md", format!("{o}\n")),
+        ("crates/telchar-core/src/legacy.rs", format!("\"{o}\"\n")),
+        ("crates/telchar/tests/e2e/rename.rs", format!("\"{o}\"\n")),
         (
             &*Box::leak(format!("{o}.txt").into_boxed_str()),
             "x\n".to_string(),
         ),
     ];
     for (p, t) in files {
-        fs::write(root.join(p), t).unwrap();
+        let p = root.join(p);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, t).unwrap();
     }
     let hits = old_name_hits(root);
     let named: Vec<&str> = hits.iter().map(|h| h.split(':').next().unwrap()).collect();
-    assert!(
-        named.contains(&"a.rs") && named.contains(&"b.md"),
-        "{hits:?}"
-    );
-    assert!(
-        named.contains(&"e.md") && named.contains(&"g.rs"),
-        "{hits:?}"
-    );
+    for hit in [
+        "a.rs", "b.md", "c.rs", "g.rs", "e.md", "h.md", "i.rs", "f.rs",
+    ] {
+        assert!(named.contains(&hit), "{hit}: {hits:?}");
+    }
     assert!(named.contains(&format!("{o}.txt").as_str()), "{hits:?}");
+    // install.sh: its marked line is allowed, its unmarked one isn't.
     assert!(
-        named.contains(&"h.md") && named.contains(&"i.rs"),
+        hits.iter().any(|h| h.starts_with("install.sh:2:")),
         "{hits:?}"
     );
-    for ok in ["c.rs", "d.md", "f.rs", "CHANGELOG.md"] {
+    assert!(
+        !hits.iter().any(|h| h.starts_with("install.sh:1:")),
+        "{hits:?}"
+    );
+    for ok in [
+        "d.md",
+        "CHANGELOG.md",
+        "changes/x.md",
+        "docs/decisions/d1.md",
+        "crates/telchar-core/src/legacy.rs",
+        "crates/telchar/tests/e2e/rename.rs",
+    ] {
         assert!(!named.contains(&ok), "{ok}: {hits:?}");
     }
 }

@@ -70,6 +70,11 @@ or match for OpenCode. The legal notices stay in `LICENSE`.
 <a id="d76"></a>
 ### D76. The project is Telchar (2026-12-01)
 
+> **Partly superseded by [D104](docs/decisions/d104.md) (2026-12-04):**
+> the 1.1 date is replaced by 1.0. The old names stop working in 1.0, each
+> with a message naming the new one; the one-time move of 0.8's folders
+> stays.
+
 CodeSmith is renamed Telchar from 1.0.0, its first release under the new
 name. The command is `telchar`; the crates are `telchar`, `telchar-core`
 and `telchar-ai`; the Homebrew formula is `reka18/tap/telchar` and the apt
@@ -1301,6 +1306,8 @@ team:
 - **The pairing link's scheme stays as D76 has it:** written `telchar://`,
   and `codesmith://` still read until 1.1. That's the link, not a wire name
   the connection carries.
+  ([D104](docs/decisions/d104.md) moved that to 1.0: the old scheme is
+  refused as an old machine's, as the apps do.)
 - **The old-name check's exceptions shrink:** the wire names leave its
   kept list, and `pairing.json` and `remote_frames.json` leave its list of
   others' files, since they carry the new names.

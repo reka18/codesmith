@@ -592,9 +592,7 @@ fn random_suffix() -> String {
 fn is_config(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     parts.windows(2).any(|w| {
-        // `.codesmith/` too, read for 1.0 only REMOVE-IN-1.1 (D76): remove.
-        matches!(w[0], ".telchar" | ".codesmith")  // REMOVE-IN-1.1 (D76)
-            && matches!(w[1], "commands" | "command" | "skills" | "review.json")
+        w[0] == ".telchar" && matches!(w[1], "commands" | "command" | "skills" | "review.json")
     })
 }
 
@@ -942,35 +940,26 @@ mod tests {
         }
     }
 
-    /// D76: an old `.codesmith/` folder's commands, skills and calibration REMOVE-IN-1.1 (D76)
-    /// are still read in 1.0, so they follow into a worktree too; its other
-    /// files don't.
+    /// D104: an old project folder is no longer read, so nothing of it is
+    /// copied into a worktree.
     #[test]
-    fn an_old_project_folder_follows_into_new_worktrees_for_this_release() {
+    fn an_old_project_folder_doesnt_follow_into_new_worktrees() {
         let d = repo();
         let r = d.path();
-        std::fs::create_dir_all(r.join(".codesmith/commands")).unwrap(); // REMOVE-IN-1.1 (D76)
-        std::fs::write(r.join(".codesmith/commands/x.md"), "x").unwrap(); // REMOVE-IN-1.1 (D76)
-        std::fs::create_dir_all(r.join(".codesmith/skills/s")).unwrap(); // REMOVE-IN-1.1 (D76)
-        std::fs::write(r.join(".codesmith/skills/s/SKILL.md"), "s").unwrap(); // REMOVE-IN-1.1 (D76)
-        std::fs::write(r.join(".codesmith/review.json"), "{}").unwrap(); // REMOVE-IN-1.1 (D76)
-        std::fs::write(r.join(".codesmith/codesmith.json"), "{}").unwrap(); // REMOVE-IN-1.1 (D76)
+        let old = crate::legacy::OLD_PROJECT_DIR;
+        std::fs::create_dir_all(r.join(old).join("commands")).unwrap();
+        std::fs::write(r.join(old).join("commands/x.md"), "x").unwrap();
+        std::fs::write(r.join(old).join("review.json"), "{}").unwrap();
         let base = tempfile::tempdir().unwrap();
         let cfg = WorktreeConfig {
             directory: Some(base.path().display().to_string()),
             start: None,
         };
         let (wt, _) = create(&cfg, r, &Create::default()).unwrap();
-        for kept in [
-            ".codesmith/commands/x.md",     // REMOVE-IN-1.1 (D76)
-            ".codesmith/skills/s/SKILL.md", // REMOVE-IN-1.1 (D76)
-            ".codesmith/review.json",       // REMOVE-IN-1.1 (D76)
-        ] {
-            assert!(wt.join(kept).exists(), "{kept} wasn't copied");
-        }
-        assert!(!wt.join(".codesmith/codesmith.json").exists()); // REMOVE-IN-1.1 (D76)
-        assert!(!is_config("x.codesmith/commands/a.md")); // REMOVE-IN-1.1 (D76)
-        assert!(!is_config(".codesmithx/commands/a.md")); // REMOVE-IN-1.1 (D76)
+        assert!(!wt.join(old).join("commands/x.md").exists());
+        assert!(!wt.join(old).join("review.json").exists());
+        assert!(!is_config(&format!("{old}/commands/x.md")));
+        assert!(is_config(".telchar/commands/x.md"));
     }
 
     #[test]
