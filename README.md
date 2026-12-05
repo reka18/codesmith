@@ -78,12 +78,14 @@ checks `SHA256SUMS` first); Homebrew, apt (`sudo apt upgrade`) and cargo
 installs update through those tools. Telchar never checks for updates
 unless you [opt in](docs/cli.md#update-checks).
 
-**Coming from CodeSmith?** Telchar is CodeSmith renamed (from 1.0.0). <!-- REMOVE-IN-1.1 (D76) -->
-First stop its remote access (`codesmith remote stop`) and quit it, then <!-- REMOVE-IN-1.1 (D76) -->
-reinstall once with one of the commands above (`codesmith upgrade` can't <!-- REMOVE-IN-1.1 (D76) -->
+**Coming from CodeSmith?** Telchar is CodeSmith renamed (from 1.0.0). <!-- OLD-NAME (D104) -->
+First stop its remote access (`codesmith remote stop`) and quit it, then <!-- OLD-NAME (D104) -->
+reinstall once with one of the commands above (`codesmith upgrade` can't <!-- OLD-NAME (D104) -->
 cross the rename); the first run moves your config, logins, sessions and
-paired phones over. [Getting started](docs/getting-started.md#install)
-says what to change by hand.
+paired phones over. The old names (variables, a repository's folder,
+rules naming the old command) aren't read any more, so
+[Getting started](docs/getting-started.md#install) says what to change by
+hand.
 
 Release binaries are for macOS (signed and notarized) and Linux (static, any
 distribution). See [installation](docs/getting-started.md#install) for details

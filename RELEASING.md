@@ -104,14 +104,14 @@ Signing is split across two Macs, and each key stays on its own Mac:
 
 **Once, before 1.0.0** ([D76](DECISIONLOG.md#d76)): give the key files and
 the profile their new names. The key itself is the same one, so releases
-verify as before. <!-- REMOVE-IN-1.1 (D76) -->
+verify as before.
 
 ```sh
-# on the minisign Mac  # REMOVE-IN-1.1 (D76)
-mv ~/.minisign/codesmith.key ~/.minisign/telchar.key  # REMOVE-IN-1.1 (D76)
-mv ~/.minisign/codesmith.pub ~/.minisign/telchar.pub  # REMOVE-IN-1.1 (D76)
-# on the mini: store the same credentials under the new name  # REMOVE-IN-1.1 (D76)
-xcrun notarytool store-credentials telchar-notary --apple-id APPLE_ID --team-id TEAM_ID  # REMOVE-IN-1.1 (D76)
+# on the minisign Mac
+mv ~/.minisign/codesmith.key ~/.minisign/telchar.key  # OLD-NAME (D104)
+mv ~/.minisign/codesmith.pub ~/.minisign/telchar.pub  # OLD-NAME (D104)
+# on the mini: store the same credentials under the new name
+xcrun notarytool store-credentials telchar-notary --apple-id APPLE_ID --team-id TEAM_ID
 ```
 
 The offline backup image keeps its files; rename them in it when you next
@@ -544,12 +544,12 @@ new versions.
 
 **Once, with 1.0.0** (the first Telchar release, [D76](DECISIONLOG.md#d76)):
 rename the formula in the tap, so `brew upgrade` moves users of the old
-formula to Telchar and removes the old command: <!-- REMOVE-IN-1.1 (D76) -->
+formula to Telchar and removes the old command:
 
 ```sh
 cd ../homebrew-tap
-git rm Formula/codesmith.rb  # REMOVE-IN-1.1 (D76)
-printf '{\n  "codesmith": "telchar"\n}\n' > formula_renames.json  # REMOVE-IN-1.1 (D76)
+git rm Formula/codesmith.rb  # OLD-NAME (D104)
+printf '{\n  "codesmith": "telchar"\n}\n' > formula_renames.json  # OLD-NAME (D104)
 git add formula_renames.json Formula/telchar.rb
 git commit -m "telchar 1.0.0, renamed" && git push
 ```
@@ -557,8 +557,9 @@ git commit -m "telchar 1.0.0, renamed" && git push
 On a Mac with 0.8 installed, `brew update && brew upgrade` should then
 install `telchar`, and the old command be gone. Keep `formula_renames.json`
 for good: Homebrew moves an old install only while the entry is there, and
-it costs nothing. With 1.1.0, remove the old formula file if it's still in
-the tap, and the old package's versions from the apt repository.
+it costs nothing. Once 1.0.0 is out, remove the old formula file if it's
+still in the tap, and the old package's versions from the apt repository
+([D104](docs/decisions/d104.md)).
 
 ## apt repository
 

@@ -279,7 +279,7 @@ version_line() {
 
 # No `codesmith` command is kept from 1.0.0: remove the one an earlier run  # OLD-NAME (D104)
 # of this script installed, once it says it is CodeSmith. A link of that  # OLD-NAME (D104)
-# name, or another program, is left with a note.  # OLD-NAME (D104)
+# name, or another program, is left with a note.
 remove_codesmith() {  # OLD-NAME (D104)
     old="${INSTALL_DIR}/codesmith"  # OLD-NAME (D104)
     if [ -L "$old" ]; then

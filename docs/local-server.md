@@ -303,7 +303,7 @@ The WebSocket takes the bearer token like any route. A browser cannot send
 that header on a WebSocket, so a client can mint a ticket instead: `POST
 /pty/{pty}/connect-token` with the token and the header
 `x-telchar-ticket: 1` (which makes a browser ask first, so other sites
-cannot; 1.0 also takes its old name, `x-codesmith-ticket`) answers `{"ticket": "…", "expires_in": 60}`. Then <!-- REMOVE-IN-1.1 (D76) -->
+cannot) answers `{"ticket": "…", "expires_in": 60}`. Then
 `/pty/{pty}/connect?ticket=…` opens without the token: once, for that
 terminal, within 60 seconds. A bad ticket is refused (403). The `Host` and
 `Origin` checks apply as everywhere.

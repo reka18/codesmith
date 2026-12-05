@@ -71,23 +71,25 @@ and cargo copies are left to `brew upgrade`, `sudo apt upgrade` and
 `cargo install`. Telchar never checks for updates on its own unless you
 [opt in](cli.md#update-checks). See [`telchar upgrade`](cli.md#telchar-upgrade).
 
-**From CodeSmith.** Telchar is CodeSmith renamed, from 1.0.0 <!-- REMOVE-IN-1.1 (D76) -->
+**From CodeSmith.** Telchar is CodeSmith renamed, from 1.0.0 <!-- OLD-NAME (D104) -->
 ([D76](../DECISIONLOG.md#d76)), and there is no old command any more.
-**First,** while `codesmith` still runs (the reinstall removes it): stop its <!-- REMOVE-IN-1.1 (D76) -->
-remote access if it's on (`codesmith remote stop`) and quit every session. <!-- REMOVE-IN-1.1 (D76) -->
-**Then** install Telchar once, since `codesmith upgrade` can't cross the <!-- REMOVE-IN-1.1 (D76) -->
+**First,** while `codesmith` still runs (the reinstall removes it): stop its <!-- OLD-NAME (D104) -->
+remote access if it's on (`codesmith remote stop`) and quit every session. <!-- OLD-NAME (D104) -->
+**Then** install Telchar once, since `codesmith upgrade` can't cross the <!-- OLD-NAME (D104) -->
 rename: `brew update && brew upgrade` (the tap renames the formula), `sudo
 apt install telchar` (it replaces the old package), the install script
 again (it removes the old binary it installed), or `cargo uninstall
-codesmith` and the `cargo install` above. The first run of `telchar` moves <!-- REMOVE-IN-1.1 (D76) -->
-`~/.config/codesmith` and the data folder to their Telchar names, renames <!-- REMOVE-IN-1.1 (D76) -->
-`codesmith.json[c]` and `codesmith.db`, and prints what moved and what's <!-- REMOVE-IN-1.1 (D76) -->
-left for you: `CODESMITH_*` variables to rename `TELCHAR_*` (1.0 still <!-- REMOVE-IN-1.1 (D76) -->
-reads them, with a warning), scripts and editor settings that run
-`codesmith`, config rules naming it (1.0 applies them to `telchar` too, <!-- REMOVE-IN-1.1 (D76) -->
-with a warning), tailbus bridges ([kind](tailbus.md)), and a
-repository's `.codesmith/` folder (`git mv .codesmith .telchar`; 1.0 still <!-- REMOVE-IN-1.1 (D76) -->
-reads it, with a notice). From 1.1 the old names are ignored.
+codesmith` and the `cargo install` above. The first run of `telchar` moves <!-- OLD-NAME (D104) -->
+`~/.config/codesmith` and the data folder to their Telchar names, renames <!-- OLD-NAME (D104) -->
+`codesmith.json[c]` and `codesmith.db`, and prints what moved and what's <!-- OLD-NAME (D104) -->
+left for you. Telchar doesn't read the old names ([D104](decisions/d104.md)),
+and says so where it finds one, naming the new one; change them by hand:
+`CODESMITH_*` variables to `TELCHAR_*` (each one set gets a warning), <!-- OLD-NAME (D104) -->
+scripts and editor settings that run `codesmith`, config rules and <!-- OLD-NAME (D104) -->
+settings naming it (the config warning names the lines), and a
+repository's `.codesmith/` folder (`git mv .codesmith .telchar`). An old <!-- OLD-NAME (D104) -->
+folder that can't be moved, or is a symlink, stops Telchar with an error
+saying what to do, rather than start a new, empty one beside it.
 
 Maintainers: see [RELEASING.md](../RELEASING.md).
 
