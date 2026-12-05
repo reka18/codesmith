@@ -3025,3 +3025,58 @@ fn install_sh_puts_the_releases_tmux_beside_the_binary() {
         }
     }
 }
+
+/// release.sh's smoke tests expect `telchar --version` to print exactly
+/// what a release binary prints. Since D85 that has the build id after the
+/// version, so the script exports the commit it builds as
+/// `TELCHAR_BUILD_ID` before building and expects `telchar VERSION (ID)`.
+/// The 1.0.0 dry run stopped on the bare `telchar VERSION` it used to
+/// expect.
+#[test]
+fn release_smoke_tests_expect_the_version_line_a_release_binary_prints() {
+    let root = repo_root();
+    let script = fs::read_to_string(root.join("scripts/release.sh")).unwrap();
+    let id_at = script
+        .find(r#"build_id=$(git rev-parse --short=12 HEAD)"#)
+        .expect("release.sh takes the build id from the commit");
+    let export_at = script
+        .find("export TELCHAR_BUILD_ID")
+        .expect("release.sh exports TELCHAR_BUILD_ID");
+    let build_at = script
+        .find("cargo build --release --locked -p telchar")
+        .expect("release.sh builds telchar");
+    assert!(
+        id_at < export_at && export_at < build_at,
+        "the build id is set before the builds"
+    );
+    assert!(
+        script.contains(r#"expect="telchar ${version} (${build_id})""#),
+        "the smoke tests expect the version and build id"
+    );
+
+    // The real binary, built from this checkout, prints that line.
+    let Ok(head) = Command::new("git")
+        .args(["rev-parse", "--short=12", "HEAD"])
+        .current_dir(&root)
+        .output()
+    else {
+        return;
+    };
+    if !head.status.success() || std::env::var_os("TELCHAR_BUILD_ID").is_some() {
+        return;
+    }
+    let id = String::from_utf8(head.stdout).unwrap().trim().to_string();
+    let out = Command::new(env!("CARGO_BIN_EXE_telchar"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    let first = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(
+        first,
+        format!("telchar {} ({id})", env!("CARGO_PKG_VERSION"))
+    );
+}

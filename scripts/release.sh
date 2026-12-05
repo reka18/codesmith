@@ -169,6 +169,13 @@ fi
 
 # ---------------------------------------------------------------- build
 
+# Every binary carries the commit it's built from as its build id, and
+# `telchar --version` shows it (D85); the smoke tests below check for
+# exactly that line.
+build_id=$(git rev-parse --short=12 HEAD) || die "can't read the commit to build"
+TELCHAR_BUILD_ID="$build_id"
+export TELCHAR_BUILD_ID
+
 for t in $targets; do
     say "build $t"
     case "$t" in
@@ -188,7 +195,7 @@ if [ "${TELCHAR_SKIP_DOCKER:-}" != 1 ] && command -v docker >/dev/null 2>&1 \
     docker_ok=yes
 fi
 
-expect="telchar ${version}"
+expect="telchar ${version} (${build_id})"
 check_output() { # TARGET HOW OUTPUT
     [ "$3" = "$expect" ] || die "$1 ($2) printed '$3', expected '$expect'"
     printf '  %s: %s ok\n' "$2" "$3" >&2
