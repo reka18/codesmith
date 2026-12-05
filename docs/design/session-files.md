@@ -1,0 +1,162 @@
+# Opening a session's files from the phone (D105)
+
+Status: proposed, 2026-12-05. Waiting for the maintainer's approval.
+
+## Why
+
+The phone app is adding viewers for documents: Markdown, CSV and XLSX
+tables, Mermaid, PDF. It can show what's in a session's history, and
+images and files through `GET /v1/sessions/{id}/media/{ref}`. But a file
+the agent wrote or read, such as a report it saved as `report.xlsx`, never
+enters the history, so the phone can't open it. The maintainer wants a
+read-only way to open such a file (2026-12-05).
+
+## What was decided (2026-12-05)
+
+The maintainer's answers:
+
+1. **Which files:** anything under the session's folder, plus a file
+   outside it that the session's own tool calls read or wrote. Nothing
+   else: this isn't file browsing.
+2. **Secret-guarded files are always refused** (`.env`, `~/.ssh`, keys and
+   the rest of the [secret files](../permissions.md#secret-files)),
+   whatever the session did with them.
+3. **The size cap is 20 MiB,** as for `/media` and `-f` attachments.
+
+## The routes
+
+All under `/v1/sessions/{id}`, for a device with a grant on the session,
+which since D81 is always control. A session the device has no grant for is
+404, as everywhere.
+
+### `GET /v1/sessions/{id}/files`
+
+The files the session's tool calls named that still exist and that the
+phone may open. Each entry has:
+
+- `path` (absolute), `name`;
+- `size` in bytes, and `type` (the media type, from the file name);
+- `modified` (milliseconds since the epoch);
+- `inside`: true when it's under the session's folder.
+
+They come newest-touched first, with at most 200 entries. This is what the
+app shows as cards. It never lists a folder's contents: only files a tool
+call named.
+
+### `HEAD /v1/sessions/{id}/files/open?path=PATH`
+
+The same headers a `GET` would send, with no body, so the app can draw a
+card ("report.xlsx · 48 KB") before downloading.
+
+### `GET /v1/sessions/{id}/files/open?path=PATH`
+
+The file's bytes, read when asked, so the phone sees the file as it is now,
+not as it was when the agent touched it. Headers:
+
+- `content-type`: from the file name, for the types the app draws (see
+  [Types](#types)), else `application/octet-stream`;
+- `content-length`, `last-modified`, `etag` (from the size and the
+  modification time), `cache-control: private` and
+  `x-content-type-options: nosniff`;
+- `content-disposition: inline; filename="NAME"`.
+
+A conditional request (`if-none-match`) that matches gets 304.
+
+`PATH` is absolute, or relative to the session's folder, percent-encoded.
+
+## What may be opened
+
+A path is allowed only when its real path (symlinks and `..` resolved)
+passes all of these:
+
+1. **It's in scope:** under the session's folder, or exactly a file the
+   session's tool calls named. Named means:
+   - the path arguments of Telchar's file tools (read, write, edit,
+     patch);
+   - Claude Code's own file tools on the D96 route (Read, Write, Edit,
+     NotebookEdit), which are kept as hosted parts;
+   - the files a turn's `-f` attachments came from.
+
+   Shell commands' arguments don't count: reading them is guesswork. A
+   symlink inside the folder that leads outside it counts only if its
+   target was itself named.
+2. **It isn't secret:** no secret-file guard matches it. That's 403
+   `secret`, with the reason, and nothing asks.
+3. **It isn't Telchar's own:** none of the protected paths match it (the
+   hosting files, D92; the headless agents' folders and services, D101;
+   Telchar's own keys and data, its config folder and tailbus's store).
+   Those are 403 `protected`.
+4. **It's a regular file:** a folder, socket or device is 404 `not_a_file`.
+5. **It isn't over 20 MiB:** 413 `too_large`, with the size.
+
+A path that doesn't exist, or is out of scope, is 404 `not_found`: the
+answer doesn't say whether a file outside the scope exists. A missing or
+bad `path` (empty, a NUL byte, over 4 KiB) is 400 `bad_request`.
+
+The same checks apply to the list: a named file that's now secret,
+protected, gone or too big isn't listed.
+
+## Types
+
+The type comes from the file name, never from the bytes:
+
+- `.md` and `.markdown`: `text/markdown`;
+- `.csv`: `text/csv`; `.tsv`: `text/tab-separated-values`;
+- `.xlsx`: `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`;
+- `.pdf`: `application/pdf`;
+- `.mmd` and `.mermaid`: `text/vnd.mermaid`;
+- `.json`: `application/json`; `.txt` and `.log`: `text/plain`;
+- `.html`: `text/plain`, so a page is shown as text and never run;
+- images: `.png`, `.jpg`/`.jpeg`, `.gif`, `.webp`;
+- anything else: `application/octet-stream`.
+
+A text type gets `; charset=utf-8`.
+
+## Limits and records
+
+- **At most four files at once,** shared with `/media`; more wait their
+  turn. A body that takes longer than 120 seconds is reset, so a cut body
+  is never taken for a whole one.
+- **Every open and every list** goes in the machine's audit log (`remote.db`)
+  with the device, the session and the path, as everything a phone does.
+- **Feature flag:** `/v1/machine`'s `features` gains `session_files`. The
+  app shows file cards only when it's there.
+- **Low data mode** (D63, D64) is the app's business: it can show the card
+  from `HEAD` or the list, and download only when tapped.
+
+## Stability
+
+These routes and fields are new in the remote protocol, an addition that a
+minor version may make under [D104](../decisions/d104.md)'s promise. Once
+released they change only in a major version.
+
+## Tests
+
+- **Scope:**
+  - in the folder;
+  - a named file outside it;
+  - an unnamed file outside it (404, without saying it exists);
+  - `..` and symlink escapes;
+  - a symlink to a named file;
+  - Claude Code's hosted tool paths;
+  - attachments' sources.
+- **Refusals:** each secret guard (403 `secret`) and each protected path
+  (403 `protected`), including through a symlink; folders, sockets and
+  devices; over 20 MiB; bad and missing paths.
+- **Headers:** type by name only (a `.pdf` holding HTML is still
+  `application/pdf`, with `nosniff`); HEAD equals GET's headers; `etag`
+  and 304; a text charset.
+- **The list:** only named files, newest first, the cap, and what's left
+  out.
+- **Grants:** another session's files are 404.
+- **Audit:** each open and list is logged.
+- **Limits:** five at once (the fifth waits); a slow body is reset.
+- **Property:** random paths (with `..`, links and odd bytes) never open
+  anything out of scope.
+- **The feature flag.**
+
+## Building it
+
+One pull request: the routes, the checks, the docs
+(`docs/remote-protocol.md`, the JSON schema, `docs/remote.md`) and the
+changelog. The app team gets the final route shape when it merges.
