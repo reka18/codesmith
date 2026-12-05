@@ -221,7 +221,7 @@ pub(crate) async fn run(cwd: PathBuf, opts: Opts) -> Result<()> {
     ));
 
     let mut stop = Shutdown::new()?;
-    asks.set_stop(stop.rx.clone());
+    asks.set_stop(stop.rx.clone(), SHUTTING_DOWN);
     // Cancels are taken as they come, whatever is running; the rest wait
     // their turn here.
     let cancels = asks.cancels();

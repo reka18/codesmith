@@ -203,7 +203,9 @@ pub struct Asks {
     bus: Mutex<Option<Bus>>,
     turn: Mutex<Option<Turn>>,
     timeout: Option<Duration>,
-    stop: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
+    /// The agent's shutdown signal, and what the request a waiting ask
+    /// belongs to is answered with then.
+    stop: Mutex<Option<(tokio::sync::watch::Receiver<bool>, String)>>,
     handle: tokio::runtime::Handle,
     /// What an ask gets in a turn no request started.
     nobody: String,
@@ -278,10 +280,13 @@ impl Asks {
         *self.bus.lock().unwrap() = Some(b);
     }
 
-    /// Stop waiting (withdrawing the ask) once `rx` turns true: the agent
-    /// is shutting down.
-    pub fn set_stop(&self, rx: tokio::sync::watch::Receiver<bool>) {
-        *self.stop.lock().unwrap() = Some(rx);
+    /// Stop waiting once `rx` turns true, the agent shutting down: the
+    /// ask's request is answered with `answer` first, then the ask is
+    /// withdrawn. Answered here, before the turn can go on without the
+    /// permission and end with an answer of its own, the sender always
+    /// hears the request was cut short by the shutdown.
+    pub fn set_stop(&self, rx: tokio::sync::watch::Receiver<bool>, answer: &str) {
+        *self.stop.lock().unwrap() = Some((rx, answer.to_string()));
     }
 
     /// The turn that follows serves `m`: asks go to its sender when it's a
@@ -331,10 +336,20 @@ async fn converse(
     turn: &Turn,
     body: &AskBody,
     timeout: Option<Duration>,
-    mut stop: Option<tokio::sync::watch::Receiver<bool>>,
+    stop: Option<(tokio::sync::watch::Receiver<bool>, String)>,
     cancels: &Cancels,
 ) -> Result<AnswerBody, String> {
     let name = &turn.name;
+    let (mut stop, stop_answer) = match stop {
+        Some((rx, a)) => (Some(rx), a),
+        None => (None, String::new()),
+    };
+    let shutting_down =
+        format!("The agent is shutting down, so this is refused before {name} answered.");
+    if stop.as_ref().is_some_and(|rx| *rx.borrow()) {
+        answer_request(bus, turn, &stop_answer).await;
+        return Err(shutting_down);
+    }
     let called_off = || format!("{name} called off its request, so this is refused.");
     if cancels.is_cancelled(&turn.request) {
         return Err(called_off());
@@ -390,10 +405,9 @@ async fn converse(
                 return Err(called_off());
             }
             _ = &mut stopping => {
+                answer_request(bus, turn, &stop_answer).await;
                 withdraw(bus, &id, "the agent is shutting down").await;
-                return Err(format!(
-                    "The agent is shutting down, so this is refused before {name} answered."
-                ));
+                return Err(shutting_down);
             }
             _ = tick.tick() => {
                 match bus.peers().await {
@@ -412,6 +426,17 @@ async fn converse(
             }
         }
     }
+}
+
+/// Answer the request `turn` serves with `text` (the broker takes it, or
+/// refuses it when it's answered already), before this returns.
+async fn answer_request(bus: &Bus, turn: &Turn, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let _ = bus
+        .send("", Kind::Response, text, Some(&turn.request), 0)
+        .await;
 }
 
 /// Tell the session asked that ask `id` is no longer waited on.

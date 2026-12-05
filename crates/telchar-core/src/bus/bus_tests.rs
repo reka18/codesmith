@@ -1326,7 +1326,7 @@ mod asks {
         let w = World::new().await;
         let mut a = agent(&w, None).await;
         let (tx, rx) = tokio::sync::watch::channel(false);
-        a.asks.set_stop(rx);
+        a.asks.set_stop(rx, "Shut down before it finished.");
         let ui = join(&w, "ses_ui", "UI", Some(SessionKind::Interactive)).await;
         let mut ui_rx = ui.incoming().unwrap();
         let m = request(&ui, &mut a.rx, "go").await;
@@ -1338,8 +1338,46 @@ mod asks {
             panic!()
         };
         assert!(why.contains("shutting down"), "{why}");
+        // Regression (the flaky `sigterm_while_an_ask_waits_stops_at_once`):
+        // the turn, refused the permission, may go on and end before the
+        // agent's own shutdown answer, as fast as this. Its answer is
+        // refused: the request was answered with the shutdown before the
+        // ask returned.
+        let e = a
+            .bus
+            .send("", Kind::Response, "Done.", Some(&m.id), 0)
+            .await
+            .unwrap_err();
+        assert!(e.contains("already answered"), "{e}");
+        // The sender gets the shutdown answer, then the withdrawal.
+        let r = next(&mut ui_rx).await;
+        assert_eq!(
+            (r.kind, r.reply_to.as_deref(), r.body.as_str()),
+            (
+                Kind::Response,
+                Some(m.id.as_str()),
+                "Shut down before it finished."
+            )
+        );
         let wd = next(&mut ui_rx).await;
-        assert_eq!(wd.reply_to.as_deref(), Some(q.id.as_str()));
+        assert_eq!(
+            (wd.kind, wd.reply_to.as_deref()),
+            (Kind::Answer, Some(q.id.as_str()))
+        );
+        a.asks.end();
+        // Already shutting down when it would ask: not asked, answered.
+        let m2 = request(&ui, &mut a.rx, "again").await;
+        a.asks.begin(&m2);
+        assert!(matches!(
+            ask(&a.asks, shell("y")).await.unwrap(),
+            Reply::Reject(Some(_))
+        ));
+        let r = next(&mut ui_rx).await;
+        assert_eq!(
+            (r.kind, r.reply_to.as_deref()),
+            (Kind::Response, Some(m2.id.as_str()))
+        );
+        assert!(ui_rx.try_recv().is_err(), "asked anyway");
     }
 
     /// An asker for the sender's side that waits until its prompt is
