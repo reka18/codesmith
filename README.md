@@ -29,7 +29,9 @@ machine to.
   `telchar run` for one-shot use, ACP for editors such as Zed, and a local
   HTTP API.
 
-> **Status: early.** Telchar is young, so expect rough edges.
+> **Stable from 1.0.** The config format, the command-line flags and the
+> remote protocol change only in a major version
+> ([D104](docs/decisions/d104.md)).
 
 ## Why Telchar?
 

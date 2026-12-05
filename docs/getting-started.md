@@ -20,7 +20,7 @@ your platform, checks it against the release's `SHA256SUMS` (and, if
 curl -fsSL https://raw.githubusercontent.com/reka18/telchar-code/main/install.sh | sh
 ```
 
-Set `TELCHAR_VERSION=0.1.0` to pick a version, `TELCHAR_INSTALL_DIR`
+Set `TELCHAR_VERSION=1.0.0` to pick a version, `TELCHAR_INSTALL_DIR`
 to install somewhere else, and `TELCHAR_BASE_URL` to download the release
 files from a mirror. You can [read the script](../install.sh) first.
 

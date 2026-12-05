@@ -5183,7 +5183,7 @@ checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
 name = "telchar"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -5226,7 +5226,7 @@ dependencies = [
 
 [[package]]
 name = "telchar-ai"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "async-stream",
  "base64 0.22.1",
@@ -5253,7 +5253,7 @@ dependencies = [
 
 [[package]]
 name = "telchar-core"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5296,7 +5296,7 @@ dependencies = [
 
 [[package]]
 name = "telchar-plugin-example"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "telchar",
