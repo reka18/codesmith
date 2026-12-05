@@ -22,6 +22,12 @@ The maintainer's answers:
    the rest of the [secret files](../permissions.md#secret-files)),
    whatever the session did with them.
 3. **The size cap is 20 MiB,** as for `/media` and `-f` attachments.
+4. **A file over 10 MiB needs the user's confirmation** before it
+   downloads. The machine refuses it until the request says the user
+   confirmed, so the app has to ask.
+5. **No downloads in low data mode.** The app remembers its own low data
+   mode (the machine doesn't keep a device's mode) and doesn't download
+   files while it's on.
 
 ## The routes
 
@@ -63,6 +69,17 @@ not as it was when the agent touched it. Headers:
 A conditional request (`if-none-match`) that matches gets 304.
 
 `PATH` is absolute, or relative to the session's folder, percent-encoded.
+
+**Over 10 MiB, the user confirms first.** A `GET` of a file over 10 MiB
+without `confirmed=1` is 409 `confirm_needed`, with `size` and `name`, so
+the app asks ("Download report.pdf, 14 MB?") and sends the request again
+with `confirmed=1`. `HEAD` and the list never need it.
+
+**Low data mode.** The app remembers whether it's in low data mode and
+doesn't download files while it is: it may still show cards from the list
+and `HEAD`, and download when the user turns low data mode off. As on the
+other low-data routes (D63), a `GET` with `detail=low` is 409 `low_data`,
+so an app that marks its requests gets the refusal from the machine too.
 
 ## What may be opened
 
@@ -121,8 +138,8 @@ A text type gets `; charset=utf-8`.
   with the device, the session and the path, as everything a phone does.
 - **Feature flag:** `/v1/machine`'s `features` gains `session_files`. The
   app shows file cards only when it's there.
-- **Low data mode** (D63, D64) is the app's business: it can show the card
-  from `HEAD` or the list, and download only when tapped.
+- **Low data mode** is remembered by the app, which doesn't download while
+  it's on (above).
 
 ## Stability
 
@@ -143,6 +160,11 @@ released they change only in a major version.
 - **Refusals:** each secret guard (403 `secret`) and each protected path
   (403 `protected`), including through a symlink; folders, sockets and
   devices; over 20 MiB; bad and missing paths.
+- **Confirmation:** a file over 10 MiB is 409 `confirm_needed` without
+  `confirmed=1` and opens with it; at 10 MiB exactly it opens; `HEAD` and
+  the list never need it.
+- **Low data:** a `GET` with `detail=low` is 409 `low_data`; `HEAD` and the
+  list still answer.
 - **Headers:** type by name only (a `.pdf` holding HTML is still
   `application/pdf`, with `nosniff`); HEAD equals GET's headers; `etag`
   and 304; a text charset.
