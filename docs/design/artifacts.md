@@ -123,7 +123,9 @@ As stored and as sent (content is never inline in the record):
   "updated": 1764947400000,
   "seq": 812,
   "call": "toolu_…",
-  "expires_at": 1767539400000
+  "expires_at": 1767539400000,
+  "first": false,
+  "saved": []
 }
 ```
 
@@ -135,7 +137,10 @@ As stored and as sent (content is never inline in the record):
 - **`type` for a `file` or `shared` item** comes from its name, as in
   D105's types; images are `image`.
 - **`expires_at`:** when the bucket goes if the session isn't used again.
-  It's the same for every item in a session.
+  It's the same for every item in a session. A `file` item has `null`:
+  its file is the user's and never goes.
+- **`first`:** true on the session's first item, for the one-time note.
+- **`saved`:** the copies made with save, as `{path, version, at}`.
 
 ## Events
 
@@ -214,6 +219,59 @@ file, never served.
 - **Storage:** tool artifacts' versions are files in `sessions/<id>/artifacts/<aid>/` in Telchar's data folder (owner-only), with an index in the session's database. Shared files stay in `sessions/<id>/shared/` (D105). The same protection applies as for shared files: that session's agent may read its own bucket, and other sessions' agents can't.
 - **Housekeeping** checks at start and once a day.
 
+## Making expiry clear, and saving
+
+The maintainer (2026-12-05): the expiry must be clear to the user, so they
+can save explicitly anything they don't want to lose. Since any use of a
+session resets its clock, a bucket only expires in a session the user has
+stopped using. So the warning has to reach them where they find sessions,
+not only inside the session.
+
+**Always shown:**
+
+- **Every item says when it goes:** each card in the transcript, each row
+  of `/artifacts` and `/shared`, and each record (`expires_at`) the phone
+  shows, as "kept until 4 January (30 days after this session was last
+  used)".
+- **The first item in a session** (the first artifact, written file or
+  shared file) adds a one-time note under its card: "Artifacts are kept
+  until 30 days after you last use this session. Save one to keep it for
+  good: /artifacts save." The phone shows the same note from the record's
+  `first` flag.
+
+**Warned ahead:**
+
+- **Session lists flag a bucket that expires within 7 days.** That covers
+  the terminal's session picker, `telchar sessions` and the phone's session
+  list, which get `bucket: {items, expires_at, unsaved}` on each session
+  that has one. A flagged session reads "3 artifacts expire on 4 January".
+- **Once a day,** Telchar's start screen in the terminal lists sessions
+  whose unsaved items expire within 7 days, with the command to open each.
+- **On the phone,** the app may notify from the session list's `bucket`
+  fields; the machine sends nothing unasked.
+
+**Saving, explicitly:**
+
+- **A saved copy never expires:** it's an ordinary file outside the
+  bucket.
+- **In the terminal:** `/artifacts save ID [PATH]` (and `/shared save`)
+  copies an item into the project, as `artifacts/NAME` by default, or to
+  `PATH`. It never overwrites a file without asking.
+- **From the phone:**
+  - **"Save to Mac":** `POST /v1/sessions/{id}/artifacts/{aid}/save`,
+    with `{"version": N?, "path": "…"?}`, copies the item into the
+    session's folder, as `artifacts/NAME` by default. A `path`, if given,
+    must be inside the session's folder, never over an existing file
+    (409 `exists`), and not a protected or secret path. 200 `{"path"}`.
+  - **"Save to phone":** downloads it through `/content`.
+- **Each save is recorded on the item** (`saved: [{path, version, at}]`),
+  and items with a saved copy don't count as `unsaved`. So the user can see
+  what's safe, and the warnings only name what isn't.
+- **A `file` item is already a file in the project,** so it's never
+  `unsaved`, and the warnings leave it out. Only tool artifacts and shared
+  files can evaporate.
+- **Saving is a use of the session,** so it resets the clock too.
+
 ## In Telchar's own UI
 
 - **The transcript** shows a card where each item was made: its title,
@@ -263,6 +321,19 @@ change only in a major version.
 - **Protection:** another session's agent is refused this session's bucket
   by every route.
 - **The UI:** cards, `/artifacts`, open and save.
+- **Expiry shown:**
+  - "kept until" on cards, lists and records;
+  - the first item's one-time note;
+  - session lists flag buckets within 7 days and count only unsaved items;
+  - the daily start-screen list.
+- **Save:**
+  - `/artifacts save` and the save route;
+  - never overwriting (409 `exists`), and inside the session's folder only;
+  - protected and secret paths refused;
+  - `saved` recorded;
+  - a saved item no longer `unsaved`;
+  - a saved copy surviving the bucket's expiry;
+  - saving resetting the clock.
 
 ## Building it
 
