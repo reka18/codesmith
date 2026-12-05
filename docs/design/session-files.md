@@ -143,7 +143,8 @@ The maintainer's answers:
 - **Shared files go into the Downloads folder,** every time, on macOS and
   Linux alike (below).
 - **Documents and images only.**
-- **At most 100 MiB** a file.
+- **At most 100 MiB** a file, and **over 10 MiB the user confirms first,**
+  with the file's exact size stated, as for opening a file.
 
 ### The upload, in pieces
 
@@ -152,7 +153,16 @@ POST /v1/sessions/{id}/uploads
 {"name": "report.pdf", "size": 48211340, "sha256": "…64 hex…"}
 ```
 
-The phone says what it will send. 201 gives back:
+The phone says what it will send. A file over 10 MiB needs `"confirmed":
+true` in that request: without it, it's 409 `confirm_needed`, with `name`,
+`size` and the same kind of `warning`, stating the exact size, such as
+"report.pdf is 48,211,340 bytes (48.2 MB). Sending it uses that much data,
+which may count against a mobile data plan, and can take a while on a slow
+connection. Send it?". The app shows it, with Send and Cancel, and starts
+the upload again with `"confirmed": true` only if the user chooses Send.
+Pieces of a confirmed upload, and resuming it, never ask again.
+
+201 gives back:
 
 - `id` (`upl_…`), with `offset` 0;
 - `chunk` (1 MiB: the most one piece may be);
@@ -329,6 +339,7 @@ released they change only in a major version.
   - a wrong checksum (422, deleted);
   - each type's check, and a `.pdf` that isn't one (415);
   - over 100 MiB (413 at the start), a piece past the size, the quotas;
+  - over 10 MiB without `confirmed` (409 `confirm_needed`, with the exact size in the warning), with it (201), at exactly 10 MiB (no confirmation), and a resumed upload never asking again;
   - names cleaned;
   - the Downloads folder never overwritten;
   - on Linux, `XDG_DOWNLOAD_DIR` used, `~/Downloads` when it's unset or names the home folder, and the folder created when missing;
