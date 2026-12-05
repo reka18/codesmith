@@ -1814,9 +1814,9 @@ fn a_busy_binary_is_run_again_and_other_errors_are_not() {
     assert_eq!(calls, 20);
 }
 
-// The upgrade from 0.8 under the old name. REMOVE-IN-1.1 (D76)
+// The upgrade from 0.8 under the old name (D76, D104).
 #[path = "rename_tests.rs"]
-mod rename_tests; // REMOVE-IN-1.1 (D76)
+mod rename_tests;
 
 // ---------------------------------------------------------------- Telchar's tmux (D92)
 

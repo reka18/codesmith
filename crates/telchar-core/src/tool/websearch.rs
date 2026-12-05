@@ -612,8 +612,7 @@ pub async fn run_with(
 /// included. The file it wrote.
 pub fn save_global_mode(dir: &std::path::Path, mode: Mode) -> anyhow::Result<std::path::PathBuf> {
     use anyhow::anyhow;
-    // REMOVE-IN-1.1 (D76): `crate::config::NAMES`.
-    let path = crate::legacy::config_names(dir)
+    let path = crate::config::NAMES
         .iter()
         .map(|n| dir.join(n))
         .find(|p| p.exists())

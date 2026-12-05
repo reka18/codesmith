@@ -1257,8 +1257,8 @@ pub fn secret_guards() -> Vec<Rule> {
     };
     let mut homes: Vec<std::path::PathBuf> = dirs::home_dir().into_iter().collect();
     homes = resolved(homes);
-    // CodeSmith's folders too, which 1.0 may leave beside Telchar's REMOVE-IN-1.1 (D76):
-    // they hold the same kind of keys. REMOVE-IN-1.1 (D76): remove.
+    // The old name's folders too, which the upgrade from 0.8 may leave
+    // beside Telchar's: they hold the same kind of keys (D104).
     let mut configs = vec![
         crate::paths::config_dir(),
         crate::legacy::Place::beside(&crate::paths::config_dir()).old,
@@ -1296,8 +1296,8 @@ pub fn secret_guards() -> Vec<Rule> {
             }
         }
     }
-    // A daemon of the old name still running: its runtime folders hold tokens
-    // too. REMOVE-IN-1.1 (D76)
+    // A daemon of the old name still running after the upgrade: its runtime
+    // folders hold tokens too (D104).
     for d in crate::legacy::old_runtime_paths() {
         for action in ["read", "edit"] {
             for p in [d.clone(), format!("{d}/*")] {
@@ -1481,7 +1481,8 @@ pub fn secret_guards_for(
     }
     for c in config {
         let c = shown(c);
-        // The old names too REMOVE-IN-1.1 (D76): only `NAMES`.
+        // The old names too: an old config file left beside the new one
+        // holds the same keys (D104).
         for name in crate::config::NAMES
             .iter()
             .chain(&crate::legacy::OLD_CONFIG_NAMES)

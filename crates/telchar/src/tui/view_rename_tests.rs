@@ -1,6 +1,4 @@
-//! REMOVE-IN-1.1 (D76): this whole file goes in 1.1.0.
-//!
-//! How the TUI draws the rename's summary.
+//! How the TUI draws the summary of the upgrade from 0.8 (D76, D104).
 
 use super::*;
 use crate::tui::app::App;
@@ -29,7 +27,7 @@ fn screen(a: &App, w: u16, h: u16) -> Vec<String> {
 
 /// The rename's summary is drawn in sections: the heading bold in the
 /// notice colour, titles in the notice colour, details dim, bullets
-/// wrapped under their text. REMOVE-IN-1.1 (D76)
+/// wrapped under their text.
 #[test]
 fn the_rename_summary_is_drawn_in_sections() {
     use std::path::PathBuf;

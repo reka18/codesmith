@@ -1,7 +1,5 @@
-//! REMOVE-IN-1.1 (D76): this whole file goes in 1.1.0.
-//!
-//! The upgrade from CodeSmith 0.8: its `codesmith upgrade` refuses 1.0, and
-//! install.sh moves a 0.8 install to Telchar.
+//! The upgrade from CodeSmith 0.8 (D76, D104): its `codesmith upgrade`
+//! refuses 1.0, and install.sh moves a 0.8 install to Telchar.
 
 use super::*;
 
@@ -149,8 +147,9 @@ fn install_sh_replaces_a_codesmith_08_install_and_leaves_no_codesmith_command() 
     assert!(std::fs::symlink_metadata(dir.path().join("bin/codesmith")).is_ok());
     assert!(err.contains("is a link, so it was left"), "{err}");
 
-    // Installed by 0.8 into its own variable's folder: found and removed
-    // there.
+    // D104: the install folder's old variable is not read: the install
+    // goes to the default folder, with a warning naming the new variable,
+    // and the old folder is left as it is.
     let (ok, err, dir) = run_install_sh_with(
         with_old("codesmith 0.8.0"),
         &server,
@@ -160,8 +159,13 @@ fn install_sh_replaces_a_codesmith_08_install_and_leaves_no_codesmith_command() 
         "CODESMITH_INSTALL_DIR",
     );
     assert!(ok, "{err}");
-    assert!(dir.path().join("bin/telchar").exists(), "{err}");
-    assert!(!dir.path().join("bin/codesmith").exists(), "{err}");
+    assert!(
+        err.contains("CODESMITH_INSTALL_DIR is ignored since Telchar 1.0: use TELCHAR_INSTALL_DIR"),
+        "{err}"
+    );
+    assert!(dir.path().join(".local/bin/telchar").exists(), "{err}");
+    assert!(!dir.path().join("bin/telchar").exists(), "{err}");
+    assert!(dir.path().join("bin/codesmith").exists(), "{err}");
 
     // One that never answers is stopped, and left.
     let dir = with_old("unused");

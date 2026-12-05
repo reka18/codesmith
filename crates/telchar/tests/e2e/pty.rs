@@ -236,22 +236,34 @@ async fn a_websocket_opens_with_a_single_use_ticket() {
         .await
         .unwrap();
     assert_eq!(r.status(), 401);
-    // The header's name before the rename works in 1.0 (D76); only "1".
-    for (name, value, status) in [
-        ("x-codesmith-ticket", "1", 200), // REMOVE-IN-1.1 (D76)
-        ("x-codesmith-ticket", "0", 403), // REMOVE-IN-1.1 (D76)
-        ("x-telchar-ticket", "yes", 403),
-    ] {
+    // The header's name before 1.0 is refused (D104), with an error naming
+    // the new one; and only "1".
+    let old = telchar_core::legacy::OLD_TICKET_HEADER;
+    for v in ["1", "0"] {
         let r = s
             .http
             .post(&token_url)
             .bearer_auth(TOKEN)
-            .header(name, value)
+            .header(old, v)
             .send()
             .await
             .unwrap();
-        assert_eq!(r.status(), status, "{name}: {value}");
+        assert_eq!(r.status(), 403, "{old}: {v}");
+        let body = r.text().await.unwrap();
+        assert!(
+            body.contains("no longer accepted") && body.contains("x-telchar-ticket: 1"),
+            "{body}"
+        );
     }
+    let r = s
+        .http
+        .post(&token_url)
+        .bearer_auth(TOKEN)
+        .header("x-telchar-ticket", "yes")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
     let r = s
         .http
         .post(&token_url)

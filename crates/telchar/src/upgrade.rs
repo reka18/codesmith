@@ -1083,8 +1083,7 @@ pub fn policy(config_dir: &Path) -> Policy {
     {
         return Policy::Disable;
     }
-    // REMOVE-IN-1.1 (D76): `telchar_core::config::NAMES`.
-    telchar_core::legacy::config_names(config_dir)
+    telchar_core::config::NAMES
         .iter()
         .filter_map(|n| std::fs::read_to_string(config_dir.join(n)).ok())
         .filter_map(|t| decode_policy(&t))

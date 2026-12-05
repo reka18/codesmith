@@ -47,9 +47,6 @@ fn gh(root: &Path, args: &[&str]) -> Result<String> {
 
 /// Telchar's own review settings are not part of the change under review.
 const EXCLUDE: &str = ":(exclude).telchar/review.json";
-/// The same file in a `.codesmith/` folder, read for 1.0 only REMOVE-IN-1.1 (D76).
-/// REMOVE-IN-1.1 (D76): remove.
-const OLD_EXCLUDE: &str = ":(exclude).codesmith/review.json"; // REMOVE-IN-1.1 (D76)
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Target {
@@ -134,7 +131,6 @@ fn untracked_diff(root: &Path) -> Result<String> {
             "--",
             ".",
             EXCLUDE,
-            OLD_EXCLUDE,
         ],
     )?
     .lines()
@@ -206,9 +202,9 @@ pub fn resolve(root: &Path, target: Option<&str>) -> Result<Target> {
             if !status.trim().is_empty() {
                 let has_head = git(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
                 let mut diff = if has_head {
-                    git(root, &["diff", "HEAD", "--", ".", EXCLUDE, OLD_EXCLUDE])?
+                    git(root, &["diff", "HEAD", "--", ".", EXCLUDE])?
                 } else {
-                    git(root, &["diff", "--cached", "--", ".", EXCLUDE, OLD_EXCLUDE])?
+                    git(root, &["diff", "--cached", "--", ".", EXCLUDE])?
                 };
                 diff.push_str(&untracked_diff(root)?);
                 Target {
@@ -229,7 +225,7 @@ pub fn resolve(root: &Path, target: Option<&str>) -> Result<Target> {
                 match (base, mb) {
                     (Some(b), Some(mb)) if mb != head => {
                         let range = format!("{mb}..HEAD");
-                        let diff = git(root, &["diff", &range, "--", ".", EXCLUDE, OLD_EXCLUDE])?;
+                        let diff = git(root, &["diff", &range, "--", ".", EXCLUDE])?;
                         let context = git(root, &["log", "--format=%h %s%n%b", &range])?;
                         Target {
                             label: format!("this branch against {b}"),
@@ -291,7 +287,7 @@ pub fn resolve(root: &Path, target: Option<&str>) -> Result<Target> {
             }
         }
         Some(t) if t.contains("..") => {
-            let diff = git(root, &["diff", t, "--", ".", EXCLUDE, OLD_EXCLUDE])?;
+            let diff = git(root, &["diff", t, "--", ".", EXCLUDE])?;
             let context = git(
                 root,
                 &["log", "--format=%h %s%n%b", &t.replace("...", "..")],
@@ -308,7 +304,7 @@ pub fn resolve(root: &Path, target: Option<&str>) -> Result<Target> {
         }
         Some(t) if is_branch(root, t) => {
             let range = format!("{t}...HEAD");
-            let diff = git(root, &["diff", &range, "--", ".", EXCLUDE, OLD_EXCLUDE])?;
+            let diff = git(root, &["diff", &range, "--", ".", EXCLUDE])?;
             let context = git(root, &["log", "--format=%h %s%n%b", &format!("{t}..HEAD")])
                 .unwrap_or_default();
             Target {
@@ -389,10 +385,7 @@ fn commit(root: &Path, rev: &str) -> Result<Target> {
     let short = git(root, &["rev-parse", "--short", rev])?
         .trim()
         .to_string();
-    let diff = git(
-        root,
-        &["show", "--format=", rev, "--", ".", EXCLUDE, OLD_EXCLUDE],
-    )?;
+    let diff = git(root, &["show", "--format=", rev, "--", ".", EXCLUDE])?;
     let context = git(root, &["show", "-s", "--format=%s%n%n%b", rev])?;
     Ok(Target {
         label: format!("commit {short}"),

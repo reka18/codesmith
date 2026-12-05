@@ -1,9 +1,9 @@
-//! REMOVE-IN-1.1 (D76): this whole file goes in 1.1.0.
-//!
-//! The rename from CodeSmith (D76), through the real binary: a 0.8 home's
-//! folders move on the first run (with one summary), `CODESMITH_*`
-//! variables are read once with a warning, and a repository's
-//! `.codesmith/` folder is read with a notice once per project.
+//! The upgrade from CodeSmith 0.8 (D76, D104), through the real binary: a
+//! 0.8 home's folders move on the first run (with one summary, and the
+//! next run quiet). Old names are never read, only reported every run,
+//! naming the new one: `CODESMITH_*` variables, a repository's
+//! `.codesmith/` folder, an old folder Telchar can't move, and a
+//! `TELCHAR_DB` naming the moved data folder.
 
 use crate::harness::{Env, Out, BIN};
 use std::path::Path;
@@ -127,38 +127,31 @@ async fn a_codesmith_home_moves_on_the_first_run_with_one_summary() {
     );
 }
 
+/// D104: an old variable is not read, and says so every run, naming the
+/// new one; with the new one set too, that one is used and the old one
+/// reported; set empty, it's reported all the same.
 #[tokio::test]
-async fn old_variables_are_read_with_a_warning_shown_once() {
+async fn old_variables_are_ignored_with_a_warning_every_run() {
     let e = Env::new();
     let old = [("CODESMITH_CONFIG_CONTENT", r#"{"model": "env/test-model"}"#)];
-    let out = run_plain(&e, &["debug", "config"], &old).await;
-    out.ok();
-    assert!(
-        out.stdout.contains("model: env/test-model"),
-        "{}",
-        out.both()
-    );
-    assert!(
-        out.stderr
-            .contains("CODESMITH_CONFIG_CONTENT (as TELCHAR_CONFIG_CONTENT)"),
-        "{}",
-        out.both()
-    );
-    assert!(out.stderr.contains("from 1.1"), "{}", out.both());
-    // Still read, but not warned about again.
-    let out = run_plain(&e, &["debug", "config"], &old).await;
-    out.ok();
-    assert!(
-        out.stdout.contains("model: env/test-model"),
-        "{}",
-        out.both()
-    );
-    assert!(!out.stderr.contains("CODESMITH"), "{}", out.both());
-    // The new name wins, and the old one is named as ignored.
+    for _ in 0..2 {
+        let out = run_plain(&e, &["debug", "config"], &old).await;
+        out.ok();
+        assert!(!out.stdout.contains("env/test-model"), "{}", out.both());
+        assert!(
+            out.stderr.contains(
+                "warning: CODESMITH_CONFIG_CONTENT is ignored since Telchar 1.0: rename it TELCHAR_CONFIG_CONTENT where it is set."
+            ),
+            "{}",
+            out.both()
+        );
+    }
+    // The new name wins, and the old one is named as ignored; an empty
+    // old one is reported too.
     let both = [
         old[0],
         ("TELCHAR_CONFIG_CONTENT", r#"{"model": "new/test-model"}"#),
-        ("CODESMITH_OTHER", "1"),
+        ("CODESMITH_OTHER", ""),
     ];
     let out = run_plain(&e, &["debug", "config"], &both).await;
     out.ok();
@@ -168,39 +161,68 @@ async fn old_variables_are_read_with_a_warning_shown_once() {
         out.both()
     );
     assert!(
+        out.stderr.contains(
+            "CODESMITH_CONFIG_CONTENT is ignored since Telchar 1.0 (TELCHAR_CONFIG_CONTENT is set and used)"
+        ),
+        "{}",
+        out.both()
+    );
+    assert!(
         out.stderr
-            .contains("Ignored: CODESMITH_CONFIG_CONTENT (TELCHAR_CONFIG_CONTENT is set)"),
+            .contains("CODESMITH_OTHER is ignored since Telchar 1.0: rename it TELCHAR_OTHER"),
         "{}",
         out.both()
     );
 }
 
+/// D104: a repository's `.codesmith/` folder is not read, and says so
+/// every run until it's renamed as the notice says.
 #[tokio::test]
-async fn a_repositorys_old_folder_is_read_with_a_notice_once_per_project() {
+async fn a_repositorys_old_folder_is_not_read_and_says_so_until_renamed() {
     let e = Env::new();
     e.write(
         ".codesmith/commands/legacy.md",
         "---\ndescription: From the old folder\n---\nDo the old thing.\n",
     );
-    let out = e.run(&["commands"]).await;
-    out.ok();
-    assert!(out.stdout.contains("/legacy"), "{}", out.both());
-    assert!(
-        out.stderr.contains("has a .codesmith/ folder")
-            && out.stderr.contains("git mv .codesmith .telchar"),
-        "{}",
-        out.both()
-    );
-    let out = e.run(&["commands"]).await;
-    out.ok();
-    assert!(out.stdout.contains("/legacy"), "{}", out.both());
-    assert!(!out.stderr.contains(".codesmith"), "{}", out.both());
+    for _ in 0..2 {
+        let out = e.run(&["commands"]).await;
+        out.ok();
+        assert!(!out.stdout.contains("/legacy"), "{}", out.both());
+        assert!(
+            out.stderr
+                .contains("has a .codesmith/ folder, which Telchar no longer reads")
+                && out.stderr.contains("git mv .codesmith .telchar"),
+            "{}",
+            out.both()
+        );
+    }
     // Renamed as the notice says: read from the new folder, no notice.
     std::fs::rename(e.path(".codesmith"), e.path(".telchar")).unwrap();
     let out = e.run(&["commands"]).await;
     out.ok();
     assert!(out.stdout.contains("/legacy"), "{}", out.both());
     assert!(out.stderr.is_empty(), "{}", out.both());
+}
+
+/// D104: a `TELCHAR_DB` still naming the old data folder's database after
+/// the move stops Telchar with an error naming where it is now, rather
+/// than make a new, empty one (and the old folder again).
+#[tokio::test]
+async fn a_database_variable_naming_the_moved_folder_is_an_error() {
+    let e = Env::new();
+    old_home(&e);
+    let old_db = e.data.join("codesmith/codesmith.db");
+    let old_db = old_db.to_str().unwrap();
+    let out = run_plain(&e, &["session", "list"], &[("TELCHAR_DB", old_db)]).await;
+    assert_ne!(out.code, Some(0), "{}", out.both());
+    assert!(out.stderr.contains("\nMoved\n"), "{}", out.both());
+    assert!(
+        out.stderr.contains("TELCHAR_DB names") && out.stderr.contains("set TELCHAR_DB to"),
+        "{}",
+        out.both()
+    );
+    assert!(!e.data.join("codesmith").exists(), "{}", out.both());
+    assert!(e.data.join("telchar/telchar.db").exists());
 }
 
 #[tokio::test]
@@ -218,12 +240,12 @@ async fn telchar_version_says_telchar() {
 
 /// Regression: a data folder that couldn't be moved (here locked with
 /// `chflags uchg`) was left behind while the next write started a new,
-/// empty Telchar folder, splitting logins and sessions. Now the old folder
-/// is used where it is, the failure is shown every run, and nothing new is
-/// made until the move succeeds.
+/// empty Telchar folder, splitting logins and sessions. 1.0 used it where
+/// it was; from D104 Telchar stops with an error every run, and nothing new
+/// is made until the move succeeds.
 #[cfg(target_os = "macos")]
 #[tokio::test]
-async fn a_data_folder_that_cant_move_is_used_where_it_is() {
+async fn a_data_folder_that_cant_move_stops_telchar() {
     struct Unlock(std::path::PathBuf);
     impl Drop for Unlock {
         fn drop(&mut self) {
@@ -252,14 +274,14 @@ async fn a_data_folder_that_cant_move_is_used_where_it_is() {
         &["debug", "paths"],
     ] {
         let out = run_plain(&e, args, &[]).await;
-        assert!(out.stderr.contains("uses it where it is"), "{}", out.both());
+        assert_ne!(out.code, Some(0), "{}", out.both());
+        assert!(out.stderr.contains("couldn't be moved"), "{}", out.both());
+        assert!(
+            out.stderr.contains("won't start a new, empty folder"),
+            "{}",
+            out.both()
+        );
         assert!(!out.stderr.contains("is not used"), "{}", out.both());
-        if args[0] == "debug" {
-            out.ok();
-            let data = format!("data    {}", old.display());
-            assert!(out.stdout.contains(&data), "{}", out.both());
-            assert!(out.stdout.contains("codesmith.db"), "{}", out.both());
-        }
         assert!(!e.data.join("telchar").exists(), "{}", out.both());
     }
     drop(unlock);
@@ -270,11 +292,12 @@ async fn a_data_folder_that_cant_move_is_used_where_it_is() {
     assert!(!old.exists());
 }
 
-/// A config folder that's a symlink (dotfiles) is read where it points,
-/// old names included, so its settings and denies still apply; the notice
-/// shows every run while the link is there.
+/// D104: a config folder that's a symlink (dotfiles) is no longer read
+/// through the link: Telchar stops every run rather than start without its
+/// settings and denies. Once a Telchar link to the same folder is made, as
+/// the error says, its old file names are renamed and it's read.
 #[tokio::test]
-async fn a_symlinked_config_folder_is_read_through_the_link() {
+async fn a_symlinked_config_folder_stops_telchar_until_relinked() {
     let e = Env::new();
     let dotfiles = e.root.join("dotfiles");
     write(
@@ -285,18 +308,24 @@ async fn a_symlinked_config_folder_is_read_through_the_link() {
     std::os::unix::fs::symlink(&dotfiles, e.home.join(".config/codesmith")).unwrap();
     for _ in 0..2 {
         let out = run_plain(&e, &["debug", "config"], &[]).await;
-        out.ok();
+        assert_ne!(out.code, Some(0), "{}", out.both());
+        assert!(!out.stdout.contains("link/test-model"), "{}", out.both());
         assert!(
-            out.stdout.contains("model: link/test-model"),
-            "{}",
-            out.both()
-        );
-        assert!(
-            out.stderr.contains("read where it points"),
+            out.stderr
+                .contains("is a symlink, so it wasn't moved, and Telchar no longer reads it"),
             "{}",
             out.both()
         );
     }
     assert!(!e.home.join(".config/telchar").exists());
     assert!(!dotfiles.join("telchar.json").exists());
+    std::os::unix::fs::symlink(&dotfiles, e.home.join(".config/telchar")).unwrap();
+    let out = run_plain(&e, &["debug", "config"], &[]).await;
+    out.ok();
+    assert!(
+        out.stdout.contains("model: link/test-model"),
+        "{}",
+        out.both()
+    );
+    assert!(dotfiles.join("telchar.json").exists());
 }

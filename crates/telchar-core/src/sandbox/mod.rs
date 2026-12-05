@@ -600,8 +600,8 @@ fn own_protected(tmp_root: &Path) -> Vec<String> {
             out.push(d.display().to_string());
         }
     }
-    // And in CodeSmith's data folder, which 1.0 may leave beside Telchar's REMOVE-IN-1.1 (D76)
-    // REMOVE-IN-1.1 (D76): only `data`.
+    // And in the old name's data folder, which the upgrade from 0.8 may
+    // leave beside Telchar's (D104).
     for d in [data.clone(), crate::legacy::Place::beside(&data).old] {
         out.extend([
             format!("{}/remote-key*", d.display()),
@@ -613,7 +613,7 @@ fn own_protected(tmp_root: &Path) -> Vec<String> {
     // A daemon of the old name still running: its runtime folders. On Linux only
     // its state folder's: protecting entries of the runtime or temp folder
     // would split them into one Landlock rule each (the secret-file guards
-    // still cover them there). REMOVE-IN-1.1 (D76)
+    // still cover them there). Kept after the upgrade from 0.8 (D104).
     let old_state = crate::legacy::Place::beside(&state).old;
     out.extend(
         crate::legacy::old_runtime_paths()

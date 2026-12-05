@@ -1,8 +1,8 @@
-//! REMOVE-IN-1.1 (D76): this whole file goes in 1.1.0.
-//!
-//! The rename's one-release compatibility (D76): folders, files, variables
-//! and a repository's old folder. Every test works in its own temporary
-//! folder: never the real config, data folder or keychain.
+//! The upgrade from CodeSmith 0.8 (D76, D104): the one-time move of its
+//! folders and files, and the messages for old names no longer read
+//! (variables, a repository's old folder, rules naming the old tool). Every
+//! test works in its own temporary folder: never the real config, data
+//! folder or keychain.
 
 use super::*;
 use std::fs;
@@ -187,9 +187,8 @@ fn an_old_install_moves_once_with_its_logins_and_pairings() {
     for hand in [
         "CODESMITH_*",
         "`codesmith`",
-        "tailbus",
         "git mv .codesmith .telchar",
-        "1.1",
+        "since 1.0",
     ] {
         assert!(s.contains(hand), "{hand}: {s}");
     }
@@ -373,6 +372,12 @@ fn a_symlinked_old_folder_is_left_alone_and_never_followed() {
     assert!(!dotfiles.join("telchar.json").exists());
     assert!(!h.has(".config/telchar"));
     assert!(summary(&r).unwrap().plain().contains("is a symlink"));
+    // With no Telchar folder, Telchar stops rather than read it in place.
+    let e = blocked(&h.plan(), &r).unwrap();
+    assert!(
+        e.contains("is a symlink") && e.contains("no longer reads it"),
+        "{e}"
+    );
 }
 
 #[cfg(unix)]
@@ -606,20 +611,19 @@ Moved
 Not moved
   - /h/.local/share/codesmith is not used: /h/.local/share/telchar is. Remove
     the old one when you no longer need it.
-  - /h/.config/codesmith is a symlink, so it is read where it points, under its
-    old names, for this release only. Point a telchar link at that folder
-    yourself, and rename codesmith.json[c] and codesmith.db in it.
+  - /h/.config/codesmith is a symlink, so it wasn't moved, and Telchar doesn't
+    read it. Make a telchar link to the same folder and remove this one: Telchar
+    renames codesmith.json[c] and codesmith.db in it on its next run.
   - Couldn't rename /h/a to /h/b: denied; rename it yourself
 
 Change by hand
-  The old names work in this release only, until 1.1.
+  Telchar no longer reads the old names (since 1.0); it says so where it finds
+  one.
   - /h/.config/telchar/telchar.json line 3, 7 says codesmith: check the paths
     there.
   - Shell profiles and scripts that set CODESMITH_* variables: use TELCHAR_*.
   - Scripts, aliases and editor settings that run `codesmith`: use `telchar`
     (there is no codesmith command any more).
-  - Tailbus bridges of kind \"codesmith\": set command to telchar now, and kind
-    \"telchar\" once your tailbus has it (see docs/tailbus.md).
   - Config rules and settings that name codesmith (each load names the line).
   - A repository's .codesmith/ folder: git mv .codesmith .telchar
 
@@ -631,20 +635,19 @@ Safe to delete
 }
 
 #[test]
-fn the_summary_keeps_everything_the_old_one_said() {
+fn the_summary_says_everything_an_upgrader_needs() {
     let s = summary(&full_report()).unwrap().plain();
     for piece in [
         "CodeSmith is now Telchar",
         "/h/.config/codesmith → /h/.config/telchar",
         "/h/.local/share/codesmith is not used: /h/.local/share/telchar is. Remove the old one when you no longer need it.",
-        "is a symlink, so it is read where it points, under its old names, for this release only",
-        "Point a telchar link at that folder yourself, and rename codesmith.json[c] and codesmith.db in it.",
+        "is a symlink, so it wasn't moved, and Telchar doesn't read it.",
+        "Make a telchar link to the same folder and remove this one: Telchar renames codesmith.json[c] and codesmith.db in it on its next run.",
         "Couldn't rename /h/a to /h/b: denied; rename it yourself",
         "telchar.json line 3, 7 says codesmith: check the paths there.",
-        "The old names work in this release only, until 1.1.",
+        "Telchar no longer reads the old names (since 1.0); it says so where it finds one.",
         "CODESMITH_* variables: use TELCHAR_*",
         "run `codesmith`: use `telchar` (there is no codesmith command any more)",
-        "Tailbus bridges of kind \"codesmith\": set command to telchar now, and kind \"telchar\" once your tailbus has it (see docs/tailbus.md)",
         "Config rules and settings that name codesmith (each load names the line)",
         "git mv .codesmith .telchar",
         "~/.local/state/codesmith",
@@ -766,39 +769,47 @@ fn vars(v: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
     v.iter().map(|(k, v)| (k.into(), v.into())).collect()
 }
 
+/// D104: old variables are never read, only reported, each with its new
+/// name: set to a value or empty, with the new one set (which is used) or
+/// not.
 #[test]
-fn old_variables_are_read_when_the_new_ones_are_unset() {
-    let m = plan_env(&vars(&[
+fn old_variables_are_reported_naming_the_new_ones() {
+    let v = vars(&[
         ("CODESMITH_CONFIG", "/a"),
         ("CODESMITH_DB", "/db"),
         ("TELCHAR_DB", "/new"),
-        ("CODESMITH_EMPTY", "x"),
-        ("TELCHAR_EMPTY", ""),
+        ("CODESMITH_EMPTY", ""),
+        ("CODESMITH_BOTH_EMPTY", ""),
+        ("TELCHAR_BOTH_EMPTY", ""),
         ("CODESMITH_", "nothing after the prefix"),
         ("codesmith_lower", "not ours"),
         ("XCODESMITH_Y", "not ours"),
         ("PATH", "/bin"),
-    ]));
-    let got: Vec<(&str, &str, bool)> = m
-        .iter()
-        .map(|m| (m.old.as_str(), m.new.as_str(), m.adopted))
+    ]);
+    let got: Vec<(String, String, bool)> = old_vars(&v)
+        .into_iter()
+        .map(|m| (m.old, m.new, m.new_set))
         .collect();
+    let want = [
+        ("CODESMITH_BOTH_EMPTY", "TELCHAR_BOTH_EMPTY", true),
+        ("CODESMITH_CONFIG", "TELCHAR_CONFIG", false),
+        ("CODESMITH_DB", "TELCHAR_DB", true),
+        ("CODESMITH_EMPTY", "TELCHAR_EMPTY", false),
+    ]
+    .map(|(a, b, c)| (a.to_string(), b.to_string(), c));
+    assert_eq!(got, want);
+    let n = env_notices(&v);
     assert_eq!(
-        got,
+        n,
         [
-            ("CODESMITH_CONFIG", "TELCHAR_CONFIG", true),
-            ("CODESMITH_DB", "TELCHAR_DB", false),
-            ("CODESMITH_EMPTY", "TELCHAR_EMPTY", false),
+            "warning: CODESMITH_BOTH_EMPTY is ignored since Telchar 1.0 (TELCHAR_BOTH_EMPTY is set and used): remove it where it is set.",
+            "warning: CODESMITH_CONFIG is ignored since Telchar 1.0: rename it TELCHAR_CONFIG where it is set.",
+            "warning: CODESMITH_DB is ignored since Telchar 1.0 (TELCHAR_DB is set and used): remove it where it is set.",
+            "warning: CODESMITH_EMPTY is ignored since Telchar 1.0: rename it TELCHAR_EMPTY where it is set.",
         ]
     );
-    let w = env_warning(&m).unwrap();
-    assert!(w.contains("CODESMITH_CONFIG (as TELCHAR_CONFIG)"), "{w}");
-    assert!(
-        w.contains("Ignored: CODESMITH_DB (TELCHAR_DB is set), CODESMITH_EMPTY"),
-        "{w}"
-    );
-    assert!(w.contains("from 1.1"), "{w}");
-    assert_eq!(env_warning(&[]), None);
+    assert!(n.iter().all(|l| !l.contains('\n')), "one line each");
+    assert!(env_notices(&vars(&[("TELCHAR_DB", "/x")])).is_empty());
 }
 
 #[cfg(unix)]
@@ -809,12 +820,12 @@ fn a_variable_name_that_isnt_utf8_is_left_alone() {
         OsString::from_vec(b"CODESMITH_\xff".to_vec()),
         OsString::from("x"),
     )];
-    assert!(plan_env(&v).is_empty());
+    assert!(old_vars(&v).is_empty());
 }
 
-/// Bounded property: whatever the environment, each old variable maps to
-/// the same name under the new prefix, once, and is adopted exactly when
-/// that name is absent.
+/// Bounded property: whatever the environment, each old variable is
+/// reported once, with the same name under the new prefix, which is
+/// marked set exactly when it is; and the notices are one line for each.
 #[test]
 fn any_environment_maps_each_old_variable_once() {
     let heads = ["CODESMITH_", "TELCHAR_", "OTHER_", "codesmith_", ""];
@@ -838,12 +849,17 @@ fn any_environment_maps_each_old_variable_once() {
             .iter()
             .map(|(k, _)| k.to_string_lossy().into_owned())
             .collect();
-        let m = plan_env(&v);
+        let m = old_vars(&v);
         for e in &m {
             let rest = e.old.strip_prefix("CODESMITH_").unwrap();
             assert!(!rest.is_empty());
             assert_eq!(e.new, format!("TELCHAR_{rest}"));
-            assert_eq!(e.adopted, !names.contains(&e.new), "{names:?}");
+            assert_eq!(e.new_set, names.contains(&e.new), "{names:?}");
+        }
+        let n = env_notices(&v);
+        assert_eq!(n.len(), m.len());
+        for (line, e) in n.iter().zip(&m) {
+            assert!(line.contains(&e.old) && line.contains(&e.new), "{line}");
         }
         let olds: BTreeSet<&str> = names
             .iter()
@@ -859,18 +875,35 @@ fn any_environment_maps_each_old_variable_once() {
 // ---------------------------------------------------------------------------
 // A repository's folder, and notices.
 
+/// D104: a repository's folder is `.telchar/`, whatever else is there; an
+/// old folder is reported once in a process, naming the new one.
 #[test]
-fn a_repository_folder_is_telchars_else_the_old_one_with_a_notice() {
+fn a_repository_folder_is_always_telchars_and_an_old_one_is_reported() {
+    hold();
     let d = tempfile::tempdir().unwrap();
-    let r = d.path();
-    assert_eq!(project_dir(r), r.join(".telchar"));
+    let r = d.path().join("repo-old-folder-test");
+    fs::create_dir(&r).unwrap();
+    let mine = |n: &Notice| matches!(n, Notice::Text(t) if t.contains("repo-old-folder-test"));
+    assert_eq!(project_dir(&r), r.join(".telchar"));
+    assert!(!take().iter().any(mine), "nothing to report");
     fs::create_dir(r.join(".codesmith")).unwrap();
-    assert_eq!(project_dir(r), r.join(".codesmith"));
-    fs::create_dir(r.join(".telchar")).unwrap();
-    assert_eq!(project_dir(r), r.join(".telchar"));
-    let n = project_notice(r);
+    assert_eq!(project_dir(&r), r.join(".telchar"));
+    assert_eq!(project_dir(&r), r.join(".telchar"));
+    let got: Vec<Notice> = take().into_iter().filter(|n| mine(n)).collect();
+    assert_eq!(got.len(), 1, "once: {got:?}");
+    let Notice::Text(t) = &got[0] else {
+        unreachable!()
+    };
     assert!(
-        n.contains("git mv .codesmith .telchar") && n.contains("1.1"),
+        t.contains("no longer reads") && t.contains("git mv .codesmith .telchar"),
+        "{t}"
+    );
+    // Beside a `.telchar/`: still `.telchar/`, with its own advice.
+    fs::create_dir(r.join(".telchar")).unwrap();
+    assert_eq!(project_dir(&r), r.join(".telchar"));
+    let n = project_notice(&r, true);
+    assert!(
+        n.contains("reads only .telchar/") && n.contains("remove .codesmith/"),
         "{n}"
     );
 }
@@ -921,27 +954,23 @@ fn notices_held_for_the_tui_come_back_in_order() {
     );
 }
 
-/// The old variables leave the environment once adopted, so no program
-/// Telchar starts sees them (some hold tokens); the new name keeps the
-/// value, and a set new name wins. In a child copy of this test binary,
-/// since it changes the process environment.
+/// D104: old variables are left in the environment as they are (nothing
+/// sets the new names from them), so Telchar and what it starts see only
+/// what the user set. In a child copy of this test binary, so the
+/// variables are its own.
 #[test]
-fn adopting_moves_old_variables_out_of_the_environment() {
-    const NAME: &str = "legacy::tests::adopting_moves_old_variables_out_of_the_environment";
+fn old_variables_are_never_copied_to_the_new_names() {
+    const NAME: &str = "legacy::tests::old_variables_are_never_copied_to_the_new_names";
     if std::env::var_os("TELCHAR_LEGACY_TEST_CHILD").is_some() {
-        adopt_env();
+        let vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        let h = Home::new();
+        let _ = run_with(&h.plan(), &plain_rename, &vars);
         let mut seen: Vec<String> = std::env::vars()
             .filter(|(k, _)| k.contains("LTEST"))
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
         seen.sort();
         println!("ENV:{}", seen.join(";"));
-        let moves: Vec<String> = env_moves()
-            .iter()
-            .filter(|m| m.old.contains("LTEST"))
-            .map(|m| format!("{}>{}:{}", m.old, m.new, m.adopted))
-            .collect();
-        println!("MOVES:{}", moves.join(";"));
         return;
     }
     let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -953,14 +982,18 @@ fn adopting_moves_old_variables_out_of_the_environment() {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "{text}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}{err}");
     assert!(
-        text.contains("ENV:TELCHAR_LTEST_A=a;TELCHAR_LTEST_B=new\n"),
+        text.contains("ENV:CODESMITH_LTEST_A=a;CODESMITH_LTEST_B=old;TELCHAR_LTEST_B=new\n"),
         "{text}"
     );
     assert!(
-        text.contains("MOVES:CODESMITH_LTEST_A>TELCHAR_LTEST_A:true;CODESMITH_LTEST_B>TELCHAR_LTEST_B:false\n"),
-        "{text}"
+        err.contains("CODESMITH_LTEST_A is ignored since Telchar 1.0: rename it TELCHAR_LTEST_A")
+            && err.contains(
+                "CODESMITH_LTEST_B is ignored since Telchar 1.0 (TELCHAR_LTEST_B is set and used)"
+            ),
+        "{err}"
     );
 }
 
@@ -978,10 +1011,11 @@ fn busy(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Regression: a data move that failed was followed by the first write
 /// making a fresh Telchar folder, after which the old one (with the
-/// logins, sessions and remote key) was "not used". Now the old folder is
-/// used where it is until the move succeeds, and nothing new is made.
+/// logins, sessions and remote key) was "not used". 1.0 used it in place;
+/// from D104 old folders are never read in place, so Telchar stops with an
+/// error naming both folders, every run, and nothing new is made.
 #[test]
-fn a_failed_move_uses_the_old_folder_in_place_and_never_becomes_both() {
+fn a_failed_move_stops_telchar_and_never_becomes_both() {
     let h = Home::new();
     h.old_install();
     let plan = h.plan();
@@ -989,146 +1023,146 @@ fn a_failed_move_uses_the_old_folder_in_place_and_never_becomes_both() {
         let r = migrate(&plan, &busy);
         assert_eq!(r.failed.len(), 2, "{r:?}");
         assert!(r.both.is_empty(), "{r:?}");
-        let place = in_place_for(&plan, &r);
-        assert_eq!(place.data, Some(h.p(".local/share/codesmith")));
-        assert_eq!(place.config, Some(h.p(".config/codesmith")));
-        // Where the session database and config files are read there.
-        assert_eq!(db_file(place.data.as_deref().unwrap()), "codesmith.db");
-        assert_eq!(
-            config_names(place.config.as_deref().unwrap())[0],
-            "codesmith.json"
-        );
+        let e = blocked(&plan, &r).unwrap();
+        for p in [".local/share/codesmith", ".config/codesmith"] {
+            assert!(e.contains(&h.p(p).display().to_string()), "{e}");
+        }
+        assert!(e.contains("won't start a new, empty folder"), "{e}");
+        let e = run_with(&plan, &busy, &[]).unwrap_err();
+        assert!(e.contains("couldn't be moved"), "{e}");
         assert!(!h.has(".local/share/telchar") && !h.has(".config/telchar"));
         let s = summary(&r).unwrap().plain();
-        assert!(s.contains("uses it where it is"), "{s}");
+        assert!(s.contains("move it yourself: mv"), "{s}");
         assert!(!s.contains("is not used"), "{s}");
     }
     // Once the move can be made, it is, whole.
     let r = migrate(&plan, &plain_rename);
     assert!(r.failed.is_empty() && r.both.is_empty(), "{r:?}");
     h.assert_migrated();
-    assert_eq!(in_place_for(&plan, &r), InPlace::default());
+    assert_eq!(blocked(&plan, &r), None);
 }
 
-/// A config folder that's a symlink (dotfiles) is read through the link
-/// under its old names, so its rules (denies included) still apply.
+/// D104: a config folder that's a symlink (dotfiles) is no longer read
+/// through the link: Telchar stops, every run, rather than start without
+/// its rules (denies included). Once a Telchar link is made beside it, as
+/// the error says, the old file names in it are renamed and the old link
+/// is mentioned once.
 #[cfg(unix)]
 #[test]
-fn a_symlinked_config_folder_is_read_where_it_points() {
+fn a_symlinked_config_folder_stops_telchar_until_a_new_link_is_made() {
     let h = Home::new();
     let dotfiles = h.p("dotfiles/codesmith");
     fs::create_dir_all(&dotfiles).unwrap();
-    fs::write(dotfiles.join("codesmith.json"), "mine").unwrap();
+    fs::write(dotfiles.join("codesmith.json"), "{}").unwrap();
     std::os::unix::fs::symlink(&dotfiles, h.p(".config/codesmith")).unwrap();
     let plan = h.plan();
     for _ in 0..2 {
-        let r = migrate(&plan, &plain_rename);
-        let place = in_place_for(&plan, &r);
-        assert_eq!(place.config, Some(h.p(".config/codesmith")));
-        assert_eq!(place.data, None);
-        assert!(summary(&r)
-            .unwrap()
-            .plain()
-            .contains("read where it points"));
+        let e = run_with(&plan, &plain_rename, &[]).unwrap_err();
+        assert!(e.contains("is a symlink"), "{e}");
+        assert!(
+            e.contains(&h.p(".config/telchar").display().to_string()),
+            "{e}"
+        );
     }
     assert!(dotfiles.join("codesmith.json").exists() && !h.has(".config/telchar"));
-    // A Telchar folder made since: it's used, not the link.
-    fs::create_dir_all(h.p(".config/telchar")).unwrap();
+    std::os::unix::fs::symlink(&dotfiles, h.p(".config/telchar")).unwrap();
     let r = migrate(&plan, &plain_rename);
-    assert_eq!(in_place_for(&plan, &r).config, None);
+    assert_eq!(blocked(&plan, &r), None);
+    assert!(r.links.is_empty(), "{r:?}");
+    assert_eq!(r.both, [(h.p(".config/codesmith"), h.p(".config/telchar"))]);
+    assert!(dotfiles.join("telchar.json").exists() && !dotfiles.join("codesmith.json").exists());
+    assert!(run_with(&plan, &plain_rename, &[]).is_ok());
 }
 
+/// D104: a `TELCHAR_DB` naming the old data folder's database, after the
+/// move, is an error naming where it is now, rather than a new, empty
+/// database in a new old folder. Before the move, or anywhere else, it's
+/// the user's choice.
 #[test]
-fn config_and_database_names_follow_the_folder() {
-    assert_eq!(
-        config_names(Path::new("/h/.config/telchar")),
-        ["telchar.json", "telchar.jsonc"]
-    );
-    assert_eq!(
-        config_names(Path::new("/h/.config/codesmith")),
-        [
-            "codesmith.json",
-            "codesmith.jsonc",
-            "telchar.json",
-            "telchar.jsonc"
-        ]
-    );
-    assert_eq!(db_file(Path::new("/d/telchar")), "telchar.db");
-    assert_eq!(db_file(Path::new("/d/codesmith")), "codesmith.db");
-}
-
-/// `CODESMITH_DB` set to the old default: after the move it names nothing;
-/// it's read as the moved file, and only then.
-#[test]
-fn an_old_database_variable_follows_the_move() {
+fn a_database_variable_naming_the_moved_folder_is_an_error() {
     let h = Home::new();
     h.old_install();
     let mut plan = h.plan();
     let old_db = h.p(".local/share/codesmith/codesmith.db");
     plan.db = Some(old_db.clone());
-    // Before the move: it's there, nothing to change.
-    assert_eq!(redirect_db(&old_db, &plan), None);
-    migrate(&plan, &plain_rename);
-    assert_eq!(
-        redirect_db(&old_db, &plan),
-        Some(h.p(".local/share/telchar/telchar.db"))
+    // Before the move: it's there, nothing to say.
+    assert_eq!(stale_db(&old_db, &plan), None);
+    let e = run_with(&plan, &plain_rename, &[]).unwrap_err();
+    assert!(e.contains("TELCHAR_DB names"), "{e}");
+    assert!(
+        e.contains(&format!(
+            "set TELCHAR_DB to {}",
+            h.p(".local/share/telchar/telchar.db").display()
+        )),
+        "{e}"
     );
-    // Elsewhere: never changed.
-    assert_eq!(redirect_db(&h.p("elsewhere/codesmith.db"), &plan), None);
-    // A path under the old folder, kept as it is relative to it.
+    assert!(!h.has(".local/share/codesmith"), "not made again");
     assert_eq!(
-        redirect_db(&h.p(".local/share/codesmith/sub/x.db"), &plan),
-        None,
-        "its folder doesn't exist"
+        stale_db(&h.p(".local/share/codesmith/sub/x.db"), &plan),
+        Some(h.p(".local/share/telchar/sub/x.db"))
     );
+    // Elsewhere: never.
+    assert_eq!(stale_db(&h.p("elsewhere/codesmith.db"), &plan), None);
+    plan.db = Some(h.p("elsewhere/telchar.db"));
+    assert!(run_with(&plan, &plain_rename, &[]).is_ok());
 }
 
+/// The one-time upgrade through [`run_with`]: the summary shows on the
+/// first run, and the second run is quiet, with nothing left to move.
 #[test]
-fn rules_naming_the_old_tool_also_apply_to_the_new_one() {
-    let mut v = serde_json::json!({
+fn the_summary_shows_once_and_the_next_run_is_quiet() {
+    hold();
+    let h = Home::new();
+    h.old_install();
+    let marker = h.p("").display().to_string();
+    let mine = |n: &Notice| match n {
+        Notice::Summary(s) => s.plain().contains(&marker),
+        Notice::Text(t) => t.contains(&marker),
+    };
+    assert!(run_with(&h.plan(), &plain_rename, &[]).is_ok());
+    let first: Vec<Notice> = take().into_iter().filter(|n| mine(n)).collect();
+    assert_eq!(first.len(), 1, "{first:?}");
+    let Notice::Summary(s) = &first[0] else {
+        panic!("{first:?}")
+    };
+    assert_eq!(s.heading, "CodeSmith is now Telchar");
+    h.assert_migrated();
+    assert!(run_with(&h.plan(), &plain_rename, &[]).is_ok());
+    assert!(!take().iter().any(mine));
+    assert!(migrate(&h.plan(), &plain_rename).is_empty());
+}
+
+/// D104: rules and settings naming the old tool are found (to be
+/// reported), and nothing is changed: no copy under the new name.
+#[test]
+fn rules_naming_the_old_tool_are_found_and_left_as_they_are() {
+    let v = serde_json::json!({
         "plugins": {"codesmith": false},
         "permissions": [
             {"action": "shell", "resource": "rm *", "effect": "deny"},
-            {"action": "codesmith", "resource": "*", "effect": "deny"},
-            {"action": "shell", "resource": "CodeSmith *", "effect": "deny"},
-            {"action": "read", "resource": "~/.config/codesmith/*", "effect": "allow"},
-            {"action": "shell", "resource": "*", "effect": "allow"}
-        ],
-        "agents": {"build": {"permissions": [{"action": "shell", "resource": "codesmith models swap*", "effect": "deny"}]}},
-        "policies": [{"action": "codesmith", "resource": "*", "effect": "deny"}]
-    });
-    assert_eq!(alias_old_tool(&mut v), 6);
-    assert_eq!(v["plugins"]["telchar"], false);
-    assert_eq!(v["plugins"]["codesmith"], false);
-    let rules: Vec<String> = v["permissions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| format!("{} {} {}", r["action"], r["resource"], r["effect"]))
-        .collect();
-    assert_eq!(
-        rules,
-        [
-            r#""shell" "rm *" "deny""#,
-            r#""codesmith" "*" "deny""#,
-            r#""telchar" "*" "deny""#,
-            r#""shell" "CodeSmith *" "deny""#,
-            r#""shell" "telchar *" "deny""#,
-            r#""read" "~/.config/codesmith/*" "allow""#,
-            r#""read" "~/.config/telchar/*" "allow""#,
-            r#""shell" "*" "allow""#,
+            {"action": "shell", "resource": "CodeSmith *", "effect": "deny"}
         ]
-    );
-    assert_eq!(
-        v["agents"]["build"]["permissions"][1]["resource"],
-        "telchar models swap*"
-    );
-    assert_eq!(v["policies"][1]["action"], "telchar");
-    // A new-name setting is never overwritten, and nothing else changes.
-    let mut v = serde_json::json!({"plugins": {"codesmith": false, "telchar": {"x": 1}}, "model": "codesmith/m"});
-    assert_eq!(alias_old_tool(&mut v), 0);
-    assert_eq!(v["plugins"]["telchar"]["x"], 1);
-    assert_eq!(v["model"], "codesmith/m");
+    });
+    let before = v.clone();
+    assert!(names_old_tool(&v));
+    assert_eq!(v, before);
+    for v in [
+        serde_json::json!({"plugins": {"codesmith": false}}),
+        serde_json::json!({"permissions": [{"action": "codesmith", "resource": "*", "effect": "deny"}]}),
+        serde_json::json!({"permissions": [{"action": "read", "resource": "~/.config/codesmith/*", "effect": "allow"}]}),
+        serde_json::json!({"agents": {"build": {"permissions": [{"action": "shell", "resource": "codesmith models swap*", "effect": "deny"}]}}}),
+        serde_json::json!({"policies": [{"action": "codesmith", "resource": "*", "effect": "deny"}]}),
+    ] {
+        assert!(names_old_tool(&v), "{v}");
+    }
+    // Elsewhere in the config, the name means nothing.
+    for v in [
+        serde_json::json!({"model": "codesmith/m"}),
+        serde_json::json!({"plugins": {"telchar": false}}),
+        serde_json::json!({"permissions": [{"action": "shell", "resource": "rm *", "effect": "deny", "note": "codesmith"}]}),
+    ] {
+        assert!(!names_old_tool(&v), "{v}");
+    }
 }
 
 #[test]
@@ -1138,7 +1172,10 @@ fn the_old_tool_warning_names_the_lines() {
     assert_eq!(old_name_lines(text), [2, 4]);
     let w = old_tool_warning("/c/telchar.json", &[2, 4]);
     assert!(w.contains("/c/telchar.json line 2, 4"), "{w}");
-    assert!(w.contains("from 1.1"), "{w}");
+    assert!(
+        w.contains("no longer apply") && w.contains("rename it `telchar`"),
+        "{w}"
+    );
     assert!(!old_tool_warning("x", &[]).contains("line"));
 }
 
@@ -1157,9 +1194,9 @@ fn an_old_daemons_runtime_folders_are_listed() {
     }
 }
 
-/// A CodeSmith daemon still running keeps tokens in its runtime folders:
-/// the agent's reads and edits of them ask, and the sandbox protects its
-/// state folder's (and, on macOS, all of them).
+/// A CodeSmith daemon still running after the upgrade keeps tokens in its
+/// runtime folders: the agent's reads and edits of them ask, and the
+/// sandbox protects its state folder's (and, on macOS, all of them).
 #[test]
 fn an_old_daemons_runtime_folders_are_guarded_and_protected() {
     let guards = crate::permission::secret_guards();

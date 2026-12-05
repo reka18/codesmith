@@ -18,10 +18,9 @@ pub const SCHEME: &str = TELCHAR_SCHEME;
 /// The project's scheme.
 pub const TELCHAR_SCHEME: &str = "telchar";
 
-/// The scheme from before the rename (D76), which [`Link::parse`] keeps
-/// reading for this release, so links from older machines and the app's
-/// vectors work. REMOVE-IN-1.1 (D76)
-pub const OLD_SCHEME: &str = "codesmith"; // REMOVE-IN-1.1 (D76)
+/// The scheme from before 1.0.0 (D76): [`Link::parse`] refuses a link
+/// with it as an old machine's, as the apps do (D104).
+pub use crate::legacy::OLD_SCHEME;
 
 /// What a pairing link carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +43,9 @@ pub struct Link {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkError {
     NotPairingUrl,
+    /// A pairing link with the scheme from before 1.0.0: the machine that
+    /// wrote it speaks the old wire names (D79) and must be updated.
+    OldMachine,
     UnsupportedVersion,
     Missing,
     Invalid,
@@ -53,6 +55,7 @@ impl LinkError {
     pub fn name(self) -> &'static str {
         match self {
             LinkError::NotPairingUrl => "notPairingUrl",
+            LinkError::OldMachine => "oldMachine",
             LinkError::UnsupportedVersion => "unsupportedVersion",
             LinkError::Missing => "missing",
             LinkError::Invalid => "invalid",
@@ -144,8 +147,9 @@ impl Link {
         format!("{SCHEME}://pair?{}", query.join("&"))
     }
 
-    /// Read a link as the phone apps do, with either scheme
-    /// (`telchar://` or `codesmith://`, in any case). REMOVE-IN-1.1 (D76)
+    /// Read a link as the phone apps do: `telchar://`, in any case. A link
+    /// with the scheme from before 1.0.0 is refused as an old machine's
+    /// ([`LinkError::OldMachine`]).
     pub fn parse(text: &str) -> Result<Link, LinkError> {
         let t = text.trim();
         let t = t.split('#').next().unwrap_or("");
@@ -156,7 +160,10 @@ impl Link {
         let pair = |scheme: &str| {
             head == format!("{scheme}://pair") || head == format!("{scheme}://pair/")
         };
-        if !pair(TELCHAR_SCHEME) && !pair(OLD_SCHEME) {
+        if pair(OLD_SCHEME) {
+            return Err(LinkError::OldMachine);
+        }
+        if !pair(TELCHAR_SCHEME) {
             return Err(LinkError::NotPairingUrl);
         }
         let mut fields: std::collections::HashMap<&str, String> = Default::default();
@@ -409,23 +416,16 @@ mod tests {
         let f = fixture();
         for v in f["invalid"].as_array().unwrap() {
             let url = v["url"].as_str().unwrap();
-            if v["error"] == "oldMachine" {
-                // The apps' own refusal: a machine before 1.0.0 speaks the
-                // old wire names (D79). Telchar's reader still takes the
-                // old scheme until 1.1 (D76). REMOVE-IN-1.1 (D76)
-                assert!(Link::parse(url).is_ok(), "{url}");
-                continue;
-            }
             let got = Link::parse(url).map(|_| ()).map_err(LinkError::name);
             assert_eq!(got, Err(v["error"].as_str().unwrap()), "{url}");
         }
     }
 
-    /// D76: links are read with either scheme, so a link from a machine
-    /// before 1.0.0 still pairs; every vector (written `telchar://` since
-    /// D79) reads the same under the old one. REMOVE-IN-1.1 (D76)
+    /// D104: a link with the old scheme, in any case, is refused as an old
+    /// machine's, whatever the rest of it: every valid vector under the old
+    /// scheme.
     #[test]
-    fn both_schemes_parse_the_same() {
+    fn the_old_scheme_is_refused_as_an_old_machines() {
         let f = fixture();
         let mixed = format!("{}{}://", OLD_SCHEME[..1].to_uppercase(), &OLD_SCHEME[1..]);
         let upper = format!("{}://", OLD_SCHEME.to_uppercase());
@@ -435,25 +435,18 @@ mod tests {
             let (scheme, rest) = url.split_once("://").unwrap();
             assert!(scheme.trim().eq_ignore_ascii_case(TELCHAR_SCHEME), "{url}");
             let new = Link::parse(url).unwrap();
-            for scheme in [lower.as_str(), upper.as_str(), mixed.as_str(), "Telchar://"] {
+            assert_eq!(Link::parse(&format!("Telchar://{rest}")), Ok(new));
+            for scheme in [lower.as_str(), upper.as_str(), mixed.as_str()] {
                 let other = format!("{scheme}{rest}");
-                assert_eq!(Link::parse(&other), Ok(new.clone()), "{other}");
+                assert_eq!(Link::parse(&other), Err(LinkError::OldMachine), "{other}");
             }
         }
-        for v in f["invalid"].as_array().unwrap() {
-            let url = v["url"].as_str().unwrap();
-            let Some((_, rest)) = url
-                .split_once("://")
-                .filter(|(scheme, _)| scheme.trim().eq_ignore_ascii_case(TELCHAR_SCHEME))
-            else {
-                continue;
-            };
-            let want = Link::parse(url).map(|_| ()).map_err(LinkError::name);
-            let got = Link::parse(&format!("{lower}{rest}"))
-                .map(|_| ())
-                .map_err(LinkError::name);
-            assert_eq!(got, want, "{lower}{rest}");
-        }
+        // Not its `pair` path: not a pairing link at all.
+        let q = format!("?v=1&n={MACHINE}&m=mini&c=pn00cOpwBxfLmPR62H1EaQ");
+        assert_eq!(
+            Link::parse(&format!("{lower}other{q}")),
+            Err(LinkError::NotPairingUrl)
+        );
     }
 
     /// D80: a link from before the cap, with a long `a=` (public, IPv6,
@@ -488,8 +481,8 @@ mod tests {
         );
     }
 
-    /// Only those two schemes, and only their `pair` path: near misses are
-    /// not pairing links.
+    /// Only `telchar://`, and only its `pair` path: near misses are not
+    /// pairing links.
     #[test]
     fn other_schemes_are_not_pairing_links() {
         let q = format!("?v=1&n={MACHINE}&m=mini&c=pn00cOpwBxfLmPR62H1EaQ");
@@ -504,7 +497,6 @@ mod tests {
             "telchar://pairs",
             "telchar://other",
             "telchar://pair//",
-            "codesmithx://pair", // REMOVE-IN-1.1 (D76)
             "https://pair",
             "tel\u{0441}har://pair",
             "",
@@ -517,9 +509,8 @@ mod tests {
         }
     }
 
-    /// From 1.0.0 the links written are `telchar://` (D76); the app reads
-    /// both (its dual-scheme release), and this machine still reads the old
-    /// one.
+    /// From 1.0.0 the links written are `telchar://` (D76), and a link
+    /// with the old scheme is refused (D104).
     #[test]
     fn links_are_written_with_the_new_scheme() {
         assert_eq!(SCHEME, "telchar");
@@ -538,7 +529,11 @@ mod tests {
         let old = l
             .url()
             .replacen("telchar://", &format!("{OLD_SCHEME}://"), 1);
-        assert_eq!(Link::parse(&old), Ok(l));
+        assert_eq!(Link::parse(&old), Err(LinkError::OldMachine));
+        let near = l
+            .url()
+            .replacen("telchar://", &format!("{OLD_SCHEME}x://"), 1);
+        assert_eq!(Link::parse(&near), Err(LinkError::NotPairingUrl));
     }
 
     #[test]

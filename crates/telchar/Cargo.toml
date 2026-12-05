@@ -68,10 +68,10 @@ copyright = "2026 Skeptic Dog Software, 2025 opencode"
 section = "devel"
 depends = ""
 # The package had the old name until 1.0.0 (D76): installing `telchar`
-# removes it, so nothing is left behind under that name. REMOVE-IN-1.1 (D76)
-conflicts = "codesmith"  # REMOVE-IN-1.1 (D76)
-replaces = "codesmith"  # REMOVE-IN-1.1 (D76)
-provides = "codesmith"  # REMOVE-IN-1.1 (D76)
+# removes it, so nothing is left behind under that name. It doesn't provide
+# the old name (D104): nothing installs or answers to it.
+conflicts = "codesmith"  # OLD-NAME (D104)
+replaces = "codesmith"  # OLD-NAME (D104)
 extended-description = """\
 Fully local: no hosted services, no accounts, no telemetry. Every shell \
 command is checked, secret files ask, and your keys are kept from the \

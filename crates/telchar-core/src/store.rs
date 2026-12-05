@@ -306,16 +306,9 @@ pub struct Location {
 /// variable means its default), else `telchar.db` in the data folder
 /// (`$XDG_DATA_HOME/telchar`, else `~/.local/share/telchar`).
 pub fn location() -> Location {
-    let mut l = location_from(std::env::var_os("TELCHAR_DB"), || {
-        // The old name in an old data folder used in place. REMOVE-IN-1.1 (D76)
-        let data = crate::paths::data_dir();
-        data.join(crate::legacy::db_file(&data))
-    });
-    // A `$TELCHAR_DB` naming the old data folder, which moved. REMOVE-IN-1.1 (D76)
-    if let Some(to) = crate::legacy::db_redirect().filter(|_| l.from_env) {
-        l.path = to;
-    }
-    l
+    location_from(std::env::var_os("TELCHAR_DB"), || {
+        crate::paths::data_dir().join("telchar.db")
+    })
 }
 
 fn location_from(var: Option<std::ffi::OsString>, data: impl FnOnce() -> PathBuf) -> Location {

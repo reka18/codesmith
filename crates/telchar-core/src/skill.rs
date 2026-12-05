@@ -204,7 +204,7 @@ pub fn roots(
         if claude_compat() {
             out.push(d.join(".claude/skills"));
         }
-        // `.codesmith/` when there's no `.telchar/`, for 1.0 only REMOVE-IN-1.1 (D76).
+        // `.telchar/` (an old folder there is reported, not read: D104).
         out.push(crate::legacy::project_dir(d).join("skills"));
     }
     for e in extra {
@@ -518,21 +518,22 @@ mod tests {
         );
     }
 
-    /// D76: a folder's `.codesmith/skills` is a root in 1.0 when it has no REMOVE-IN-1.1 (D76)
-    /// `.telchar/`.
+    /// D104: a folder's old project folder is never a skill root, with or
+    /// without a `.telchar/` beside it.
     #[test]
-    fn an_old_project_folders_skills_are_found_for_this_release() {
+    fn an_old_project_folders_skills_are_not_found() {
         let d = tempfile::tempdir().unwrap();
         let r = d.path();
         let a = r.join("a");
-        std::fs::create_dir_all(r.join(".codesmith/skills")).unwrap(); // REMOVE-IN-1.1 (D76)
+        let old = crate::legacy::OLD_PROJECT_DIR;
+        std::fs::create_dir_all(r.join(old).join("skills")).unwrap();
         std::fs::create_dir_all(a.join(".telchar/skills")).unwrap();
-        std::fs::create_dir_all(a.join(".codesmith/skills")).unwrap(); // REMOVE-IN-1.1 (D76)
+        std::fs::create_dir_all(a.join(old).join("skills")).unwrap();
         let roots = roots(&a, r, Path::new("/cfg"), Path::new("/home"), &[]);
-        assert!(roots.contains(&r.join(".codesmith/skills"))); // REMOVE-IN-1.1 (D76)
+        assert!(!roots.contains(&r.join(old).join("skills")));
+        assert!(!roots.contains(&a.join(old).join("skills")));
         assert!(roots.contains(&a.join(".telchar/skills")));
-        assert!(!roots.contains(&a.join(".codesmith/skills"))); // REMOVE-IN-1.1 (D76)
-        assert!(!roots.contains(&r.join(".telchar/skills")));
+        assert!(roots.contains(&r.join(".telchar/skills")));
     }
 
     #[test]

@@ -1232,9 +1232,8 @@ pub fn layers(
     let global = !global_disabled();
     let mut out: Vec<Layer> = Vec::new();
     if global {
-        // An old folder used in place reads its old names too. REMOVE-IN-1.1 (D76)
         out.extend(
-            crate::legacy::config_names(&sources.global_dir)
+            NAMES
                 .iter()
                 .map(|n| Layer::File(sources.global_dir.join(n))),
         );
@@ -1252,7 +1251,7 @@ pub fn layers(
             .collect();
         dirs.reverse();
         for d in dirs {
-            // `.codesmith/` when there's no `.telchar/`, for 1.0 only REMOVE-IN-1.1 (D76).
+            // `.telchar/` (an old folder there is reported, not read: D104).
             out.push(Layer::Commands(crate::legacy::project_dir(d)));
         }
     }
@@ -1427,7 +1426,7 @@ pub fn load_from(cwd: &Path, sources: &Sources) -> Result<Loaded> {
     });
     let (layers, found) = layers(cwd, &root, sources)?;
     let mut warnings = found.warnings.clone();
-    // Files whose lines name the old tool. REMOVE-IN-1.1 (D76)
+    // Files whose lines name the old tool (D104).
     let mut old_named: Vec<(String, Vec<usize>)> = Vec::new();
     for entry in gather(layers)? {
         let (path, canonical, text, repo) = match entry {
@@ -1448,9 +1447,9 @@ pub fn load_from(cwd: &Path, sources: &Sources) -> Result<Loaded> {
             } => (path, canonical, text, repo),
         };
         let base = path.parent().unwrap_or(Path::new("."));
-        let lines = crate::legacy::old_name_lines(&text); // REMOVE-IN-1.1 (D76)
+        let lines = crate::legacy::old_name_lines(&text);
         if !lines.is_empty() {
-            old_named.push((path.display().to_string(), lines)); // REMOVE-IN-1.1 (D76)
+            old_named.push((path.display().to_string(), lines));
         }
         let mut v = parse(&text, base).with_context(|| format!("in {}", path.display()))?;
         if repo {
@@ -1483,9 +1482,9 @@ pub fn load_from(cwd: &Path, sources: &Sources) -> Result<Loaded> {
         files.push(path);
     }
     if let Some(text) = &sources.content {
-        let lines = crate::legacy::old_name_lines(text); // REMOVE-IN-1.1 (D76)
+        let lines = crate::legacy::old_name_lines(text);
         if !lines.is_empty() {
-            old_named.push(("$TELCHAR_CONFIG_CONTENT".into(), lines)); // REMOVE-IN-1.1 (D76)
+            old_named.push(("$TELCHAR_CONFIG_CONTENT".into(), lines));
         }
         let mut v = parse(text, cwd).context("in $TELCHAR_CONFIG_CONTENT")?;
         strip_remote(&mut v, "$TELCHAR_CONFIG_CONTENT", &mut warnings);
@@ -1498,9 +1497,9 @@ pub fn load_from(cwd: &Path, sources: &Sources) -> Result<Loaded> {
             .extend(crate::child_env::credential_refs(text));
         merge_layer(&mut merged, v);
     }
-    // Rules and settings naming the old tool apply to the new one, with a
-    // warning naming where. REMOVE-IN-1.1 (D76)
-    if crate::legacy::alias_old_tool(&mut merged) > 0 {
+    // Rules and settings naming the old tool no longer apply to the new
+    // one (D104): a warning names where.
+    if crate::legacy::names_old_tool(&merged) {
         let found: Vec<String> = old_named
             .iter()
             .map(|(f, l)| crate::legacy::old_tool_warning(f, l))
@@ -3571,20 +3570,18 @@ mod tests {
         assert_eq!(l.config.title, None);
     }
 
-    /// D76: a repository's `.codesmith/` commands still load in 1.0 when it REMOVE-IN-1.1 (D76)
-    /// has no `.telchar/`; beside a `.telchar/`, only that one loads.
+    /// D104: a repository's old folder is no longer read, whether or not a
+    /// `.telchar/` is beside it (it's reported instead, see `legacy`).
     #[test]
-    fn a_repositorys_old_folder_is_read_for_this_release_unless_a_new_one_is_there() {
+    fn a_repositorys_old_folder_is_not_read() {
         let (_d, t) = tmp();
         let (global, project) = (t.join("global"), project(&t));
         write(&global.join("telchar.json"), "{}");
-        write(
-            &project.join(".codesmith/commands/old.md"), // REMOVE-IN-1.1 (D76)
-            "From the old folder",
-        );
+        let old = project.join(crate::legacy::OLD_PROJECT_DIR);
+        write(&old.join("commands/old.md"), "From the old folder");
         let src = sources(&global);
         let l = load_from(&project, &src).unwrap();
-        assert!(l.config.commands.contains_key("old"));
+        assert!(!l.config.commands.contains_key("old"));
         write(
             &project.join(".telchar/commands/new.md"),
             "From the new folder",
@@ -3592,22 +3589,16 @@ mod tests {
         let l = load_from(&project, &src).unwrap();
         assert!(l.config.commands.contains_key("new"));
         assert!(!l.config.commands.contains_key("old"));
-        // Project discovery off: neither.
-        let mut src = src;
-        src.project = false;
-        std::fs::remove_dir_all(project.join(".telchar")).unwrap();
-        let l = load_from(&project, &src).unwrap();
-        assert!(!l.config.commands.contains_key("old"));
     }
 
-    /// D76: a deny naming the old tool keeps denying the new one, a plugin
-    /// switched off by its old name stays off, and the load says where.
-    /// REMOVE-IN-1.1 (D76)
+    /// D104: a deny naming the old tool no longer applies to the new one,
+    /// nor a plugin switched off by its old name; the load warns, naming
+    /// the lines and the new name.
     #[test]
-    fn rules_naming_the_old_tool_keep_applying_with_a_warning() {
+    fn rules_naming_the_old_tool_no_longer_apply_and_are_reported() {
         let (_d, t) = tmp();
         let (global, project) = (t.join("global"), project(&t));
-        let old = ["code", "sm", "ith"].concat();
+        let old = crate::legacy::OLD;
         write(
             &global.join("telchar.json"),
             &format!(
@@ -3615,9 +3606,10 @@ mod tests {
             ),
         );
         let l = load_from(&project, &sources(&global)).unwrap();
-        assert_eq!(l.config.plugins.get("telchar"), Some(&json!(false)));
+        assert_eq!(l.config.plugins.get("telchar"), None);
         let shell = |cmd: &str| crate::permission::evaluate("shell", cmd, &l.config.permissions);
-        assert_eq!(shell("telchar run x"), crate::permission::Effect::Deny);
+        assert_ne!(shell("telchar run x"), crate::permission::Effect::Deny);
+        // The rule itself is still there, as written.
         assert_eq!(
             shell(&format!("{old} run x")),
             crate::permission::Effect::Deny
@@ -3627,7 +3619,23 @@ mod tests {
             .iter()
             .find(|w| w.contains("telchar.json line 2, 3"))
             .unwrap_or_else(|| panic!("{:?}", l.warnings));
-        assert!(w.contains("from 1.1"), "{w}");
+        assert!(
+            w.contains("since 1.0") && w.contains("rename it `telchar`"),
+            "{w}"
+        );
+        // Both names set: the new one is what applies, and the old one is
+        // still reported.
+        write(
+            &global.join("telchar.json"),
+            &format!(r#"{{"plugins": {{"{old}": false, "telchar": true}}}}"#),
+        );
+        let l = load_from(&project, &sources(&global)).unwrap();
+        assert_eq!(l.config.plugins.get("telchar"), Some(&json!(true)));
+        assert!(
+            l.warnings.iter().any(|w| w.contains("since 1.0")),
+            "{:?}",
+            l.warnings
+        );
         // Without the old name: no warning.
         write(
             &global.join("telchar.json"),
@@ -3635,7 +3643,7 @@ mod tests {
         );
         let l = load_from(&project, &sources(&global)).unwrap();
         assert!(
-            l.warnings.iter().all(|w| !w.contains("1.1")),
+            l.warnings.iter().all(|w| !w.contains("since 1.0")),
             "{:?}",
             l.warnings
         );
