@@ -1508,6 +1508,7 @@ the running copy (its real path), never just `~/.cargo/bin`; it now also
 says when `PATH` runs another copy it didn't change.
 
 <a id="d86"></a>
+<a id="d93"></a>
 ### D93. `exit` and `upgrade` are reserved words; leaving asks only when it would cut something off (2026-12-03)
 
 The maintainer's decisions, 2026-12-03.
@@ -1530,6 +1531,7 @@ The maintainer's decisions, 2026-12-03.
 - **Why:** quitting shouldn't need a slash, shouldn't lose running work
   without a word, and upgrading shouldn't mean finding the session again.
 
+<a id="d94"></a>
 ### D94. The gateway keeps its port, and logs its connections (2026-12-03)
 
 The maintainer's decision, 2026-12-03, after a phone couldn't reconnect:
@@ -1564,6 +1566,7 @@ addresses through the relay first.
 - **Why:** a phone's saved direct routes should survive a restart, and
   when it can't connect there should be a record of what reached the Mac.
 
+<a id="d95"></a>
 ### D95. Dragging selects text with the mouse on (2026-12-03)
 
 The maintainer's decisions, 2026-12-03: the mouse stays on by default

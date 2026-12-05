@@ -12,8 +12,205 @@ each, until the release puts them here
 ([D102](docs/decisions/d102.md)); `scripts/changelog.py preview` lists
 them.
 
-## Unreleased
+## 1.0.0 — 2026-12-05
 
+CodeSmith is now Telchar. **From 1.0, Telchar is stable:** the config
+format, the command-line flags and the remote protocol change only in a
+major version ([D104](docs/decisions/d104.md)).
+
+**Upgrading from 0.8:** install Telchar once (Homebrew, apt, install.sh
+or cargo; see the rename entry below). Its first run moves your config,
+logins, sessions, database and paired phones from CodeSmith's folders,
+and prints what moved. By hand, rename `CODESMITH_*` variables to
+`TELCHAR_*`, a repository's `.codesmith/` folder to `.telchar/`, and
+`codesmith` in config rules and scripts; Telchar names each one it finds.
+Phones need the Telchar app. tailbus bridges are gone: set up headless
+agents with `telchar headless` instead.
+
+- **The old CodeSmith names no longer work.** 1.0 doesn't read them, as
+  1.1 was to: each one Telchar finds gets a message naming the new one.
+  If you're upgrading from 0.8, change by hand: `CODESMITH_*` variables to
+  `TELCHAR_*` (each one still set gets a warning every run, and is
+  ignored; `CODESMITH_INSTALL_DIR` for install.sh too), a repository's
+  `.codesmith/` folder (`git mv .codesmith .telchar`; until then it isn't
+  read), config rules and settings naming `codesmith` (they no longer
+  apply to `telchar`; the config warning names the lines), scripts that
+  run `codesmith`, and a `TELCHAR_DB` naming the old data folder. A
+  `codesmith://` pairing link is refused as an old machine's, and the
+  `x-codesmith-ticket` header is refused, naming `x-telchar-ticket`.
+  ([D104](docs/decisions/d104.md))
+- **The upgrade from 0.8 still happens on its own.** The first run moves
+  CodeSmith's config and data folders to Telchar's, renames
+  `codesmith.json[c]` and `codesmith.db`, and prints one summary of what
+  moved and what's left to change; the next run says nothing. An old
+  folder that can't be moved, or is a symlink, now stops Telchar with an
+  error saying what to do instead of being read in place, so nothing
+  starts a new, empty folder beside it. ([D104](docs/decisions/d104.md))
+
+- **`telchar headless`: a dashboard and a wizard for headless agents.**
+  `telchar headless` lists this machine's agents (whether each runs, its
+  model, its folder and how it signs) and starts, stops, changes or
+  removes them (its service, and its folder only when asked), with a
+  view of each one's log. `telchar headless NAME`, or no agents yet,
+  opens the wizard: name, repository, provider and sign-in (a key pasted
+  or from a variable, a Claude Code token, Bifrost's URL and key, or
+  OAuth, into the agent's own auth store), model and effort, agent and
+  mode, what it may do without asking (with deny rules offered, and the
+  MCP servers and skills it gets, their secrets copied only when asked),
+  and git identity and signing. Nothing is written until the review,
+  which shows the files and the command its service runs; saving
+  installs and starts the service and sends the agent a test request. It
+  needs a terminal, and exits with status 2 without one. See
+  [Setting one up](docs/headless-agents.md#setting-one-up-telchar-headless).
+  ([D101](DECISIONLOG.md#d101))
+- **A headless agent can sign with a key of its own.** The wizard makes a
+  new signing subkey of your key in your GPG home (your pinentry asks),
+  or imports a key file, and moves only that key into the agent's GPG
+  home without a passphrase, after a signed test commit with no terminal
+  shows it works. The default is still no key: it commits unsigned and
+  you sign. ([D101](DECISIONLOG.md#d101))
+
+- **`telchar headless sign NAME` signs a headless agent's work.** For an
+  agent that commits unsigned in worktrees of your repository: it finds
+  each branch against its base (reporting, not signing, dirty worktrees,
+  leftover files, empty, pushed and merging branches), shows the plan
+  (commits, `diff --stat`, the scan for `--forbid` terms and AI
+  attribution, the exact message), gets the go-ahead, squashes each
+  branch (`-m`, `--message-file` or the editor; `--keep` keeps the
+  commits), re-signs every commit as you with one sign-off in place of
+  the agent's, verifies signature, key, identity and sign-off (putting
+  every branch back on any failure), and prints the push and PR commands
+  without running them. `--preview` shows the plan and changes nothing.
+  `NAME` is a headless agent: its repository, worktrees folder and saved
+  signing profile are used (flags, `--repo` and `--worktrees` override
+  them), and an agent that signs with its own key is refused. See
+  [signing an agent's work](docs/headless.md#signing-an-agents-work-telchar-headless-sign).
+  ([D101](DECISIONLOG.md#d101))
+- **A model may run `telchar headless sign`; your answer to its prompt
+  approves the plan.** It always asks a person, in every agent and under
+  `--auto` (which asks on the terminal or the session's prompt, or
+  refuses with nobody to ask), and the prompt shows the signing plan, on
+  a phone too. Approving gives that one plain command a single-use
+  approval bound to the plan: a wrapper, a list of commands, a changed
+  branch or message, a reused or made-up approval, or a missing sandbox
+  means it refuses and changes nothing. A `telchar --headless` agent
+  never gets one, and Claude Code's own Bash tool (D96) gets none either.
+  ([D101](DECISIONLOG.md#d101))
+
+- **Headless agents' foundations: their folder, answers, runner and
+  login service.** Each agent lives in `agents/NAME` in the data folder
+  (its `home`, `workspace`, `secrets`, `worktrees` and `agent.log`, all
+  owner-only and never written through a symlink), with its answers in
+  `agent.json`; saving them writes its own config, `AGENTS.md` and git
+  config. `telchar __agent NAME`, what its launchd or systemd login
+  service runs, gives it its own `HOME`, `GNUPGHOME` when it has a key
+  and the saved `PATH`, clears `TAILBUS_AGENT`, and runs the headless
+  session on the local bus whatever config or `TELCHAR_BUS` say. See
+  [Headless agents](docs/headless-agents.md). ([D101](DECISIONLOG.md#d101))
+- **No agent can change the headless agents' folders or services, even
+  when allowed.** `agents/` (but each agent's `workspace` and
+  `worktrees`) and the agents' login services join the hosting files
+  every route protects, Claude Code's own tools included. These files are
+  now checked before any rule, so a rule allowing every edit, or
+  `--auto`, no longer lifts the protection of the hosting settings
+  either. ([D101](DECISIONLOG.md#d101))
+- **A headless agent answers only your foreground sessions.** Sessions
+  say what kind they are when they join the local bus (interactive,
+  background, headless or run), and a request to a headless agent from
+  anything but an interactive session or a background session the phone
+  started is refused with the reason. That holds for every
+  `telchar --headless`, so a `telchar run` can no longer send one work.
+  ([D101](DECISIONLOG.md#d101))
+- **A headless agent's asks go to the session that sent the request.** A
+  permission that would ask, or a question its model asks, is shown in
+  that session as its usual prompt or carousel, saying which agent asks
+  (on a phone with control of a background session too), and the answer
+  goes back over the local bus. No answer in time
+  (`remote.prompt_timeout`), the sender leaving or the agent stopping
+  refuses, and the model is told why. Two new local bus message kinds,
+  `ask` and `answer`, carry them; a model can't send them and `bus_wait`
+  never returns them. See [Headless agents](docs/headless-agents.md#its-asks).
+  ([D101](DECISIONLOG.md#d101))
+- **A headless agent's grant "for this session" is its sender's.** A
+  permission one session allows for the session (or "always") covers that
+  session's later requests only; another session's identical request
+  still asks it. ([D101](DECISIONLOG.md#d101))
+- **A request to a headless agent can be called off.** A new
+  `bus_cancel` tool (gated like `bus_send`) calls off a request the
+  session sent, and stopping a turn (Esc or Ctrl-C) calls off that turn's
+  unanswered requests to headless agents, listing them; earlier turns'
+  go on. Either sends a new `cancel` message, which only the request's
+  sender can send: the agent drops the request if it hasn't started it,
+  or stops its turn where it is (nothing is undone) and withdraws an open
+  ask, and answers nothing. A `bus_wait` timing out calls nothing off.
+  ([D101](DECISIONLOG.md#d101))
+- **`telchar --headless` takes `--auto`**, approving what no rule denies
+  instead of asking the sender, as a `telchar headless` agent with asks
+  `auto` does. ([D101](DECISIONLOG.md#d101))
+
+- **Bridges are gone.** tailbus 1.0 has no bridges, so `telchar bridge
+  init` is removed, and `telchar bridge` is now an unknown command. So are
+  `telchar bus relay` (with `--offline`) and `/bus share` and `/bus
+  unshare`, which only a relay bridge used: `/bus` says it has no such
+  command. The sign-in picker's last row is **For another home or a
+  file…**, for `auth login --home` and `--to-file`, and `--to-file` names
+  the variable a run reads the key from instead of printing a bridge's
+  `secrets` table. `telchar bus peers --json` no longer has a `shared`
+  field, and a mailbox from before drops its shared names when the bus
+  next starts; an older Telchar that still asks the bus to share or relay
+  gets an error and stays connected. [tailbus](docs/tailbus.md) drops
+  its bridge set-up pages and describes a
+  [run for another agent](docs/tailbus.md#a-run-for-another-agent)
+  instead. ([D101](DECISIONLOG.md#d101))
+- **A headless agent is never on tailbus.** `telchar --headless` now
+  needs `--name NAME`, its name on the local bus, and takes
+  `TAILBUS_AGENT` out of its environment, so neither it nor anything it
+  runs sees it: it starts no tailbus client and takes requests only from
+  sessions on this machine, always on the local bus, whatever `"bus"` or
+  `TELCHAR_BUS` say. If a running session already has the name, it exits
+  with status 1 saying which, rather than run under another. A permission
+  that would ask is refused. `tailbus @NAME telchar --headless` is gone;
+  `telchar headless` will set agents up in 1.0. The interactive `tailbus
+  @NAME telchar` stays. ([D101](DECISIONLOG.md#d101))
+
+- **The hosting files stay protected whatever your rules say.** Telchar
+  now refuses a change to the files that control background sessions
+  (`hosting.json`, the host's folder and its login service) before it
+  looks at any permission rule, saved approval or `--auto`, and refuses
+  to let commands write a folder that holds them. Before, a broad allow
+  rule in your config could take precedence over the built-in deny.
+  ([D92](DECISIONLOG.md#d92))
+
+- **Changelog entries and new decisions are files of their own.** A pull
+  request adds its changelog entry in `changes/` and a decision from D102
+  on in `docs/decisions/`, so open pull requests no longer conflict over
+  `CHANGELOG.md` and `DECISIONLOG.md`. `scripts/changelog.py` folds the
+  entries into the changelog at a release and checks both in CI.
+  ([D102](docs/decisions/d102.md))
+
+- **Claude Code runs its own tools on the Claude Code provider.** Its
+  built-in tools, your plugins, skills, hooks, MCP servers, subagents,
+  slash commands, CLAUDE.md files and permission rules work as in its own
+  terminal. Where it would ask you, Telchar shows the request in its
+  permission dialog (terminal, phone, or headless as an ask to the
+  request's sender), and its questions as Telchar's questions; its tool
+  calls show as tool rows and are kept in the history. Telchar checks
+  only that no call changes the host's files, with a hook Claude Code
+  runs before any rule; a Claude Code that doesn't confirm the hook gets
+  Telchar's tools, with a notice. Claude Code reads its own CLAUDE.md
+  files, so Telchar doesn't add them a second time. `"settings":
+  {"tools": "telchar"}` on the `claude-agent` provider keeps Telchar's
+  tools. See
+  [Claude Agent](docs/configuration.md#claude-agent-your-claude-code-login)
+  and [permissions](docs/permissions.md#claude-codes-own-tools).
+  ([D96](DECISIONLOG.md#d96))
+
+- **A refused call with nobody to ask stops being retried.** The refusal
+  now tells the model to carry on without it or say what couldn't be done,
+  instead of to re-run with `--auto`. The same call refused three times in
+  a turn tells it to stop trying, and a fourth ends the turn. See
+  [headless](docs/headless.md#what-changes-without-a-person).
+  ([D100](DECISIONLOG.md#d100))
 - **Automations no longer skip a check when the database is busy.** The
   scheduler's claim of due automations used to fail at once when another
   Telchar process (or a session) was writing to the session database at
@@ -109,14 +306,13 @@ them.
   new `tailbus_receive` permission says whose requests are taken. See
   [a session on tailbus](docs/tailbus.md#a-session-on-tailbus-no-bridge).
   ([D91](DECISIONLOG.md#d91))
-- **`telchar --headless`: a long-lived agent on tailbus.** `tailbus @NAME
-  telchar --headless` installs a service running one session with no
-  terminal, on tailbus and on the local bus under the same name. It
-  continues its session after a restart, answers each request, refuses
-  what would need approval, and on SIGTERM tells the request it was
-  serving that it was shut down. See
-  [a headless agent on tailbus](docs/tailbus.md#a-headless-agent-on-tailbus).
-  ([D91](DECISIONLOG.md#d91))
+- **Headless agents.** `telchar headless` sets up long-lived agents with
+  no terminal, each with its own login service, on the local bus only.
+  An agent continues its session after a restart, answers your
+  sessions' requests in turn, sends its asks to the session that asked,
+  and on SIGTERM tells the request it was serving that it was shut down.
+  See [headless agents](docs/headless-agents.md).
+  ([D101](DECISIONLOG.md#d101))
 
 - **A turn no longer ends with no reply.** When the model would end a
   turn without saying anything (as a local model did after its fetches
@@ -147,8 +343,8 @@ them.
     `codesmith` package).
   - install.sh: run it again from its new address
     (`curl -fsSL https://raw.githubusercontent.com/reka18/telchar-code/main/install.sh | sh`);
-    it removes the `codesmith` binary it had installed (it reads
-    `CODESMITH_INSTALL_DIR` too, in 1.0).
+    it removes the `codesmith` binary it had installed (set
+    `TELCHAR_INSTALL_DIR`, not `CODESMITH_INSTALL_DIR`, to choose where).
   - cargo: `cargo uninstall codesmith && cargo install --locked --git https://github.com/reka18/telchar-code telchar`.
 
   On the first run, Telchar moves `~/.config/codesmith` to
@@ -157,18 +353,11 @@ them.
   `codesmith.db` to `telchar.db`, so your config, logins, sessions and
   paired phones carry over; it prints what moved. If a Telchar folder is
   already there it's used, and the old one is named so you can remove it.
-  A folder that can't be moved, or a config folder that's a symlink, is
-  used where it is, with a notice every run until it's sorted out. For this
-  release only (until 1.1), Telchar also reads:
-  - `CODESMITH_*` variables, as `TELCHAR_*` when those are unset, with a
-    warning naming them (`CODESMITH_DB` naming the old data folder follows
-    the move);
-  - a repository's `.codesmith/` folder when it has no `.telchar/`, with a
-    notice once per project;
-  - rules and settings that name CodeSmith's tool (`"plugins":
-    {"codesmith": false}`, an action `codesmith`, a shell rule like
-    `codesmith *`): they apply to `telchar` too, so a deny keeps denying,
-    with a warning naming the file and line.
+  A folder that can't be moved, or a config folder that's a symlink,
+  stops Telchar with a message saying how to move or link it, rather
+  than start an empty folder beside it. Telchar doesn't read the old names
+  ([D104](docs/decisions/d104.md)): each one it finds gets a message
+  naming the new one.
 
   Change by hand: shell profiles and scripts that set `CODESMITH_*`
   (rename them `TELCHAR_*`); scripts, aliases and editor settings that run
@@ -176,13 +365,9 @@ them.
   check the shell marker `$CODESMITH` (commands Telchar runs get
   `TELCHAR=1`); MCP servers that read `_meta["codesmith/sessionId"]` (now
   `telchar/sessionId`); a repository's `.codesmith/` (`git mv .codesmith
-  .telchar`). tailbus bridges: `kind = "telchar"` needs tailbus 0.2.5 or later;
-  until then keep `kind = "codesmith"` with `command` naming `telchar`
-  (a table's `command` overrides its kind's, and `telchar bridge init`
-  writes that for an older tailbus). `~/.local/state/codesmith` and
-  `~/.cache/codesmith` hold nothing you need and can be deleted. Pairing
-  links now start `telchar://` (the Telchar app reads both); Telchar 1.0
-  still reads `codesmith://` links. ([D76](DECISIONLOG.md#d76))
+  .telchar`). `~/.local/state/codesmith` and `~/.cache/codesmith` hold
+  nothing you need and can be deleted. Pairing links start `telchar://`;
+  `codesmith://` links are refused. ([D76](DECISIONLOG.md#d76))
 - **Breaking for older phone apps: the remote protocol's names are
   Telchar's.** The ALPNs are `telchar/pair/1` and `telchar/remote/1`, the
   framed event stream's media type is `application/x-telchar-events-1`, and
@@ -306,8 +491,8 @@ them.
   Claude). It's the same for the whole session, so the prompt prefix stays
   cached.
 - **No more untested-provider notice.** Telchar no longer warns, at the
-  start of a session, in `/login`, in `telchar auth login` or in
-  `telchar bridge init`, that a provider hasn't been tested and asks for an
+  start of a session, in `/login` or in `telchar auth login`, that a
+  provider hasn't been tested and asks for an
   issue. Untested providers are still tagged `untested` in `/provider`,
   `/login` and `telchar auth list`, and the *Provider verified* issue form
   is still how one gets the tag removed (see `CONTRIBUTING.md`).
@@ -321,9 +506,8 @@ them.
   a bad one stops the run.** A missing file, a folder, a FIFO or other
   special file, or a file over 20 MiB fails the run with exit 1 and a
   message naming the file and why. A symlink is followed and the file it
-  points to is checked. A bridge should hand a run each attachment with
-  `-f`, as tailbus 0.2.5's `telchar` kind does; on an older tailbus,
-  `attachments = "inline"` puts text attachments in the message (see [tailbus](docs/tailbus.md#attachments)). Every agent that can read
+  points to is checked. A caller should hand a run each attachment with
+  `-f`. Every agent that can read
   a file is also told to stop when a brief or attachment it was given
   can't be read. ([D77](DECISIONLOG.md#d77))
 - **`telchar run -f` files get the secret-file guard.** A file a built-in
@@ -331,7 +515,7 @@ them.
   sent, even with `--auto`; an allow rule in your config naming the file
   lifts the guard, as for the read tool. ([D77](DECISIONLOG.md#d77))
 - **A guide to running headless:** [docs/headless.md](docs/headless.md)
-  covers running Telchar with nobody to answer it (a tailbus bridge, CI,
+  covers running Telchar with nobody to answer it (a headless agent, CI,
   cron, scripts): what `--auto` does and doesn't approve, the unit's own
   home and config, signing commits through a GPG agent with a subkey of
   its own, folders, the step limit and resuming, secrets, exit codes, and
@@ -403,13 +587,11 @@ them.
   files](docs/permissions.md#secret-files) (a headless run refuses, unless
   it runs with `--auto`), and the sandbox refuses the agent's commands any
   access to the folder, its database's `-wal` and `-shm` files and its
-  attachments included. A run tailbus starts as a headless bridge keeps
-  its own `TMPDIR` and attachments, which are in that folder. `tailbus`
+  attachments included. `tailbus`
   commands still reach the daemon through its socket, but in the sandbox
   those that open the store's files fail: a `tailbus call` whose reply is
   kept as an attachment, `--attach`, and the attachments a message names.
-  A relay bridge's shared session can't read the attachments a message
-  names; give the bridge `attachments = "inline"`. In the sandbox, a
+  In the sandbox, a
   command may now look up (not list) the folders that lead to something
   readable inside a protected path, such as `cd` into its `TMPDIR`, and a
   protected path inside something readable stays protected.
@@ -446,12 +628,12 @@ them.
   that vanished with the process). ([D73](DECISIONLOG.md#d73))
 - **Docs:** the `session` field of every `--usage-log` line and of
   `--format json`'s `done` event is the supported way for a caller such as
-  a bridge to learn a run's session id ([`telchar run`](docs/cli.md#telchar-run)),
+  a script to learn a run's session id ([`telchar run`](docs/cli.md#telchar-run)),
   and [Auditing a run](docs/tailbus.md#auditing-a-run) shows how to read
-  a bridge run's database.
+  a run's database.
 - **A refused write says what would allow it.** When the sandbox refuses a
   write and the command isn't run again (nobody to ask, as in
-  `telchar run` without a terminal, a bridge or an automation; the answer
+  `telchar run` without a terminal, a headless agent or an automation; the answer
   was no; or a second folder in one command), the output the model sees
   names the folder to add to `sandbox.write`. A write under rustup's folder
   says to run that `rustup` step yourself or add rustup's folder itself,
