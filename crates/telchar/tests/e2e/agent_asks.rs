@@ -311,7 +311,10 @@ async fn sigterm_while_an_ask_waits_stops_at_once() {
     let w = next(&mut rx, Kind::Answer).await;
     assert_eq!(w.reply_to.as_deref(), Some(ask.id.as_str()));
     assert!(w.body.contains("shutting down"), "{}", w.body);
-    assert!(response(&ui, &id).await.contains("shut down"));
+    // The request's answer says it was cut short, whatever the turn did
+    // after the refusal (see `bus_tests::asks::shutting_down_stops_a_waiting_ask`).
+    let r = response(&ui, &id).await;
+    assert!(r.contains("shut down"), "{r}");
     let _ = m;
 }
 
@@ -354,8 +357,9 @@ async fn two_senders_each_get_their_own_asks() {
     assert_eq!((r1.as_str(), r2.as_str()), ("Done.", "Done."));
     assert!(results(&m, "ra").contains("alpha-secret"));
     assert!(results(&m, "rb").contains("beta-secret"));
-    // Nothing else came to either.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Nothing else came to either: an ask would have come before its
+    // request's response, on the same connection, and none can come after
+    // (the request is answered).
     for rx in [&mut rx1, &mut rx2] {
         while let Ok(x) = rx.try_recv() {
             assert!(x.kind != Kind::Ask, "an extra ask: {x:?}");
@@ -817,7 +821,14 @@ async fn stopping_a_turn_calls_off_only_its_own_requests() {
         .to_string();
     assert_ne!(called, first);
     ui.wait_for(&called).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The notice lists exactly what the UI called off: turn two's alone.
+    let screen = ui.term.screen().contents();
+    let listed: Vec<&str> = screen
+        .lines()
+        .find_map(|l| l.split("request to headless agents: ").nth(1))
+        .map(|ids| ids.split(", ").map(str::trim).collect())
+        .unwrap_or_default();
+    assert_eq!(listed, vec![called.as_str()], "{screen}");
     let said = agent.said();
     assert!(
         !said.contains(&format!("called off request {first}")),
