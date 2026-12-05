@@ -126,6 +126,107 @@ bad `path` (empty, a NUL byte, over 4 KiB) is 400 `bad_request`.
 The same checks apply to the list: a named file that's now secret,
 protected or gone isn't listed. A big one is listed, with its size.
 
+## Sharing a file from the phone
+
+The maintainer also wants to share a file from the phone to the Mac
+(2026-12-05): a document or an image, sent reliably over a slow or broken
+connection, so that a dropped network never makes it start again.
+
+The maintainer's answers:
+
+- **Shared files go into `~/Downloads`,** every time.
+- **Documents and images only.**
+- **At most 100 MiB** a file.
+
+### The upload, in pieces
+
+```
+POST /v1/sessions/{id}/uploads
+{"name": "report.pdf", "size": 48211340, "sha256": "…64 hex…"}
+```
+
+The phone says what it will send. 201 gives back:
+
+- `id` (`upl_…`), with `offset` 0;
+- `chunk` (1 MiB: the most one piece may be);
+- `expires_in` (seconds).
+
+Then it sends the file in pieces, each its own request, as many as it
+likes one after another:
+
+```
+PUT /v1/sessions/{id}/uploads/{uid}?offset=N
+Content-Length: <up to 1 MiB>
+
+<the bytes from N on>
+```
+
+Each piece answers 200 with the new `offset`. A piece whose `offset` isn't
+where the upload stands is 409 `offset`, with the right `offset`, and
+nothing is written, so a piece sent twice, or out of order, does no harm.
+
+**After any break** (a network change, a lost signal, the phone asleep),
+the phone asks where it stands and carries on from there:
+
+```
+GET /v1/sessions/{id}/uploads/{uid}
+{"id": "upl_…", "name": "report.pdf", "size": 48211340, "offset": 31457280, "expires_in": 85012}
+```
+
+**A partial upload is kept on disk** in Telchar's data folder, owner-only.
+It survives a dropped connection, a phone that sleeps, and a gateway
+restart, for 24 hours from its last piece; then it's deleted.
+`DELETE /v1/sessions/{id}/uploads/{uid}` throws one away sooner.
+
+**When the last piece arrives,** the machine checks the whole file's
+SHA-256 against the one given at the start, and its type (below). Then it
+moves the file to `~/Downloads/NAME`, never over an existing file
+(`report (1).pdf`, `report (2).pdf` and so on), and answers:
+
+```
+{"id": "upl_…", "complete": true, "path": "/Users/you/Downloads/report.pdf", "bytes": 48211340}
+```
+
+A wrong checksum is 422 `checksum`, and a file that isn't the type its
+name says is 415 `unsupported_type`. Either way the upload is deleted and
+the phone starts again.
+
+### What may be shared
+
+- **Documents and images only,** by name, then checked:
+  - `.pdf`, which must start `%PDF-`;
+  - `.xlsx`, a zip whose first entry is the spreadsheet's;
+  - `.csv`, `.tsv`, `.md`, `.markdown`, `.txt` and `.json`, which must be
+    UTF-8 text;
+  - images: `.png`, `.jpg`/`.jpeg`, `.gif`, `.webp` and `.heic`, by their
+    signatures.
+
+  Anything else is 415 `unsupported_type`, when the upload is started.
+- **100 MiB at most:** a `size` over that is 413 `too_large` at the start,
+  and a piece that would go past the declared `size` is 400.
+- **The name** is cleaned as a photo's is: control characters, `/` and `\`
+  are removed, it's cut to 128 characters, and a leading dot is removed.
+  It must keep one of the extensions above.
+- **Quotas:**
+  - a device may have 3 uploads in progress and 500 MiB of them;
+  - the machine as a whole, 2 GiB;
+  - over either is 429 `too_many_uploads`.
+- **Only a device with a grant** on the session may upload. An upload id
+  from another device or session is 404.
+
+### What the session sees
+
+A finished upload is a file in `~/Downloads`; that's all. To give it to
+the agent, the phone names it in a message
+(`{"text": "…", "shared": [{"id": "upl_…"}]}`), and the agent is told it
+was shared to that path. `~/Downloads` is outside a project, so the agent
+reading it goes through the usual outside-the-project permission, and the
+phone answers it as any other prompt. The file viewer above can open it
+back once a tool call has read it.
+
+Every upload, finished or thrown away, is in the audit log, and
+`/v1/machine`'s `features` gains `share_upload`.
+
 ## Types
 
 The type comes from the file name, never from the bytes:
@@ -198,6 +299,21 @@ released they change only in a major version.
 - **Property:** random paths (with `..`, links and odd bytes) never open
   anything out of scope.
 - **The feature flag.**
+- **Uploads:**
+  - pieces in order;
+  - a piece sent twice or out of order (409 with the right offset);
+  - a resume after a dropped connection and after a gateway restart;
+  - expiry after 24 hours;
+  - a wrong checksum (422, deleted);
+  - each type's check, and a `.pdf` that isn't one (415);
+  - over 100 MiB (413 at the start), a piece past the size, the quotas;
+  - names cleaned;
+  - `~/Downloads` never overwritten;
+  - another device's id (404);
+  - the `shared` message telling the agent the path;
+  - audit entries;
+  - a 100 MiB file over a throttled, interrupted connection completes
+    without starting again.
 
 ## Building it
 
