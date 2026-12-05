@@ -21,9 +21,10 @@ The maintainer's answers:
 2. **Secret-guarded files are always refused** (`.env`, `~/.ssh`, keys and
    the rest of the [secret files](../permissions.md#secret-files)),
    whatever the session did with them.
-3. **No size cap, but a file over 10 MiB needs the user's
-   confirmation** before it downloads. The machine refuses it until the
-   request says the user confirmed, so the app has to ask.
+3. **At most 100 MiB, and a file over 10 MiB needs the user's
+   confirmation,** with its exact size stated, before it downloads. The
+   machine refuses it until the request says the user confirmed, so the
+   app has to ask.
 5. **No downloads in low data mode.** The app remembers its own low data
    mode (the machine doesn't keep a device's mode) and doesn't download
    files while it's on.
@@ -73,14 +74,19 @@ A conditional request (`if-none-match`) that matches gets 304.
 without `confirmed=1` is 409 `confirm_needed`, with:
 
 - `name` and `size` (bytes);
-- `warning`: the text the app shows when it asks, which names the size,
-  such as "report.pdf is 48 MB. Downloading it uses up to 48 MB of data,
-  which may count against a mobile data plan, and can take a while on a
-  slow connection. Download it?" Sizes are in MB or GB, rounded to one
-  decimal place (or whole numbers from 10 up).
+- `warning`: the text the app shows when it asks, which states the file's
+  exact size, in bytes, as well as rounded, such as "report.pdf is
+  48,211,340 bytes (48.2 MB). Downloading it uses that much data, which may
+  count against a mobile data plan, and can take a while on a slow
+  connection. Download it?" The rounded size is in MB (1,000,000 bytes) to
+  one decimal place.
 
 The app shows the warning, with Download and Cancel, and sends the request
-again with `confirmed=1` only if the user chooses Download. `HEAD` and the list never need it. There's no size cap beyond that.
+again with `confirmed=1` only if the user chooses Download. `HEAD` and the list never need it.
+
+**Over 100 MiB, it won't open:** 413 `too_large`, with the exact size,
+whether confirmed or not. Such a file is still listed, with its size, so
+the app can say why it can't open it.
 
 **Big files resume.** The route sends `accept-ranges: bytes` and answers a
 `range` request (`bytes=N-`, or one range) with 206 and `content-range`,
@@ -134,7 +140,8 @@ connection, so that a dropped network never makes it start again.
 
 The maintainer's answers:
 
-- **Shared files go into `~/Downloads`,** every time.
+- **Shared files go into the Downloads folder,** every time, on macOS and
+  Linux alike (below).
 - **Documents and images only.**
 - **At most 100 MiB** a file.
 
@@ -180,8 +187,8 @@ restart, for 24 hours from its last piece; then it's deleted.
 
 **When the last piece arrives,** the machine checks the whole file's
 SHA-256 against the one given at the start, and its type (below). Then it
-moves the file to `~/Downloads/NAME`, never over an existing file
-(`report (1).pdf`, `report (2).pdf` and so on), and answers:
+moves the file into the Downloads folder as `NAME`, never over an existing
+file (`report (1).pdf`, `report (2).pdf` and so on), and answers:
 
 ```
 {"id": "upl_…", "complete": true, "path": "/Users/you/Downloads/report.pdf", "bytes": 48211340}
@@ -190,6 +197,20 @@ moves the file to `~/Downloads/NAME`, never over an existing file
 A wrong checksum is 422 `checksum`, and a file that isn't the type its
 name says is 415 `unsupported_type`. Either way the upload is deleted and
 the phone starts again.
+
+### The Downloads folder
+
+- **macOS:** `~/Downloads`.
+- **Linux:** the folder the desktop names, `XDG_DOWNLOAD_DIR` in
+  `~/.config/user-dirs.dirs` (as `xdg-user-dir DOWNLOAD` reads it). If
+  that's unset, missing, or names the home folder itself, it's
+  `~/Downloads`.
+- **It's created** (owner-only) when it doesn't exist, as on a server with
+  no desktop.
+- **Safety checks:** it must be a real folder the user owns, not a
+  symlink to somewhere else and not the home folder, or the upload is
+  refused (500 `downloads`, saying why) and kept, so it can be finished
+  once that's fixed.
 
 ### What may be shared
 
@@ -216,10 +237,10 @@ the phone starts again.
 
 ### What the session sees
 
-A finished upload is a file in `~/Downloads`; that's all. To give it to
+A finished upload is a file in the Downloads folder; that's all. To give it to
 the agent, the phone names it in a message
 (`{"text": "…", "shared": [{"id": "upl_…"}]}`), and the agent is told it
-was shared to that path. `~/Downloads` is outside a project, so the agent
+was shared to that path. The Downloads folder is outside a project, so the agent
 reading it goes through the usual outside-the-project permission, and the
 phone answers it as any other prompt. The file viewer above can open it
 back once a tool call has read it.
@@ -278,8 +299,8 @@ released they change only in a major version.
   (403 `protected`), including through a symlink; folders, sockets and
   devices; bad and missing paths.
 - **Confirmation:** a file over 10 MiB is 409 `confirm_needed` without
-  `confirmed=1`, with a `warning` naming the file and its size (MB and GB
-  rounding checked), and opens with it; at 10 MiB exactly it opens; `HEAD` and
+  `confirmed=1`, with a `warning` stating the file's exact size in bytes
+  (with thousands separators) and the rounded MB, and opens with it; at 10 MiB exactly it opens; `HEAD` and
   the list never need it.
 - **Low data:** a `GET` with `detail=low` is 409 `low_data`; `HEAD` and the
   list still answer.
@@ -295,7 +316,8 @@ released they change only in a major version.
 - **Ranges:** `bytes=N-` and a single range give 206 with the right
   `content-range`; a range past the end is 416; `if-range` with a stale
   `etag` sends the whole file; a range of a big file needs `confirmed=1`.
-- **Big files:** a file over 20 MiB opens with `confirmed=1`.
+- **Big files:** a file between 10 and 100 MiB opens with `confirmed=1`; a
+  file over 100 MiB is 413 even with it; exactly 100 MiB opens.
 - **Property:** random paths (with `..`, links and odd bytes) never open
   anything out of scope.
 - **The feature flag.**
@@ -308,7 +330,9 @@ released they change only in a major version.
   - each type's check, and a `.pdf` that isn't one (415);
   - over 100 MiB (413 at the start), a piece past the size, the quotas;
   - names cleaned;
-  - `~/Downloads` never overwritten;
+  - the Downloads folder never overwritten;
+  - on Linux, `XDG_DOWNLOAD_DIR` used, `~/Downloads` when it's unset or names the home folder, and the folder created when missing;
+  - a symlinked or foreign-owned Downloads folder refused, with the upload kept;
   - another device's id (404);
   - the `shared` message telling the agent the path;
   - audit entries;
