@@ -3,6 +3,11 @@
 # public repository. It reads the repository and nothing else: no secrets,
 # no write token. Signing and releases stay on the maintainer's Macs (see
 # RELEASING.md). Actions are pinned to full commits.
+#
+# A pull request's commit that is only a clean merge of the base branch
+# into a branch whose previous commit passed every check skips the build
+# and tests: each job says so and passes (D103, scripts/ci-skip.sh, run
+# from the base branch). Pushes to main always run in full.
 name: CI
 
 on:
@@ -12,6 +17,8 @@ on:
 
 permissions:
   contents: read
+  # To read whether the branch's previous commit passed (D103).
+  checks: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -36,7 +43,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The branch's history and the base branch, for the check below.
+          fetch-depth: 0
+      - name: A clean merge of the base branch into a passing branch? (D103)
+        id: skip
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: origin/${{ github.base_ref }}
+        run: |
+          # The base branch's copy decides, so a pull request can't change
+          # what counts. Without one (before D103 landed), CI runs.
+          if git show "$BASE_REF:scripts/ci-skip.sh" > "$RUNNER_TEMP/ci-skip.sh" 2>/dev/null; then
+            decision=$(sh "$RUNNER_TEMP/ci-skip.sh" "$HEAD_SHA" "$BASE_REF")
+          else
+            decision=run
+          fi
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+      - name: Skipped (D103)
+        if: steps.skip.outputs.decision == 'skip'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: echo "A clean merge of $BASE into a branch whose previous commit passed every check; the build and tests are skipped."
       - name: Rust (stable, with clippy and rustfmt)
+        if: steps.skip.outputs.decision != 'skip'
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
@@ -48,8 +79,10 @@ jobs:
           fi
           gpg --version | head -1
       - name: shellcheck (macOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && steps.skip.outputs.decision != 'skip'
         run: brew install shellcheck
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.skip.outputs.decision != 'skip'
       - name: scripts/ci.sh
+        if: steps.skip.outputs.decision != 'skip'
         run: scripts/ci.sh
