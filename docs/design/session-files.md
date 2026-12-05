@@ -70,9 +70,17 @@ A conditional request (`if-none-match`) that matches gets 304.
 `PATH` is absolute, or relative to the session's folder, percent-encoded.
 
 **Over 10 MiB, the user confirms first.** A `GET` of a file over 10 MiB
-without `confirmed=1` is 409 `confirm_needed`, with `size` and `name`, so
-the app asks ("Download report.pdf, 14 MB?") and sends the request again
-with `confirmed=1`. `HEAD` and the list never need it. There's no size cap beyond that.
+without `confirmed=1` is 409 `confirm_needed`, with:
+
+- `name` and `size` (bytes);
+- `warning`: the text the app shows when it asks, which names the size,
+  such as "report.pdf is 48 MB. Downloading it uses up to 48 MB of data,
+  which may count against a mobile data plan, and can take a while on a
+  slow connection. Download it?" Sizes are in MB or GB, rounded to one
+  decimal place (or whole numbers from 10 up).
+
+The app shows the warning, with Download and Cancel, and sends the request
+again with `confirmed=1` only if the user chooses Download. `HEAD` and the list never need it. There's no size cap beyond that.
 
 **Big files resume.** The route sends `accept-ranges: bytes` and answers a
 `range` request (`bytes=N-`, or one range) with 206 and `content-range`,
@@ -169,7 +177,8 @@ released they change only in a major version.
   (403 `protected`), including through a symlink; folders, sockets and
   devices; bad and missing paths.
 - **Confirmation:** a file over 10 MiB is 409 `confirm_needed` without
-  `confirmed=1` and opens with it; at 10 MiB exactly it opens; `HEAD` and
+  `confirmed=1`, with a `warning` naming the file and its size (MB and GB
+  rounding checked), and opens with it; at 10 MiB exactly it opens; `HEAD` and
   the list never need it.
 - **Low data:** a `GET` with `detail=low` is 409 `low_data`; `HEAD` and the
   list still answer.
