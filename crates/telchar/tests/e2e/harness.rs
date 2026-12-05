@@ -286,7 +286,13 @@ impl Env {
         c.stdin(Stdio::piped());
         let mut child = c.spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(input.as_bytes()).await.unwrap();
+        // A command that exits before reading its input (an unknown
+        // command, exit 2) closes the pipe first: that's its result to
+        // check, not a failure to write.
+        match stdin.write_all(input.as_bytes()).await {
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            r => r.unwrap(),
+        }
         drop(stdin);
         finish(child).await
     }
