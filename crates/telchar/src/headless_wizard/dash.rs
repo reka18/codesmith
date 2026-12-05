@@ -1,0 +1,430 @@
+//! The `telchar headless` dashboard (D101): the agents on this machine,
+//! each with whether it runs, its model, its folder and how it signs.
+//! Enter changes one (the wizard, with its answers), `n` makes one, `s`
+//! starts or stops one, `l` shows its log, `u` removes one (its service;
+//! its folder too only when the user says so).
+//!
+//! What it does to the system goes through [`Sys`]; [`Agents`] is the real
+//! one, over an agents' folder, a service folder and a service manager
+//! [`Runner`], so tests use temporary folders and a runner that records.
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use ratatui::Frame;
+use std::path::PathBuf;
+use telchar_core::agent_service::{self, Places, Runner};
+use telchar_core::agents::{self, Layout, Signing, UserDirs};
+
+/// An agent as the dashboard shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRow {
+    pub name: String,
+    pub installed: bool,
+    pub running: bool,
+    /// `provider/model#effort`, or Telchar's default.
+    pub model: String,
+    /// Where it works, as shown (`~/…`).
+    pub folder: String,
+    /// "unsigned, you sign", or its key's fingerprint.
+    pub signing: String,
+    /// Why its answers couldn't be read.
+    pub error: Option<String>,
+}
+
+/// What the dashboard does to the system.
+pub trait Sys {
+    fn rows(&self) -> Vec<AgentRow>;
+    /// Start it (installing its service when it has none).
+    fn start(&mut self, name: &str) -> Result<(), String>;
+    fn stop(&mut self, name: &str) -> Result<(), String>;
+    /// Its log's tail.
+    fn log(&self, name: &str) -> String;
+    /// Remove its service, and its folder when `folder`.
+    fn remove(&mut self, name: &str, folder: bool) -> Result<(), String>;
+}
+
+/// The agents in `root`, with their services in `places`.
+pub struct Agents<'a> {
+    pub root: PathBuf,
+    pub places: Places,
+    pub runner: &'a dyn Runner,
+    pub home: PathBuf,
+    pub user_dirs: UserDirs,
+}
+
+/// The lines of an agent's log the dashboard shows.
+pub const LOG_LINES: usize = 2000;
+
+impl Sys for Agents<'_> {
+    fn rows(&self) -> Vec<AgentRow> {
+        agents::list(&self.root)
+            .into_iter()
+            .map(|name| {
+                let st = agent_service::status(&self.places, &name, self.runner);
+                let mut row = AgentRow {
+                    name: name.clone(),
+                    installed: st.installed,
+                    running: st.running,
+                    model: String::new(),
+                    folder: String::new(),
+                    signing: String::new(),
+                    error: None,
+                };
+                match agents::load(&self.root, &name) {
+                    Ok(a) => {
+                        row.model = a.model_spec().unwrap_or_else(|| "Telchar's default".into());
+                        let l = Layout::new(&self.root, &name).expect("a listed name");
+                        let folder = a.repository.clone().unwrap_or_else(|| l.workspace());
+                        row.folder = super::wizard::shown(&folder, &self.home);
+                        row.signing = match &a.signing {
+                            Signing::User { .. } => "unsigned, you sign".into(),
+                            Signing::Agent { subkey } => subkey.clone(),
+                        };
+                    }
+                    Err(e) => row.error = Some(e),
+                }
+                row
+            })
+            .collect()
+    }
+
+    fn start(&mut self, name: &str) -> Result<(), String> {
+        if self.places.file(name).is_file() {
+            return agent_service::start(&self.places, name, self.runner);
+        }
+        let a = agents::load(&self.root, name)?;
+        let layout = Layout::new(&self.root, name)?;
+        let spec = agent_service::Spec::for_agent(&a, &layout, self.user_dirs.clone())?;
+        agent_service::install(&self.places, &spec, self.runner).map(|_| ())
+    }
+
+    fn stop(&mut self, name: &str) -> Result<(), String> {
+        agent_service::stop(&self.places, name, self.runner)
+    }
+
+    fn log(&self, name: &str) -> String {
+        match Layout::new(&self.root, name) {
+            Ok(l) => super::save::log_tail(&l.log(), LOG_LINES),
+            Err(e) => e,
+        }
+    }
+
+    fn remove(&mut self, name: &str, folder: bool) -> Result<(), String> {
+        let layout = Layout::new(&self.root, name)?;
+        agent_service::uninstall(&self.places, name, self.runner)?;
+        if !folder {
+            return Ok(());
+        }
+        let dir = layout.dir();
+        let m = std::fs::symlink_metadata(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        if !m.is_dir() {
+            return Err(format!(
+                "{} isn't a folder; Telchar leaves it alone",
+                dir.display()
+            ));
+        }
+        let repo = agents::load(&self.root, name)
+            .ok()
+            .and_then(|a| a.repository);
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        // Its worktrees went with its folder: the repository forgets them.
+        if let Some(r) = repo {
+            let _ = telchar_core::git::command(&r)
+                .args(["worktree", "prune"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        Ok(())
+    }
+}
+
+/// What the keys go to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    /// Asking whether to remove this agent.
+    Remove(String),
+    /// Its log, scrolled up this many lines from the end.
+    Log {
+        name: String,
+        text: String,
+        scroll: usize,
+    },
+}
+
+/// What the terminal loop should do after a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    None,
+    Quit,
+    /// The wizard for a new agent.
+    New,
+    /// The wizard for this agent.
+    Edit(String),
+}
+
+pub struct Dash {
+    pub rows: Vec<AgentRow>,
+    pub cursor: usize,
+    pub mode: Mode,
+    pub note: String,
+    /// The log view's height, for paging.
+    pub page: usize,
+}
+
+impl Dash {
+    pub fn new(sys: &dyn Sys) -> Dash {
+        Dash {
+            rows: sys.rows(),
+            cursor: 0,
+            mode: Mode::Normal,
+            note: String::new(),
+            page: 20,
+        }
+    }
+
+    pub fn refresh(&mut self, sys: &dyn Sys) {
+        self.rows = sys.rows();
+        self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+        if let Mode::Log { name, text, .. } = &mut self.mode {
+            *text = sys.log(name);
+        }
+    }
+
+    /// The agent `name`'s row, chosen.
+    pub fn select(&mut self, name: &str) {
+        if let Some(i) = self.rows.iter().position(|r| r.name == name) {
+            self.cursor = i;
+        }
+    }
+
+    fn current(&self) -> Option<&AgentRow> {
+        self.rows.get(self.cursor)
+    }
+
+    pub fn key(&mut self, k: KeyEvent, sys: &mut dyn Sys) -> Action {
+        if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
+            return Action::Quit;
+        }
+        match std::mem::replace(&mut self.mode, Mode::Normal) {
+            Mode::Normal => self.normal(k, sys),
+            Mode::Remove(name) => {
+                self.removing(name, k, sys);
+                Action::None
+            }
+            Mode::Log { name, text, scroll } => {
+                self.log_key(name, text, scroll, k, sys);
+                Action::None
+            }
+        }
+    }
+
+    fn normal(&mut self, k: KeyEvent, sys: &mut dyn Sys) -> Action {
+        use KeyCode::*;
+        match k.code {
+            Char('q') | Esc => return Action::Quit,
+            Up | Char('k') => self.cursor = self.cursor.saturating_sub(1),
+            Down | Char('j') => {
+                self.cursor = (self.cursor + 1).min(self.rows.len().saturating_sub(1))
+            }
+            Char('n') => return Action::New,
+            Char('r') => {
+                self.refresh(sys);
+                self.note.clear();
+            }
+            Enter => {
+                if let Some(r) = self.current() {
+                    if let Some(e) = &r.error {
+                        self.note = format!("{} can't be changed: {e}", r.name);
+                    } else {
+                        return Action::Edit(r.name.clone());
+                    }
+                }
+            }
+            Char('s') => {
+                if let Some(r) = self.current().cloned() {
+                    self.note = if r.running {
+                        match sys.stop(&r.name) {
+                            Ok(()) => format!("Stopped {}.", r.name),
+                            Err(e) => format!("Couldn't stop {}: {e}", r.name),
+                        }
+                    } else {
+                        match sys.start(&r.name) {
+                            Ok(()) => format!("Started {}.", r.name),
+                            Err(e) => format!("Couldn't start {}: {e}", r.name),
+                        }
+                    };
+                    self.refresh(sys);
+                }
+            }
+            Char('l') => {
+                if let Some(r) = self.current() {
+                    self.mode = Mode::Log {
+                        name: r.name.clone(),
+                        text: sys.log(&r.name),
+                        scroll: 0,
+                    };
+                }
+            }
+            Char('u') => {
+                if let Some(r) = self.current() {
+                    self.mode = Mode::Remove(r.name.clone());
+                }
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn removing(&mut self, name: String, k: KeyEvent, sys: &mut dyn Sys) {
+        let folder = match k.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') => false,
+            KeyCode::Char('d') | KeyCode::Char('D') => true,
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Enter => {
+                self.note = format!("{name} wasn't removed.");
+                return;
+            }
+            _ => {
+                self.mode = Mode::Remove(name);
+                return;
+            }
+        };
+        self.note = match sys.remove(&name, folder) {
+            Ok(()) if folder => format!("Removed {name}, its service and its folder."),
+            Ok(()) => format!(
+                "Removed {name}'s service; its folder is kept (telchar headless {name} sets it up again)."
+            ),
+            Err(e) => format!("Couldn't remove {name}: {e}"),
+        };
+        self.refresh(sys);
+    }
+
+    fn log_key(
+        &mut self,
+        name: String,
+        text: String,
+        mut scroll: usize,
+        k: KeyEvent,
+        sys: &dyn Sys,
+    ) {
+        let total = text.lines().count();
+        let max = total.saturating_sub(self.page);
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => return,
+            KeyCode::Up | KeyCode::Char('k') => scroll = (scroll + 1).min(max),
+            KeyCode::Down | KeyCode::Char('j') => scroll = scroll.saturating_sub(1),
+            KeyCode::PageUp => scroll = (scroll + self.page).min(max),
+            KeyCode::PageDown => scroll = scroll.saturating_sub(self.page),
+            KeyCode::Home | KeyCode::Char('g') => scroll = max,
+            KeyCode::End | KeyCode::Char('G') => scroll = 0,
+            KeyCode::Char('r') => {
+                let text = sys.log(&name);
+                self.mode = Mode::Log { name, text, scroll };
+                return;
+            }
+            _ => {}
+        }
+        self.mode = Mode::Log { name, text, scroll };
+    }
+
+    /// The log lines shown, for `height` rows.
+    pub fn log_window(text: &str, scroll: usize, height: usize) -> Vec<String> {
+        let all: Vec<&str> = text.lines().collect();
+        let end = all.len().saturating_sub(scroll);
+        let start = end.saturating_sub(height);
+        all[start..end].iter().map(|s| s.to_string()).collect()
+    }
+
+    pub fn lines(&self, height: usize) -> Vec<Line<'static>> {
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let rev = Style::default().add_modifier(Modifier::REVERSED);
+        let mut out: Vec<Line<'static>> = Vec::new();
+        if let Mode::Log { name, text, scroll } = &self.mode {
+            out.push(Line::from(vec![
+                Span::styled(format!("{name}'s log"), bold),
+                Span::styled("  (agent.log)", dim),
+            ]));
+            let h = height.saturating_sub(3).max(1);
+            let shown = Dash::log_window(text, *scroll, h);
+            if shown.is_empty() {
+                out.push(Line::styled("(empty)".to_string(), dim));
+            }
+            for l in shown {
+                out.push(Line::from(crate::render::safe(&l)));
+            }
+            out.push(Line::styled(
+                "↑↓ PgUp PgDn scroll  g top  G end  r reload  Esc back".to_string(),
+                dim,
+            ));
+            return out;
+        }
+        out.push(Line::from(vec![
+            Span::styled("Telchar headless", bold),
+            Span::styled("  the headless agents on this machine", dim),
+        ]));
+        out.push(Line::from(""));
+        if self.rows.is_empty() {
+            out.push(Line::from("No agents yet: n makes one."));
+        } else {
+            out.push(Line::styled(
+                format!(
+                    "  {:<20}{:<10}{:<36}{:<34}{}",
+                    "NAME", "STATE", "MODEL", "FOLDER", "SIGNING"
+                ),
+                dim,
+            ));
+        }
+        for (i, r) in self.rows.iter().enumerate() {
+            let state = match (r.installed, r.running) {
+                (_, true) => "running",
+                (true, false) => "stopped",
+                (false, false) => "no service",
+            };
+            let s = match &r.error {
+                Some(e) => format!("  {:<20}{state:<10}{e}", r.name),
+                None => format!(
+                    "  {:<20}{state:<10}{:<36}{:<34}{}",
+                    r.name, r.model, r.folder, r.signing
+                ),
+            };
+            out.push(if i == self.cursor && self.mode == Mode::Normal {
+                Line::styled(s, rev)
+            } else {
+                Line::from(s)
+            });
+        }
+        out.push(Line::from(""));
+        if !self.note.is_empty() {
+            out.push(Line::from(self.note.clone()));
+        }
+        match &self.mode {
+            Mode::Remove(name) => out.push(Line::styled(
+                format!(
+                    "Remove {name}? y: remove its service, keep its folder  d: remove its folder too (its keys, sessions and worktrees)  n: no"
+                ),
+                bold,
+            )),
+            _ => out.push(Line::styled(
+                "↑↓ move  Enter change  n new  s start/stop  l log  u remove  r refresh  q quit".to_string(),
+                dim,
+            )),
+        }
+        out
+    }
+
+    pub fn draw(&self, f: &mut Frame) {
+        let area = f.area();
+        let p = Paragraph::new(self.lines(area.height as usize))
+            .wrap(ratatui::widgets::Wrap { trim: false });
+        f.render_widget(p, area);
+    }
+}
+
+#[cfg(test)]
+#[path = "dash_tests.rs"]
+mod tests;

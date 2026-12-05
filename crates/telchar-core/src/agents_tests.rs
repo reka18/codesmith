@@ -39,6 +39,7 @@ fn user(w: &World) -> UserSetup {
         }))
         .unwrap(),
         homes: vec![w.home.clone()],
+        ..Default::default()
     }
 }
 
@@ -744,4 +745,158 @@ fn many_agents_saved_and_loaded_concurrently_stay_whole() {
         .map(|t| t.join().unwrap() as usize)
         .sum();
     assert_eq!(wins, 1);
+}
+
+#[test]
+fn a_gateway_url_lands_in_the_providers_settings_and_is_checked() {
+    let w = world();
+    let mut a = Answers::new("gw");
+    a.provider = Some("bifrost".into());
+    a.base_url = Some("http://127.0.0.1:8080".into());
+    let l = Layout::new(&w.root, "gw").unwrap();
+    let c = config_json(&a, &l, &user(&w));
+    assert_eq!(
+        c["providers"]["bifrost"]["settings"]["baseURL"],
+        "http://127.0.0.1:8080"
+    );
+    // A user definition keeps its other settings, the URL replacing theirs.
+    a.provider = Some("gateway".into());
+    let c = config_json(&a, &l, &user(&w));
+    assert_eq!(
+        c["providers"]["gateway"]["settings"]["baseURL"],
+        "http://127.0.0.1:8080"
+    );
+    assert_eq!(
+        c["providers"]["gateway"]["settings"]["apiKey"],
+        "{env:GATEWAY_KEY}"
+    );
+    a.check(&w.root, std::slice::from_ref(&w.home)).unwrap();
+    for bad in ["ftp://x", "http://a b", "localhost:1", "http://x\n"] {
+        a.base_url = Some(bad.into());
+        assert!(a.check(&w.root, &[]).is_err(), "{bad}");
+    }
+    let mut b = Answers::new("gw");
+    b.base_url = Some("http://x".into());
+    assert!(b
+        .check(&w.root, &[])
+        .unwrap_err()
+        .contains("needs a provider"));
+}
+
+#[test]
+fn the_users_own_agent_is_copied_with_its_step_limit() {
+    let w = world();
+    let mut u = user(&w);
+    u.agents = serde_json::from_value(json!({
+        "fixer": {"system": "You fix things.", "steps": 50},
+        "build": {"system": "never copied: build is built in"}
+    }))
+    .unwrap();
+    let mut a = Answers::new("x");
+    a.agent = Some("fixer".into());
+    let l = Layout::new(&w.root, "x").unwrap();
+    let c = config_json(&a, &l, &u);
+    assert_eq!(c["agents"]["fixer"]["system"], "You fix things.");
+    assert_eq!(c["agents"]["fixer"]["steps"], 50);
+    a.steps = Some(7);
+    let c = config_json(&a, &l, &u);
+    assert_eq!(c["agents"]["fixer"]["steps"], 7);
+    a.agent = Some("build".into());
+    let c = config_json(&a, &l, &u);
+    assert_eq!(c["agents"], json!({"build": {"steps": 7}}));
+    // An agent the user hasn't got is named, not invented.
+    a.agent = Some("nobody".into());
+    a.steps = None;
+    let c = config_json(&a, &l, &u);
+    assert!(c.get("agents").is_none());
+    assert_eq!(c["default_agent"], "nobody");
+}
+
+#[test]
+fn the_user_setup_has_their_agents_files_and_skills() {
+    let w = world();
+    let dir = w.home.join(".config/telchar");
+    std::fs::create_dir_all(dir.join("agents")).unwrap();
+    std::fs::write(
+        dir.join("agents/writer.md"),
+        "---\ndescription: Writes\n---\nYou write.\n",
+    )
+    .unwrap();
+    let u = UserSetup::from_config_text(
+        r#"{"skills": ["~/skills", 3], "agents": {"fixer": {"system": "s"}}}"#,
+        &dir,
+        vec![],
+    );
+    assert_eq!(u.skills, vec!["~/skills".to_string()]);
+    assert!(u.agents.contains_key("fixer"));
+    assert!(u.agents.contains_key("writer"), "{:?}", u.agents);
+}
+
+#[test]
+fn an_mcp_servers_secrets_are_found_once_each_and_rewritten_to_its_copies() {
+    let def = json!({
+        "type": "remote",
+        "url": "https://example.invalid/mcp",
+        "headers": {
+            "Authorization": "Bearer {env:MCP_TOKEN}",
+            "X-Again": "{env:MCP_TOKEN}",
+            "X-Key": "{file:~/keys/api key.txt}",
+            "X-Other": "{file:keys/api key.txt}"
+        }
+    });
+    let refs = secret_refs("remote one", &def);
+    assert_eq!(refs.len(), 3, "{refs:?}");
+    assert_eq!(refs[0].source, SecretSource::Env("MCP_TOKEN".into()));
+    assert_eq!(refs[0].file, "mcp-remote_one-MCP_TOKEN");
+    assert_eq!(
+        refs[1].source,
+        SecretSource::File("~/keys/api key.txt".into())
+    );
+    assert_eq!(refs[1].file, "mcp-remote_one-api_key_txt");
+    assert_eq!(refs[2].file, "mcp-remote_one-api_key_txt-2");
+    // No file name can lead out of `secrets`.
+    for r in &refs {
+        assert!(!r.file.contains('/') && !r.file.contains(".."), "{r:?}");
+    }
+    let secrets = Path::new("/data/agents/x/secrets");
+    let out = with_copied_secrets("remote one", &def, secrets);
+    assert_eq!(
+        out["headers"]["Authorization"],
+        "Bearer {file:/data/agents/x/secrets/mcp-remote_one-MCP_TOKEN}"
+    );
+    assert_eq!(
+        out["headers"]["X-Again"],
+        "{file:/data/agents/x/secrets/mcp-remote_one-MCP_TOKEN}"
+    );
+    assert_eq!(
+        out["headers"]["X-Other"],
+        "{file:/data/agents/x/secrets/mcp-remote_one-api_key_txt-2}"
+    );
+    assert_eq!(out["url"], "https://example.invalid/mcp");
+    assert!(secret_refs("plain", &json!({"command": ["x"]})).is_empty());
+}
+
+#[test]
+fn copied_secrets_are_used_only_for_the_servers_chosen() {
+    let w = world();
+    let mut u = user(&w);
+    u.mcp.insert(
+        "tok".into(),
+        json!({"type": "remote", "url": "https://example.invalid", "headers": {"A": "{env:TOK}"}}),
+    );
+    let mut a = Answers::new("x");
+    a.mcp = vec!["tok".into(), "fs".into()];
+    let l = Layout::new(&w.root, "x").unwrap();
+    let c = config_json(&a, &l, &u);
+    assert_eq!(c["mcp"]["servers"]["tok"]["headers"]["A"], "{env:TOK}");
+    a.mcp_secrets = vec!["tok".into()];
+    a.check(&w.root, &[]).unwrap();
+    let c = config_json(&a, &l, &u);
+    assert_eq!(
+        c["mcp"]["servers"]["tok"]["headers"]["A"],
+        format!("{{file:{}}}", l.secrets().join("mcp-tok-TOK").display())
+    );
+    // Copying the secrets of a server it doesn't get is refused.
+    a.mcp_secrets = vec!["fs-not-chosen".into()];
+    assert!(a.check(&w.root, &[]).is_err());
 }

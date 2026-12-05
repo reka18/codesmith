@@ -21,7 +21,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use telchar_core::sign_work::{self, Args, Git, Io, Plan};
 
-#[derive(clap::Subcommand)]
+#[derive(clap::Subcommand, Debug, Clone)]
 pub(crate) enum HeadlessCmd {
     /// Sign a headless agent's work: show its branches, scan them for
     /// forbidden terms and AI attribution, squash each into one commit

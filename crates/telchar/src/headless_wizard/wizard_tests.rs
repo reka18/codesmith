@@ -1,0 +1,960 @@
+//! The wizard, screen by screen, with keys and a fake backend: each
+//! screen's checks, Esc going back, a new agent and a changed one (its
+//! answers pre-filled), nothing written before the review, and the review
+//! showing the command the service will run.
+
+use super::*;
+use ratatui::crossterm::event::{KeyEventKind, KeyEventState};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use telchar_core::agent_service::Os;
+
+struct Fake {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    home: PathBuf,
+    repo: PathBuf,
+    agents: Vec<String>,
+    providers: Vec<ProviderRow>,
+    models: Vec<ModelRow>,
+    efforts: Vec<String>,
+    env: HashMap<String, String>,
+    git: HashMap<String, String>,
+    primaries: Vec<SecretKey>,
+    logins: Vec<(String, String)>,
+    mcp: Vec<(String, bool)>,
+    secrets_fail: Option<String>,
+    /// What `models` was asked with.
+    asked: RefCell<Vec<(Answers, Cred)>>,
+}
+
+fn fake() -> Fake {
+    // Short, so an agent's GPG home fits gpg's sockets.
+    let dir = tempfile::Builder::new().prefix("tw").tempdir().unwrap();
+    let b = dir.path().canonicalize().unwrap();
+    let home = b.join("home");
+    let repo = home.join("code/app");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(home.join("code/notes")).unwrap();
+    let key = |kind| MethodRow {
+        label: "API key".into(),
+        kind,
+    };
+    Fake {
+        root: b.join("a"),
+        home,
+        repo,
+        agents: vec![],
+        providers: vec![
+            ProviderRow {
+                id: "gateway".into(),
+                name: "A Gateway".into(),
+                untested: true,
+                methods: vec![key(Kind::Key)],
+                key_page: Some("https://example.invalid/keys".into()),
+                env_var: Some("GATEWAY_API_KEY".into()),
+            },
+            ProviderRow {
+                id: "bifrost".into(),
+                name: "Bifrost".into(),
+                untested: false,
+                methods: vec![key(Kind::Key)],
+                key_page: None,
+                env_var: Some("BIFROST_API_KEY".into()),
+            },
+            ProviderRow {
+                id: "claude-agent".into(),
+                name: "Claude Code".into(),
+                untested: false,
+                methods: vec![MethodRow {
+                    label: "Claude Code token".into(),
+                    kind: Kind::ClaudeToken { create: true },
+                }],
+                key_page: None,
+                env_var: None,
+            },
+            ProviderRow {
+                id: "oauthy".into(),
+                name: "OAuth One".into(),
+                untested: true,
+                methods: vec![
+                    MethodRow {
+                        label: "Browser".into(),
+                        kind: Kind::Browser { paste: true },
+                    },
+                    key(Kind::Key),
+                ],
+                key_page: None,
+                env_var: None,
+            },
+        ],
+        models: vec![
+            ModelRow {
+                id: "m-new".into(),
+                detail: "Newest".into(),
+            },
+            ModelRow {
+                id: "m-old".into(),
+                detail: "Older".into(),
+            },
+        ],
+        efforts: vec!["low".into(), "high".into()],
+        env: HashMap::from([("MY_KEY".to_string(), "from-env-SECRET".to_string())]),
+        git: HashMap::from([
+            ("user.name".to_string(), "Some Owner".to_string()),
+            (
+                "user.email".to_string(),
+                "owner@example.invalid".to_string(),
+            ),
+            (
+                "user.signingkey".to_string(),
+                "ABCDEF0123456789".to_string(),
+            ),
+        ]),
+        primaries: vec![SecretKey {
+            fpr: "0123456789ABCDEF0123456789ABCDEF01234567".into(),
+            uid: "Some Owner <owner@example.invalid>".into(),
+            sub: false,
+            can_sign: false,
+            secret: true,
+            primary: "0123456789ABCDEF0123456789ABCDEF01234567".into(),
+            unusable: false,
+        }],
+        logins: vec![],
+        mcp: vec![("fs".into(), false), ("tok".into(), true)],
+        secrets_fail: None,
+        asked: RefCell::new(Vec::new()),
+        _dir: dir,
+    }
+}
+
+impl Backend for Fake {
+    fn agents(&self) -> Vec<String> {
+        self.agents.clone()
+    }
+    fn root(&self) -> PathBuf {
+        self.root.clone()
+    }
+    fn home(&self) -> PathBuf {
+        self.home.clone()
+    }
+    fn check_repository(&self, p: &Path) -> Result<PathBuf, String> {
+        agents::check_repository(p, &self.root, std::slice::from_ref(&self.home))?;
+        Ok(p.canonicalize().unwrap())
+    }
+    fn complete(&self, query: &str) -> Vec<String> {
+        ["~/code/app/", "~/code/notes/"]
+            .iter()
+            .filter(|c| c.starts_with(query))
+            .map(|c| c.to_string())
+            .collect()
+    }
+    fn providers(&self) -> Vec<ProviderRow> {
+        self.providers.clone()
+    }
+    fn bifrost_url(&self) -> String {
+        "http://127.0.0.1:8080".into()
+    }
+    fn models(&self, a: &Answers, cred: &Cred) -> Result<Vec<ModelRow>, String> {
+        self.asked.borrow_mut().push((a.clone(), cred.clone()));
+        Ok(self.models.clone())
+    }
+    fn efforts(&self, a: &Answers, _: &Cred) -> Vec<String> {
+        if a.model.as_deref() == Some("m-old") {
+            Vec::new()
+        } else {
+            self.efforts.clone()
+        }
+    }
+    fn env(&self, var: &str) -> Option<String> {
+        self.env.get(var).cloned()
+    }
+    fn check_token(&self, t: &str) -> Result<String, String> {
+        if t.starts_with("sk-ant-") {
+            Ok(t.to_string())
+        } else {
+            Err("That isn't a Claude Code token".into())
+        }
+    }
+    fn agent_choices(&self) -> Vec<String> {
+        vec![
+            "build".into(),
+            "plan".into(),
+            "review".into(),
+            "fixer".into(),
+        ]
+    }
+    fn mcp(&self) -> Vec<(String, bool)> {
+        self.mcp.clone()
+    }
+    fn skills(&self) -> Vec<String> {
+        vec!["~/skills".into()]
+    }
+    fn git_default(&self, key: &str) -> Option<String> {
+        self.git.get(key).cloned()
+    }
+    fn primaries(&self) -> Result<Vec<SecretKey>, String> {
+        Ok(self.primaries.clone())
+    }
+    fn key_file(&self, p: &Path) -> Result<(), String> {
+        if p.ends_with("key.asc") && p.is_file() {
+            Ok(())
+        } else {
+            Err(format!("{} isn't an armored secret key", p.display()))
+        }
+    }
+    fn places(&self) -> Places {
+        Places {
+            os: Os::Mac,
+            dir: self.home.join("Library/LaunchAgents"),
+            uid: 501,
+        }
+    }
+    fn user_dirs(&self) -> agents::UserDirs {
+        agents::UserDirs {
+            data: self.root.parent().unwrap().to_path_buf(),
+            state: self.home.join(".local/state/telchar"),
+            services: self.home.join("Library/LaunchAgents"),
+        }
+    }
+    fn path(&self) -> String {
+        "/opt/bin:/usr/bin:/bin".into()
+    }
+    fn has_login(&self, name: &str, provider: &str) -> bool {
+        self.logins.iter().any(|(n, p)| n == name && p == provider)
+    }
+    fn secrets_ok(&self, _server: &str) -> Result<(), String> {
+        match &self.secrets_fail {
+            Some(e) => Err(e.clone()),
+            None => Ok(()),
+        }
+    }
+}
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent {
+        code,
+        modifiers: KeyModifiers::NONE,
+        kind: KeyEventKind::Press,
+        state: KeyEventState::NONE,
+    }
+}
+
+fn press(w: &mut Wizard, b: &Fake, code: KeyCode) -> Action {
+    w.key(key(code), b)
+}
+
+fn enter(w: &mut Wizard, b: &Fake) -> Action {
+    press(w, b, KeyCode::Enter)
+}
+
+fn typed(w: &mut Wizard, b: &Fake, s: &str) {
+    for c in s.chars() {
+        press(w, b, KeyCode::Char(c));
+    }
+}
+
+fn clear(w: &mut Wizard, b: &Fake) {
+    w.key(
+        KeyEvent {
+            code: KeyCode::Char('u'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        },
+        b,
+    );
+}
+
+fn text(w: &Wizard, b: &Fake) -> String {
+    w.lines(b)
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Move the form cursor to the row `id`.
+fn to_row(w: &mut Wizard, b: &Fake, id: RowId) {
+    for _ in 0..80 {
+        press(w, b, KeyCode::Up);
+    }
+    for _ in 0..80 {
+        if w.rows().get(w.row).map(|r| r.id) == Some(id) {
+            return;
+        }
+        press(w, b, KeyCode::Down);
+    }
+    panic!("no row {id:?} in {:?}", w.rows());
+}
+
+/// A new agent's wizard walked to the review with every default.
+fn to_review(w: &mut Wizard, b: &Fake, name: &str) {
+    typed(w, b, name);
+    assert_eq!(enter(w, b), Action::None);
+    assert_eq!(w.screen, Screen::Folder, "{}", w.note);
+    enter(w, b);
+    assert_eq!(w.screen, Screen::Repository);
+    typed(w, b, "~/code/app");
+    enter(w, b);
+    assert_eq!(w.screen, Screen::Provider, "{}", w.note);
+    typed(w, b, "gate");
+    enter(w, b);
+    assert_eq!(w.screen, Screen::Credential);
+    typed(w, b, "sk-pasted-SECRET");
+    enter(w, b);
+    assert_eq!(w.screen, Screen::Model, "{}", w.note);
+    enter(w, b);
+    assert_eq!(w.screen, Screen::Effort);
+    press(w, b, KeyCode::Down);
+    press(w, b, KeyCode::Down);
+    enter(w, b);
+    assert_eq!(w.screen, Screen::Mode);
+    enter(w, b);
+    assert_eq!(w.screen, Screen::Permissions);
+    enter(w, b);
+    assert_eq!(w.screen, Screen::Identity, "{}", w.note);
+    enter(w, b);
+    assert_eq!(w.screen, Screen::Review, "{}", w.note);
+}
+
+#[test]
+fn a_new_agent_walks_eight_steps_and_writes_nothing_before_the_review() {
+    let b = fake();
+    let mut w = Wizard::new(&b, None, None);
+    assert_eq!(w.mode, Mode::New);
+    assert_eq!((w.screen, w.screen.step()), (Screen::Name, 1));
+    to_review(&mut w, &b, "worker");
+    assert_eq!(w.screen.step(), 8);
+    assert!(!b.root.exists(), "nothing written before the review");
+    let shown = text(&w, &b);
+    assert!(
+        shown.contains("telchar --headless --name worker -m gateway/m-new#high"),
+        "{shown}"
+    );
+    assert!(shown.contains("`telchar __agent worker`"), "{shown}");
+    assert!(shown.contains("worktrees"), "{shown}");
+    assert!(
+        shown.contains("agent.json") && shown.contains("auth.json"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("sk-pasted-SECRET"),
+        "the key is never shown"
+    );
+    match enter(&mut w, &b) {
+        Action::Save(p) => {
+            assert_eq!(p.mode, Mode::New);
+            assert_eq!(p.cred, Cred::Key(Secret("sk-pasted-SECRET".into())));
+            assert_eq!(p.sign, SignPlan::YouSign);
+            let a = &p.answers;
+            assert_eq!(a.name, "worker");
+            assert_eq!(a.repository.as_deref(), Some(b.repo.as_path()));
+            assert_eq!(a.model_spec().as_deref(), Some("gateway/m-new#high"));
+            assert_eq!(a.asks, Asks::Sender);
+            assert_eq!(a.path.as_deref(), Some("/opt/bin:/usr/bin:/bin"));
+            // The offered deny rules are on for a new agent.
+            assert_eq!(a.deny.len(), OFFERED_DENY.len());
+            // Git identity and the signing profile default to the user's.
+            assert_eq!(a.git.name.as_deref(), Some("Some Owner"));
+            let Signing::User { profile } = &a.signing else {
+                panic!()
+            };
+            assert_eq!(profile.key.as_deref(), Some("ABCDEF0123456789"));
+            // The exact command the review showed.
+            let l = Layout::new(&b.root, "worker").unwrap();
+            let args = agents::launch(a, &l, &b.user_dirs()).args().join(" ");
+            assert!(shown.contains(&args), "{args}\n{shown}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!b.root.exists(), "the wizard itself never writes");
+    // Saved: the done screen.
+    w.finished(Outcome {
+        saved: Ok(vec!["Its service: x.plist".into()]),
+        answer: Some(Ok("Ready.".into())),
+        log: String::new(),
+    });
+    assert_eq!(w.screen, Screen::Done);
+    let shown = text(&w, &b);
+    assert!(shown.contains("It answered the test request") && shown.contains("Ready."));
+    assert_eq!(enter(&mut w, &b), Action::Close);
+}
+
+#[test]
+fn the_done_screen_shows_a_failure_and_the_log() {
+    let b = fake();
+    let mut w = Wizard::new(&b, Some("worker"), None);
+    w.finished(Outcome {
+        saved: Ok(vec![]),
+        answer: Some(Err("worker didn't answer within 180 seconds".into())),
+        log: "error: no key\nexiting".into(),
+    });
+    let shown = text(&w, &b);
+    assert!(shown.contains("The test request failed: worker didn't answer"));
+    assert!(shown.contains("The end of its log") && shown.contains("error: no key"));
+    w.finished(Outcome {
+        saved: Err("the signing check failed: bad".into()),
+        answer: None,
+        log: String::new(),
+    });
+    assert!(text(&w, &b).contains("It wasn't saved"));
+}
+
+#[test]
+fn names_are_checked() {
+    let mut b = fake();
+    b.agents = vec!["taken".into()];
+    let mut w = Wizard::new(&b, None, None);
+    for bad in ["Bad Name", "-x", "1abc", "a--b", &"x".repeat(49)] {
+        clear(&mut w, &b);
+        typed(&mut w, &b, bad);
+        enter(&mut w, &b);
+        assert_eq!(w.screen, Screen::Name, "{bad}");
+        assert!(w.note.contains("can't name an agent"), "{bad}: {}", w.note);
+    }
+    clear(&mut w, &b);
+    typed(&mut w, &b, "taken");
+    enter(&mut w, &b);
+    assert!(
+        w.note.contains("already an agent called taken"),
+        "{}",
+        w.note
+    );
+    clear(&mut w, &b);
+    typed(&mut w, &b, "sign");
+    enter(&mut w, &b);
+    assert!(w.note.contains("telchar headless sign"), "{}", w.note);
+    clear(&mut w, &b);
+    typed(&mut w, &b, "ok-1");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Folder);
+    // `telchar headless NAME` pre-fills it.
+    let w = Wizard::new(&b, Some("given"), None);
+    assert_eq!(w.input, "given");
+}
+
+#[test]
+fn esc_goes_back_a_screen_and_leaving_the_first_cancels() {
+    let b = fake();
+    let mut w = Wizard::new(&b, None, None);
+    typed(&mut w, &b, "worker");
+    enter(&mut w, &b);
+    enter(&mut w, &b);
+    typed(&mut w, &b, "~/code/notes");
+    // Back from the repository without Enter: what was typed is dropped.
+    assert_eq!(press(&mut w, &b, KeyCode::Esc), Action::None);
+    assert_eq!(w.screen, Screen::Folder);
+    enter(&mut w, &b);
+    assert_eq!(w.input, "", "the draft has no repository yet");
+    typed(&mut w, &b, "~/code/app");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Provider);
+    press(&mut w, &b, KeyCode::Esc);
+    assert_eq!(w.screen, Screen::Repository);
+    assert_eq!(w.input, "~/code/app", "a committed answer is shown again");
+    press(&mut w, &b, KeyCode::Esc);
+    press(&mut w, &b, KeyCode::Esc);
+    assert_eq!(w.screen, Screen::Name);
+    assert_eq!(w.input, "worker");
+    assert_eq!(press(&mut w, &b, KeyCode::Esc), Action::Cancel);
+    // Ctrl-C leaves from anywhere.
+    let mut w = Wizard::new(&b, None, None);
+    let a = w.key(
+        KeyEvent {
+            code: KeyCode::Char('c'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        },
+        &b,
+    );
+    assert_eq!(a, Action::Cancel);
+    assert!(!b.root.exists());
+}
+
+#[test]
+fn esc_walks_back_from_the_review_through_every_screen() {
+    let b = fake();
+    let mut w = Wizard::new(&b, None, None);
+    to_review(&mut w, &b, "worker");
+    let mut seen = vec![w.screen];
+    while press(&mut w, &b, KeyCode::Esc) == Action::None {
+        seen.push(w.screen);
+    }
+    assert_eq!(
+        seen,
+        vec![
+            Screen::Review,
+            Screen::Identity,
+            Screen::Permissions,
+            Screen::Mode,
+            Screen::Effort,
+            Screen::Model,
+            Screen::Credential,
+            Screen::Provider,
+            Screen::Repository,
+            Screen::Folder,
+            Screen::Name,
+        ]
+    );
+}
+
+#[test]
+fn the_repository_refuses_home_root_and_non_repositories() {
+    let b = fake();
+    let mut w = Wizard::new(&b, Some("worker"), None);
+    enter(&mut w, &b);
+    enter(&mut w, &b);
+    for bad in ["~", "/", "~/code/notes", "relative/path", "~/missing"] {
+        clear(&mut w, &b);
+        typed(&mut w, &b, bad);
+        enter(&mut w, &b);
+        assert_eq!(w.screen, Screen::Repository, "{bad}");
+        assert!(!w.note.is_empty(), "{bad}");
+    }
+    clear(&mut w, &b);
+    typed(&mut w, &b, "~");
+    enter(&mut w, &b);
+    assert!(w.note.contains("home folder"), "{}", w.note);
+    clear(&mut w, &b);
+    typed(&mut w, &b, "/");
+    enter(&mut w, &b);
+    assert!(w.note.contains("can't work in /"), "{}", w.note);
+    // Tab completes.
+    clear(&mut w, &b);
+    typed(&mut w, &b, "~/code/");
+    press(&mut w, &b, KeyCode::Tab);
+    assert_eq!(w.offered.len(), 2);
+    typed(&mut w, &b, "a");
+    press(&mut w, &b, KeyCode::Tab);
+    assert_eq!(w.input, "~/code/app/");
+    // None: its workspace.
+    clear(&mut w, &b);
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Provider);
+    assert_eq!(w.a.repository, None);
+}
+
+#[test]
+fn bifrost_asks_its_url_then_its_key_and_lists_models_with_it() {
+    let b = fake();
+    let mut w = Wizard::new(&b, Some("worker"), None);
+    enter(&mut w, &b);
+    enter(&mut w, &b);
+    enter(&mut w, &b);
+    typed(&mut w, &b, "bifrost");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::BaseUrl);
+    assert_eq!(w.input, "http://127.0.0.1:8080", "the configured URL");
+    clear(&mut w, &b);
+    typed(&mut w, &b, "ftp://gateway");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::BaseUrl);
+    assert!(w.note.contains("isn't an http(s) URL"), "{}", w.note);
+    clear(&mut w, &b);
+    typed(&mut w, &b, "http://gateway.example.invalid:8080/");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Credential, "{}", w.note);
+    assert_eq!(
+        w.a.base_url.as_deref(),
+        Some("http://gateway.example.invalid:8080")
+    );
+    typed(&mut w, &b, "vk-SECRET");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Model);
+    let asked = b.asked.borrow();
+    let (a, cred) = asked.last().unwrap();
+    assert_eq!(a.provider.as_deref(), Some("bifrost"));
+    assert_eq!(
+        a.base_url.as_deref(),
+        Some("http://gateway.example.invalid:8080")
+    );
+    assert_eq!(cred, &Cred::Key(Secret("vk-SECRET".into())));
+}
+
+#[test]
+fn a_key_comes_from_an_environment_variable_or_a_paste_and_is_never_shown() {
+    let b = fake();
+    let mut w = Wizard::new(&b, Some("worker"), None);
+    for _ in 0..3 {
+        enter(&mut w, &b);
+    }
+    typed(&mut w, &b, "gate");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Credential);
+    // Pasted: shown only as its length.
+    typed(&mut w, &b, "sk-pasted-SECRET");
+    let shown = text(&w, &b);
+    assert!(!shown.contains("sk-pasted-SECRET"), "{shown}");
+    assert!(shown.contains("16 characters, not shown"), "{shown}");
+    // Switched to a variable: the paste is dropped.
+    press(&mut w, &b, KeyCode::Up);
+    press(&mut w, &b, KeyCode::Right);
+    assert_eq!(w.source, Source::EnvVar);
+    press(&mut w, &b, KeyCode::Down);
+    assert!(text(&w, &b).contains("such as GATEWAY_API_KEY"));
+    typed(&mut w, &b, "UNSET_VAR");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Credential);
+    assert!(w.note.contains("isn't set here"), "{}", w.note);
+    clear(&mut w, &b);
+    typed(&mut w, &b, "not a name");
+    enter(&mut w, &b);
+    assert!(w.note.contains("variable's name"), "{}", w.note);
+    clear(&mut w, &b);
+    typed(&mut w, &b, "$MY_KEY");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Model);
+    assert_eq!(w.cred, Cred::Key(Secret("from-env-SECRET".into())));
+    assert!(!text(&w, &b).contains("from-env-SECRET"));
+    // An empty paste is refused.
+    press(&mut w, &b, KeyCode::Esc);
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Credential);
+    assert!(w.note.contains("paste it first"), "{}", w.note);
+}
+
+#[test]
+fn claude_code_takes_a_setup_token_and_offers_its_tools() {
+    let b = fake();
+    let mut w = Wizard::new(&b, Some("worker"), None);
+    for _ in 0..3 {
+        enter(&mut w, &b);
+    }
+    typed(&mut w, &b, "claude");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Credential);
+    assert_eq!(w.source, Source::SetupToken);
+    assert_eq!(enter(&mut w, &b), Action::SetupToken);
+    // Claude Code printed nothing Telchar could read: paste it.
+    w.token_made(&b, Ok(None));
+    assert_eq!(w.source, Source::Paste);
+    assert!(w.note.contains("paste it"), "{}", w.note);
+    press(&mut w, &b, KeyCode::Down);
+    typed(&mut w, &b, "not-a-token");
+    enter(&mut w, &b);
+    assert!(w.note.contains("isn't a Claude Code token"), "{}", w.note);
+    press(&mut w, &b, KeyCode::Up);
+    press(&mut w, &b, KeyCode::Left);
+    assert_eq!(w.source, Source::SetupToken);
+    w.token_made(&b, Ok(Some("sk-ant-made-token".into())));
+    assert_eq!(w.screen, Screen::Model);
+    assert_eq!(w.cred, Cred::Token(Secret("sk-ant-made-token".into())));
+    enter(&mut w, &b);
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Mode);
+    to_row(&mut w, &b, RowId::ClaudeTools);
+    press(&mut w, &b, KeyCode::Right);
+    assert_eq!(w.a.claude_tools, Some(ClaudeTools::Claude));
+    press(&mut w, &b, KeyCode::Right);
+    assert_eq!(w.a.claude_tools, Some(ClaudeTools::Telchar));
+}
+
+#[test]
+fn an_oauth_provider_signs_in_when_saving() {
+    let b = fake();
+    let mut w = Wizard::new(&b, Some("worker"), None);
+    for _ in 0..3 {
+        enter(&mut w, &b);
+    }
+    typed(&mut w, &b, "oauth");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Method, "two ways in: it asks which");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Credential);
+    assert_eq!(w.source, Source::OAuth);
+    enter(&mut w, &b);
+    assert_eq!(w.cred, Cred::OAuth(Kind::Browser { paste: true }));
+}
+
+#[test]
+fn a_model_with_no_levels_skips_the_effort_and_one_can_be_typed() {
+    let mut b = fake();
+    let mut w = Wizard::new(&b, Some("worker"), None);
+    for _ in 0..3 {
+        enter(&mut w, &b);
+    }
+    typed(&mut w, &b, "gate");
+    enter(&mut w, &b);
+    typed(&mut w, &b, "k");
+    enter(&mut w, &b);
+    // Newest first; the filter narrows.
+    let shown = text(&w, &b);
+    assert!(shown.find("m-new").unwrap() < shown.find("m-old").unwrap());
+    typed(&mut w, &b, "old");
+    enter(&mut w, &b);
+    assert_eq!(w.a.model.as_deref(), Some("m-old"));
+    assert_eq!(w.screen, Screen::Mode, "no effort levels");
+    assert_eq!(w.a.effort, None);
+    // No list: the id typed is taken.
+    b.models.clear();
+    press(&mut w, &b, KeyCode::Esc);
+    assert_eq!(w.screen, Screen::Model);
+    assert!(w.note.contains("type the model's id"), "{}", w.note);
+    clear(&mut w, &b);
+    typed(&mut w, &b, "gateway/typed-model");
+    enter(&mut w, &b);
+    assert_eq!(w.a.model.as_deref(), Some("typed-model"));
+}
+
+#[test]
+fn what_it_may_do_is_checked() {
+    let mut b = fake();
+    let mut w = Wizard::new(&b, Some("worker"), None);
+    to_review_from(&mut w, &b);
+    // Back to the permissions.
+    press(&mut w, &b, KeyCode::Esc);
+    press(&mut w, &b, KeyCode::Esc);
+    assert_eq!(w.screen, Screen::Permissions);
+    // Auto: a plain warning.
+    to_row(&mut w, &b, RowId::Asks);
+    press(&mut w, &b, KeyCode::Char(' '));
+    assert_eq!(w.a.asks, Asks::Auto);
+    assert!(text(&w, &b).contains(AUTO_WARNING));
+    // A rule added, and one turned off.
+    to_row(&mut w, &b, RowId::NewDeny);
+    typed(&mut w, &b, "shell git reset --hard*");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Permissions, "Enter adds the rule");
+    to_row(&mut w, &b, RowId::Deny(0));
+    press(&mut w, &b, KeyCode::Char(' '));
+    to_row(&mut w, &b, RowId::NewDeny);
+    typed(&mut w, &b, "nopattern");
+    enter(&mut w, &b);
+    assert!(w.note.contains("an action and a pattern"), "{}", w.note);
+    clear(&mut w, &b);
+    // Steps.
+    to_row(&mut w, &b, RowId::Steps);
+    for bad in ["0", "abc", "-1"] {
+        clear(&mut w, &b);
+        typed(&mut w, &b, bad);
+        enter(&mut w, &b);
+        assert_eq!(w.screen, Screen::Permissions, "{bad}");
+        assert!(w.note.contains("step limit"), "{bad}");
+    }
+    clear(&mut w, &b);
+    typed(&mut w, &b, "300");
+    // Sandbox folders.
+    to_row(&mut w, &b, RowId::Sandbox);
+    typed(&mut w, &b, "relative/dir");
+    enter(&mut w, &b);
+    assert!(w.note.contains("must be absolute"), "{}", w.note);
+    clear(&mut w, &b);
+    typed(&mut w, &b, "~/scratch, /tmp/x");
+    // Web search cycles, from Telchar's default.
+    to_row(&mut w, &b, RowId::WebSearch);
+    press(&mut w, &b, KeyCode::Right);
+    assert_eq!(w.a.websearch.as_deref(), Some("off"));
+    // An MCP server with secrets, copied: checked before going on.
+    to_row(&mut w, &b, RowId::Mcp(1));
+    press(&mut w, &b, KeyCode::Char(' '));
+    to_row(&mut w, &b, RowId::McpSecrets(1));
+    press(&mut w, &b, KeyCode::Char(' '));
+    assert_eq!(w.a.mcp_secrets, vec!["tok".to_string()]);
+    b.secrets_fail = Some("tok's secret $TOK isn't set here".into());
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Permissions);
+    assert!(w.note.contains("$TOK"), "{}", w.note);
+    // Turning the server off drops its secrets too.
+    to_row(&mut w, &b, RowId::Mcp(1));
+    press(&mut w, &b, KeyCode::Char(' '));
+    assert!(w.a.mcp_secrets.is_empty() && w.a.mcp.is_empty());
+    to_row(&mut w, &b, RowId::Skill(0));
+    press(&mut w, &b, KeyCode::Char(' '));
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Identity, "{}", w.note);
+    let a = &w.a;
+    assert_eq!(a.steps, Some(300));
+    assert_eq!(a.sandbox_write, vec!["~/scratch", "/tmp/x"]);
+    assert_eq!(a.skills, vec!["~/skills"]);
+    assert_eq!(a.asks, Asks::Auto);
+    assert!(a
+        .deny
+        .iter()
+        .any(|d| d.action == "shell" && d.resource == "git reset --hard*"));
+    assert!(!a.deny.iter().any(|d| d.resource == OFFERED_DENY[0].1));
+}
+
+/// From the name screen of a wizard named already, to the review.
+fn to_review_from(w: &mut Wizard, b: &Fake) {
+    let name = w.input.clone();
+    clear(w, b);
+    to_review(w, b, &name);
+}
+
+#[test]
+fn signing_choices_are_checked() {
+    let mut b = fake();
+    let mut w = Wizard::new(&b, Some("wk"), None);
+    to_review_from(&mut w, &b);
+    press(&mut w, &b, KeyCode::Esc);
+    assert_eq!(w.screen, Screen::Identity);
+    let shown = text(&w, &b);
+    assert!(shown.contains("you sign: it commits unsigned"), "{shown}");
+    assert!(
+        shown.contains("ABCDEF0123456789"),
+        "the profile's key: {shown}"
+    );
+    // A subkey: the key must be chosen.
+    to_row(&mut w, &b, RowId::Sign);
+    press(&mut w, &b, KeyCode::Right);
+    assert_eq!(w.sign, SignChoice::Subkey);
+    enter(&mut w, &b);
+    assert!(w.note.contains("choose your key"), "{}", w.note);
+    to_row(&mut w, &b, RowId::Primary);
+    press(&mut w, &b, KeyCode::Right);
+    assert_eq!(w.primary.as_deref(), Some(b.primaries[0].fpr.as_str()));
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Review, "{}", w.note);
+    match enter(&mut w, &b) {
+        Action::Save(p) => assert_eq!(
+            p.sign,
+            SignPlan::Subkey {
+                primary: b.primaries[0].fpr.clone()
+            }
+        ),
+        a => panic!("{a:?}"),
+    }
+    // A key file: it must be one.
+    press(&mut w, &b, KeyCode::Esc);
+    to_row(&mut w, &b, RowId::Sign);
+    press(&mut w, &b, KeyCode::Right);
+    assert_eq!(w.sign, SignChoice::Import);
+    to_row(&mut w, &b, RowId::ImportFile);
+    typed(&mut w, &b, "~/missing.asc");
+    enter(&mut w, &b);
+    assert!(w.note.contains("isn't an armored secret key"), "{}", w.note);
+    std::fs::write(b.home.join("key.asc"), "x").unwrap();
+    clear(&mut w, &b);
+    typed(&mut w, &b, "~/key.asc");
+    to_row(&mut w, &b, RowId::DeleteFile);
+    press(&mut w, &b, KeyCode::Char(' '));
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Review, "{}", w.note);
+    match enter(&mut w, &b) {
+        Action::Save(p) => assert_eq!(
+            p.sign,
+            SignPlan::Import {
+                file: b.home.join("key.asc"),
+                delete: true
+            }
+        ),
+        a => panic!("{a:?}"),
+    }
+    // No secret keys at all.
+    b.primaries.clear();
+    let mut w = Wizard::new(&b, Some("wk"), None);
+    to_review_from(&mut w, &b);
+    press(&mut w, &b, KeyCode::Esc);
+    to_row(&mut w, &b, RowId::Sign);
+    press(&mut w, &b, KeyCode::Right);
+    assert!(text(&w, &b).contains("no secret keys in your GPG home"));
+    // A name whose GPG home is too long for gpg's sockets (where they go
+    // in the home): a key is refused before the review.
+    let runtime = Path::new(&format!("/run/user/{}", telchar_core::daemon::fs::euid())).is_dir();
+    if !runtime {
+        b.primaries = fake().primaries;
+        let long = "k".repeat(48);
+        let mut w = Wizard::new(&b, Some(&long), None);
+        to_review_from(&mut w, &b);
+        press(&mut w, &b, KeyCode::Esc);
+        to_row(&mut w, &b, RowId::Sign);
+        press(&mut w, &b, KeyCode::Right);
+        to_row(&mut w, &b, RowId::Primary);
+        press(&mut w, &b, KeyCode::Right);
+        enter(&mut w, &b);
+        assert_eq!(w.screen, Screen::Identity);
+        assert!(w.note.contains("too long for gpg's sockets"), "{}", w.note);
+    }
+}
+
+#[test]
+fn changing_an_agent_prefills_its_answers_and_keeps_its_key_and_sign_in() {
+    let mut b = fake();
+    b.agents = vec!["worker".into()];
+    b.logins = vec![("worker".into(), "gateway".into())];
+    let mut a = Answers::new("worker");
+    a.repository = Some(b.repo.clone());
+    a.provider = Some("gateway".into());
+    a.model = Some("m-old".into());
+    a.agent = Some("fixer".into());
+    a.read_only = true;
+    a.deny = vec![Deny {
+        action: "edit".into(),
+        resource: "secrets/*".into(),
+    }];
+    a.steps = Some(42);
+    a.git.name = Some("Agent".into());
+    a.git.signoff = true;
+    a.signing = Signing::Agent {
+        subkey: "FEDCBA9876543210FEDCBA9876543210FEDCBA98".into(),
+    };
+    a.path = Some("/saved/path".into());
+    let mut w = Wizard::new(&b, Some("worker"), Some(a.clone()));
+    assert_eq!(w.mode, Mode::Update);
+    assert_eq!(w.input, "worker");
+    // Its name can't change.
+    typed(&mut w, &b, "x");
+    assert_eq!(w.input, "worker");
+    enter(&mut w, &b);
+    enter(&mut w, &b);
+    assert_eq!(w.input, "~/code/app");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Provider);
+    assert_eq!(w.shown_providers()[w.cursor].id, "gateway");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Credential);
+    assert_eq!(w.source, Source::Keep, "its saved sign-in is kept");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Model);
+    assert_eq!(w.shown_models()[w.cursor].id, "m-old");
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Mode);
+    assert!(text(&w, &b).contains("< fixer >"));
+    enter(&mut w, &b);
+    // Its own deny rule is on; the offered ones it went without are off.
+    assert!(w.deny[0].1 && w.deny[0].0.resource == "secrets/*");
+    assert!(w.deny[1..].iter().all(|(_, on)| !on));
+    assert_eq!(w.steps, "42");
+    enter(&mut w, &b);
+    assert!(text(&w, &b).contains("keep its key FEDCBA98"));
+    enter(&mut w, &b);
+    assert_eq!(w.screen, Screen::Review);
+    let Action::Save(p) = enter(&mut w, &b) else {
+        panic!("{}", w.note)
+    };
+    assert_eq!(p.mode, Mode::Update);
+    assert_eq!(p.cred, Cred::Keep);
+    assert_eq!(p.sign, SignPlan::Keep);
+    assert_eq!(p.answers, a, "nothing changed, nothing differs");
+}
+
+#[test]
+fn the_screen_says_which_step_it_is() {
+    let b = fake();
+    let w = Wizard::new(&b, None, None);
+    assert!(text(&w, &b).contains("Step 1 of 8: Name"));
+    for (s, n) in [
+        (Screen::BaseUrl, 4),
+        (Screen::Effort, 4),
+        (Screen::Mode, 5),
+        (Screen::Permissions, 6),
+        (Screen::Identity, 7),
+        (Screen::Review, 8),
+    ] {
+        assert_eq!(s.step(), n, "{s:?}");
+    }
+}
+
+#[test]
+fn the_common_prefix_is_on_char_boundaries() {
+    assert_eq!(common_prefix(&["~/añb".into(), "~/añc".into()]), "~/añ");
+    assert_eq!(common_prefix(&[]), "");
+    assert_eq!(common_prefix(&["x".into()]), "x");
+}

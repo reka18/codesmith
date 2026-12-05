@@ -13,7 +13,8 @@ New here? Start with [Getting started](getting-started.md).
   cron, scripts): its own home and config, signing
   commits, folders, the step limit, secrets, exit codes, and a checklist.
 - [Headless agents](headless-agents.md): agents of your own that run at
-  login and work for your foreground sessions over the local bus (D101).
+  login and work for your foreground sessions over the local bus, set up
+  with `telchar headless`, its wizard and dashboard (D101).
 - [Sessions](sessions.md): continuing, undo and redo, export and import,
   compaction, statistics, worktrees.
 - [Tools](tools.md): what the agent can do, including images and PDFs.

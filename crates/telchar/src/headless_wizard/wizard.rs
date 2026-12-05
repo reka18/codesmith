@@ -1,0 +1,2015 @@
+//! The `telchar headless` wizard's state, keys and drawing (D101), apart
+//! from the terminal and the system so it can be tested: what it asks the
+//! system goes through [`Backend`], and saving is handed back to the
+//! terminal loop as [`Action::Save`] with the settled [`Plan`]. Nothing is
+//! written before that: every screen only changes the wizard's draft.
+//!
+//! Eight steps, one screen each (the provider step has a screen for each
+//! of its questions): name, folder, repository, provider (its URL, how it
+//! signs in, the credential, the model and the effort), agent and mode,
+//! what it may do without asking, identity and signing, and the review.
+//! Esc goes back a screen; Enter checks the screen's answers and goes on.
+
+use super::save::{Cred, Plan, SignPlan};
+use super::signing::SecretKey;
+use crate::cli::Secret;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use ratatui::Frame;
+use std::path::{Path, PathBuf};
+use telchar_core::agent_service::Places;
+use telchar_core::agents::{
+    self, Answers, Asks, ClaudeTools, Deny, Layout, Mode, Profile, Signing,
+};
+use telchar_core::providers::signin::Kind;
+
+/// A provider as the wizard offers it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProviderRow {
+    pub id: String,
+    pub name: String,
+    /// Not tested with Telchar yet.
+    pub untested: bool,
+    /// The ways in an agent can use (ones that rest on files in the
+    /// user's own home are left out).
+    pub methods: Vec<MethodRow>,
+    /// Where its keys are made, when well known.
+    pub key_page: Option<String>,
+    /// The variable its key is usually in.
+    pub env_var: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MethodRow {
+    pub label: String,
+    pub kind: Kind,
+}
+
+/// A model as the wizard offers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRow {
+    /// Its id at the provider.
+    pub id: String,
+    pub detail: String,
+}
+
+/// What the wizard asks of the system.
+pub trait Backend {
+    /// The agents there are.
+    fn agents(&self) -> Vec<String>;
+    /// The agents' folder.
+    fn root(&self) -> PathBuf;
+    /// The user's home folder (for `~/`).
+    fn home(&self) -> PathBuf;
+    /// `Ok` with the repository's real path, or why it can't be one.
+    fn check_repository(&self, p: &Path) -> Result<PathBuf, String>;
+    /// Folders `query` completes to.
+    fn complete(&self, query: &str) -> Vec<String>;
+    fn providers(&self) -> Vec<ProviderRow>;
+    /// Bifrost's gateway URL to offer.
+    fn bifrost_url(&self) -> String;
+    /// The provider's models for these answers and sign-in, newest first.
+    fn models(&self, a: &Answers, cred: &Cred) -> Result<Vec<ModelRow>, String>;
+    /// The model's own effort levels.
+    fn efforts(&self, a: &Answers, cred: &Cred) -> Vec<String>;
+    /// A variable of the user's environment.
+    fn env(&self, var: &str) -> Option<String>;
+    /// A Claude Code token, checked; the token as it's saved.
+    fn check_token(&self, t: &str) -> Result<String, String>;
+    /// The agents the agent may run as.
+    fn agent_choices(&self) -> Vec<String>;
+    /// The user's MCP servers: name, and whether its definition reads a
+    /// secret.
+    fn mcp(&self) -> Vec<(String, bool)>;
+    /// The user's skills.
+    fn skills(&self) -> Vec<String>;
+    /// A value of the user's global (else system) git config.
+    fn git_default(&self, key: &str) -> Option<String>;
+    /// The user's secret primary keys.
+    fn primaries(&self) -> Result<Vec<SecretKey>, String>;
+    /// Whether `p` is a file an armored secret key can be read from.
+    fn key_file(&self, p: &Path) -> Result<(), String>;
+    /// Where the service files go.
+    fn places(&self) -> Places;
+    /// The user's folders, for the command the service runs.
+    fn user_dirs(&self) -> agents::UserDirs;
+    /// The `PATH` saved with the agent.
+    fn path(&self) -> String;
+    /// Whether agent `name` has a saved sign-in for `provider`.
+    fn has_login(&self, name: &str, provider: &str) -> bool;
+    /// Whether every secret the user's MCP server `server` reads can be
+    /// copied now (its variables set, its files readable).
+    fn secrets_ok(&self, server: &str) -> Result<(), String>;
+}
+
+/// A screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Name,
+    Folder,
+    Repository,
+    Provider,
+    BaseUrl,
+    Method,
+    Credential,
+    Model,
+    Effort,
+    Mode,
+    Permissions,
+    Identity,
+    Review,
+    Done,
+}
+
+impl Screen {
+    /// Its step, of eight.
+    pub fn step(self) -> usize {
+        match self {
+            Screen::Name => 1,
+            Screen::Folder => 2,
+            Screen::Repository => 3,
+            Screen::Provider
+            | Screen::BaseUrl
+            | Screen::Method
+            | Screen::Credential
+            | Screen::Model
+            | Screen::Effort => 4,
+            Screen::Mode => 5,
+            Screen::Permissions => 6,
+            Screen::Identity => 7,
+            Screen::Review | Screen::Done => 8,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Screen::Name => "Name",
+            Screen::Folder => "Its folder",
+            Screen::Repository => "Where it works",
+            Screen::Provider => "Provider",
+            Screen::BaseUrl => "Provider: the gateway's URL",
+            Screen::Method => "Provider: how it signs in",
+            Screen::Credential => "Provider: its sign-in",
+            Screen::Model => "Provider: model",
+            Screen::Effort => "Provider: effort",
+            Screen::Mode => "Agent and mode",
+            Screen::Permissions => "What it may do without asking",
+            Screen::Identity => "Identity and signing",
+            Screen::Review => "Review",
+            Screen::Done => "Done",
+        }
+    }
+}
+
+/// What the terminal loop does after a key.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    None,
+    /// Leave the wizard, saving nothing.
+    Cancel,
+    /// Run `claude setup-token` on the terminal, then
+    /// [`Wizard::token_made`].
+    SetupToken,
+    /// Save this, then [`Wizard::finished`].
+    Save(Box<Plan>),
+    /// Leave the done screen.
+    Close,
+}
+
+/// Where the credential comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Keep,
+    Paste,
+    EnvVar,
+    SetupToken,
+    OAuth,
+}
+
+impl Source {
+    fn label(self) -> &'static str {
+        match self {
+            Source::Keep => "keep its saved sign-in",
+            Source::Paste => "paste it (not shown)",
+            Source::EnvVar => "from an environment variable",
+            Source::SetupToken => "run claude setup-token now",
+            Source::OAuth => "sign in in the browser when saving",
+        }
+    }
+}
+
+/// How the agent's commits are signed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignChoice {
+    Keep,
+    YouSign,
+    Subkey,
+    Import,
+}
+
+/// A row of a form screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowId {
+    CredSource,
+    CredValue,
+    Agent,
+    ReadOnly,
+    ClaudeTools,
+    Asks,
+    Deny(usize),
+    NewDeny,
+    Steps,
+    WebSearch,
+    Sandbox,
+    Mcp(usize),
+    McpSecrets(usize),
+    Skill(usize),
+    GitName,
+    GitEmail,
+    Signoff,
+    Sign,
+    ProfName,
+    ProfEmail,
+    ProfKey,
+    ProfGnupg,
+    ProfProgram,
+    Primary,
+    ImportFile,
+    DeleteFile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowKind {
+    Toggle(bool),
+    Cycle(String),
+    Text { value: String, masked: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowView {
+    pub id: RowId,
+    pub label: String,
+    pub kind: RowKind,
+    /// Said beside it, dimmed.
+    pub hint: String,
+}
+
+/// The deny rules offered to every agent.
+pub const OFFERED_DENY: &[(&str, &str)] = &[
+    ("shell", "git push --force*"),
+    ("shell", "git push -f*"),
+    ("shell", "rm -rf *"),
+    ("shell", "sudo *"),
+];
+
+/// The web search choices: `default` is Telchar's (no setting).
+pub const WEBSEARCH: &[&str] = &[
+    "default",
+    "off",
+    "provider",
+    "auto",
+    "duckduckgo",
+    "wikipedia",
+    "exa",
+    "parallel",
+];
+
+/// A name `telchar headless` can't take for a new agent: `telchar headless
+/// sign` is its subcommand.
+pub const RESERVED: &[&str] = &["sign"];
+
+/// The warning shown with "approve what no rule denies".
+pub const AUTO_WARNING: &str = "Warning: it then does whatever no deny rule forbids, without asking anyone, for any request a session sends it.";
+
+/// What saving and the test request came to, for the last screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub saved: Result<Vec<String>, String>,
+    /// The agent's answer to the test request, or why there's none.
+    pub answer: Option<Result<String, String>>,
+    /// Its log's tail, when something failed.
+    pub log: String,
+}
+
+pub struct Wizard {
+    pub mode: Mode,
+    pub a: Answers,
+    pub screen: Screen,
+    history: Vec<Screen>,
+    /// What went wrong, or a hint, on this screen.
+    pub note: String,
+    /// The text being typed on a text screen, and what Tab offered.
+    pub input: String,
+    pub offered: Vec<String>,
+    /// A pick screen's filter and cursor.
+    pub filter: String,
+    pub cursor: usize,
+    /// A form screen's cursor.
+    pub row: usize,
+    providers: Vec<ProviderRow>,
+    pub models: Vec<ModelRow>,
+    pub efforts: Vec<String>,
+    keys: Option<Result<Vec<SecretKey>, String>>,
+    agent_choices: Vec<String>,
+    mcp: Vec<(String, bool)>,
+    skills: Vec<String>,
+    // The draft beyond the answers.
+    pub cred: Cred,
+    pub source: Source,
+    pub cred_text: String,
+    pub method: usize,
+    pub sign: SignChoice,
+    /// The key the agent has now (changing one that has one).
+    pub had_key: Option<String>,
+    pub primary: Option<String>,
+    pub import_file: String,
+    pub delete_file: bool,
+    pub deny: Vec<(Deny, bool)>,
+    pub new_deny: String,
+    pub steps: String,
+    pub sandbox: String,
+    pub outcome: Option<Outcome>,
+}
+
+fn key_is(k: &KeyEvent, code: KeyCode) -> bool {
+    k.code == code
+}
+
+/// `p` with `~/` for the home folder.
+pub fn shown(p: &Path, home: &Path) -> String {
+    telchar_core::hosting::shown(&p.display().to_string(), home)
+}
+
+/// `t` with a leading `~/` made the home folder.
+pub fn expand(t: &str, home: &Path) -> PathBuf {
+    match t.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None if t == "~" => home.to_path_buf(),
+        None => PathBuf::from(t),
+    }
+}
+
+fn edit_text(s: &mut String, k: &KeyEvent) -> bool {
+    match k.code {
+        KeyCode::Backspace => {
+            s.pop();
+            true
+        }
+        KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+            s.clear();
+            true
+        }
+        KeyCode::Char(c) if !c.is_control() && !k.modifiers.contains(KeyModifiers::CONTROL) => {
+            s.push(c);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn opt(s: &str) -> Option<String> {
+    let t = s.trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+impl Wizard {
+    /// A wizard for a new agent (`name` pre-filled when given), or for
+    /// changing `existing`.
+    pub fn new(b: &dyn Backend, name: Option<&str>, existing: Option<Answers>) -> Wizard {
+        let mode = if existing.is_some() {
+            Mode::Update
+        } else {
+            Mode::New
+        };
+        let mut a = existing.unwrap_or_else(|| Answers::new(name.unwrap_or("")));
+        let had_key = match &a.signing {
+            Signing::Agent { subkey } => Some(subkey.clone()),
+            _ => None,
+        };
+        if mode == Mode::New {
+            a.git.name = b.git_default("user.name");
+            a.git.email = b.git_default("user.email");
+            a.signing = Signing::User {
+                profile: Profile {
+                    name: b.git_default("user.name"),
+                    email: b.git_default("user.email"),
+                    key: b.git_default("user.signingkey"),
+                    gnupghome: b.env("GNUPGHOME"),
+                    program: b.git_default("gpg.program"),
+                },
+            };
+        }
+        let mut deny: Vec<(Deny, bool)> = a.deny.iter().map(|d| (d.clone(), true)).collect();
+        for (action, resource) in OFFERED_DENY {
+            if !deny
+                .iter()
+                .any(|(d, _)| d.action == *action && d.resource == *resource)
+            {
+                // Offered on for a new agent; off when changing one that
+                // went without.
+                deny.push((
+                    Deny {
+                        action: action.to_string(),
+                        resource: resource.to_string(),
+                    },
+                    mode == Mode::New,
+                ));
+            }
+        }
+        let mut skills = b.skills();
+        for s in &a.skills {
+            if !skills.contains(s) {
+                skills.push(s.clone());
+            }
+        }
+        let mut mcp = b.mcp();
+        for m in &a.mcp {
+            if !mcp.iter().any(|(n, _)| n == m) {
+                mcp.push((m.clone(), false));
+            }
+        }
+        let mut agent_choices = b.agent_choices();
+        if let Some(ag) = &a.agent {
+            if !agent_choices.contains(ag) {
+                agent_choices.push(ag.clone());
+            }
+        }
+        let steps = a.steps.map(|n| n.to_string()).unwrap_or_default();
+        let sandbox = a.sandbox_write.join(", ");
+        let mut w = Wizard {
+            mode,
+            screen: Screen::Name,
+            history: Vec::new(),
+            note: String::new(),
+            input: String::new(),
+            offered: Vec::new(),
+            filter: String::new(),
+            cursor: 0,
+            row: 0,
+            providers: b.providers(),
+            models: Vec::new(),
+            efforts: Vec::new(),
+            keys: None,
+            agent_choices,
+            mcp,
+            skills,
+            cred: if mode == Mode::Update {
+                Cred::Keep
+            } else {
+                Cred::None
+            },
+            source: Source::Paste,
+            cred_text: String::new(),
+            method: 0,
+            sign: if had_key.is_some() {
+                SignChoice::Keep
+            } else {
+                SignChoice::YouSign
+            },
+            had_key,
+            primary: None,
+            import_file: String::new(),
+            delete_file: false,
+            deny,
+            new_deny: String::new(),
+            steps,
+            sandbox,
+            outcome: None,
+            a,
+        };
+        if w.a.path.is_none() {
+            w.a.path = Some(b.path());
+        }
+        w.enter(b, Screen::Name);
+        w
+    }
+
+    fn provider(&self) -> Option<&ProviderRow> {
+        let id = self.a.provider.as_deref()?;
+        self.providers.iter().find(|p| p.id == id)
+    }
+
+    fn method_kind(&self) -> Option<Kind> {
+        self.provider()
+            .and_then(|p| p.methods.get(self.method))
+            .map(|m| m.kind)
+    }
+
+    /// The credential sources the current way in offers.
+    pub fn sources(&self, b: &dyn Backend) -> Vec<Source> {
+        let mut v = Vec::new();
+        if self.mode == Mode::Update {
+            if let Some(p) = &self.a.provider {
+                if b.has_login(&self.a.name, p) {
+                    v.push(Source::Keep);
+                }
+            }
+        }
+        match self.method_kind() {
+            Some(Kind::Key) => v.extend([Source::Paste, Source::EnvVar]),
+            Some(Kind::ClaudeToken { create }) => {
+                if create {
+                    v.push(Source::SetupToken);
+                }
+                v.push(Source::Paste);
+            }
+            Some(Kind::Browser { .. } | Kind::Device) => v.push(Source::OAuth),
+            _ => {}
+        }
+        v
+    }
+
+    /// Go to `s`, remembering this screen for Esc.
+    fn go(&mut self, b: &dyn Backend, s: Screen) {
+        self.history.push(self.screen);
+        self.enter(b, s);
+    }
+
+    /// Show `s`, with the draft's answers in its fields.
+    fn enter(&mut self, b: &dyn Backend, s: Screen) {
+        self.screen = s;
+        self.note.clear();
+        self.offered.clear();
+        self.filter.clear();
+        self.cursor = 0;
+        self.row = 0;
+        match s {
+            Screen::Name => self.input = self.a.name.clone(),
+            Screen::Repository => {
+                self.input = self
+                    .a
+                    .repository
+                    .as_ref()
+                    .map(|r| shown(r, &b.home()))
+                    .unwrap_or_default()
+            }
+            Screen::BaseUrl => {
+                self.input = self.a.base_url.clone().unwrap_or_else(|| b.bifrost_url())
+            }
+            Screen::Provider => {
+                if let Some(p) = &self.a.provider {
+                    self.cursor = self.providers.iter().position(|r| &r.id == p).unwrap_or(0);
+                }
+            }
+            Screen::Method => self.cursor = self.method,
+            Screen::Credential => {
+                let sources = self.sources(b);
+                self.source = match &self.cred {
+                    Cred::Keep if sources.contains(&Source::Keep) => Source::Keep,
+                    Cred::OAuth(_) => Source::OAuth,
+                    _ => sources.first().copied().unwrap_or(Source::Paste),
+                };
+                self.cred_text.clear();
+                // Ready to paste or type the variable.
+                if matches!(self.source, Source::Paste | Source::EnvVar) {
+                    self.row = 1;
+                }
+            }
+            Screen::Model => {
+                match b.models(&self.a, &self.cred) {
+                    Ok(m) => self.models = m,
+                    Err(e) => {
+                        self.models = Vec::new();
+                        self.note = e;
+                    }
+                }
+                if self.models.is_empty() && self.note.is_empty() {
+                    self.note = "No models listed: type the model's id and press Enter.".into();
+                }
+                if let Some(m) = &self.a.model {
+                    match self.models.iter().position(|r| &r.id == m) {
+                        Some(i) => self.cursor = i,
+                        None if self.models.is_empty() => self.filter = m.clone(),
+                        None => {}
+                    }
+                }
+            }
+            Screen::Effort => {
+                self.efforts = b.efforts(&self.a, &self.cred);
+                if let Some(e) = &self.a.effort {
+                    self.cursor = self
+                        .efforts
+                        .iter()
+                        .position(|x| x == e)
+                        .map(|i| i + 1)
+                        .unwrap_or(0);
+                }
+            }
+            Screen::Identity if self.sign == SignChoice::Subkey && self.keys.is_none() => {
+                self.keys = Some(b.primaries());
+            }
+            _ => {}
+        }
+    }
+
+    /// Back a screen; leaving the first one cancels.
+    fn back(&mut self, b: &dyn Backend) -> Action {
+        match self.history.pop() {
+            Some(s) => {
+                self.enter(b, s);
+                Action::None
+            }
+            None => Action::Cancel,
+        }
+    }
+
+    /// The screen after the provider's, as far as it asks.
+    fn after_provider(&mut self, b: &dyn Backend) {
+        let p = self.provider().cloned();
+        let bifrost = self.a.provider.as_deref() == Some(telchar_core::providers::bifrost::ID);
+        if bifrost {
+            self.go(b, Screen::BaseUrl);
+        } else {
+            self.after_url(b, p);
+        }
+    }
+
+    fn after_url(&mut self, b: &dyn Backend, p: Option<ProviderRow>) {
+        match p {
+            Some(p) if p.methods.len() > 1 => self.go(b, Screen::Method),
+            Some(p) if p.methods.len() == 1 => {
+                self.method = 0;
+                self.go(b, Screen::Credential)
+            }
+            _ => {
+                self.cred = if self.mode == Mode::Update {
+                    Cred::Keep
+                } else {
+                    Cred::None
+                };
+                self.go(b, Screen::Model)
+            }
+        }
+    }
+
+    fn after_model(&mut self, b: &dyn Backend) {
+        let levels = b.efforts(&self.a, &self.cred);
+        if levels.is_empty() {
+            self.a.effort = None;
+            self.go(b, Screen::Mode);
+        } else {
+            self.go(b, Screen::Effort);
+        }
+    }
+
+    /// The models matching the filter.
+    pub fn shown_models(&self) -> Vec<&ModelRow> {
+        let f = self.filter.to_lowercase();
+        self.models
+            .iter()
+            .filter(|m| m.id.to_lowercase().contains(&f) || m.detail.to_lowercase().contains(&f))
+            .collect()
+    }
+
+    pub fn shown_providers(&self) -> Vec<&ProviderRow> {
+        let f = self.filter.to_lowercase();
+        self.providers
+            .iter()
+            .filter(|p| p.id.to_lowercase().contains(&f) || p.name.to_lowercase().contains(&f))
+            .collect()
+    }
+
+    pub fn key(&mut self, k: KeyEvent, b: &dyn Backend) -> Action {
+        if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
+            return Action::Cancel;
+        }
+        if self.screen == Screen::Done {
+            return match k.code {
+                KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') => Action::Close,
+                _ => Action::None,
+            };
+        }
+        if key_is(&k, KeyCode::Esc) {
+            return self.back(b);
+        }
+        match self.screen {
+            Screen::Name | Screen::Repository | Screen::BaseUrl => self.text_key(k, b),
+            Screen::Folder => {
+                if key_is(&k, KeyCode::Enter) {
+                    self.go(b, Screen::Repository);
+                }
+                Action::None
+            }
+            Screen::Provider | Screen::Method | Screen::Model | Screen::Effort => {
+                self.pick_key(k, b)
+            }
+            Screen::Credential | Screen::Mode | Screen::Permissions | Screen::Identity => {
+                self.form_key(k, b)
+            }
+            Screen::Review => {
+                if key_is(&k, KeyCode::Enter) {
+                    return match self.plan(b) {
+                        Ok(p) => Action::Save(Box::new(p)),
+                        Err(e) => {
+                            self.note = e;
+                            Action::None
+                        }
+                    };
+                }
+                Action::None
+            }
+            Screen::Done => Action::None,
+        }
+    }
+
+    fn text_key(&mut self, k: KeyEvent, b: &dyn Backend) -> Action {
+        match k.code {
+            KeyCode::Enter => {
+                self.commit_text(b);
+            }
+            KeyCode::Tab if self.screen == Screen::Repository => {
+                let found = b.complete(&self.input);
+                match found.as_slice() {
+                    [] => self.offered.clear(),
+                    [one] => {
+                        self.input = one.clone();
+                        self.offered.clear();
+                    }
+                    many => {
+                        let common = common_prefix(many);
+                        if common.len() > self.input.len() {
+                            self.input = common;
+                        }
+                        self.offered = many.to_vec();
+                    }
+                }
+            }
+            _ => {
+                // The name is fixed once the agent exists.
+                if !(self.screen == Screen::Name && self.mode == Mode::Update)
+                    && edit_text(&mut self.input, &k)
+                {
+                    self.offered.clear();
+                }
+            }
+        }
+        Action::None
+    }
+
+    fn commit_text(&mut self, b: &dyn Backend) {
+        match self.screen {
+            Screen::Name => {
+                let n = self.input.trim().to_string();
+                if self.mode == Mode::New {
+                    if let Err(e) = Layout::new(&b.root(), &n) {
+                        self.note = e;
+                        return;
+                    }
+                    if RESERVED.contains(&n.as_str()) {
+                        self.note =
+                            format!("{n:?} is taken by `telchar headless {n}`: pick another name");
+                        return;
+                    }
+                    if b.agents().contains(&n) {
+                        self.note = format!(
+                            "there's already an agent called {n}: Esc and Enter on it in the list to change it"
+                        );
+                        return;
+                    }
+                    self.a.name = n;
+                }
+                self.go(b, Screen::Folder);
+            }
+            Screen::Repository => {
+                let t = self.input.trim();
+                if t.is_empty() {
+                    self.a.repository = None;
+                    self.go(b, Screen::Provider);
+                    return;
+                }
+                let p = expand(t, &b.home());
+                if !p.is_absolute() {
+                    self.note = "give the repository's whole path (or ~/…)".into();
+                    return;
+                }
+                match b.check_repository(&p) {
+                    Ok(real) => {
+                        self.a.repository = Some(real);
+                        self.go(b, Screen::Provider);
+                    }
+                    Err(e) => self.note = e,
+                }
+            }
+            Screen::BaseUrl => {
+                let u = telchar_core::providers::bifrost::normalize_root(self.input.trim());
+                let host = u
+                    .strip_prefix("https://")
+                    .or_else(|| u.strip_prefix("http://"))
+                    .and_then(|r| r.split('/').next())
+                    .filter(|h| !h.is_empty() && !h.contains(char::is_whitespace));
+                if host.is_none() {
+                    self.note = format!("{u} isn't an http(s) URL");
+                    return;
+                }
+                self.a.base_url = Some(u);
+                let p = self.provider().cloned();
+                self.after_url(b, p);
+            }
+            _ => {}
+        }
+    }
+
+    fn pick_len(&self) -> usize {
+        match self.screen {
+            Screen::Provider => self.shown_providers().len(),
+            Screen::Method => self.provider().map_or(0, |p| p.methods.len()),
+            Screen::Model => self.shown_models().len(),
+            Screen::Effort => self.efforts.len() + 1,
+            _ => 0,
+        }
+    }
+
+    fn pick_key(&mut self, k: KeyEvent, b: &dyn Backend) -> Action {
+        let n = self.pick_len();
+        match k.code {
+            KeyCode::Up => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Down => self.cursor = (self.cursor + 1).min(n.saturating_sub(1)),
+            KeyCode::PageUp => self.cursor = self.cursor.saturating_sub(10),
+            KeyCode::PageDown => self.cursor = (self.cursor + 10).min(n.saturating_sub(1)),
+            KeyCode::Enter => self.choose(b),
+            _ => {
+                let filters = matches!(self.screen, Screen::Provider | Screen::Model);
+                if filters && edit_text(&mut self.filter, &k) {
+                    self.cursor = 0;
+                }
+            }
+        }
+        Action::None
+    }
+
+    fn choose(&mut self, b: &dyn Backend) {
+        match self.screen {
+            Screen::Provider => {
+                let Some(p) = self
+                    .shown_providers()
+                    .get(self.cursor)
+                    .map(|p| (*p).clone())
+                else {
+                    self.note = "no provider matches".into();
+                    return;
+                };
+                if self.a.provider.as_deref() != Some(&p.id) {
+                    // Another provider: its model, effort, URL and sign-in
+                    // are asked again.
+                    self.a.provider = Some(p.id.clone());
+                    self.a.model = None;
+                    self.a.effort = None;
+                    self.a.base_url = None;
+                    self.method = 0;
+                    self.cred = Cred::None;
+                    if p.id != telchar_core::providers::claude_agent::ID {
+                        self.a.claude_tools = None;
+                    }
+                }
+                self.after_provider(b);
+            }
+            Screen::Method => {
+                self.method = self.cursor;
+                self.go(b, Screen::Credential);
+            }
+            Screen::Model => {
+                let chosen = match self.shown_models().get(self.cursor) {
+                    Some(m) => m.id.clone(),
+                    None => {
+                        let typed = self.filter.trim();
+                        let typed = typed
+                            .strip_prefix(&format!("{}/", self.a.provider.as_deref().unwrap_or("")))
+                            .unwrap_or(typed);
+                        if self.models.is_empty() && !typed.is_empty() {
+                            typed.to_string()
+                        } else {
+                            self.note = "no model matches".into();
+                            return;
+                        }
+                    }
+                };
+                if chosen.is_empty() || chosen.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
+                    self.note = "a model's id has no blanks".into();
+                    return;
+                }
+                if self.a.model.as_deref() != Some(&chosen) {
+                    self.a.effort = None;
+                }
+                self.a.model = Some(chosen);
+                self.after_model(b);
+            }
+            Screen::Effort => {
+                self.a.effort = match self.cursor {
+                    0 => None,
+                    i => self.efforts.get(i - 1).cloned(),
+                };
+                self.go(b, Screen::Mode);
+            }
+            _ => {}
+        }
+    }
+
+    /// The rows of the form on this screen.
+    pub fn rows(&self) -> Vec<RowView> {
+        let mut out = Vec::new();
+        let mut push = |id: RowId, label: &str, kind: RowKind, hint: &str| {
+            out.push(RowView {
+                id,
+                label: label.to_string(),
+                kind,
+                hint: hint.to_string(),
+            })
+        };
+        let text = |v: &str| RowKind::Text {
+            value: v.to_string(),
+            masked: false,
+        };
+        let o = |v: &Option<String>| v.clone().unwrap_or_default();
+        match self.screen {
+            Screen::Credential => {
+                push(
+                    RowId::CredSource,
+                    "Sign-in",
+                    RowKind::Cycle(self.source.label().into()),
+                    "← → change",
+                );
+                match self.source {
+                    Source::Paste => push(
+                        RowId::CredValue,
+                        if matches!(self.method_kind(), Some(Kind::ClaudeToken { .. })) {
+                            "Token"
+                        } else {
+                            "Key"
+                        },
+                        RowKind::Text {
+                            value: self.cred_text.clone(),
+                            masked: true,
+                        },
+                        "paste it; it isn't shown",
+                    ),
+                    Source::EnvVar => push(
+                        RowId::CredValue,
+                        "Variable",
+                        text(&self.cred_text),
+                        &self
+                            .provider()
+                            .and_then(|p| p.env_var.clone())
+                            .map(|v| format!("such as {v}"))
+                            .unwrap_or_default(),
+                    ),
+                    _ => {}
+                }
+            }
+            Screen::Mode => {
+                push(
+                    RowId::Agent,
+                    "Agent",
+                    RowKind::Cycle(self.a.agent.clone().unwrap_or_else(|| "build".into())),
+                    "← → change",
+                );
+                push(
+                    RowId::ReadOnly,
+                    "Read-only",
+                    RowKind::Toggle(self.a.read_only),
+                    "it may only read, search and fetch (D97)",
+                );
+                if self.a.provider.as_deref() == Some(telchar_core::providers::claude_agent::ID) {
+                    push(
+                        RowId::ClaudeTools,
+                        "Tools",
+                        RowKind::Cycle(
+                            match self.a.claude_tools {
+                                None => "the provider's default",
+                                Some(ClaudeTools::Claude) => "Claude Code's own",
+                                Some(ClaudeTools::Telchar) => "Telchar's",
+                            }
+                            .into(),
+                        ),
+                        "whose tools Claude Code runs (D96)",
+                    );
+                }
+            }
+            Screen::Permissions => {
+                push(
+                    RowId::Asks,
+                    "Asks",
+                    RowKind::Cycle(
+                        match self.a.asks {
+                            Asks::Sender => "ask the session that sent the request",
+                            Asks::Auto => "approve what no rule denies (--auto)",
+                        }
+                        .into(),
+                    ),
+                    if self.a.asks == Asks::Auto {
+                        AUTO_WARNING
+                    } else {
+                        "← → change"
+                    },
+                );
+                for (i, (d, on)) in self.deny.iter().enumerate() {
+                    push(
+                        RowId::Deny(i),
+                        &format!("Never: {} {}", d.action, d.resource),
+                        RowKind::Toggle(*on),
+                        "",
+                    );
+                }
+                push(
+                    RowId::NewDeny,
+                    "Never also",
+                    text(&self.new_deny),
+                    "ACTION PATTERN, such as: shell git reset --hard*  (Enter adds it)",
+                );
+                push(
+                    RowId::Steps,
+                    "Step limit",
+                    text(&self.steps),
+                    "model calls per request; empty: Telchar's (200)",
+                );
+                push(
+                    RowId::WebSearch,
+                    "Web search",
+                    RowKind::Cycle(self.a.websearch.clone().unwrap_or_else(|| "default".into())),
+                    "← → change",
+                );
+                push(
+                    RowId::Sandbox,
+                    "Sandbox writes",
+                    text(&self.sandbox),
+                    "more folders its commands may write, comma-separated (absolute or ~/)",
+                );
+                for (i, (n, secret)) in self.mcp.iter().enumerate() {
+                    let on = self.a.mcp.contains(n);
+                    push(
+                        RowId::Mcp(i),
+                        &format!("MCP server {n}"),
+                        RowKind::Toggle(on),
+                        "",
+                    );
+                    if on && *secret {
+                        push(
+                            RowId::McpSecrets(i),
+                            &format!("  copy {n}'s secrets into its secrets folder"),
+                            RowKind::Toggle(self.a.mcp_secrets.contains(n)),
+                            "off: its {env:…} and {file:…} stay as written, and read the agent's own",
+                        );
+                    }
+                }
+                for (i, s) in self.skills.iter().enumerate() {
+                    push(
+                        RowId::Skill(i),
+                        &format!("Skills {s}"),
+                        RowKind::Toggle(self.a.skills.contains(s)),
+                        "",
+                    );
+                }
+            }
+            Screen::Identity => {
+                push(RowId::GitName, "Git name", text(&o(&self.a.git.name)), "");
+                push(
+                    RowId::GitEmail,
+                    "Git email",
+                    text(&o(&self.a.git.email)),
+                    "",
+                );
+                push(
+                    RowId::Signoff,
+                    "Sign-off (-s)",
+                    RowKind::Toggle(self.a.git.signoff),
+                    "a Signed-off-by line on its commits",
+                );
+                let sign = match self.sign {
+                    SignChoice::Keep => {
+                        format!("keep its key {}", self.had_key.clone().unwrap_or_default())
+                    }
+                    SignChoice::YouSign => "you sign: it commits unsigned".into(),
+                    SignChoice::Subkey => "make a subkey of my key".into(),
+                    SignChoice::Import => "import a key file".into(),
+                };
+                push(RowId::Sign, "Signing", RowKind::Cycle(sign), "← → change");
+                match self.sign {
+                    SignChoice::YouSign => {
+                        let p = match &self.a.signing {
+                            Signing::User { profile } => profile.clone(),
+                            _ => Profile::default(),
+                        };
+                        push(
+                            RowId::ProfName,
+                            "  Signs as",
+                            text(&o(&p.name)),
+                            "who signs its work (telchar headless sign)",
+                        );
+                        push(RowId::ProfEmail, "  Email", text(&o(&p.email)), "");
+                        push(RowId::ProfKey, "  Key", text(&o(&p.key)), "");
+                        push(
+                            RowId::ProfGnupg,
+                            "  GPG home",
+                            text(&o(&p.gnupghome)),
+                            "empty: gpg's own",
+                        );
+                        push(
+                            RowId::ProfProgram,
+                            "  gpg.program",
+                            text(&o(&p.program)),
+                            "empty: gpg",
+                        );
+                    }
+                    SignChoice::Subkey => {
+                        let label = match &self.keys {
+                            Some(Ok(k)) if !k.is_empty() => self
+                                .primary
+                                .as_ref()
+                                .and_then(|f| k.iter().find(|x| &x.fpr == f))
+                                .map(|x| format!("{} {}", x.fpr, x.uid))
+                                .unwrap_or_else(|| "choose one (← →)".into()),
+                            Some(Ok(_)) => "no secret keys in your GPG home".into(),
+                            Some(Err(e)) => e.clone(),
+                            None => "…".into(),
+                        };
+                        push(
+                            RowId::Primary,
+                            "  Your key",
+                            RowKind::Cycle(label),
+                            "a new signing subkey of it goes to the agent alone",
+                        );
+                    }
+                    SignChoice::Import => {
+                        push(
+                            RowId::ImportFile,
+                            "  Key file",
+                            text(&self.import_file),
+                            "an armored secret key (gpg --armor --export-secret-subkeys KEY!)",
+                        );
+                        push(
+                            RowId::DeleteFile,
+                            "  Remove the file after",
+                            RowKind::Toggle(self.delete_file),
+                            "",
+                        );
+                    }
+                    SignChoice::Keep => {}
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn sign_choices(&self) -> Vec<SignChoice> {
+        let mut v = Vec::new();
+        if self.had_key.is_some() {
+            v.push(SignChoice::Keep);
+        }
+        v.extend([SignChoice::YouSign, SignChoice::Subkey, SignChoice::Import]);
+        v
+    }
+
+    fn profile_mut(&mut self) -> &mut Profile {
+        if !matches!(self.a.signing, Signing::User { .. }) {
+            self.a.signing = Signing::default();
+        }
+        match &mut self.a.signing {
+            Signing::User { profile } => profile,
+            _ => unreachable!(),
+        }
+    }
+
+    /// Change a toggle or cycle row by `by` (±1).
+    fn change(&mut self, id: RowId, by: isize, b: &dyn Backend) {
+        fn cycle<T: PartialEq + Clone>(v: &[T], cur: &T, by: isize) -> T {
+            let n = v.len() as isize;
+            let i = v.iter().position(|x| x == cur).unwrap_or(0) as isize;
+            v[((i + by) % n + n) as usize % v.len()].clone()
+        }
+        match id {
+            RowId::CredSource => {
+                let s = self.sources(b);
+                if !s.is_empty() {
+                    self.source = cycle(&s, &self.source, by);
+                    self.cred_text.clear();
+                }
+            }
+            RowId::Agent => {
+                if !self.agent_choices.is_empty() {
+                    let cur = self.a.agent.clone().unwrap_or_else(|| "build".into());
+                    self.a.agent = Some(cycle(&self.agent_choices, &cur, by));
+                }
+            }
+            RowId::ReadOnly => self.a.read_only = !self.a.read_only,
+            RowId::ClaudeTools => {
+                let v = [None, Some(ClaudeTools::Claude), Some(ClaudeTools::Telchar)];
+                self.a.claude_tools = cycle(&v, &self.a.claude_tools, by);
+            }
+            RowId::Asks => {
+                self.a.asks = match self.a.asks {
+                    Asks::Sender => Asks::Auto,
+                    Asks::Auto => Asks::Sender,
+                }
+            }
+            RowId::Deny(i) => {
+                if let Some(d) = self.deny.get_mut(i) {
+                    d.1 = !d.1;
+                }
+            }
+            RowId::WebSearch => {
+                let v: Vec<String> = WEBSEARCH.iter().map(|s| s.to_string()).collect();
+                let cur = self.a.websearch.clone().unwrap_or_else(|| "default".into());
+                let next = cycle(&v, &cur, by);
+                self.a.websearch = (next != "default").then_some(next);
+            }
+            RowId::Mcp(i) => {
+                if let Some((n, _)) = self.mcp.get(i).cloned() {
+                    if let Some(p) = self.a.mcp.iter().position(|m| *m == n) {
+                        self.a.mcp.remove(p);
+                        self.a.mcp_secrets.retain(|m| *m != n);
+                    } else {
+                        self.a.mcp.push(n);
+                    }
+                }
+            }
+            RowId::McpSecrets(i) => {
+                if let Some((n, _)) = self.mcp.get(i).cloned() {
+                    if let Some(p) = self.a.mcp_secrets.iter().position(|m| *m == n) {
+                        self.a.mcp_secrets.remove(p);
+                    } else {
+                        self.a.mcp_secrets.push(n);
+                    }
+                }
+            }
+            RowId::Skill(i) => {
+                if let Some(s) = self.skills.get(i).cloned() {
+                    if let Some(p) = self.a.skills.iter().position(|m| *m == s) {
+                        self.a.skills.remove(p);
+                    } else {
+                        self.a.skills.push(s);
+                    }
+                }
+            }
+            RowId::Signoff => self.a.git.signoff = !self.a.git.signoff,
+            RowId::Sign => {
+                self.sign = cycle(&self.sign_choices(), &self.sign, by);
+                if self.sign == SignChoice::Subkey && self.keys.is_none() {
+                    self.keys = Some(b.primaries());
+                }
+            }
+            RowId::Primary => {
+                if let Some(Ok(keys)) = &self.keys {
+                    if !keys.is_empty() {
+                        let fprs: Vec<String> = keys.iter().map(|k| k.fpr.clone()).collect();
+                        self.primary = Some(match &self.primary {
+                            // The first press picks the first key.
+                            None => fprs[0].clone(),
+                            Some(cur) => cycle(&fprs, cur, by),
+                        });
+                    }
+                }
+            }
+            RowId::DeleteFile => self.delete_file = !self.delete_file,
+            _ => {}
+        }
+    }
+
+    /// The text a text row edits.
+    fn text_mut(&mut self, id: RowId) -> Option<&mut String> {
+        Some(match id {
+            RowId::CredValue => &mut self.cred_text,
+            RowId::NewDeny => &mut self.new_deny,
+            RowId::Steps => &mut self.steps,
+            RowId::Sandbox => &mut self.sandbox,
+            RowId::ImportFile => &mut self.import_file,
+            RowId::GitName => self.a.git.name.get_or_insert_with(String::new),
+            RowId::GitEmail => self.a.git.email.get_or_insert_with(String::new),
+            RowId::ProfName => self.profile_mut().name.get_or_insert_with(String::new),
+            RowId::ProfEmail => self.profile_mut().email.get_or_insert_with(String::new),
+            RowId::ProfKey => self.profile_mut().key.get_or_insert_with(String::new),
+            RowId::ProfGnupg => self.profile_mut().gnupghome.get_or_insert_with(String::new),
+            RowId::ProfProgram => self.profile_mut().program.get_or_insert_with(String::new),
+            _ => return None,
+        })
+    }
+
+    fn form_key(&mut self, k: KeyEvent, b: &dyn Backend) -> Action {
+        let rows = self.rows();
+        if rows.is_empty() {
+            if key_is(&k, KeyCode::Enter) {
+                return self.commit_form(b);
+            }
+            return Action::None;
+        }
+        self.row = self.row.min(rows.len() - 1);
+        let r = rows[self.row].clone();
+        match k.code {
+            KeyCode::Up => self.row = self.row.saturating_sub(1),
+            KeyCode::Down => self.row = (self.row + 1).min(rows.len() - 1),
+            KeyCode::Enter => {
+                if r.id == RowId::NewDeny && !self.new_deny.trim().is_empty() {
+                    self.add_deny();
+                    return Action::None;
+                }
+                return self.commit_form(b);
+            }
+            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ')
+                if !matches!(r.kind, RowKind::Text { .. }) =>
+            {
+                let by = if k.code == KeyCode::Left { -1 } else { 1 };
+                self.change(r.id, by, b);
+                self.note.clear();
+            }
+            _ => {
+                if let RowKind::Text { .. } = r.kind {
+                    if let Some(t) = self.text_mut(r.id) {
+                        if edit_text(t, &k) {
+                            self.note.clear();
+                        }
+                    }
+                }
+            }
+        }
+        // Rows come and go with the answers; keep the cursor on one.
+        let n = self.rows().len();
+        self.row = self.row.min(n.saturating_sub(1));
+        Action::None
+    }
+
+    fn add_deny(&mut self) {
+        let t = self.new_deny.trim().to_string();
+        let Some((action, resource)) = t.split_once(char::is_whitespace) else {
+            self.note =
+                "a rule is an action and a pattern, such as: shell git reset --hard*".into();
+            return;
+        };
+        let d = Deny {
+            action: action.to_string(),
+            resource: resource.trim().to_string(),
+        };
+        if d.resource.is_empty() || t.chars().any(char::is_control) {
+            self.note = "a rule needs a pattern".into();
+            return;
+        }
+        match self.deny.iter_mut().find(|(x, _)| *x == d) {
+            Some(x) => x.1 = true,
+            None => self.deny.push((d, true)),
+        }
+        self.new_deny.clear();
+        self.note = "Added.".into();
+    }
+
+    fn commit_form(&mut self, b: &dyn Backend) -> Action {
+        match self.screen {
+            Screen::Credential => return self.commit_credential(b),
+            Screen::Mode => self.go(b, Screen::Permissions),
+            Screen::Permissions => {
+                if !self.new_deny.trim().is_empty() {
+                    self.add_deny();
+                    if !self.new_deny.is_empty() {
+                        return Action::None;
+                    }
+                }
+                let steps = self.steps.trim();
+                self.a.steps = if steps.is_empty() {
+                    None
+                } else {
+                    match steps.parse::<u32>() {
+                        Ok(n) if n >= 1 => Some(n),
+                        _ => {
+                            self.note = "the step limit is a number, at least 1".into();
+                            return Action::None;
+                        }
+                    }
+                };
+                let mut write = Vec::new();
+                for w in self
+                    .sandbox
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|w| !w.is_empty())
+                {
+                    if !(w.starts_with('/') || w.starts_with("~/")) {
+                        self.note = format!("{w} must be absolute or start with ~/");
+                        return Action::None;
+                    }
+                    write.push(w.to_string());
+                }
+                self.a.sandbox_write = write;
+                self.a.deny = self
+                    .deny
+                    .iter()
+                    .filter(|(_, on)| *on)
+                    .map(|(d, _)| d.clone())
+                    .collect();
+                for n in self.a.mcp_secrets.clone() {
+                    if let Err(e) = self.secrets_available(b, &n) {
+                        self.note = e;
+                        return Action::None;
+                    }
+                }
+                self.go(b, Screen::Identity);
+            }
+            Screen::Identity => {
+                for v in [&mut self.a.git.name, &mut self.a.git.email] {
+                    *v = v.as_deref().and_then(opt);
+                }
+                if let Signing::User { profile } = &mut self.a.signing {
+                    for v in [
+                        &mut profile.name,
+                        &mut profile.email,
+                        &mut profile.key,
+                        &mut profile.gnupghome,
+                        &mut profile.program,
+                    ] {
+                        *v = v.as_deref().and_then(opt);
+                    }
+                }
+                match self.sign {
+                    SignChoice::Subkey => {
+                        if self.primary.is_none() {
+                            self.note = "choose your key to make the subkey of (← →)".into();
+                            return Action::None;
+                        }
+                        if let Some(e) = self.gpg_home_problem(b) {
+                            self.note = e;
+                            return Action::None;
+                        }
+                    }
+                    SignChoice::Import => {
+                        let p = expand(self.import_file.trim(), &b.home());
+                        if let Some(e) = self.gpg_home_problem(b) {
+                            self.note = e;
+                            return Action::None;
+                        }
+                        if self.import_file.trim().is_empty() || !p.is_absolute() {
+                            self.note = "give the key file's whole path (or ~/…)".into();
+                            return Action::None;
+                        }
+                        if let Err(e) = b.key_file(&p) {
+                            self.note = e;
+                            return Action::None;
+                        }
+                    }
+                    _ => {}
+                }
+                self.go(b, Screen::Review);
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    /// Why gpg couldn't use the agent's GPG home, if it couldn't.
+    fn gpg_home_problem(&self, b: &dyn Backend) -> Option<String> {
+        let l = Layout::new(&b.root(), &self.a.name).ok()?;
+        (!super::save::gpg_home_fits(&l.gnupg())).then(|| {
+            format!(
+                "gpg can't use {} for its key: the path is too long for gpg's sockets here. Use you sign, or a shorter name.",
+                shown(&l.gnupg(), &b.home())
+            )
+        })
+    }
+
+    /// Whether every secret MCP server `n` reads can be copied now.
+    fn secrets_available(&self, b: &dyn Backend, n: &str) -> Result<(), String> {
+        b.secrets_ok(n)
+    }
+
+    fn commit_credential(&mut self, b: &dyn Backend) -> Action {
+        let token = matches!(self.method_kind(), Some(Kind::ClaudeToken { .. }));
+        match self.source {
+            Source::Keep => self.cred = Cred::Keep,
+            Source::OAuth => {
+                self.cred = Cred::OAuth(self.method_kind().unwrap_or(Kind::Device));
+            }
+            Source::SetupToken => return Action::SetupToken,
+            Source::Paste => {
+                let v = self.cred_text.trim().to_string();
+                if v.is_empty() {
+                    self.note = "paste it first".into();
+                    return Action::None;
+                }
+                if token {
+                    match b.check_token(&v) {
+                        Ok(t) => self.cred = Cred::Token(Secret(t)),
+                        Err(e) => {
+                            self.note = e;
+                            return Action::None;
+                        }
+                    }
+                } else {
+                    self.cred = Cred::Key(Secret(v));
+                }
+            }
+            Source::EnvVar => {
+                let name = self.cred_text.trim().trim_start_matches('$').to_string();
+                let plain = !name.is_empty()
+                    && !name.starts_with(|c: char| c.is_ascii_digit())
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                if !plain {
+                    self.note = "type the variable's name, such as PROVIDER_API_KEY".into();
+                    return Action::None;
+                }
+                match b.env(&name).filter(|v| !v.trim().is_empty()) {
+                    Some(v) => {
+                        self.cred = Cred::Key(Secret(v.trim().to_string()));
+                        self.note = format!("Took the key from ${name} (not shown).");
+                    }
+                    None => {
+                        self.note = format!("${name} isn't set here, or is empty");
+                        return Action::None;
+                    }
+                }
+            }
+        }
+        self.cred_text.clear();
+        self.go(b, Screen::Model);
+        Action::None
+    }
+
+    /// `claude setup-token` ran: the token it printed, if any.
+    pub fn token_made(&mut self, b: &dyn Backend, r: Result<Option<String>, String>) {
+        match r {
+            Ok(Some(t)) => match b.check_token(&t) {
+                Ok(t) => {
+                    self.cred = Cred::Token(Secret(t));
+                    self.go(b, Screen::Model);
+                }
+                Err(e) => self.note = e,
+            },
+            Ok(None) => {
+                self.source = Source::Paste;
+                self.note =
+                    "Telchar couldn't find the token in Claude Code's output: paste it.".into();
+            }
+            Err(e) => {
+                self.source = Source::Paste;
+                self.note = e;
+            }
+        }
+    }
+
+    /// The plan the review screen saves, checked.
+    pub fn plan(&self, b: &dyn Backend) -> Result<Plan, String> {
+        let mut a = self.a.clone();
+        let sign = match self.sign {
+            SignChoice::Keep => SignPlan::Keep,
+            SignChoice::YouSign => SignPlan::YouSign,
+            SignChoice::Subkey => SignPlan::Subkey {
+                primary: self
+                    .primary
+                    .clone()
+                    .ok_or("no key chosen to make the subkey of")?,
+            },
+            SignChoice::Import => SignPlan::Import {
+                file: expand(self.import_file.trim(), &b.home()),
+                delete: self.delete_file,
+            },
+        };
+        match self.sign {
+            SignChoice::Keep => {
+                a.signing = Signing::Agent {
+                    subkey: self.had_key.clone().unwrap_or_default(),
+                }
+            }
+            SignChoice::YouSign => {
+                if !matches!(a.signing, Signing::User { .. }) {
+                    a.signing = Signing::default();
+                }
+            }
+            // The key's fingerprint is known once it's made.
+            _ => a.signing = Signing::default(),
+        }
+        a.check(&b.root(), &[b.home()])?;
+        Ok(Plan {
+            mode: self.mode,
+            answers: a,
+            cred: self.cred.clone(),
+            sign,
+        })
+    }
+
+    /// The review screen's lines: the answers, the files, the command.
+    pub fn review(&self, b: &dyn Backend) -> Vec<String> {
+        let a = &self.a;
+        let home = b.home();
+        let root = b.root();
+        let Ok(layout) = Layout::new(&root, &a.name) else {
+            return vec!["(no valid name)".into()];
+        };
+        let mut out = Vec::new();
+        let yes = |v: bool| if v { "yes" } else { "no" };
+        out.push(format!("Name          {}", a.name));
+        out.push(format!("Folder        {}", shown(&layout.dir(), &home)));
+        out.push(format!(
+            "Works in      {}",
+            a.repository
+                .as_ref()
+                .map(|r| format!("worktrees of {}", shown(r, &home)))
+                .unwrap_or_else(|| "its own workspace".into())
+        ));
+        out.push(format!(
+            "Model         {}",
+            a.model_spec().unwrap_or_else(|| "Telchar's default".into())
+        ));
+        if let Some(u) = &a.base_url {
+            out.push(format!("Gateway       {u}"));
+        }
+        out.push(format!("Sign-in       {}", self.cred.describe()));
+        out.push(format!(
+            "Agent         {}{}",
+            a.agent.clone().unwrap_or_else(|| "build".into()),
+            if a.read_only { ", read-only" } else { "" }
+        ));
+        if let Some(t) = a.claude_tools {
+            out.push(format!(
+                "Tools         {}",
+                match t {
+                    ClaudeTools::Claude => "Claude Code's own",
+                    ClaudeTools::Telchar => "Telchar's",
+                }
+            ));
+        }
+        out.push(format!(
+            "Asks          {}",
+            match a.asks {
+                Asks::Sender => "go to the session that sent the request".to_string(),
+                Asks::Auto => format!("approved unless a rule denies them. {AUTO_WARNING}"),
+            }
+        ));
+        let deny: Vec<String> = self
+            .deny
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(d, _)| format!("{} {}", d.action, d.resource))
+            .collect();
+        out.push(format!(
+            "Never         {}",
+            if deny.is_empty() {
+                "(no deny rules)".into()
+            } else {
+                deny.join("; ")
+            }
+        ));
+        out.push(format!(
+            "Step limit    {}",
+            a.steps
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "Telchar's".into())
+        ));
+        out.push(format!(
+            "Web search    {}",
+            a.websearch
+                .clone()
+                .unwrap_or_else(|| "Telchar's default".into())
+        ));
+        if !a.sandbox_write.is_empty() {
+            out.push(format!("Writes also   {}", a.sandbox_write.join(", ")));
+        }
+        if !a.mcp.is_empty() {
+            out.push(format!("MCP servers   {}", a.mcp.join(", ")));
+        }
+        if !a.mcp_secrets.is_empty() {
+            out.push(format!("  secrets of  {} copied", a.mcp_secrets.join(", ")));
+        }
+        if !a.skills.is_empty() {
+            out.push(format!("Skills        {}", a.skills.join(", ")));
+        }
+        out.push(format!(
+            "Git           {} <{}>, sign-off {}",
+            a.git.name.clone().unwrap_or_else(|| "(none)".into()),
+            a.git.email.clone().unwrap_or_default(),
+            yes(a.git.signoff)
+        ));
+        out.push(format!(
+            "Signing       {}",
+            match self.sign {
+                SignChoice::Keep =>
+                    format!("its own key {}", self.had_key.clone().unwrap_or_default()),
+                SignChoice::YouSign => {
+                    let p = match &a.signing {
+                        Signing::User { profile } => profile.clone(),
+                        _ => Profile::default(),
+                    };
+                    format!(
+                        "unsigned, you sign as {} <{}>{}",
+                        p.name.unwrap_or_else(|| "your git name".into()),
+                        p.email.unwrap_or_else(|| "your git email".into()),
+                        p.key.map(|k| format!(" with {k}")).unwrap_or_default()
+                    )
+                }
+                SignChoice::Subkey => format!(
+                    "a new subkey of {}, checked with a signed test commit",
+                    self.primary.clone().unwrap_or_default()
+                ),
+                SignChoice::Import => format!(
+                    "the key in {}{}, checked with a signed test commit",
+                    self.import_file.trim(),
+                    if self.delete_file {
+                        " (the file is removed after)"
+                    } else {
+                        ""
+                    }
+                ),
+            }
+        ));
+        out.push(String::new());
+        out.push("Files it writes:".into());
+        if let Ok(p) = self.plan(b) {
+            for f in super::save::files(&p, &layout, &b.places()) {
+                out.push(format!("  {}", shown(Path::new(&f), &home)));
+            }
+        }
+        out.push(String::new());
+        let l = agents::launch(a, &layout, &b.user_dirs());
+        out.push(format!(
+            "Its login service runs `telchar {} {}`, which runs:",
+            agents::CHILD_ARG,
+            a.name
+        ));
+        out.push(format!("  telchar {}", l.args().join(" ")));
+        out.push(format!("  in {}", shown(&l.cwd, &home)));
+        out
+    }
+
+    /// Saving (and the test request) came to `o`.
+    pub fn finished(&mut self, o: Outcome) {
+        self.outcome = Some(o);
+        self.history.clear();
+        self.screen = Screen::Done;
+        self.note.clear();
+    }
+
+    /// Every line the wizard shows.
+    pub fn lines(&self, b: &dyn Backend) -> Vec<Line<'static>> {
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let rev = Style::default().add_modifier(Modifier::REVERSED);
+        let mut out: Vec<Line<'static>> = Vec::new();
+        let what = match self.mode {
+            Mode::New => "a new headless agent".to_string(),
+            Mode::Update => format!("changing {}", self.a.name),
+        };
+        out.push(Line::from(vec![
+            Span::styled("Telchar headless", bold),
+            Span::styled(format!("  {what}"), dim),
+        ]));
+        out.push(Line::from(vec![Span::styled(
+            format!("Step {} of 8: {}", self.screen.step(), self.screen.title()),
+            bold,
+        )]));
+        out.push(Line::from(""));
+        let plain = |s: String| Line::from(s);
+        match self.screen {
+            Screen::Name => {
+                out.push(plain(
+                    "Its name on the local bus: lowercase letters, digits and single dashes, starting with a letter.".into(),
+                ));
+                if self.mode == Mode::Update {
+                    out.push(Line::styled(
+                        "An agent's name can't change.".to_string(),
+                        dim,
+                    ));
+                }
+                out.push(Line::from(vec![
+                    Span::styled("Name: ", bold),
+                    Span::raw(self.input.clone()),
+                ]));
+            }
+            Screen::Folder => {
+                let root = b.root();
+                let home = b.home();
+                if let Ok(l) = Layout::new(&root, &self.a.name) {
+                    out.push(plain(format!(
+                        "Everything about it lives in {}, readable only by you:",
+                        shown(&l.dir(), &home)
+                    )));
+                    for (p, what) in [
+                        (
+                            "home/",
+                            "its HOME: config, auth, sessions, git config, GPG home",
+                        ),
+                        ("secrets/", "keys kept for it"),
+                        ("workspace/", "where it works with no repository"),
+                        ("worktrees/", "one git worktree of its repository per task"),
+                        ("agent.log", "its service's output"),
+                    ] {
+                        out.push(plain(format!("  {p:<12}{what}")));
+                    }
+                }
+            }
+            Screen::Repository => {
+                out.push(plain(
+                    "The repository it works in, in a git worktree per task on a branch of its own. Empty: its own workspace.".into(),
+                ));
+                out.push(Line::from(vec![
+                    Span::styled("Repository: ", bold),
+                    Span::raw(self.input.clone()),
+                ]));
+                if !self.offered.is_empty() {
+                    out.push(Line::styled(self.offered.join("  "), dim));
+                }
+            }
+            Screen::BaseUrl => {
+                out.push(plain(
+                    "The Bifrost gateway's URL (http://HOST:PORT).".into(),
+                ));
+                out.push(Line::from(vec![
+                    Span::styled("URL: ", bold),
+                    Span::raw(self.input.clone()),
+                ]));
+            }
+            Screen::Provider => {
+                out.push(Line::from(vec![
+                    Span::styled("Which provider? ", bold),
+                    Span::raw(self.filter.clone()),
+                ]));
+                let shown = self.shown_providers();
+                let start = self.cursor.saturating_sub(14);
+                for (i, p) in shown.iter().enumerate().skip(start).take(15) {
+                    let tag = if p.untested {
+                        format!(" · {}", telchar_core::providers::verified::TAG)
+                    } else {
+                        String::new()
+                    };
+                    let s = format!("  {:<28}{}{tag}", p.id, p.name);
+                    out.push(if i == self.cursor {
+                        Line::styled(s, rev)
+                    } else {
+                        Line::from(s)
+                    });
+                }
+            }
+            Screen::Method => {
+                out.push(Line::styled("How should it sign in?".to_string(), bold));
+                if let Some(p) = self.provider() {
+                    for (i, m) in p.methods.iter().enumerate() {
+                        let s = format!("  {}", m.label);
+                        out.push(if i == self.cursor {
+                            Line::styled(s, rev)
+                        } else {
+                            Line::from(s)
+                        });
+                    }
+                }
+            }
+            Screen::Model => {
+                out.push(Line::from(vec![
+                    Span::styled("Which model? (newest first) ", bold),
+                    Span::raw(self.filter.clone()),
+                ]));
+                let shown = self.shown_models();
+                let start = self.cursor.saturating_sub(14);
+                for (i, m) in shown.iter().enumerate().skip(start).take(15) {
+                    let s = format!("  {:<40}{}", m.id, m.detail);
+                    out.push(if i == self.cursor {
+                        Line::styled(s, rev)
+                    } else {
+                        Line::from(s)
+                    });
+                }
+            }
+            Screen::Effort => {
+                out.push(Line::styled(
+                    format!(
+                        "Which effort for {}?",
+                        self.a.model.clone().unwrap_or_default()
+                    ),
+                    bold,
+                ));
+                let mut all = vec!["default (the provider's own)".to_string()];
+                all.extend(self.efforts.iter().cloned());
+                for (i, e) in all.iter().enumerate() {
+                    let s = format!("  {e}");
+                    out.push(if i == self.cursor {
+                        Line::styled(s, rev)
+                    } else {
+                        Line::from(s)
+                    });
+                }
+            }
+            Screen::Credential | Screen::Mode | Screen::Permissions | Screen::Identity => {
+                if self.screen == Screen::Credential {
+                    if let Some(p) = self.provider() {
+                        let mut s = format!("How {} signs in for the agent alone.", p.name);
+                        if let Some(page) = &p.key_page {
+                            s.push_str(&format!(" Keys are made at {page}."));
+                        }
+                        out.push(plain(s));
+                    }
+                }
+                let rows = self.rows();
+                let start = self.row.saturating_sub(16);
+                for (i, r) in rows.iter().enumerate().skip(start).take(18) {
+                    let value = match &r.kind {
+                        RowKind::Toggle(on) => (if *on { "[x]" } else { "[ ]" }).to_string(),
+                        RowKind::Cycle(v) => format!("< {v} >"),
+                        RowKind::Text { value, masked } => {
+                            if *masked && !value.is_empty() {
+                                format!("({} characters, not shown)", value.chars().count())
+                            } else {
+                                value.clone()
+                            }
+                        }
+                    };
+                    let mut spans = vec![Span::raw(format!("  {:<34}", r.label)), Span::raw(value)];
+                    if !r.hint.is_empty() && i == self.row {
+                        spans.push(Span::styled(format!("   {}", r.hint), dim));
+                    }
+                    let line = Line::from(spans);
+                    out.push(if i == self.row { line.style(rev) } else { line });
+                }
+            }
+            Screen::Review => {
+                for l in self.review(b) {
+                    out.push(plain(l));
+                }
+            }
+            Screen::Done => {
+                if let Some(o) = &self.outcome {
+                    match &o.saved {
+                        Ok(notes) => {
+                            out.push(Line::styled(
+                                format!("Saved {}, and started its service.", self.a.name),
+                                bold,
+                            ));
+                            for n in notes {
+                                out.push(plain(n.clone()));
+                            }
+                        }
+                        Err(e) => {
+                            out.push(Line::styled("It wasn't saved:".to_string(), bold));
+                            for l in e.lines() {
+                                out.push(plain(format!("  {l}")));
+                            }
+                        }
+                    }
+                    match &o.answer {
+                        Some(Ok(ans)) => {
+                            out.push(Line::from(""));
+                            out.push(Line::styled(
+                                "It answered the test request:".to_string(),
+                                bold,
+                            ));
+                            for l in ans.lines().take(20) {
+                                out.push(plain(format!("  {}", crate::render::safe(l))));
+                            }
+                        }
+                        Some(Err(e)) => {
+                            out.push(Line::from(""));
+                            out.push(Line::styled(format!("The test request failed: {e}"), bold));
+                        }
+                        None => {}
+                    }
+                    if !o.log.is_empty() {
+                        out.push(Line::from(""));
+                        out.push(Line::styled("The end of its log:".to_string(), bold));
+                        for l in o.log.lines() {
+                            out.push(Line::styled(format!("  {l}"), dim));
+                        }
+                    }
+                }
+            }
+        }
+        out.push(Line::from(""));
+        if !self.note.is_empty() {
+            out.push(Line::from(self.note.clone()));
+        }
+        let keys = match self.screen {
+            Screen::Name | Screen::BaseUrl => "Enter next  Esc back",
+            Screen::Repository => "Tab completes  Enter next  Esc back",
+            Screen::Folder => "Enter next  Esc back",
+            Screen::Provider | Screen::Model => "type to filter  ↑↓ move  Enter choose  Esc back",
+            Screen::Method | Screen::Effort => "↑↓ move  Enter choose  Esc back",
+            Screen::Credential | Screen::Mode | Screen::Permissions | Screen::Identity => {
+                "↑↓ move  Space or ← → change  type to edit  Enter next  Esc back"
+            }
+            Screen::Review => "Enter saves it, installs and starts its service  Esc back",
+            Screen::Done => "Enter or Esc to go on",
+        };
+        out.push(Line::styled(keys.to_string(), dim));
+        out
+    }
+
+    pub fn draw(&self, f: &mut Frame, b: &dyn Backend) {
+        let p = Paragraph::new(self.lines(b)).wrap(ratatui::widgets::Wrap { trim: false });
+        f.render_widget(p, f.area());
+    }
+}
+
+/// The longest start every one of `v` shares (on char boundaries).
+pub fn common_prefix(v: &[String]) -> String {
+    let Some(first) = v.first() else {
+        return String::new();
+    };
+    let mut end = first.len();
+    for s in &v[1..] {
+        end = first
+            .char_indices()
+            .zip(s.chars())
+            .take_while(|((_, a), b)| a == b)
+            .last()
+            .map(|((i, a), _)| i + a.len_utf8())
+            .unwrap_or(0)
+            .min(end);
+    }
+    first[..end].to_string()
+}
+
+#[cfg(test)]
+#[path = "wizard_tests.rs"]
+mod tests;
